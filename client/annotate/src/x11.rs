@@ -19,6 +19,9 @@ use crate::{Area, Surface};
 /// An X11 session (not Wayland, where an X client's window would be under
 /// everything that is not XWayland).
 pub fn available() -> bool {
+    if std::env::var("NUVIRA_ANNOTATE_BACKEND").is_ok_and(|b| b == "x11") {
+        return std::env::var_os("DISPLAY").is_some();
+    }
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
         || std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland");
     !wayland && std::env::var_os("DISPLAY").is_some()

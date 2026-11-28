@@ -67,6 +67,10 @@ unsafe extern "C" {
 /// A Wayland session (where an X client's window would be under the others).
 #[cfg(target_os = "linux")]
 fn wayland_session() -> bool {
+    // Tests: the X11 window also under XWayland.
+    if std::env::var("NUVIRA_ANNOTATE_BACKEND").is_ok_and(|b| b == "x11") {
+        return false;
+    }
     std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
 }
 
