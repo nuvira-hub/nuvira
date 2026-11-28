@@ -213,7 +213,6 @@ impl FileManager {
         match msg["op"].as_str() {
             // The page is ready: current transfers (after a reopening).
             Some("ready") => self.push_transfers(),
-            Some("log") => info!("file manager page: {}", text("text")),
             // From the drop handler: handed to the page, which knows the panes.
             Some("os_drag") => {
                 if msg["kind"] != "over" {
