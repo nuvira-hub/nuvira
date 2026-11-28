@@ -70,6 +70,7 @@ Tried on 2026-11-28 with real drags (Windows SendInput, Linux uinput, macOS over
 - pane to pane both ways on Windows, Linux and macOS, also into a folder row;
 - web client in Firefox: a folder dropped through the page's own drop event, built in the page because Playwright cannot drag from the system's file manager.
 - web client in Safari (macOS 27): a real drag from the Finder (a folder with a subfolder `sotto è` and a 2 MB file, and a single file) onto the open file manager: same SHA-256 in the remote folder shown.
+- web client in Google Chrome on Linux Mint: a real drag from Nemo (a folder with subfolders `sotto è/più dentro` and `日本`, a 3 MB file) onto the open file manager: same SHA-256.
 
 Not tried: dragging from the remote desktop out of the session window (A15 b, not done).
 

@@ -62,5 +62,12 @@ screens streamed: one window per screen, as a macOS window cannot span screens; 
 bug, fixed: before, the drawings showed on the main screen only); TextEdit full
 screen on its own Space (drawings above it and in the picture).
 
-Not tried: Windows with a full-screen exclusive program (a game: drawn under it,
-probably); macOS with real monitors.
+**Known limit: Windows programs in exclusive full screen** (some games, mostly
+older Direct3D 9/11 ones): they draw past the desktop compositor, so the drawings'
+window stays hidden under them, on the screen and in the picture; the picture
+itself still arrives. Tried on 2026-11-28 on PC-LABORATORIO (Windows 10) with a
+Direct3D 11 test program in exclusive full screen (`SetFullscreenState`): no
+drawings while it ran; the kept ones came back as soon as it closed. Borderless
+full-screen programs (most of today's) are composed as usual and show them.
+
+Not tried: macOS with real monitors.
