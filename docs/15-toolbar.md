@@ -33,6 +33,30 @@ Dark bar at the top centre of the session window (`client/viewer/src/toolbar.rs`
 | Arrow | Shrinks the bar to a tab; a click opens it again | viewer |
 | X | Closes the session | viewer |
 
+## View, Tools and Actions (2026-11-28)
+
+The bar grew to some twenty buttons, so the occasional ones are grouped in three drop-downs:
+
+- **View ▾**: the quality (Balanced, Sharp, Smooth), the screens (1, 2…, All), adapt the remote resolution, real size.
+- **Tools ▾**: send files, file manager, terminal, tunnels, record the session.
+- **Actions ▾**: switch sides, hand the session over (it opens the guests' menu), view only, privacy mode, lock when the session ends, restart.
+- **In the bar**: chat, sound, microphone, pen, screenshot, Ctrl+Alt+Del (Windows agents), full screen, collapse, close.
+
+How it works:
+
+- The grouped buttons stay in the page with their actions and states, but out of the bar. A button that is on (a recording, privacy mode, view only, lock at the end, the adapted resolution, real size) also shows in the bar, so the state is never hidden.
+- A drop-down lists the grouped buttons as they are now: only those the agent offers, with a tick when on, greyed when not allowed. Each item has a short name and the button's tip below it. A group with nothing to offer is not shown.
+- The page sends `menulist:<x>:<JSON items>` and the menu below opens with them. The menu gained separators, greyed items and items that open another menu (`menu:handover`).
+- Web client (NuviraHub Pro): View (quality, screens, resolution) and Tools (file manager, terminal), as a menu inside the page. It closes on a choice, a click elsewhere or Esc, and works on desktop and phone layouts.
+
+Tried on 2026-11-28 with real clicks:
+
+- Linux viewer (Mint, WebKitGTK, kernel input): every menu, "Sharp", view only and lock at the end (shown in the bar while on), the file manager.
+- Windows 10 viewer (SendInput): view only, file manager.
+- macOS viewer (Screen Sharing): view only; the hand-over item with a Windows guest in the session opened the guests' menu.
+- Web client in Firefox (desktop and 390x844 phone): quality, file manager, closing by a click elsewhere.
+- Bugs found and fixed on the way: on Linux the menu showed only its first item (a hidden view is not laid out at its new size: shown first, then resized), and its WebKitGTK tooltips covered the next items and took their clicks (no tooltips now; the hint is on the second line).
+
 ## Drop-down menus
 
 The toolbar's WebView is only as tall as the bar: a menu drawn in it would be cut, and making it taller would cover the picture. A menu is a WebView of its own (`toolbar::Menu`, `menu.html`), hidden until a button asks for it: the page sends `menu:quality:<x>` (the button's left edge in the bar), the viewer places the menu under it, inside the window, fills it (`nuvira.show([...])`) and gives it the keyboard. A choice sends its action (`quality:sharp`) and `menuclose`; Esc, losing the focus (a click on the session or the bar), a resize or a second click on the button close it. Tried 2026-11-13 on PC-LABORATORIO (UI Automation: the menu opened under the button with the tick on Balanced, "Sharp" chosen, the viewer's log "quality Sharp").
