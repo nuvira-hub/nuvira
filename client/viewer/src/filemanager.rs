@@ -191,7 +191,12 @@ impl FileManager {
             // The page is ready: current transfers (after a reopening).
             Some("ready") => self.push_transfers(),
             // From the drop handler: handed to the page, which knows the panes.
-            Some("os_drag") => self.push(&json!({ "os_drag": msg })),
+            Some("os_drag") => {
+                if msg["kind"] != "over" {
+                    info!("files dragged from the system: {} {}", msg["kind"], msg["paths"]);
+                }
+                self.push(&json!({ "os_drag": msg }));
+            }
             Some("list") if msg["side"] == "local" => {
                 let path = text("path");
                 let update = match list_local(&path) {
