@@ -85,3 +85,13 @@ Seen on the way: the editor shows the package's Publisher empty (the package has
 Not tried: Intune; "Uninstall the existing package, then install" as the upgrade choice; Windows 10 and Windows Server as GPO clients; a PC that is off when the package is removed.
 
 Checked again on 2026-11-28 after a restart of the client (it had stopped on a repair after a hard power-off): NuviraHub 0.99.3 from the signed package still installed by the GPO (events 202, 301, 302 of 2026-11-27: upgrade of the test package, assignment, install), program signature valid, service running with the policy's server, fingerprint and password, same ID; a session with the policy password opens, a wrong one does not.
+
+Then, on 2026-11-28, from 0.99.3 to 0.99.5 on the same client:
+
+- **Self-update of a GPO-installed client.** The NAS server offered 0.99.5: the service updated the program by itself (0.99.3 → 0.99.5, signature valid). The package stayed 0.99.3 in Windows Installer, and `service.json` kept the server, fingerprint, password hash and the package's ProductCode. The ID did not change.
+- **Upgrade through Group Policy with the signed 0.99.5 package.** Added in the GPMC with "Advanced" and named "NuviraHub 0.99.5". As before, the editor did not link it by itself: Upgrades → Add… → NuviraHub 0.99.3, "Package can upgrade over the existing package". At the next restart the client logged 202, 303, 301, 302, then 306 ("NuviraHub 0.99.5 … successfully upgraded application NuviraHub 0.99.3") and 308, all within 15 s.
+  - Windows Installer now knows only the 0.99.5 product, and `service.json` has its ProductCode.
+  - The policy's server, fingerprint and password were kept, and the program is 0.99.5 with a valid signature.
+  - The client registered again with the same ID 447 327 309.
+  - From the web client, a wrong password was refused and the policy's password opened a session.
+  - Since the program was already 0.99.5, this only checked that the package's registration moved on, as with the 0.99.2 test package.
