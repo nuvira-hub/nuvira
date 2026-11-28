@@ -18,6 +18,7 @@ pub(super) async fn send_upload(
     local: &std::path::Path,
     dir: String,
     offset: u64,
+    create_dir: bool,
     proxy: &EventLoopProxy<NetEvent>,
 ) -> Result<()> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -35,6 +36,7 @@ pub(super) async fn send_upload(
         dir,
         offset,
         transfer_id: id,
+        create_dir,
         ..Default::default()
     })
     .await?;

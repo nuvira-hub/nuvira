@@ -267,8 +267,9 @@ pub enum NetEvent {
 pub enum Outgoing {
     /// "Send files": into the remote Downloads folder.
     File(std::path::PathBuf),
-    /// File manager: into `dir`, from `offset` on (resume).
-    Upload { id: u32, local: std::path::PathBuf, dir: String, offset: u64 },
+    /// File manager: into `dir`, from `offset` on (resume); `create_dir`: the agent
+    /// makes `dir` if missing (a folder sent with its subfolders).
+    Upload { id: u32, local: std::path::PathBuf, dir: String, offset: u64, create_dir: bool },
 }
 
 /// Downloads in progress: request id → local file to write.

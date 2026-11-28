@@ -55,6 +55,12 @@
   .t.done .bar span { background: var(--ok); }
   .t.failed .what { color: var(--danger); }
   .t .state { color: var(--muted); text-align: right; }
+  .pane.target { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent) inset; }
+  tr.item.target td { background: var(--select); outline: 1px solid var(--accent); }
+  .ghost { position: fixed; pointer-events: none; z-index: 10; padding: 4px 10px; border-radius: 6px;
+    background: var(--accent); color: var(--on); font-weight: 600; white-space: nowrap; }
+  .toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 11; max-width: 80%;
+    padding: 8px 14px; border-radius: 8px; background: var(--panel); border: 1px solid var(--accent); }
 </style>
 </head>
 <body>
@@ -86,6 +92,7 @@
   <header><span data-i18n="fm.transfers">Transfers</span><button id="clear" data-i18n="fm.clear">Clear finished</button></header>
   <div id="transfer-list"></div>
 </section>
+<div class="toast hidden" id="toast"></div>
 <script>
   const STRINGS = window.I18N || {};
   const t = (key, vars = {}) => {
@@ -153,9 +160,10 @@
         td.textContent = text;
         row.append(td);
       }
+      row.dataset.path = e.path;
+      row.dataset.dir = e.dir ? "1" : "";
       row.addEventListener("click", (ev) => {
-        if (e.dir) return;
-        if (!ev.ctrlKey) s.selected.clear();
+        if (!ev.ctrlKey && !ev.metaKey) s.selected.clear();
         if (s.selected.has(e.path)) s.selected.delete(e.path); else s.selected.add(e.path);
         render(side);
         buttons();
@@ -163,6 +171,7 @@
       row.addEventListener("dblclick", () => {
         if (e.dir) { s.selected.clear(); list(side, e.path); buttons(); }
       });
+      row.addEventListener("pointerdown", (ev) => pressRow(ev, side, e));
       body.append(row);
     }
     box.replaceChildren(table);
@@ -187,21 +196,104 @@
     pane.querySelector(".up").addEventListener("click", () => { sides[side].selected.clear(); list(side, parent(sides[side].path)); buttons(); });
     pane.querySelector(".refresh").addEventListener("click", () => list(side, sides[side].path));
   }
-  document.getElementById("upload").addEventListener("click", () => {
-    for (const path of sides.local.selected) send({ op: "upload", local: path, dir: sides.remote.path });
-    sides.local.selected.clear();
-    render("local");
-    buttons();
-  });
-  document.getElementById("download").addEventListener("click", () => {
-    for (const path of sides.remote.selected) {
-      const e = sides.remote.entries.find((x) => x.path === path);
-      send({ op: "download", remote: path, size: e ? e.size : 0, dir: sides.local.path });
+  // Sends (local side) or downloads (remote side) `paths` into the folder `dir` of
+  // the other side.
+  function transfer(from, paths, dir) {
+    for (const path of paths) {
+      const e = sides[from].entries.find((x) => x.path === path);
+      if (from === "local") send({ op: "upload", local: path, dir });
+      else send({ op: "download", remote: path, size: e ? e.size : 0, is_dir: !!(e && e.dir), dir });
     }
-    sides.remote.selected.clear();
-    render("remote");
+    sides[from].selected.clear();
+    render(from);
     buttons();
+  }
+  document.getElementById("upload").addEventListener("click", () => transfer("local", [...sides.local.selected], sides.remote.path));
+  document.getElementById("download").addEventListener("click", () => transfer("remote", [...sides.remote.selected], sides.local.path));
+
+  let toastTimer = 0;
+  function toast(text) {
+    const box = document.getElementById("toast");
+    box.textContent = text;
+    box.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => box.classList.add("hidden"), 5000);
+  }
+
+  // Where a drop at (x, y) goes: the pane, and its folder (the folder row under the
+  // pointer, or the folder shown).
+  function dropTarget(x, y) {
+    const node = document.elementFromPoint(x, y);
+    const pane = node && node.closest(".pane");
+    if (!pane) return null;
+    const row = node.closest("tr.item");
+    const dir = row && row.dataset.dir ? row.dataset.path : sides[pane.id].path;
+    return { side: pane.id, pane, row: row && row.dataset.dir ? row : null, dir };
+  }
+  function mark(target) {
+    for (const n of document.querySelectorAll(".target")) n.classList.remove("target");
+    if (!target) return;
+    target.pane.classList.add("target");
+    if (target.row) target.row.classList.add("target");
+  }
+
+  // Dragging rows to the other pane, with the pointer (no system drag and drop).
+  let press = null;
+  function pressRow(ev, side, entry) {
+    if (ev.button !== 0) return;
+    press = { side, entry, x: ev.clientX, y: ev.clientY, ghost: null };
+  }
+  addEventListener("pointermove", (ev) => {
+    if (!press) return;
+    if (!press.ghost) {
+      if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) < 6) return;
+      const s = sides[press.side];
+      press.paths = s.selected.has(press.entry.path) ? [...s.selected] : [press.entry.path];
+      press.ghost = document.createElement("div");
+      press.ghost.className = "ghost";
+      press.ghost.textContent = press.paths.length === 1 ? press.entry.name : t("fm.items", { n: press.paths.length });
+      document.body.append(press.ghost);
+    }
+    press.ghost.style.left = `${ev.clientX + 14}px`;
+    press.ghost.style.top = `${ev.clientY + 10}px`;
+    const target = dropTarget(ev.clientX, ev.clientY);
+    mark(target && target.side !== press.side ? target : null);
   });
+  addEventListener("pointerup", (ev) => {
+    const p = press;
+    press = null;
+    if (!p || !p.ghost) return;
+    p.ghost.remove();
+    mark(null);
+    const target = dropTarget(ev.clientX, ev.clientY);
+    if (!target || target.side === p.side) return;
+    if (!target.dir) {
+      toast(t(target.side === "remote" ? "fm.open_remote_folder" : "fm.open_local_folder"));
+      return;
+    }
+    transfer(p.side, p.paths, target.dir);
+  });
+
+  // Files and folders dragged from the system's file manager (the WebView's drop
+  // handler): onto the remote pane they are sent to the folder under the pointer.
+  function osDrag(d) {
+    const ratio = d.physical ? window.devicePixelRatio || 1 : 1;
+    const target = d.kind === "leave" ? null : dropTarget(d.x / ratio, d.y / ratio);
+    if (d.kind !== "drop") {
+      mark(target && target.side === "remote" ? target : null);
+      return;
+    }
+    mark(null);
+    if (!target || target.side !== "remote") {
+      toast(t("fm.drop_on_remote"));
+      return;
+    }
+    if (!target.dir) {
+      toast(t("fm.open_remote_folder"));
+      return;
+    }
+    for (const path of d.paths) send({ op: "upload", local: path, dir: target.dir });
+  }
   document.getElementById("clear").addEventListener("click", () => send({ op: "clear" }));
 
   function renderTransfers(transfers) {
@@ -238,6 +330,8 @@
 
   window.fm = {
     update(state) {
+      if (state.os_drag) osDrag(state.os_drag);
+      if (state.notice) toast(state.notice);
       for (const side of ["local", "remote"]) {
         if (!state[side] || state[side].path !== sides[side].path) continue;
         sides[side].entries = state[side].entries || [];

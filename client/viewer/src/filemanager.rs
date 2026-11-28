@@ -6,6 +6,13 @@
 //!
 //! The page sends JSON messages (`{"op": "list", ...}`), which reach the event loop
 //! as [`NetEvent::FileManager`]; the state goes back with `fm.update({...})`.
+//!
+//! Drag and drop: rows dragged from one pane to the other are sent or downloaded
+//! (the page does it with the pointer, no system drag); files and folders dropped
+//! from the system's file manager onto the window go to the remote folder shown
+//! (the WebView's drop handler, then `fm.update({os_drag})`). Folders travel with
+//! their subfolders: one transfer per file, the agent creating the folders
+//! (`FileChunk.create_dir`); empty folders are not created.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -50,6 +57,9 @@ struct Transfer {
     state: &'static str,
     /// Final path, or the reason of the failure.
     message: String,
+    /// Upload into a folder the agent creates if missing (part of a folder).
+    #[serde(skip)]
+    create_dir: bool,
 }
 
 /// What an answer of the agent is for.
@@ -57,7 +67,13 @@ enum Pending {
     List,
     UploadOffset(u32),
     Download(u32),
+    /// Listing of a remote folder downloaded with its subfolders, into the local
+    /// folder given (already created).
+    Walk(PathBuf),
 }
+
+/// Files of one dropped or selected folder sent at most (a whole drive is not).
+const MAX_FOLDER_FILES: usize = 10_000;
 
 struct Ui {
     window: Arc<Window>,
@@ -126,8 +142,26 @@ impl FileManager {
                 .with_background_color((0x1f, 0x25, 0x2b, 0xff))
                 .with_bounds(full(&window))
                 .with_initialization_script(crate::toolbar::init_script())
-                .with_ipc_handler(move |request| {
-                    let _ = proxy.send_event(NetEvent::FileManager(request.body().clone()));
+                .with_ipc_handler({
+                    let proxy = proxy.clone();
+                    move |request| {
+                        let _ = proxy.send_event(NetEvent::FileManager(request.body().clone()));
+                    }
+                })
+                .with_drag_drop_handler(move |event| {
+                    let (kind, paths, position) = match event {
+                        wry::DragDropEvent::Enter { paths, position } => ("enter", paths, position),
+                        wry::DragDropEvent::Over { position } => ("over", Vec::new(), position),
+                        wry::DragDropEvent::Drop { paths, position } => ("drop", paths, position),
+                        wry::DragDropEvent::Leave => ("leave", Vec::new(), (0, 0)),
+                        _ => return false,
+                    };
+                    let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                    // Positions are physical pixels on Windows, logical elsewhere.
+                    let body = json!({ "op": "os_drag", "kind": kind, "paths": paths,
+                        "x": position.0, "y": position.1, "physical": cfg!(windows) });
+                    let _ = proxy.send_event(NetEvent::FileManager(body.to_string()));
+                    true
                 })
                 .build_as_child(&window)
         })
@@ -156,6 +190,8 @@ impl FileManager {
         match msg["op"].as_str() {
             // The page is ready: current transfers (after a reopening).
             Some("ready") => self.push_transfers(),
+            // From the drop handler: handed to the page, which knows the panes.
+            Some("os_drag") => self.push(&json!({ "os_drag": msg })),
             Some("list") if msg["side"] == "local" => {
                 let path = text("path");
                 let update = match list_local(&path) {
@@ -172,6 +208,9 @@ impl FileManager {
                 let local = PathBuf::from(text("local"));
                 self.upload(local, text("dir"), false);
             }
+            Some("download") if msg["is_dir"].as_bool() == Some(true) => {
+                self.download_folder(text("remote"), PathBuf::from(text("dir")));
+            }
             Some("download") => {
                 let size = msg["size"].as_u64().unwrap_or(0);
                 self.download(text("remote"), size, PathBuf::from(text("dir")), false);
@@ -181,7 +220,7 @@ impl FileManager {
                 if let Some(pos) = self.transfers.iter().position(|t| t.id == id && t.state == "failed") {
                     let old = self.transfers.remove(pos);
                     if old.upload {
-                        self.upload(old.local, old.remote, true);
+                        self.upload_file(old.local, old.remote, true, old.create_dir);
                     } else {
                         let dir = old.local.parent().map(Path::to_path_buf).unwrap_or_default();
                         self.download(old.remote, old.total, dir, true);
@@ -197,8 +236,34 @@ impl FileManager {
     }
 
     /// Sends `local` into the remote folder `dir`; with `resume` it continues what an
-    /// earlier attempt left there.
+    /// earlier attempt left there. A folder goes with its files and subfolders.
     pub fn upload(&mut self, local: PathBuf, dir: String, resume: bool) {
+        if !local.is_dir() {
+            self.upload_file(local, dir, resume, false);
+            return;
+        }
+        let Some(base) = local.parent().map(Path::to_path_buf) else { return };
+        let mut files = Vec::new();
+        let complete = walk(&local, &mut files, MAX_FOLDER_FILES);
+        info!("upload of the folder {} ({} files) to {dir}", local.display(), files.len());
+        if !complete {
+            warn!("folder {}: more than {MAX_FOLDER_FILES} files, the rest not sent", local.display());
+            let limit = MAX_FOLDER_FILES.to_string();
+            self.push(&json!({ "notice": nuvira_i18n::tf("fm.too_many", &[("n", limit.as_str())]) }));
+        }
+        for file in files {
+            let rel = file.parent().and_then(|p| p.strip_prefix(&base).ok()).map(Path::to_path_buf);
+            let parts: Vec<String> = rel
+                .iter()
+                .flat_map(|r| r.components())
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            let target = remote_join(&dir, &parts);
+            self.upload_file(file, target, false, true);
+        }
+    }
+
+    fn upload_file(&mut self, local: PathBuf, dir: String, resume: bool, create_dir: bool) {
         let id = self.next();
         let total = std::fs::metadata(&local).map(|m| m.len()).unwrap_or(0);
         let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -213,6 +278,7 @@ impl FileManager {
             total,
             state: "running",
             message: String::new(),
+            create_dir,
         });
         if resume {
             self.request_as(
@@ -229,7 +295,13 @@ impl FileManager {
     fn start_upload(&mut self, id: u32, offset: u64) {
         let Some(t) = self.transfers.iter_mut().find(|t| t.id == id) else { return };
         t.done = offset;
-        let outgoing = Outgoing::Upload { id, local: t.local.clone(), dir: t.remote.clone(), offset };
+        let outgoing = Outgoing::Upload {
+            id,
+            local: t.local.clone(),
+            dir: t.remote.clone(),
+            offset,
+            create_dir: t.create_dir,
+        };
         if let Some(link) = &self.link {
             let _ = link.files.send(outgoing);
         }
@@ -254,6 +326,7 @@ impl FileManager {
             total,
             state: "running",
             message: String::new(),
+            create_dir: false,
         });
         if let Some(link) = &self.link {
             link.downloads.lock().expect("downloads").insert(id, local);
@@ -264,6 +337,26 @@ impl FileManager {
             Pending::Download(id),
         );
         self.push_transfers();
+    }
+
+    /// Downloads the remote folder `remote` with its files and subfolders into a
+    /// folder of the same name in `dir`.
+    fn download_folder(&mut self, remote: String, dir: PathBuf) {
+        let name = remote.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or_default();
+        // A drive ("C:") or the root: a folder named after the computer side.
+        let name =
+            if name.is_empty() || name.ends_with(':') { "remote".to_string() } else { safe_local_name(name) };
+        info!("download of the folder {remote} into {}", dir.display());
+        self.walk_remote(remote, dir.join(name));
+    }
+
+    fn walk_remote(&mut self, remote: String, local: PathBuf) {
+        if let Err(e) = std::fs::create_dir_all(&local) {
+            warn!("creating {}: {e}", local.display());
+            self.push(&json!({ "notice": format!("{}: {e}", local.display()) }));
+            return;
+        }
+        self.request(fs_request::Op::List(remote), Pending::Walk(local));
     }
 
     /// Answer of the agent.
@@ -284,6 +377,20 @@ impl FileManager {
                 Some(error) => self.finished(id, false, error),
                 None => self.start_upload(id, answer.offset),
             },
+            Pending::Walk(local) => {
+                if let Some(error) = error {
+                    warn!("listing {} for the download: {error}", answer.path);
+                    self.push(&json!({ "notice": format!("{}: {error}", answer.path) }));
+                    return;
+                }
+                for e in answer.entries {
+                    if e.dir {
+                        self.walk_remote(e.path, local.join(safe_local_name(&e.name)));
+                    } else {
+                        self.download(e.path, e.size, local.clone(), false);
+                    }
+                }
+            }
             Pending::Download(id) => {
                 if let Some(error) = error {
                     if let Some(link) = &self.link {
@@ -349,6 +456,62 @@ impl FileManager {
         if let Some(ui) = &self.ui {
             let _ = ui.webview.evaluate_script(&format!("window.fm && fm.update({update})"));
         }
+    }
+}
+
+/// The files under `dir`, depth first, at most `max`; `false` when some were left out.
+fn walk(dir: &Path, files: &mut Vec<PathBuf>, max: usize) -> bool {
+    let Ok(items) = std::fs::read_dir(dir) else { return true };
+    let mut items: Vec<_> = items.flatten().collect();
+    items.sort_by_key(|i| i.file_name());
+    for item in items {
+        // Links are not followed (one to a parent folder would never end).
+        let Ok(kind) = item.file_type() else { continue };
+        if kind.is_dir() {
+            if !walk(&item.path(), files, max) {
+                return false;
+            }
+        } else if kind.is_file() {
+            if files.len() >= max {
+                return false;
+            }
+            files.push(item.path());
+        }
+    }
+    true
+}
+
+/// `base` on the remote computer followed by `parts`, with its separator (`\` when
+/// `base` is a Windows path).
+fn remote_join(base: &str, parts: &[String]) -> String {
+    let windows = base.contains('\\') || base.as_bytes().get(1) == Some(&b':');
+    let sep = if windows { '\\' } else { '/' };
+    let mut out = base.to_string();
+    for part in parts {
+        if !out.ends_with(['\\', '/']) {
+            out.push(sep);
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// A remote name as a local one: no separator or character this system refuses (a
+/// Linux name may hold `:` or `\`).
+fn safe_local_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    match cleaned.trim() {
+        "" | "." | ".." => "_".to_string(),
+        _ => cleaned,
     }
 }
 
@@ -451,4 +614,41 @@ fn list_local(path: &str) -> Result<Value> {
     }
     entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Ok(entries_json(&entries))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_paths_keep_the_remote_separator() {
+        assert_eq!(remote_join(r"C:\Users\me", &["a".into(), "b".into()]), r"C:\Users\me\a\b");
+        assert_eq!(remote_join(r"C:\", &["a".into()]), r"C:\a");
+        assert_eq!(remote_join("/home/me", &["a".into(), "b".into()]), "/home/me/a/b");
+        assert_eq!(remote_join("/", &["a".into()]), "/a");
+        assert_eq!(remote_join("/home/me", &[]), "/home/me");
+    }
+
+    #[test]
+    fn remote_names_become_valid_local_ones() {
+        assert_eq!(safe_local_name("a:b"), "a_b");
+        assert_eq!(safe_local_name(".."), "_");
+        assert_eq!(safe_local_name("ok name"), "ok name");
+    }
+
+    #[test]
+    fn a_folder_is_walked_with_a_limit() {
+        let dir = std::env::temp_dir().join(format!("nuvira-walk-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub").join("deeper")).unwrap();
+        for f in ["a.txt", "sub/b.txt", "sub/deeper/c.txt"] {
+            std::fs::write(dir.join(f), f).unwrap();
+        }
+        let mut files = Vec::new();
+        assert!(walk(&dir, &mut files, 10));
+        assert_eq!(files.len(), 3);
+        let mut few = Vec::new();
+        assert!(!walk(&dir, &mut few, 2));
+        assert_eq!(few.len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

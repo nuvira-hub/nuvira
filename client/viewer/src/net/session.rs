@@ -657,9 +657,9 @@ async fn run_session(
                         });
                     }
                 }
-                Outgoing::Upload { id, local, dir, offset } => {
+                Outgoing::Upload { id, local, dir, offset, create_dir } => {
                     // The outcome comes from the agent (FileReceived with the id).
-                    if let Err(e) = send_upload(&conn, id, &local, dir, offset, &proxy).await {
+                    if let Err(e) = send_upload(&conn, id, &local, dir, offset, create_dir, &proxy).await {
                         warn!("sending {} failed: {e:#}", local.display());
                         let _ = proxy.send_event(NetEvent::TransferDone {
                             id,

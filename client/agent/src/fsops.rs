@@ -117,6 +117,11 @@ pub async fn receive(first: FileChunk, mut rx: FramedRecv) -> Result<PathBuf> {
     if offset + first.data.len() as u64 > size {
         bail!("more data than announced");
     }
+    if first.create_dir {
+        let dir = dir.clone();
+        as_user(move || std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display())))
+            .await?;
+    }
     let file = {
         let part = part.clone();
         as_user(move || {

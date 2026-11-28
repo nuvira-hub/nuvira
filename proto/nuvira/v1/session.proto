@@ -407,6 +407,10 @@ message FileChunk {
   // (the data starts from its offset), or says why not in `error`.
   bool clipboard_file = 9;
   string error = 10;
+  // File manager upload (first chunk): `dir` may not exist yet (a folder sent
+  // with its subfolders): the agent creates it, with the rights of the person
+  // signed in. Older agents ignore it and the upload fails if `dir` is missing.
+  bool create_dir = 11;
 }
 
 // Chat message between the controlling side and the person at the PC (both directions).
