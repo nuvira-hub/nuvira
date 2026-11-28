@@ -230,7 +230,10 @@
     for (const b of document.querySelectorAll(`[data-menu="${group}"]`)) {
       if (b.hidden || b.id === "quality") continue;
       const action = b.id === "handover" ? "menu:handover:" + x : b.id;
-      items.push({ action, label: b.title, checked: b.classList.contains("on") && b.id !== "handover", disabled: b.disabled });
+      // A short name of its own; the button's tip (it changes with the state) below.
+      const label = t("tb.m_" + b.id);
+      const hint = b.title && b.title !== label ? b.title : "";
+      items.push({ action, label, hint, checked: b.classList.contains("on") && b.id !== "handover", disabled: b.disabled });
     }
     while (items.length && items[items.length - 1].action === "-") items.pop();
     return items;

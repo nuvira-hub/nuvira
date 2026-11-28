@@ -35,7 +35,7 @@ const NOTICE: (f64, f64) = (520.0, 76.0);
 /// The message turned into the box asking for the two-factor code.
 const CODE: (f64, f64) = (440.0, 150.0);
 /// Drop-down menu: width, height of an item and of the padding.
-const MENU_WIDTH: f64 = 300.0;
+const MENU_WIDTH: f64 = 340.0;
 const MENU_ITEM: f64 = 40.0;
 const MENU_PADDING: f64 = 8.0;
 const MENU_SEPARATOR: f64 = 9.0;
