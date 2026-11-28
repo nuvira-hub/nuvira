@@ -13,8 +13,9 @@
 //!   this same program runs again as a helper (`--nuvira-annotate`), fed on its
 //!   standard input, as the wallpaper's black windows.
 //! - Linux, Wayland with layer-shell (KDE Plasma, wlroots): an overlay-layer
-//!   surface with no input region. Wayland without it (GNOME): not available
-//!   ([`available`] says no, the viewer shows no button).
+//!   surface with no input region. Without it (GNOME): the X11 window through
+//!   XWayland, which Mutter keeps above the Wayland windows (override-redirect)
+//!   and puts in its screen cast; none without XWayland.
 
 mod board;
 mod font;
@@ -49,7 +50,7 @@ pub fn available() -> bool {
     #[cfg(windows)]
     return true;
     #[cfg(target_os = "linux")]
-    return if wayland_session() { wayland::available() } else { x11::available() };
+    return if wayland_session() { wayland::available() || xwayland() } else { x11::available() };
     #[cfg(target_os = "macos")]
     // The sign-in screen's agent (root) has no person's desktop.
     // SAFETY: getuid has no preconditions.
@@ -72,6 +73,12 @@ fn wayland_session() -> bool {
         return false;
     }
     std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
+}
+
+/// GNOME on Wayland: XWayland is there (started on demand by Mutter).
+#[cfg(target_os = "linux")]
+fn xwayland() -> bool {
+    std::env::var_os("DISPLAY").is_some()
 }
 
 pub(crate) enum Command {
@@ -106,7 +113,7 @@ impl Overlay {
                     Err(e) => started(Err(e)),
                 }
                 #[cfg(target_os = "linux")]
-                if wayland_session() {
+                if wayland_session() && wayland::available() {
                     match wayland::Window::new(area) {
                         Ok(surface) => {
                             started(Ok(()));

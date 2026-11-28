@@ -1,5 +1,6 @@
-//! Linux, X11: an override-redirect window with a 32-bit (ARGB) visual and an
-//! empty input shape, so that mouse and keyboard go to what is below. With a
+//! Linux, X11 (and GNOME on Wayland through XWayland): an override-redirect window
+//! with a 32-bit (ARGB) visual and an empty input shape, so that mouse and
+//! keyboard go to what is below. With a
 //! compositor the drawings are blended; without one the window's bounding shape
 //! follows them (no half transparency then).
 
@@ -19,9 +20,6 @@ use crate::{Area, Surface};
 /// An X11 session (not Wayland, where an X client's window would be under
 /// everything that is not XWayland).
 pub fn available() -> bool {
-    if std::env::var("NUVIRA_ANNOTATE_BACKEND").is_ok_and(|b| b == "x11") {
-        return std::env::var_os("DISPLAY").is_some();
-    }
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
         || std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland");
     !wayland && std::env::var_os("DISPLAY").is_some()
