@@ -265,7 +265,7 @@ impl Surface for MainQueue {
             if let Some(layer) = window.contentView().and_then(|v| v.layer()) {
                 // SAFETY: a CGImage is an object the layer takes as its contents.
                 unsafe {
-                    let object = &*(core_foundation::base::TCFType::as_CFTypeRef(&image) as *const AnyObject);
+                    let object = &*(foreign_types::ForeignType::as_ptr(&image) as *const AnyObject);
                     layer.setContents(Some(object));
                 }
             }
