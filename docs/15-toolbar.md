@@ -55,6 +55,8 @@ Tried on 2026-11-28 with real clicks:
 - Windows 10 viewer (SendInput): view only, file manager.
 - macOS viewer (Screen Sharing): view only; the hand-over item with a Windows guest in the session opened the guests' menu.
 - Web client in Firefox (desktop and 390x844 phone): quality, file manager, closing by a click elsewhere.
+- Web client in Chrome (Linux Mint, real Google Chrome) and Safari (macOS 27, Screen Sharing clicks): View (quality, "Sharp"), Tools (file manager).
+- Desktop viewer towards a Windows agent (Mint → PC-LABORATORIO): Ctrl+Alt+Del in the bar; Actions with switch sides, view only, privacy mode, lock at the end; privacy mode turned on from the menu showed its icon in the bar, then off.
 - Bugs found and fixed on the way: on Linux the menu showed only its first item (a hidden view is not laid out at its new size: shown first, then resized), and its WebKitGTK tooltips covered the next items and took their clicks (no tooltips now; the hint is on the second line).
 
 ## Drop-down menus

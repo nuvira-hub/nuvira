@@ -55,6 +55,12 @@ Chrome and Safari; every tool, colours, keep, fading, eraser, undo, clear, the
 drawings gone at the end of the session. Example to try the window alone:
 `cargo run -p nuvira-annotate --example demo -- [LEFT TOP WIDTH HEIGHT] [SECONDS]`.
 
-Not tried: several real monitors (all screens streamed at once), Windows with a
-full-screen exclusive program (a game: drawn under it, probably), a macOS
-full-screen app on its own Space.
+Also tried on 2026-11-28, evening: two real monitors (NUC, Windows 11, 3840x1080
+with "All screens": a stroke crossing from one monitor to the other, every drawing
+in the picture); macOS with a virtual Retina screen beside the main one (all
+screens streamed: one window per screen, as a macOS window cannot span screens; a
+bug, fixed: before, the drawings showed on the main screen only); TextEdit full
+screen on its own Space (drawings above it and in the picture).
+
+Not tried: Windows with a full-screen exclusive program (a game: drawn under it,
+probably); macOS with real monitors.
