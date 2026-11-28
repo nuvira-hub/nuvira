@@ -73,7 +73,49 @@ impl Tool {
 #[derive(Debug, Clone)]
 struct Sent {
     id: u32,
+    tool: Tool,
     points: Vec<(f32, f32)>,
+}
+
+impl Sent {
+    /// How far `p` is from what it draws (0..1 of the picture).
+    fn distance(&self, p: (f32, f32)) -> f32 {
+        let segment = |a: (f32, f32), b: (f32, f32)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = dx * dx + dy * dy;
+            let t =
+                if len > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len).clamp(0.0, 1.0) } else { 0.0 };
+            ((a.0 + t * dx - p.0).powi(2) + (a.1 + t * dy - p.1).powi(2)).sqrt()
+        };
+        let polyline = |points: &[(f32, f32)]| match points {
+            [one] => segment(*one, *one),
+            _ => points.windows(2).map(|w| segment(w[0], w[1])).fold(f32::MAX, f32::min),
+        };
+        match (self.tool, self.points.as_slice()) {
+            (Tool::Rectangle, [a, b]) => polyline(&[*a, (b.0, a.1), *b, (a.0, b.1), *a]),
+            (Tool::Ellipse, [a, b]) => {
+                let (cx, cy, rx, ry) =
+                    ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, (b.0 - a.0).abs() / 2.0, (b.1 - a.1).abs() / 2.0);
+                let ring: Vec<(f32, f32)> = (0..=48)
+                    .map(|i| {
+                        let t = i as f32 / 48.0 * std::f32::consts::TAU;
+                        (cx + rx * t.cos(), cy + ry * t.sin())
+                    })
+                    .collect();
+                polyline(&ring)
+            }
+            // The text: anywhere on its line, a little to the right of where it starts.
+            (Tool::Text, [a]) => {
+                if p.0 >= a.0 - 0.01 && p.0 <= a.0 + 0.4 && p.1 >= a.1 - 0.01 && p.1 <= a.1 + 0.05 {
+                    0.0
+                } else {
+                    f32::MAX
+                }
+            }
+            (_, points) if !points.is_empty() => polyline(points),
+            _ => f32::MAX,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -131,18 +173,12 @@ impl Drawing {
         }
     }
 
-    /// The drawing whose points pass closest to `p`, within reach.
+    /// The drawing that passes closest to `p`, within reach.
     fn hit(&self, p: (f32, f32)) -> Option<u32> {
-        let distance = |s: &Sent| {
-            s.points
-                .iter()
-                .map(|(x, y)| ((x - p.0).powi(2) + (y - p.1).powi(2)).sqrt())
-                .fold(f32::MAX, f32::min)
-        };
         self.sent
             .iter()
             .rev()
-            .map(|s| (s.id, distance(s)))
+            .map(|s| (s.id, s.distance(p)))
             .filter(|(_, d)| *d <= ERASE_DISTANCE)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id)
@@ -233,7 +269,7 @@ impl App {
             let mut a = self.drawing.message(id, Tool::Text, &[at], true);
             a.text = text;
             self.annotate(a);
-            self.drawing.sent.push(Sent { id, points: vec![at] });
+            self.drawing.sent.push(Sent { id, tool: Tool::Text, points: vec![at] });
         }
     }
 
@@ -305,7 +341,7 @@ impl App {
                     }
                     (ElementState::Pressed, _) => {
                         let id = self.drawing.next();
-                        self.drawing.current = Some(Sent { id, points: vec![p] });
+                        self.drawing.current = Some(Sent { id, tool, points: vec![p] });
                         self.annotate(self.drawing.message(id, tool, &[p], false));
                     }
                     (ElementState::Released, _) => {
@@ -380,7 +416,7 @@ impl App {
             a.color = color;
             a.keep = true;
             self.annotate(a);
-            self.drawing.sent.push(Sent { id, points: points.to_vec() });
+            self.drawing.sent.push(Sent { id, tool, points: points.to_vec() });
         }
         let id = self.drawing.next();
         let mut a = self.drawing.message(id, Tool::Text, &[(0.1, 0.88)], true);
@@ -399,11 +435,18 @@ mod tests {
     #[test]
     fn the_eraser_finds_the_nearest_drawing() {
         let mut d = Drawing::default();
-        d.sent.push(Sent { id: 1, points: vec![(0.1, 0.1), (0.2, 0.2)] });
-        d.sent.push(Sent { id: 2, points: vec![(0.5, 0.5)] });
-        assert_eq!(d.hit((0.21, 0.2)), Some(1));
+        d.sent.push(Sent { id: 1, tool: Tool::Pen, points: vec![(0.1, 0.1), (0.2, 0.2)] });
+        d.sent.push(Sent { id: 2, tool: Tool::Pen, points: vec![(0.5, 0.5)] });
+        d.sent.push(Sent { id: 3, tool: Tool::Rectangle, points: vec![(0.6, 0.6), (0.8, 0.9)] });
+        d.sent.push(Sent { id: 4, tool: Tool::Ellipse, points: vec![(0.0, 0.6), (0.4, 1.0)] });
+        assert_eq!(d.hit((0.15, 0.155)), Some(1));
         assert_eq!(d.hit((0.505, 0.5)), Some(2));
-        assert_eq!(d.hit((0.9, 0.9)), None);
+        // The middle of a rectangle's side, not only its corners.
+        assert_eq!(d.hit((0.7, 0.605)), Some(3));
+        assert_eq!(d.hit((0.7, 0.75)), None);
+        // The ellipse's leftmost point.
+        assert_eq!(d.hit((0.005, 0.8)), Some(4));
+        assert_eq!(d.hit((0.9, 0.1)), None);
     }
 
     #[test]
