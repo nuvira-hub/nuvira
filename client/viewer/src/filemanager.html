@@ -171,9 +171,7 @@
       row.addEventListener("dblclick", () => {
         if (e.dir) { s.selected.clear(); list(side, e.path); buttons(); }
       });
-      // Both: WebKitGTK sometimes gave a mousedown without its pointerdown.
-      row.addEventListener("pointerdown", (ev) => pressRow(ev, side, e));
-      row.addEventListener("mousedown", (ev) => pressRow(ev, side, e));
+      prepareRow(row, side, e);
       body.append(row);
     }
     box.replaceChildren(table);
@@ -239,59 +237,83 @@
     if (target.row) target.row.classList.add("target");
   }
 
-  // Dragging rows to the other pane, with the pointer (no system drag and drop).
+  // Dragging rows to the other pane. With the pointer where the engine passes
+  // the moves on while the button is held (WebView2, WKWebView); with the page's
+  // own drag and drop in WebKitGTK, where the view embedded in the window gets no
+  // moves during a press (window.NUVIRA_NATIVE_DRAG, set by the viewer).
+  const nativeDrag = !!window.NUVIRA_NATIVE_DRAG;
   let press = null;
-  function pressRow(ev, side, entry) {
-    if (ev.button !== 0 || (press && press.entry === entry)) return;
-    press = { side, entry, x: ev.clientX, y: ev.clientY, ghost: null };
-    send({ op: "log", text: `${ev.type} ${side} ${entry.name}` });
+  function draggedPaths(side, entry) {
+    const s = sides[side];
+    return s.selected.has(entry.path) ? [...s.selected] : [entry.path];
   }
-  // A drag of the engine's own (WebKitGTK drags the row's text) would take the
-  // pointer: no more moves reach the page until the button is released.
-  addEventListener("dragstart", (ev) => {
-    ev.preventDefault();
-    send({ op: "log", text: "native dragstart stopped" });
-  });
-  addEventListener("selectstart", (ev) => { if (press) ev.preventDefault(); });
-  let moves = 0;
-  function pressMove(ev) {
-    if (press && ++moves % 20 === 0) send({ op: "log", text: `${ev.type} ${moves} buttons=${ev.buttons}` });
-    if (!press) return;
-    if (!press.ghost) {
-      if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) < 6) return;
-      const s = sides[press.side];
-      press.paths = s.selected.has(press.entry.path) ? [...s.selected] : [press.entry.path];
-      press.ghost = document.createElement("div");
-      press.ghost.className = "ghost";
-      press.ghost.textContent = press.paths.length === 1 ? press.entry.name : t("fm.items", { n: press.paths.length });
-      document.body.append(press.ghost);
-      send({ op: "log", text: `drag of ${press.paths.length} from ${press.side}` });
-    }
-    press.ghost.style.left = `${ev.clientX + 14}px`;
-    press.ghost.style.top = `${ev.clientY + 10}px`;
-    const target = dropTarget(ev.clientX, ev.clientY);
-    mark(target && target.side !== press.side ? target : null);
-  }
-  addEventListener("pointermove", pressMove);
-  addEventListener("mousemove", pressMove);
-  addEventListener("pointercancel", () => send({ op: "log", text: "pointercancel" }));
-  function release(ev) {
-    send({ op: "log", text: `${ev.type} press=${!!press}` });
-    const p = press;
-    press = null;
-    if (!p || !p.ghost) return;
-    p.ghost.remove();
+  function dropRows(from, paths, target) {
     mark(null);
-    const target = dropTarget(ev.clientX, ev.clientY);
-    if (!target || target.side === p.side) return;
+    if (!target || target.side === from) return;
     if (!target.dir) {
       toast(t(target.side === "remote" ? "fm.open_remote_folder" : "fm.open_local_folder"));
       return;
     }
-    transfer(p.side, p.paths, target.dir);
+    transfer(from, paths, target.dir);
   }
-  addEventListener("pointerup", release);
-  addEventListener("mouseup", release);
+  function pressRow(ev, side, entry) {
+    if (nativeDrag || ev.button !== 0) return;
+    press = { side, entry, x: ev.clientX, y: ev.clientY, ghost: null };
+  }
+  function prepareRow(row, side, entry) {
+    if (!nativeDrag) {
+      row.addEventListener("pointerdown", (ev) => pressRow(ev, side, entry));
+      return;
+    }
+    row.draggable = true;
+    row.addEventListener("dragstart", (ev) => {
+      press = { side, entry, paths: draggedPaths(side, entry) };
+      ev.dataTransfer.effectAllowed = "copy";
+      ev.dataTransfer.setData("text/plain", press.paths.join(" "));
+    });
+    row.addEventListener("dragend", () => { press = null; mark(null); });
+  }
+  if (nativeDrag) {
+    addEventListener("dragover", (ev) => {
+      if (!press) return;
+      const target = dropTarget(ev.clientX, ev.clientY);
+      const ok = target && target.side !== press.side;
+      mark(ok ? target : null);
+      if (ok) { ev.preventDefault(); ev.dataTransfer.dropEffect = "copy"; }
+    });
+    addEventListener("drop", (ev) => {
+      if (!press) return;
+      ev.preventDefault();
+      const p = press;
+      press = null;
+      dropRows(p.side, p.paths, dropTarget(ev.clientX, ev.clientY));
+    });
+  } else {
+    // A drag of the engine's own would take the pointer from the page.
+    addEventListener("dragstart", (ev) => ev.preventDefault());
+    addEventListener("pointermove", (ev) => {
+      if (!press) return;
+      if (!press.ghost) {
+        if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) < 6) return;
+        press.paths = draggedPaths(press.side, press.entry);
+        press.ghost = document.createElement("div");
+        press.ghost.className = "ghost";
+        press.ghost.textContent = press.paths.length === 1 ? press.entry.name : t("fm.items", { n: press.paths.length });
+        document.body.append(press.ghost);
+      }
+      press.ghost.style.left = `${ev.clientX + 14}px`;
+      press.ghost.style.top = `${ev.clientY + 10}px`;
+      const target = dropTarget(ev.clientX, ev.clientY);
+      mark(target && target.side !== press.side ? target : null);
+    });
+    addEventListener("pointerup", (ev) => {
+      const p = press;
+      press = null;
+      if (!p || !p.ghost) return;
+      p.ghost.remove();
+      dropRows(p.side, p.paths, dropTarget(ev.clientX, ev.clientY));
+    });
+  }
 
   // Files and folders dragged from the system's file manager (the WebView's drop
   // handler): onto the remote pane they are sent to the folder under the pointer.

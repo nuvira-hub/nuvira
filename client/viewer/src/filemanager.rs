@@ -142,6 +142,12 @@ impl FileManager {
                 .with_background_color((0x1f, 0x25, 0x2b, 0xff))
                 .with_bounds(full(&window))
                 .with_initialization_script(crate::toolbar::init_script())
+                // WebKitGTK: rows dragged with the page's own drag and drop (see the page).
+                .with_initialization_script(if cfg!(target_os = "linux") {
+                    "window.NUVIRA_NATIVE_DRAG = true;"
+                } else {
+                    ""
+                })
                 .with_ipc_handler({
                     let proxy = proxy.clone();
                     move |request| {
@@ -504,8 +510,11 @@ fn gtk_drops(webview: &WebView, proxy: EventLoopProxy<NetEvent>) {
     let dropping: Rc<Cell<Option<(i32, i32)>>> = Rc::new(Cell::new(None));
     {
         let send = send.clone();
-        view.connect_drag_motion(move |_, _, x, y, _| {
-            send("over", Vec::new(), x, y);
+        view.connect_drag_motion(move |_, context, x, y, _| {
+            // Rows dragged inside the page are the page's business.
+            if gtk::drag_get_source_widget(context).is_none() {
+                send("over", Vec::new(), x, y);
+            }
             false
         });
     }
@@ -516,6 +525,9 @@ fn gtk_drops(webview: &WebView, proxy: EventLoopProxy<NetEvent>) {
     {
         let dropping = dropping.clone();
         view.connect_drag_drop(move |widget, context, x, y, time| {
+            if gtk::drag_get_source_widget(context).is_some() {
+                return false;
+            }
             dropping.set(Some((x, y)));
             widget.drag_get_data(context, &gtk::gdk::Atom::intern("text/uri-list"), time);
             true
