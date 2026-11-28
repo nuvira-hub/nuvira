@@ -512,7 +512,7 @@ fn gtk_drops(webview: &WebView, proxy: EventLoopProxy<NetEvent>) {
         let send = send.clone();
         view.connect_drag_motion(move |_, context, x, y, _| {
             // Rows dragged inside the page are the page's business.
-            if gtk::drag_get_source_widget(context).is_none() {
+            if context.drag_get_source_widget().is_none() {
                 send("over", Vec::new(), x, y);
             }
             false
@@ -525,7 +525,7 @@ fn gtk_drops(webview: &WebView, proxy: EventLoopProxy<NetEvent>) {
     {
         let dropping = dropping.clone();
         view.connect_drag_drop(move |widget, context, x, y, time| {
-            if gtk::drag_get_source_widget(context).is_some() {
+            if context.drag_get_source_widget().is_some() {
                 return false;
             }
             dropping.set(Some((x, y)));
