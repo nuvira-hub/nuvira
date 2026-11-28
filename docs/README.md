@@ -45,4 +45,4 @@
 | 46 | [Aliases](46-aliases.md) | A readable name for a computer on its server, typed instead of the ID (app, viewer, address books, web client) |
 | 47 | [Invitation links](47-invitations.md) | NuviraHub Pro: a link that opens or downloads NuviraHub and asks one technician for support (nuvirahub:// links) |
 | 48 | [Statistics log](48-statistics-log.md) | Optional JSON Lines file of a session (`NUVIRA_STATS`): frames, latency, bitrate, losses, QUIC, CPU and memory per interval, agent and viewer; relay counters in the server log (`NUVIRA_RELAY_STATS`) |
-| 49 | [Computers on this network](49-lan-discovery.md) | The NuviraHub computers of the same local network listed in the app (DNS-SD of each system), to connect without typing the ID; setting and Pro rule to hide a computer |
+| 49 | [Computers on this network](49-lan-discovery.md) | The NuviraHub computers of the same local network listed in the app (DNS-SD of each system), to connect without typing the ID, and reached directly when the server cannot be (SPAKE2 with the password); setting and Pro rules |

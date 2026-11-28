@@ -3960,6 +3960,7 @@ dependencies = [
  "nuvira-audio",
  "nuvira-clipboard",
  "nuvira-codec",
+ "nuvira-discovery",
  "nuvira-i18n",
  "nuvira-proto",
  "nuvira-transport",

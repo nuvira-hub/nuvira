@@ -223,7 +223,7 @@ impl LanTry {
         let key = pc.key_bytes()?;
         let addrs: Vec<std::net::SocketAddr> =
             pc.addrs.iter().map(|a| std::net::SocketAddr::from((*a, pc.port))).collect();
-        info!(?addrs, "the server did not answer: the computer is on the local network, connecting directly");
+        info!(?addrs, "no connection through the server: the computer is on the local network, connecting directly");
         Some(self.direct(identity, &addrs, key).await)
     }
 

@@ -11,7 +11,7 @@ Priority legend: **M** = MVP, **1** = version 1.0, **2** = later versions.
 | Confirmation by the remote user, showing who is connecting | M |
 | Unattended access with a permanent password / device key | M |
 | P2P connection with hole punching + fallback relay | M |
-| NuviraHub computers of the local network listed in the app (DNS-SD discovery, [49](49-lan-discovery.md)); direct LAN connection without a server | 1 (list done, connection without a server later) |
+| NuviraHub computers of the local network listed in the app (DNS-SD discovery, [49](49-lan-discovery.md)); direct LAN connection without a server (SPAKE2) | 1 (done) |
 | Technician account with 2FA (TOTP), passkey/FIDO2 | 1 |
 | OIDC SSO (Google, Microsoft Entra, Authentik, Keycloak) | 2 |
 | Several technicians on the same session | 1 |
