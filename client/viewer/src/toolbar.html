@@ -72,6 +72,9 @@
   .draw-tools button { min-width: 28px; padding: 0 5px; }
   .swatch { width: 16px; height: 16px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, .35); }
   button.color.on { background: var(--hover); box-shadow: inset 0 0 0 2px var(--on-bg); }
+  /* While drawing, the drawing's tools take the room of the other buttons. */
+  body.drawing .bar > button:not(#draw):not(#fullscreen):not(#collapse):not(#close),
+  body.drawing .displays, body.drawing #displays-sep { display: none; }
 </style>
 </head>
 <body>
@@ -347,6 +350,7 @@
         b.classList.toggle("on", state.drawing);
         b.title = t(state.drawing ? "tb.draw_stop" : "tb.draw");
         document.getElementById("draw-tools").hidden = !state.drawing;
+        document.body.classList.toggle("drawing", state.drawing);
       }
       if ("drawTool" in state) for (const b of document.querySelectorAll("[data-tool]")) b.classList.toggle("on", b.dataset.tool === state.drawTool);
       if ("drawColor" in state) for (const b of document.querySelectorAll("[data-color]")) b.classList.toggle("on", b.dataset.color === state.drawColor);
