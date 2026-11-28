@@ -242,6 +242,7 @@
   function pressRow(ev, side, entry) {
     if (ev.button !== 0) return;
     press = { side, entry, x: ev.clientX, y: ev.clientY, ghost: null };
+    send({ op: "log", text: `pointerdown ${side} ${entry.name} type=${ev.pointerType}` });
   }
   // A drag of the engine's own (WebKitGTK drags the row's text) would take the
   // pointer: no more moves reach the page until the button is released.
@@ -250,7 +251,10 @@
     send({ op: "log", text: "native dragstart stopped" });
   });
   addEventListener("selectstart", (ev) => { if (press) ev.preventDefault(); });
+  let moves = 0;
+  addEventListener("mousemove", (ev) => { if (press && ++moves % 20 === 0) send({ op: "log", text: `mousemove ${moves} buttons=${ev.buttons}` }); });
   addEventListener("pointermove", (ev) => {
+    if (press && moves % 20 === 1) send({ op: "log", text: `pointermove buttons=${ev.buttons}` });
     if (!press) return;
     if (!press.ghost) {
       if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) < 6) return;
@@ -267,7 +271,9 @@
     const target = dropTarget(ev.clientX, ev.clientY);
     mark(target && target.side !== press.side ? target : null);
   });
+  addEventListener("pointercancel", () => send({ op: "log", text: "pointercancel" }));
   addEventListener("pointerup", (ev) => {
+    send({ op: "log", text: `pointerup press=${!!press}` });
     const p = press;
     press = null;
     if (!p || !p.ghost) return;
