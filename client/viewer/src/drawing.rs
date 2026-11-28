@@ -404,7 +404,8 @@ impl App {
     /// Tests (`--draw-after`): a few drawings on the remote screen, as the pen
     /// would send them.
     pub(super) fn draw_test(&mut self) {
-        let shapes: [(Tool, u32, &[(f32, f32)]); 4] = [
+        type Shape = (Tool, u32, &'static [(f32, f32)]);
+        let shapes: [Shape; 4] = [
             (Tool::Pen, 0xE53935, &[(0.1, 0.2), (0.2, 0.3), (0.3, 0.2), (0.4, 0.3)]),
             (Tool::Arrow, 0xFDD835, &[(0.5, 0.2), (0.7, 0.4)]),
             (Tool::Rectangle, 0x43A047, &[(0.1, 0.5), (0.35, 0.8)]),

@@ -72,7 +72,8 @@ fn wayland_session() -> bool {
     if std::env::var("NUVIRA_ANNOTATE_BACKEND").is_ok_and(|b| b == "x11") {
         return false;
     }
-    std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
+    std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
 }
 
 /// GNOME on Wayland: XWayland is there (started on demand by Mutter).

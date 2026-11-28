@@ -143,7 +143,7 @@ impl Surface for Window {
         // RGBA (tiny-skia) to BGRA (GDI), both premultiplied.
         // SAFETY: the DIB holds w * h * 4 bytes.
         let dst = unsafe { std::slice::from_raw_parts_mut(bits, (w * h * 4) as usize) };
-        for (d, s) in dst.chunks_exact_mut(4).zip(pixmap.data().chunks_exact(4)) {
+        for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(pixmap.data().as_chunks::<4>().0) {
             d[0] = s[2];
             d[1] = s[1];
             d[2] = s[0];

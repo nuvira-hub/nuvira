@@ -71,9 +71,11 @@ impl Board {
         let tool = AnnotationTool::try_from(a.tool).unwrap_or(AnnotationTool::AnnotationPen);
         let points: Vec<(f32, f32)> = a
             .points
-            .chunks_exact(2)
-            .filter(|p| p[0].is_finite() && p[1].is_finite())
-            .map(|p| (p[0].clamp(-0.5, 1.5), p[1].clamp(-0.5, 1.5)))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|[x, y]| x.is_finite() && y.is_finite())
+            .map(|[x, y]| (x.clamp(-0.5, 1.5), y.clamp(-0.5, 1.5)))
             .collect();
         let text: String = a.text.chars().filter(|c| !c.is_control()).take(MAX_TEXT).collect();
         let index = match self.drawings.iter().position(|d| d.id == a.id) {
@@ -153,8 +155,7 @@ impl Board {
             if alpha <= 0.0 {
                 continue;
             }
-            let mut paint = Paint::default();
-            paint.anti_alias = true;
+            let mut paint = Paint { anti_alias: true, ..Default::default() };
             let (r, g, b) = ((d.color >> 16) as u8, (d.color >> 8) as u8, d.color as u8);
             let tool_alpha = if d.tool == AnnotationTool::AnnotationHighlighter { 0.38 } else { 1.0 };
             paint.set_color(Color::from_rgba8(r, g, b, (255.0 * alpha * tool_alpha) as u8));
@@ -242,8 +243,7 @@ impl Board {
                     let (x, y) = px(*at);
                     if let Some(path) = crate::font::text_path(font, &d.text, size, x, y) {
                         // A thin dark edge keeps the text readable on any background.
-                        let mut edge = Paint::default();
-                        edge.anti_alias = true;
+                        let mut edge = Paint { anti_alias: true, ..Default::default() };
                         let dark = if (r as u32 + g as u32 + b as u32) > 380 { 0 } else { 255 };
                         edge.set_color(Color::from_rgba8(dark, dark, dark, (200.0 * alpha) as u8));
                         let stroke = Stroke { width: (size / 12.0).max(1.5), ..Default::default() };

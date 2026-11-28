@@ -109,7 +109,7 @@ impl Surface for Window {
         let (w, h) = (pixmap.width(), pixmap.height());
         // RGBA to the visual's BGRA (little endian ARGB32), both premultiplied.
         let mut data = pixmap.data().to_vec();
-        for p in data.chunks_exact_mut(4) {
+        for p in data.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
         }
         if !self.composited {
