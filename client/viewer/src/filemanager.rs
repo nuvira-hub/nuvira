@@ -172,6 +172,21 @@ impl FileManager {
     }
 
     pub fn window_event(&mut self, event: &WindowEvent) {
+        // Linux (X11): the drag reaches the window, not the WebView embedded in it,
+        // and winit tells no position: the files go to the remote folder shown.
+        #[cfg(target_os = "linux")]
+        {
+            let os_drag = |kind: &str, path: Option<&std::path::PathBuf>| {
+                let paths: Vec<String> = path.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                json!({ "op": "os_drag", "kind": kind, "paths": paths, "x": -1, "y": -1 }).to_string()
+            };
+            match event {
+                WindowEvent::HoveredFile(path) => self.message(&os_drag("enter", Some(path))),
+                WindowEvent::HoveredFileCancelled => self.message(&os_drag("leave", None)),
+                WindowEvent::DroppedFile(path) => self.message(&os_drag("drop", Some(path))),
+                _ => {}
+            }
+        }
         match event {
             WindowEvent::CloseRequested => self.ui = None,
             WindowEvent::Resized(_) => {

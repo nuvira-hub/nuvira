@@ -278,7 +278,10 @@
   // handler): onto the remote pane they are sent to the folder under the pointer.
   function osDrag(d) {
     const ratio = d.physical ? window.devicePixelRatio || 1 : 1;
-    const target = d.kind === "leave" ? null : dropTarget(d.x / ratio, d.y / ratio);
+    // No position (Linux: the window gets the drop, not the page): the remote pane.
+    const remote = document.getElementById("remote");
+    const anywhere = { side: "remote", pane: remote, row: null, dir: sides.remote.path };
+    const target = d.kind === "leave" ? null : d.x < 0 ? anywhere : dropTarget(d.x / ratio, d.y / ratio);
     if (d.kind !== "drop") {
       mark(target && target.side === "remote" ? target : null);
       return;
