@@ -166,27 +166,14 @@ impl FileManager {
                 .build_as_child(&window)
         })
         .context("file manager WebView")?;
+        #[cfg(target_os = "linux")]
+        gtk_drops(&webview, proxy);
         window.focus_window();
         self.ui = Some(Ui { window, webview, _context: context });
         Ok(())
     }
 
     pub fn window_event(&mut self, event: &WindowEvent) {
-        // Linux (X11): the drag reaches the window, not the WebView embedded in it,
-        // and winit tells no position: the files go to the remote folder shown.
-        #[cfg(target_os = "linux")]
-        {
-            let os_drag = |kind: &str, path: Option<&std::path::PathBuf>| {
-                let paths: Vec<String> = path.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-                json!({ "op": "os_drag", "kind": kind, "paths": paths, "x": -1, "y": -1 }).to_string()
-            };
-            match event {
-                WindowEvent::HoveredFile(path) => self.message(&os_drag("enter", Some(path))),
-                WindowEvent::HoveredFileCancelled => self.message(&os_drag("leave", None)),
-                WindowEvent::DroppedFile(path) => self.message(&os_drag("drop", Some(path))),
-                _ => {}
-            }
-        }
         match event {
             WindowEvent::CloseRequested => self.ui = None,
             WindowEvent::Resized(_) => {
@@ -477,6 +464,60 @@ impl FileManager {
             let _ = ui.webview.evaluate_script(&format!("window.fm && fm.update({update})"));
         }
     }
+}
+
+/// Linux: files dragged from the file manager onto the WebKitGTK view. wry's own
+/// drop handler waits for data offered under one particular target number, which
+/// WebKitGTK 2.4x does not use: nothing ever arrived. Here the drop asks for the
+/// `text/uri-list` itself and stops WebKit's own handling of it.
+#[cfg(target_os = "linux")]
+fn gtk_drops(webview: &WebView, proxy: EventLoopProxy<NetEvent>) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gtk::prelude::*;
+    use wry::WebViewExtUnix;
+
+    let view = webview.webview();
+    let send = Rc::new(move |kind: &str, paths: Vec<String>, x: i32, y: i32| {
+        let body =
+            json!({ "op": "os_drag", "kind": kind, "paths": paths, "x": x, "y": y, "physical": false });
+        let _ = proxy.send_event(NetEvent::FileManager(body.to_string()));
+    });
+    // Where the drop happened, until its data arrives.
+    let dropping: Rc<Cell<Option<(i32, i32)>>> = Rc::new(Cell::new(None));
+    {
+        let send = send.clone();
+        view.connect_drag_motion(move |_, _, x, y, _| {
+            send("over", Vec::new(), x, y);
+            false
+        });
+    }
+    {
+        let send = send.clone();
+        view.connect_drag_leave(move |_, _, _| send("leave", Vec::new(), 0, 0));
+    }
+    {
+        let dropping = dropping.clone();
+        view.connect_drag_drop(move |widget, context, x, y, time| {
+            dropping.set(Some((x, y)));
+            widget.drag_get_data(context, &gtk::gdk::Atom::intern("text/uri-list"), time);
+            true
+        });
+    }
+    view.connect_drag_data_received(move |widget, context, _, _, data, _, time| {
+        let Some((x, y)) = dropping.take() else { return };
+        let paths: Vec<String> = data
+            .uris()
+            .iter()
+            .filter_map(|uri| {
+                gtk::glib::filename_from_uri(uri).ok().map(|(p, _)| p.to_string_lossy().into_owned())
+            })
+            .collect();
+        send("drop", paths, x, y);
+        context.drag_finish(true, false, time);
+        widget.stop_signal_emission_by_name("drag-data-received");
+    });
 }
 
 /// The files under `dir`, depth first, at most `max`; `false` when some were left out.
