@@ -502,6 +502,7 @@ function renderIncoming(incoming) {
   if (!incoming) return;
   $("incoming-name").textContent = incoming.viewer_name || t("incoming.unknown");
   $("incoming-support").classList.toggle("hidden", !incoming.support);
+  $("incoming-local").classList.toggle("hidden", !incoming.local);
   $("incoming-id").textContent = t("incoming.id", { id: formatId(incoming.viewer_id) });
   const tick = () => {
     const left = Math.max(0, Math.round((incoming.deadline_ms - Date.now()) / 1000));

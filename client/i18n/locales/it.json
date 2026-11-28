@@ -54,6 +54,7 @@
   "queue.just_now": "adesso",
   "queue.minutes": "in attesa da {n} min",
   "incoming.support": "È il tecnico che ha preso la tua richiesta di assistenza.",
+  "incoming.local": "Dalla rete locale, senza il server: nome e ID sono quelli che dichiara quel computer, nessuno li ha verificati.",
   "server.support_taken": "un altro tecnico ha già preso questa richiesta",
   "server.support_not_found": "questa richiesta non è più in coda",
   "agent.support_ticket_invalid": "la richiesta di assistenza non è più valida",
@@ -389,6 +390,7 @@
   "tn.remove": "Rimuovi",
   "tn.invalid": "inserisci un indirizzo e una porta",
   "viewer.password_required": "il dispositivo richiede una password",
+  "viewer.lan_refused": "Password sbagliata, oppure nella rete locale quel computer non è quello che dice di essere (il server non era raggiungibile per verificarlo)",
   "viewer.access_denied": "accesso negato: {reason}",
 
   "agent.wrong_password": "password errata",
@@ -640,6 +642,7 @@
   "admin.policy_audio": "Niente audio del computer",
   "admin.policy_lock": "Blocca il computer alla fine della sessione",
   "admin.policy_lan": "Non visibile sulla rete locale",
+  "admin.policy_lan_direct": "Nessun collegamento nella rete locale senza il server",
   "perm.resolution": "Risoluzione dello schermo",
   "perm.audio": "Audio",
   "agent.resolution_disabled": "il computer remoto non permette di cambiare la risoluzione dello schermo",

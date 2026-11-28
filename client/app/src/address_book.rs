@@ -758,6 +758,8 @@ pub struct PolicyUi {
     pub no_microphone: bool,
     #[serde(default)]
     pub no_lan_discovery: bool,
+    #[serde(default)]
+    pub no_lan_direct: bool,
 }
 
 impl From<pb::Policy> for PolicyUi {
@@ -780,6 +782,7 @@ impl From<pb::Policy> for PolicyUi {
             idle_minutes: p.idle_minutes,
             no_microphone: p.no_microphone,
             no_lan_discovery: p.no_lan_discovery,
+            no_lan_direct: p.no_lan_direct,
         }
     }
 }
@@ -804,6 +807,7 @@ impl From<PolicyUi> for pb::Policy {
             idle_minutes: p.idle_minutes,
             no_microphone: p.no_microphone,
             no_lan_discovery: p.no_lan_discovery,
+            no_lan_direct: p.no_lan_direct,
         }
     }
 }

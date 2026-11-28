@@ -49,7 +49,7 @@ async fn run_session(
     // or waiting for the confirmation): then nothing more is done, and a connection
     // already open is closed, or the agent would stay "busy" until the timeout.
     let (conn, direct, upload, path) = tokio::select! {
-        r = open_connection(target) => r?,
+        r = open_connection(target, password.as_deref()) => r?,
         () = viewer_gone(&mut input_rx) => return Ok(()),
     };
     recording.set_upload(upload);

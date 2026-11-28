@@ -74,6 +74,16 @@ pub(crate) struct Gate<'a> {
     /// The viewer shows "@agent.ended_at_computer" as the end of the session
     /// (`Hello.end_reason`): the person at the PC's end is closed with that key.
     pub(crate) end_reason: AtomicBool,
+    /// A direct connection on the local network without the server ([`crate::lan`]).
+    pub(crate) local: Option<LocalViewer>,
+}
+
+/// The viewer of a direct connection without the server: its ID is what it
+/// claims, believed only when its key is the one the server vouched for before.
+pub(crate) struct LocalViewer {
+    /// Wrong passwords are counted under this (the viewer's key).
+    pub(crate) guess_key: String,
+    pub(crate) verified: bool,
 }
 
 /// A gate dropped with its claim still on (its session over) frees the computer.
@@ -134,9 +144,18 @@ impl Gate<'_> {
         if let Err(e) = &rules {
             warn!("rules of unattended access not read: {e}");
         }
-        let viewer = self.request.viewer_id.as_str();
+        let viewer = match &self.local {
+            Some(local) => local.guess_key.as_str(),
+            None => self.request.viewer_id.as_str(),
+        };
+        // The ID the access list is checked against: none for a viewer on the local
+        // network whose claim nobody vouched for (an access list refuses it).
+        let listed = match &self.local {
+            Some(local) if !local.verified => "",
+            _ => self.request.viewer_id.as_str(),
+        };
         // Who may connect, also with the temporary password when the rules say so.
-        let attended_allowed = rules.as_ref().map_or(true, |r| r.allows(viewer, true));
+        let attended_allowed = rules.as_ref().map_or(true, |r| r.allows(listed, true));
         if (!auth.handover.is_empty() || !auth.support_ticket.is_empty()) && !attended_allowed {
             info!(viewer, "this computer is not among those allowed to connect");
             set("not_allowed");
@@ -193,7 +212,7 @@ impl Gate<'_> {
                 set("not_allowed");
                 return Err("@agent.access_rules_invalid".into());
             };
-            if !rules.allows(viewer, false) {
+            if !rules.allows(listed, false) {
                 info!(viewer, "this computer is not among those allowed to connect");
                 set("not_allowed");
                 return Err(NOT_ALLOWED.into());
@@ -227,7 +246,10 @@ impl Gate<'_> {
                     let wrong = ctx.guesses.lock().expect("guesses").wrong(viewer);
                     if let Some(lock) = wrong.lock {
                         let lock_s = lock.as_secs();
-                        warn!(viewer, lock_s, "too many wrong passwords from this viewer: locked for a while");
+                        warn!(
+                            viewer,
+                            lock_s, "too many wrong passwords from this viewer: locked for a while"
+                        );
                     }
                     if wrong.budget_reached {
                         warn!("too many wrong passwords: only viewers already known here let in for a while");
@@ -261,6 +283,7 @@ impl Gate<'_> {
             viewer_id: self.request.viewer_id.clone(),
             viewer_name: self.request.viewer_name.clone(),
             support,
+            local: self.local.as_ref().is_some_and(|l| !l.verified),
         });
         let answer = tokio::time::timeout(CONFIRM_TIMEOUT, rx).await;
         ctx.pending.lock().expect("requests").remove(self.session_id);
@@ -361,8 +384,8 @@ mod gate_characterisation {
 
     use crate::ending::end_reason;
     use crate::{
-        AgentConfig, Arc, AtomicU32, AtomicU64, EncoderPlan, HashMap, Mutex, Notify, close_reason, local_hello,
-        mpsc, reopen, session,
+        AgentConfig, Arc, AtomicU32, AtomicU64, EncoderPlan, HashMap, Mutex, Notify, close_reason,
+        local_hello, mpsc, reopen, session,
     };
     use nuvira_proto::v1::Policy;
     use std::sync::OnceLock;
@@ -448,12 +471,14 @@ mod gate_characterisation {
             access_dir: dir,
             last_code_step: AtomicU64::new(0),
             wrong_codes: Mutex::new(Vec::new()),
-        guesses: Mutex::new(Default::default()),
-        reports: Default::default(),
+            guesses: Mutex::new(Default::default()),
+            reports: Default::default(),
             features: Mutex::new(Vec::new()),
             unattended: permanent,
             restarting: Mutex::new(None),
             switches: Mutex::new(None),
+            lan_id: Mutex::new(None),
+            lan_wake: tokio::sync::Notify::new(),
         };
         Fixture { ctx, events: rx }
     }
@@ -491,6 +516,7 @@ mod gate_characterisation {
             claimed: AtomicBool::new(false),
             throttled: AtomicBool::new(false),
             end_reason: AtomicBool::new(false),
+            local: None,
         }
     }
 
@@ -534,7 +560,8 @@ mod gate_characterisation {
             let _ = tokio::time::timeout(CONFIRM_TIMEOUT + Duration::from_secs(5), respond).await;
         });
         while let Ok(event) = f.events.try_recv() {
-            seen.borrow_mut().push(serde_json::to_value(&event).unwrap()["event"].as_str().unwrap().to_string());
+            seen.borrow_mut()
+                .push(serde_json::to_value(&event).unwrap()["event"].as_str().unwrap().to_string());
         }
         (verdict, seen.into_inner())
     }
@@ -679,7 +706,10 @@ mod gate_characterisation {
         assert_eq!(events, ["incoming", "incoming_closed", "session_started"]);
         // The same rule from the session's limits (Incoming.limits).
         let mut f = fixture("always-limits", true, false, None);
-        let req = Request { limits: Policy { confirm_always: true, ..Default::default() }, ..request(VIEWER, false) };
+        let req = Request {
+            limits: Policy { confirm_always: true, ..Default::default() },
+            ..request(VIEWER, false)
+        };
         let (v, _) = authorize_answering(&mut f, &req, &password(TEMPORARY), Some(false)).await;
         assert_eq!((v.result, v.access), (Err("@agent.not_accepted".into()), "not_accepted"));
     }
@@ -739,7 +769,8 @@ mod gate_characterisation {
         // any computer, even if the broken file meant to restrict it
         // (`allow_attended`): `attended_allowed` falls back to true. Kept on purpose
         // (review AGT-5, user decision of 2026-11-18; docs/42-access-rules.md).
-        let f = fixture("broken", true, false, Some(r#"{"allow":[{"id":"999888777"}],"allow_attended":true,"#));
+        let f =
+            fixture("broken", true, false, Some(r#"{"allow":[{"id":"999888777"}],"allow_attended":true,"#));
         let req = request(VIEWER, false);
         let v = authorize(&f.ctx, &req, &password(PERMANENT)).await;
         assert_eq!((v.result, v.access), (Err("@agent.access_rules_invalid".into()), "not_allowed"));
@@ -756,7 +787,8 @@ mod gate_characterisation {
         let rules = serde_json::json!({ "totp": secret }).to_string();
         let f = fixture("totp", true, false, Some(&rules));
         let req = request(VIEWER, false);
-        let with_code = |code: &str| Auth { password: PERMANENT.into(), code: code.into(), ..Default::default() };
+        let with_code =
+            |code: &str| Auth { password: PERMANENT.into(), code: code.into(), ..Default::default() };
         // No code: asked for (not counted as wrong).
         for _ in 0..10 {
             assert_eq!(authorize(&f.ctx, &req, &with_code(" ")).await.result, Err(CODE_REQUIRED.into()));
@@ -771,8 +803,12 @@ mod gate_characterisation {
         let v = authorize(&f.ctx, &req, &with_code(&code)).await;
         assert_eq!((v.result, v.access), (Err("@agent.code_wrong".into()), "wrong_code"), "already used");
         // A wrong password with a code: the password is wrong, the code not looked at.
-        let v = authorize(&f.ctx, &req, &Auth { password: "nope".into(), code: "000000".into(), ..Default::default() })
-            .await;
+        let v = authorize(
+            &f.ctx,
+            &req,
+            &Auth { password: "nope".into(), code: "000000".into(), ..Default::default() },
+        )
+        .await;
         assert_eq!(v.result, Err(WRONG_PASSWORD.into()));
         assert_eq!(f.ctx.wrong_codes.lock().unwrap().len(), 1, "only the reused code");
     }
@@ -783,11 +819,15 @@ mod gate_characterisation {
         let rules = serde_json::json!({ "totp": secret }).to_string();
         let f = fixture("totp-lock", true, false, Some(&rules));
         let req = request(VIEWER, false);
-        let with_code = |code: &str| Auth { password: PERMANENT.into(), code: code.into(), ..Default::default() };
+        let with_code =
+            |code: &str| Auth { password: PERMANENT.into(), code: code.into(), ..Default::default() };
         let right = code_now(&secret);
         let wrong = if right == "123456" { "654321" } else { "123456" };
         for _ in 0..CODE_MAX_WRONG {
-            assert_eq!(authorize(&f.ctx, &req, &with_code(wrong)).await.result, Err("@agent.code_wrong".into()));
+            assert_eq!(
+                authorize(&f.ctx, &req, &with_code(wrong)).await.result,
+                Err("@agent.code_wrong".into())
+            );
         }
         // Locked: even the right code, and even an empty one, is refused.
         let v = authorize(&f.ctx, &req, &with_code(&right)).await;
@@ -833,7 +873,11 @@ mod gate_characterisation {
         ] {
             set(&f, viewer, age);
             let v = authorize(&f.ctx, &request(VIEWER, join), &auth).await;
-            assert_eq!((v.result, v.access), (Err(WRONG_PASSWORD.into()), "wrong_password"), "{viewer} {age:?}");
+            assert_eq!(
+                (v.result, v.access),
+                (Err(WRONG_PASSWORD.into()), "wrong_password"),
+                "{viewer} {age:?}"
+            );
             // A failed attempt leaves the token there.
             assert!(f.ctx.handover.lock().unwrap().is_some());
         }
@@ -845,7 +889,12 @@ mod gate_characterisation {
 
     #[tokio::test]
     async fn hand_over_and_ticket_follow_allow_attended() {
-        let f = fixture("handover-allow", false, false, Some(r#"{"allow":[{"id":"999888777"}],"allow_attended":true}"#));
+        let f = fixture(
+            "handover-allow",
+            false,
+            false,
+            Some(r#"{"allow":[{"id":"999888777"}],"allow_attended":true}"#),
+        );
         *f.ctx.handover.lock().unwrap() =
             Some(shared::Handover { viewer_id: VIEWER.into(), token: "t".into(), at: Instant::now() });
         let req = request(VIEWER, false);

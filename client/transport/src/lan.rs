@@ -236,7 +236,13 @@ pub async fn viewer_exchange(
     rx: &mut FramedRecv,
     password: &str,
 ) -> Result<Result<(), String>> {
-    let Msg::Offer(LanOffer { secrets }) = receive(rx).await? else { bail!("expected the computer's offer") };
+    let secrets = match receive(rx).await? {
+        Msg::Offer(LanOffer { secrets }) => secrets,
+        // Refused before any password (busy, too many wrong ones): nothing proven,
+        // only shown.
+        Msg::Result(LanResult { message, .. }) => return Ok(Err(message)),
+        _ => bail!("expected the computer's offer"),
+    };
     if secrets.is_empty() || secrets.len() > MAX_SECRETS {
         bail!("the computer offered {} passwords", secrets.len());
     }

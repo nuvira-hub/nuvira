@@ -54,6 +54,7 @@
   "queue.just_now": "à l'instant",
   "queue.minutes": "attend depuis {n} min",
   "incoming.support": "C'est le technicien qui a pris ta demande d'assistance.",
+  "incoming.local": "Depuis ce réseau local, sans le serveur : le nom et l'ID sont ceux que cet ordinateur annonce, personne ne les a vérifiés.",
   "server.support_taken": "un autre technicien a déjà pris cette demande",
   "server.support_not_found": "cette demande n'est plus dans la file",
   "agent.support_ticket_invalid": "la demande d'assistance n'est plus valable",
@@ -389,6 +390,7 @@
   "tn.remove": "Supprimer",
   "tn.invalid": "saisis une adresse et un port",
   "viewer.password_required": "l'appareil demande un mot de passe",
+  "viewer.lan_refused": "Mot de passe incorrect, ou sur le réseau local cet ordinateur n'est pas celui qu'il prétend être (le serveur n'était pas joignable pour le vérifier)",
   "viewer.access_denied": "accès refusé : {reason}",
 
   "agent.wrong_password": "mot de passe incorrect",
@@ -640,6 +642,7 @@
   "admin.policy_audio": "Pas de son de l'ordinateur",
   "admin.policy_lock": "Verrouiller l'ordinateur à la fin de la session",
   "admin.policy_lan": "Pas visible sur le réseau local",
+  "admin.policy_lan_direct": "Aucune connexion sur le réseau local sans le serveur",
   "perm.resolution": "Résolution de l'écran",
   "perm.audio": "Son",
   "agent.resolution_disabled": "l'ordinateur distant ne permet pas de changer la résolution de l'écran",

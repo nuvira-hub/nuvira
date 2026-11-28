@@ -54,6 +54,7 @@
   "queue.just_now": "gerade eben",
   "queue.minutes": "wartet seit {n} Min.",
   "incoming.support": "Es ist der Techniker, der deine Support-Anfrage übernommen hat.",
+  "incoming.local": "Aus diesem lokalen Netzwerk, ohne den Server: Name und ID sind die Angaben dieses Computers, niemand hat sie geprüft.",
   "server.support_taken": "ein anderer Techniker hat diese Anfrage bereits übernommen",
   "server.support_not_found": "diese Anfrage ist nicht mehr in der Warteschlange",
   "agent.support_ticket_invalid": "die Support-Anfrage ist nicht mehr gültig",
@@ -389,6 +390,7 @@
   "tn.remove": "Entfernen",
   "tn.invalid": "Adresse und Port eingeben",
   "viewer.password_required": "das Gerät verlangt ein Passwort",
+  "viewer.lan_refused": "Falsches Passwort, oder im lokalen Netzwerk ist dieser Computer nicht der, für den er sich ausgibt (der Server war zur Prüfung nicht erreichbar)",
   "viewer.access_denied": "Zugriff verweigert: {reason}",
 
   "agent.wrong_password": "falsches Passwort",
@@ -640,6 +642,7 @@
   "admin.policy_audio": "Kein Ton des Computers",
   "admin.policy_lock": "Computer am Ende der Sitzung sperren",
   "admin.policy_lan": "Im lokalen Netzwerk nicht sichtbar",
+  "admin.policy_lan_direct": "Keine Verbindungen im lokalen Netzwerk ohne den Server",
   "perm.resolution": "Bildschirmauflösung",
   "perm.audio": "Ton",
   "agent.resolution_disabled": "der entfernte Computer erlaubt keine Änderung der Bildschirmauflösung",

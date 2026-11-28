@@ -232,6 +232,8 @@ struct IncomingUi {
     viewer_name: String,
     /// The technician who took this computer's support request.
     support: bool,
+    /// From the local network without the server: name and ID not checked.
+    local: bool,
     /// Request deadline (ms since 1970): the interface shows the countdown.
     deadline_ms: u64,
 }

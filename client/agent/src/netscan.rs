@@ -127,6 +127,14 @@ fn is_virtual(name: &str) -> bool {
         .any(|v| name.starts_with(v) || name.contains(&format!(" {v}")) || name.contains(&format!("({v}")))
 }
 
+/// This computer's private IPv4 addresses on its real interfaces (announced for
+/// the direct connection without the server, crate::lan).
+pub(crate) fn own_addresses() -> Vec<Ipv4Addr> {
+    let mut addrs: Vec<Ipv4Addr> = networks().1.into_keys().collect();
+    addrs.sort();
+    addrs
+}
+
 /// The private IPv4 networks of this computer's real interfaces, with the MAC of
 /// each own address.
 fn networks() -> (Vec<Network>, HashMap<Ipv4Addr, String>) {

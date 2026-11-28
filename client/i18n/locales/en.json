@@ -54,6 +54,7 @@
   "queue.just_now": "just now",
   "queue.minutes": "waiting for {n} min",
   "incoming.support": "It is the technician who took your support request.",
+  "incoming.local": "From this local network, without the server: the name and ID are what that computer says, nobody checked them.",
   "server.support_taken": "another technician has already taken this request",
   "server.support_not_found": "this request is no longer in the queue",
   "agent.support_ticket_invalid": "the support request is no longer valid",
@@ -389,6 +390,7 @@
   "tn.remove": "Remove",
   "tn.invalid": "enter an address and a port",
   "viewer.password_required": "the device requires a password",
+  "viewer.lan_refused": "Wrong password, or on the local network that computer is not the one it claims to be (the server could not be reached to check)",
   "viewer.access_denied": "access denied: {reason}",
 
   "agent.wrong_password": "wrong password",
@@ -640,6 +642,7 @@
   "admin.policy_audio": "No sound of the computer",
   "admin.policy_lock": "Lock the computer when the session ends",
   "admin.policy_lan": "Not visible on the local network",
+  "admin.policy_lan_direct": "No connections on the local network without the server",
   "perm.resolution": "Screen resolution",
   "perm.audio": "Sound",
   "agent.resolution_disabled": "the remote computer does not allow changing its screen resolution",

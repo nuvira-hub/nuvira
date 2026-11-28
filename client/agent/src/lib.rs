@@ -205,6 +205,10 @@ pub enum AgentEvent {
         /// A technician who took this device's support request (support queue).
         #[serde(default)]
         support: bool,
+        /// A direct connection on the local network without the server, from a
+        /// viewer whose name and ID nobody vouched for (`crate::lan`).
+        #[serde(default)]
+        local: bool,
     },
     /// The request is no longer pending (expired or already answered).
     IncomingClosed {
@@ -551,7 +555,14 @@ pub async fn serve_via_server(
         unattended: opts.unattended,
         restarting: Mutex::new(None),
         switches: Mutex::new(None),
+        lan_id: Mutex::new(None),
+        lan_wake: Notify::new(),
     });
+    // The ID and the rules last known for this server, then the computer on the
+    // local network, also while the server cannot be reached.
+    let known = opts.server_key.or_else(|| nuvira_transport::signal::known_server::get(&opts.server_name));
+    lan::restore(&ctx, known.as_ref().map(|f| f.as_slice()));
+    tokio::spawn(lan::run(ctx.clone(), identity.clone()));
     let current = ctx.password.lock().expect("password").clone();
     let _ = ctx.events.send(AgentEvent::Password { password: current });
     let _ = ctx.events.send(AgentEvent::Access { view: access::View::of(&ctx.access_dir) });
@@ -660,6 +671,10 @@ struct SessionContext {
     guesses: Mutex<guesses::Guesses>,
     /// End-of-session reports not given to the server yet ([`Reports`]).
     reports: Reports,
+    /// The ID on the server and the server's tag, for the local network ([`lan`]).
+    lan_id: Mutex<Option<lan::LanId>>,
+    /// Something [`lan::run`] depends on changed (setting, rules, ID).
+    lan_wake: Notify,
 }
 
 /// The end-of-session reports waiting for the connection to the server. They

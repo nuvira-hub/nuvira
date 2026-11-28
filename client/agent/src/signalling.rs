@@ -28,13 +28,13 @@ fn support_ticket() -> String {
 
 /// What the report to the server says about a session, filled while it runs.
 #[derive(Default)]
-struct Outcome {
+pub(crate) struct Outcome {
     /// The viewer authenticated and this was the session in progress ([`Gate::claim`]):
     /// the computer stays busy until the end is handled.
-    claimed: bool,
-    connected: Option<std::time::Instant>,
-    direct: bool,
-    access: std::sync::Mutex<&'static str>,
+    pub(crate) claimed: bool,
+    pub(crate) connected: Option<std::time::Instant>,
+    pub(crate) direct: bool,
+    pub(crate) access: std::sync::Mutex<&'static str>,
 }
 
 pub(crate) async fn signal_loop(
@@ -60,7 +60,9 @@ pub(crate) async fn signal_loop(
         &nuvira_transport::signal::DeviceInfo {
             name: &device_name,
             reachable: true,
-            alias: std::fs::read_to_string(ctx.access_dir.join(ALIAS_FILE)).ok().map(|a| a.trim().to_string()),
+            alias: std::fs::read_to_string(ctx.access_dir.join(ALIAS_FILE))
+                .ok()
+                .map(|a| a.trim().to_string()),
         },
     )
     .await?;
@@ -80,9 +82,14 @@ pub(crate) async fn signal_loop(
     // The relay's address of the other IP family (IPv6 next to IPv4), for the
     // direct path of the sessions: resolved at every connection to the server.
     let relay_alt = match signal.transport {
-        nuvira_transport::ServerTransport::Udp => nuvira_transport::other_family(&opts.server_name, server).await,
+        nuvira_transport::ServerTransport::Udp => {
+            nuvira_transport::other_family(&opts.server_name, server).await
+        }
         nuvira_transport::ServerTransport::WebSocket(_) => None,
     };
+    // The ID on this server, kept for the local network (announced also while the
+    // server cannot be reached, crate::lan) before the rules, which are kept too.
+    crate::lan::registered(ctx, &signal.device_id, &signal.server_fingerprint);
     set_policy(ctx, signal.policy);
     if let Some(path) = &opts.info_file {
         // In automated tests the viewer reads ID and password from here.
@@ -94,16 +101,12 @@ pub(crate) async fn signal_loop(
         warn!(error = signal.alias_error, "alias refused by the server");
     }
     keep_alias(&ctx.access_dir, &signal.alias, &signal.alias_error);
-    let _ = ctx.events.send(AgentEvent::Alias { alias: signal.alias.clone(), error: signal.alias_error.clone() });
-    // Announced on the local network while registered: withdrawn when this loop
-    // ends (connection lost, other server), announced again at the next one.
-    let mut lan = crate::lan::LanPresence::new(&signal.device_id, &device_name, &signal.server_fingerprint);
-    lan.update(ctx).await;
+    let _ =
+        ctx.events.send(AgentEvent::Alias { alias: signal.alias.clone(), error: signal.alias_error.clone() });
 
     let mut accepted: HashMap<String, Request> = HashMap::new();
     // Reports of sessions that ended while the server was unreachable go first.
     let mut reports = ctx.reports.rx.lock().await;
-    let report_tx = ctx.reports.tx.clone();
     // Light RMM: the inventory goes only to a server that asks for it.
     let send_inventory = signal.features.iter().any(|f| f == "pro.inventory");
     *ctx.features.lock().expect("features") = signal.features.clone();
@@ -141,7 +144,7 @@ pub(crate) async fn signal_loop(
             msg = signal.rx.recv() => match msg? {
                 Some(server_message::Msg::Policy(policy)) => {
                     set_policy(ctx, policy);
-                    lan.update(ctx).await;
+                    ctx.lan_wake.notify_one();
                     None
                 }
                 Some(server_message::Msg::ScanNetwork(request)) => {
@@ -244,66 +247,15 @@ pub(crate) async fn signal_loop(
                     }
                     let (ctx, identity) = (ctx.clone(), identity.clone());
                     let session_id = route.session_id.clone();
-                    let report_tx = report_tx.clone();
                     tokio::spawn(async move {
                         let mut outcome = Outcome::default();
                         let result = relayed_session(&ctx, &identity, &p2p_route, &request, &session_id, &mut outcome).await;
-                        if let Err(e) = &result {
-                            warn!("session ended: {e:#}");
+                        // A viewer let in through the server: its key is known for
+                        // a direct connection without the server (crate::lan).
+                        if outcome.claimed {
+                            crate::lan::remember_viewer(&ctx, &request.viewer_id, &p2p_route.peer_public_key);
                         }
-                        // How it ended, for an automatic reopen by the same viewer: only
-                        // sessions that got in (the first viewer's, once claimed; a
-                        // guest's, once connected).
-                        if outcome.claimed || (join && outcome.connected.is_some()) {
-                            ctx.ends.record(&request.viewer_id, reopen::Ended::of(&result));
-                        }
-                        // The counters are reset when the session is claimed: a guest's
-                        // transfers are none (they stay the session's), and an attempt
-                        // that never authenticated had none.
-                        let counted = join || outcome.claimed;
-                        let (files_in, files_out, bytes_in, bytes_out) = match counted {
-                            true => (
-                                stats::FILES_IN.load(Ordering::Relaxed),
-                                stats::FILES_OUT.load(Ordering::Relaxed),
-                                stats::BYTES_IN.load(Ordering::Relaxed),
-                                stats::BYTES_OUT.load(Ordering::Relaxed),
-                            ),
-                            false => (0, 0, 0, 0),
-                        };
-                        let _ = report_tx.send(nuvira_proto::v1::SessionReport {
-                            session_id: session_id.clone(),
-                            duration_s: outcome.connected.map_or(0, |t| t.elapsed().as_secs() as u32),
-                            direct: outcome.direct,
-                            access: outcome.access.lock().expect("access").to_string(),
-                            files_in,
-                            files_out,
-                            bytes_in,
-                            bytes_out,
-                            error: result
-                                .as_ref()
-                                .err()
-                                .filter(|e| !closed_normally(e))
-                                .map(|e| format!("{e:#}"))
-                                .unwrap_or_default(),
-                        });
-                        if !join {
-                            let ended = AgentEvent::SessionEnded { error: result.err().map(|e| format!("{e:#}")) };
-                            if outcome.claimed {
-                                lock_after(&ctx, &request, outcome.connected.is_some());
-                            }
-                            let _claims = ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
-                            ctx.attempts.fetch_sub(1, Ordering::Relaxed);
-                            if outcome.claimed {
-                                ctx.busy.fetch_sub(1, Ordering::Relaxed);
-                                let _ = ctx.events.send(ended);
-                            } else if ctx.busy.load(Ordering::Relaxed) == 0 {
-                                // As before: nobody else is connected.
-                                lock_after(&ctx, &request, outcome.connected.is_some());
-                                let _ = ctx.events.send(ended);
-                            }
-                            // Otherwise an attempt that never authenticated ended while another
-                            // viewer's session goes on: the app is not told (it would close that one).
-                        }
+                        after_session(&ctx, &request, session_id, &outcome, result, None);
                     });
                     None
                 }
@@ -403,7 +355,7 @@ pub(crate) async fn signal_loop(
                         info!(visible, "announcement on the local network set by the person at the PC");
                         ctx.save_permissions();
                     }
-                    lan.update(ctx).await;
+                    ctx.lan_wake.notify_one();
                     None
                 }
                 Some(AgentCommand::AllowRecording { allow }) => {
@@ -485,6 +437,90 @@ pub(crate) async fn signal_loop(
     }
 }
 
+/// The viewer's claims of a session on the local network without the server,
+/// for its report ([`crate::lan`]).
+pub(crate) struct LocalReport {
+    pub(crate) viewer_id: String,
+    pub(crate) viewer_name: String,
+    pub(crate) started: i64,
+}
+
+/// What follows the end of a session (routed by the server or on the local
+/// network): its report for the server, how it ended for an automatic reopen,
+/// the lock wanted at the end and the computer free again.
+pub(crate) fn after_session(
+    ctx: &SessionContext,
+    request: &Request,
+    session_id: String,
+    outcome: &Outcome,
+    result: Result<()>,
+    local: Option<LocalReport>,
+) {
+    let join = request.join;
+    if let Err(e) = &result {
+        warn!("session ended: {e:#}");
+    }
+    // How it ended, for an automatic reopen by the same viewer: only
+    // sessions that got in (the first viewer's, once claimed; a
+    // guest's, once connected).
+    if outcome.claimed || (join && outcome.connected.is_some()) {
+        ctx.ends.record(&request.viewer_id, reopen::Ended::of(&result));
+    }
+    // The counters are reset when the session is claimed: a guest's
+    // transfers are none (they stay the session's), and an attempt
+    // that never authenticated had none.
+    let counted = join || outcome.claimed;
+    let (files_in, files_out, bytes_in, bytes_out) = match counted {
+        true => (
+            stats::FILES_IN.load(Ordering::Relaxed),
+            stats::FILES_OUT.load(Ordering::Relaxed),
+            stats::BYTES_IN.load(Ordering::Relaxed),
+            stats::BYTES_OUT.load(Ordering::Relaxed),
+        ),
+        false => (0, 0, 0, 0),
+    };
+    let local =
+        local.unwrap_or(LocalReport { viewer_id: String::new(), viewer_name: String::new(), started: 0 });
+    let _ = ctx.reports.tx.send(nuvira_proto::v1::SessionReport {
+        session_id,
+        duration_s: outcome.connected.map_or(0, |t| t.elapsed().as_secs() as u32),
+        direct: outcome.direct,
+        access: outcome.access.lock().expect("access").to_string(),
+        files_in,
+        files_out,
+        bytes_in,
+        bytes_out,
+        error: result
+            .as_ref()
+            .err()
+            .filter(|e| !closed_normally(e))
+            .map(|e| format!("{e:#}"))
+            .unwrap_or_default(),
+        local: local.started != 0,
+        viewer_id: local.viewer_id,
+        viewer_name: local.viewer_name,
+        started: local.started,
+    });
+    if !join {
+        let ended = AgentEvent::SessionEnded { error: result.err().map(|e| format!("{e:#}")) };
+        if outcome.claimed {
+            lock_after(ctx, request, outcome.connected.is_some());
+        }
+        let _claims = ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
+        ctx.attempts.fetch_sub(1, Ordering::Relaxed);
+        if outcome.claimed {
+            ctx.busy.fetch_sub(1, Ordering::Relaxed);
+            let _ = ctx.events.send(ended);
+        } else if ctx.busy.load(Ordering::Relaxed) == 0 {
+            // As before: nobody else is connected.
+            lock_after(ctx, request, outcome.connected.is_some());
+            let _ = ctx.events.send(ended);
+        }
+        // Otherwise an attempt that never authenticated ended while another
+        // viewer's session goes on: the app is not told (it would close that one).
+    }
+}
+
 async fn relayed_session(
     ctx: &SessionContext,
     identity: &nuvira_transport::identity::Identity,
@@ -557,6 +593,7 @@ async fn relayed_session(
         claimed: AtomicBool::new(false),
         throttled: AtomicBool::new(false),
         end_reason: AtomicBool::new(false),
+        local: None,
     };
     let mut at_computer = false;
     let result = tokio::select! {

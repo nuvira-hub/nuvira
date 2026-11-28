@@ -54,6 +54,7 @@
   "queue.just_now": "ahora mismo",
   "queue.minutes": "esperando desde hace {n} min",
   "incoming.support": "Es el técnico que ha tomado tu solicitud de asistencia.",
+  "incoming.local": "Desde esta red local, sin el servidor: el nombre y el ID son los que dice ese equipo, nadie los ha comprobado.",
   "server.support_taken": "otro técnico ya ha tomado esta solicitud",
   "server.support_not_found": "esta solicitud ya no está en la cola",
   "agent.support_ticket_invalid": "la solicitud de asistencia ya no es válida",
@@ -389,6 +390,7 @@
   "tn.remove": "Quitar",
   "tn.invalid": "introduce una dirección y un puerto",
   "viewer.password_required": "el dispositivo requiere una contraseña",
+  "viewer.lan_refused": "Contraseña incorrecta, o en la red local ese equipo no es el que dice ser (no se pudo contactar con el servidor para comprobarlo)",
   "viewer.access_denied": "acceso denegado: {reason}",
 
   "agent.wrong_password": "contraseña incorrecta",
@@ -640,6 +642,7 @@
   "admin.policy_audio": "Sin sonido del ordenador",
   "admin.policy_lock": "Bloquear el equipo al terminar la sesión",
   "admin.policy_lan": "No visible en la red local",
+  "admin.policy_lan_direct": "Ninguna conexión en la red local sin el servidor",
   "perm.resolution": "Resolución de la pantalla",
   "perm.audio": "Sonido",
   "agent.resolution_disabled": "el equipo remoto no permite cambiar la resolución de la pantalla",

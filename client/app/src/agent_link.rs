@@ -130,13 +130,14 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
             ui.error = Some(reason);
         }),
         AgentEvent::Password { password } => state.update(app, |ui| ui.password = password),
-        AgentEvent::Incoming { session_id, viewer_id, viewer_name, support } => {
+        AgentEvent::Incoming { session_id, viewer_id, viewer_name, support, local } => {
             state.update(app, |ui| {
                 ui.incoming = Some(IncomingUi {
                     session_id,
                     viewer_id,
                     viewer_name,
                     support,
+                    local,
                     deadline_ms: now_ms() + nuvira_agent::CONFIRM_TIMEOUT.as_millis() as u64,
                 })
             });

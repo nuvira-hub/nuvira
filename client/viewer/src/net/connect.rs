@@ -24,6 +24,7 @@ pub(super) struct PathInfo {
 /// Also returns whether the path is direct (`false`: through the server's relay).
 pub(super) async fn open_connection(
     target: Target,
+    password: Option<&str>,
 ) -> Result<(nuvira_transport::Connection, bool, Option<crate::upload::Target>, PathInfo)> {
     use nuvira_proto::v1::{Connect, Role, client_message, server_message};
     use nuvira_transport::{identity::Identity, p2p, signal};
@@ -40,75 +41,217 @@ pub(super) async fn open_connection(
                 Identity::load_or_create_within(&identity, Some(std::time::Duration::from_secs(20)))
             })
             .await?
-            .map_err(|e| match e.downcast_ref::<nuvira_transport::identity::KeyringLocked>() {
-                Some(locked) => {
-                    tracing::warn!("{locked}");
-                    // The Keychain on macOS; KWallet or GNOME Keyring on Linux.
-                    let key = if cfg!(target_os = "macos") { "viewer.keyring_locked_mac" } else { "viewer.keyring_locked" };
-                    anyhow::anyhow!(nuvira_i18n::t(key))
+            .map_err(|e| {
+                match e.downcast_ref::<nuvira_transport::identity::KeyringLocked>() {
+                    Some(locked) => {
+                        tracing::warn!("{locked}");
+                        // The Keychain on macOS; KWallet or GNOME Keyring on Linux.
+                        let key = if cfg!(target_os = "macos") {
+                            "viewer.keyring_locked_mac"
+                        } else {
+                            "viewer.keyring_locked"
+                        };
+                        anyhow::anyhow!(nuvira_i18n::t(key))
+                    }
+                    None => e,
                 }
-                None => e,
             })?;
             let expected = server_key.or_else(|| signal::known_server::get(&server_name));
-            let name = nuvira_transport::device_name();
-            // The viewer receives no connections: several session windows can coexist.
-            let device = signal::DeviceInfo { name: &name, reachable: false, alias: None };
-            let ws_url = server_ws.unwrap_or_else(|| nuvira_transport::ws::default_url(&server_name, server));
-            let mut sig =
-                signal::connect_auto(server, &ws_url, transport, expected, &identity, &device).await?;
-            if let nuvira_transport::ServerTransport::WebSocket(url) = &sig.transport {
-                info!("connected to nuvira-server through the WebSocket {url}");
-            }
-            if expected.is_none() {
-                signal::known_server::remember(&server_name, &sig.server_fingerprint)?;
-            }
-            info!(id = sig.device_id, "registered on {server_name}; requesting {device_id}");
-            // The app's address book sign-in, for the session log (who worked on it).
-            let account_token = std::env::var("NUVIRA_ACCOUNT_TOKEN").unwrap_or_default();
-            sig.tx.send(client_message::Msg::Connect(Connect { device_id: device_id.clone(), account_token })).await?;
-            let route = loop {
-                match sig.rx.recv().await? {
-                    Some(server_message::Msg::Route(r)) if r.role() == Role::Viewer => break r,
-                    Some(server_message::Msg::Error(e)) => bail!("{}", nuvira_i18n::message(&e.message)),
-                    Some(_) => {}
-                    None => bail!("nuvira-server closed the connection"),
+            // The computer may also be announced on the local network: reached there
+            // directly when the server does not answer (docs/49-lan-discovery.md).
+            let mut lan = LanTry::start(expected.as_ref(), &device_id, password, &identity_path);
+            let via_server = async {
+                let name = nuvira_transport::device_name();
+                // The viewer receives no connections: several session windows can coexist.
+                let device = signal::DeviceInfo { name: &name, reachable: false, alias: None };
+                let ws_url =
+                    server_ws.unwrap_or_else(|| nuvira_transport::ws::default_url(&server_name, server));
+                let mut sig =
+                    signal::connect_auto(server, &ws_url, transport, expected, &identity, &device).await?;
+                if let nuvira_transport::ServerTransport::WebSocket(url) = &sig.transport {
+                    info!("connected to nuvira-server through the WebSocket {url}");
                 }
+                if expected.is_none() {
+                    signal::known_server::remember(&server_name, &sig.server_fingerprint)?;
+                }
+                info!(id = sig.device_id, "registered on {server_name}; requesting {device_id}");
+                keep_own_id(&identity_path, &sig.server_fingerprint, &sig.device_id);
+                // The app's address book sign-in, for the session log (who worked on it).
+                let account_token = std::env::var("NUVIRA_ACCOUNT_TOKEN").unwrap_or_default();
+                sig.tx
+                    .send(client_message::Msg::Connect(Connect {
+                        device_id: device_id.clone(),
+                        account_token,
+                    }))
+                    .await?;
+                let route = loop {
+                    match sig.rx.recv().await? {
+                        Some(server_message::Msg::Route(r)) if r.role() == Role::Viewer => break r,
+                        Some(server_message::Msg::Error(e)) => bail!("{}", nuvira_i18n::message(&e.message)),
+                        Some(_) => {}
+                        None => bail!("nuvira-server closed the connection"),
+                    }
+                };
+                let session_id = route.session_id.clone();
+                let route = p2p::Route {
+                    relay: server,
+                    transport: sig.transport.clone(),
+                    token: route.relay_token.as_slice().try_into().context("invalid relay token")?,
+                    peer_public_key: route
+                        .peer_public_key
+                        .as_slice()
+                        .try_into()
+                        .context("invalid agent key")?,
+                    role: p2p::Role::Viewer,
+                    relay_alt: match sig.transport {
+                        nuvira_transport::ServerTransport::Udp => {
+                            nuvira_transport::other_family(&server_name, server).await
+                        }
+                        nuvira_transport::ServerTransport::WebSocket(_) => None,
+                    },
+                };
+                // NuviraHub Pro: the recordings of this session go to the server too.
+                let upload =
+                    sig.features.iter().any(|f| f == "pro.recording").then(|| crate::upload::Target {
+                        server: server_name.clone(),
+                        server_key: nuvira_transport::fingerprint_hex(&sig.server_fingerprint),
+                        transport,
+                        server_ws: Some(ws_url.clone()),
+                        identity: identity_path.clone(),
+                        session: session_id.clone(),
+                    });
+                let (conn, path) = p2p::viewer_connect(&identity, &route).await?;
+                let remote = p2p::canonical(conn.remote_address());
+                let family = if remote.is_ipv6() { "IPv6" } else { "IPv4" };
+                info!(?path, %remote, family, "path");
+                let info = PathInfo {
+                    path: match (path == p2p::Path::Direct, &route.transport) {
+                        (true, _) => "direct",
+                        (false, nuvira_transport::ServerTransport::WebSocket(_)) => "websocket",
+                        (false, nuvira_transport::ServerTransport::Udp) => "relay",
+                    },
+                    session_id: Some(session_id),
+                };
+                anyhow::Ok((conn, path == p2p::Path::Direct, upload, info))
             };
-            let session_id = route.session_id.clone();
-            let route = p2p::Route {
-                relay: server,
-                transport: sig.transport.clone(),
-                token: route.relay_token.as_slice().try_into().context("invalid relay token")?,
-                peer_public_key: route.peer_public_key.as_slice().try_into().context("invalid agent key")?,
-                role: p2p::Role::Viewer,
-                relay_alt: match sig.transport {
-                    nuvira_transport::ServerTransport::Udp => nuvira_transport::other_family(&server_name, server).await,
-                    nuvira_transport::ServerTransport::WebSocket(_) => None,
+            tokio::pin!(via_server);
+            let early = tokio::select! {
+                r = &mut via_server => Some(r),
+                () = tokio::time::sleep(LAN_AFTER) => None,
+            };
+            match early {
+                Some(Ok(done)) => Ok(done),
+                // The server failed: the local network, if the computer is there.
+                Some(Err(e)) => lan.connect(&identity).await.unwrap_or(Err(e)),
+                // No answer from the server yet: the local network if the computer is
+                // there, otherwise the server is waited for.
+                None => match lan.connect(&identity).await {
+                    Some(r) => r,
+                    None => via_server.await,
                 },
-            };
-            // NuviraHub Pro: the recordings of this session go to the server too.
-            let upload = sig.features.iter().any(|f| f == "pro.recording").then(|| crate::upload::Target {
-                server: server_name.clone(),
-                server_key: nuvira_transport::fingerprint_hex(&sig.server_fingerprint),
-                transport,
-                server_ws: Some(ws_url.clone()),
-                identity: identity_path.clone(),
-                session: session_id.clone(),
-            });
-            let (conn, path) = p2p::viewer_connect(&identity, &route).await?;
-            let remote = p2p::canonical(conn.remote_address());
-            let family = if remote.is_ipv6() { "IPv6" } else { "IPv4" };
-            info!(?path, %remote, family, "path");
-            let info = PathInfo {
-                path: match (path == p2p::Path::Direct, &route.transport) {
-                    (true, _) => "direct",
-                    (false, nuvira_transport::ServerTransport::WebSocket(_)) => "websocket",
-                    (false, nuvira_transport::ServerTransport::Udp) => "relay",
-                },
-                session_id: Some(session_id),
-            };
-            Ok((conn, path == p2p::Path::Direct, upload, info))
+            }
         }
+    }
+}
+
+/// Without an answer from the server within this time, a computer announced on
+/// the local network is reached directly.
+const LAN_AFTER: Duration = Duration::from_secs(5);
+
+type Opened = (nuvira_transport::Connection, bool, Option<crate::upload::Target>, PathInfo);
+
+/// This viewer's own ID on a server, kept next to its key: on the local network it
+/// introduces itself with it (the computer believes it only if the server once
+/// vouched for this key).
+fn own_id_path(identity: &std::path::Path) -> std::path::PathBuf {
+    identity.with_extension("lan-id")
+}
+
+fn keep_own_id(identity: &std::path::Path, fingerprint: &[u8], id: &str) {
+    let text = format!("{} {id}\n", nuvira_discovery::server_tag(fingerprint));
+    if std::fs::read_to_string(own_id_path(identity)).ok().as_deref() != Some(text.as_str()) {
+        let _ = std::fs::write(own_id_path(identity), text);
+    }
+}
+
+fn own_id(identity: &std::path::Path, tag: &str) -> String {
+    let text = std::fs::read_to_string(own_id_path(identity)).unwrap_or_default();
+    let mut parts = text.split_whitespace();
+    match (parts.next(), parts.next()) {
+        (Some(t), Some(id)) if t == tag => id.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The search on the local network, started together with the connection to the
+/// server.
+struct LanTry {
+    search: Option<tokio::task::JoinHandle<Vec<nuvira_discovery::Found>>>,
+    tag: String,
+    device_id: String,
+    password: String,
+    own_id: String,
+}
+
+impl LanTry {
+    fn start(
+        expected: Option<&nuvira_transport::Fingerprint>,
+        device_id: &str,
+        password: Option<&str>,
+        identity: &std::path::Path,
+    ) -> Self {
+        let tag = expected.map(|f| nuvira_discovery::server_tag(f)).unwrap_or_default();
+        // Only by ID (not an alias), for a server already known, with a password (a
+        // support ticket or a hand-over token need the server).
+        let password = password
+            .filter(|p| !p.starts_with(crate::SUPPORT_TICKET) && !p.starts_with(crate::HANDOVER_TOKEN))
+            .unwrap_or_default()
+            .to_string();
+        let usable = !tag.is_empty() && nuvira_discovery::valid_id(device_id) && !password.is_empty();
+        let search = usable.then(|| {
+            tokio::spawn(async {
+                nuvira_discovery::scan(Duration::from_millis(2500)).await.unwrap_or_default()
+            })
+        });
+        LanTry { search, own_id: own_id(identity, &tag), tag, device_id: device_id.to_string(), password }
+    }
+
+    /// `None` when the computer is not announced here for a direct connection.
+    async fn connect(&mut self, identity: &nuvira_transport::identity::Identity) -> Option<Result<Opened>> {
+        let found = self.search.take()?.await.ok()?;
+        let pc = found.into_iter().find(|f| f.id == self.device_id && f.server == self.tag && f.port != 0)?;
+        let key = pc.key_bytes()?;
+        let addrs: Vec<std::net::SocketAddr> =
+            pc.addrs.iter().map(|a| std::net::SocketAddr::from((*a, pc.port))).collect();
+        info!(?addrs, "the server did not answer: the computer is on the local network, connecting directly");
+        Some(self.direct(identity, &addrs, key).await)
+    }
+
+    async fn direct(
+        &self,
+        identity: &nuvira_transport::identity::Identity,
+        addrs: &[std::net::SocketAddr],
+        key: [u8; 32],
+    ) -> Result<Opened> {
+        use nuvira_transport::lan;
+        let conn = lan::connect(identity, addrs, key).await?;
+        let (send, recv) = conn.open_bi().await?;
+        let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+        let hello = nuvira_proto::v1::LanHello {
+            viewer_id: self.own_id.clone(),
+            viewer_name: nuvira_transport::device_name(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+        };
+        lan::send_hello(&mut tx, hello).await?;
+        if let Err(message) = lan::viewer_exchange(&conn, &mut tx, &mut rx, &self.password).await? {
+            conn.close(0u32.into(), b"refused");
+            // Nothing matched: a wrong password, or not the computer it claims to be.
+            let message = if message.is_empty() { "@viewer.lan_refused".to_string() } else { message };
+            return Err(Denied(message).into());
+        }
+        let remote = nuvira_transport::p2p::canonical(conn.remote_address());
+        info!(%remote, "connected on the local network without the server");
+        Ok((conn, true, None, PathInfo { path: "lan", session_id: None }))
     }
 }
 

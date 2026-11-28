@@ -20,6 +20,7 @@ pub(crate) fn set_policy(ctx: &SessionContext, policy: nuvira_proto::v1::Policy)
         no_resolution = policy.no_resolution,
         no_audio = policy.no_audio,
         no_lan_discovery = policy.no_lan_discovery,
+        no_lan_direct = policy.no_lan_direct,
         "rules of the server"
     );
     // The app shows the setting of the recordings locked when the rules want them.
@@ -29,11 +30,16 @@ pub(crate) fn set_policy(ctx: &SessionContext, policy: nuvira_proto::v1::Policy)
         idle_minutes: policy.idle_minutes,
         lan_off: policy.no_lan_discovery,
     });
+    crate::lan::keep_policy(ctx, &policy);
     *ctx.policy.lock().expect("policy") = policy;
+    ctx.lan_wake.notify_one();
 }
 
 /// The rules and the limits of a session together: every limit of either holds.
-pub(crate) fn merge_limits(a: nuvira_proto::v1::Policy, b: &nuvira_proto::v1::Policy) -> nuvira_proto::v1::Policy {
+pub(crate) fn merge_limits(
+    a: nuvira_proto::v1::Policy,
+    b: &nuvira_proto::v1::Policy,
+) -> nuvira_proto::v1::Policy {
     nuvira_proto::v1::Policy {
         confirm_always: a.confirm_always || b.confirm_always,
         no_files: a.no_files || b.no_files,
@@ -53,6 +59,7 @@ pub(crate) fn merge_limits(a: nuvira_proto::v1::Policy, b: &nuvira_proto::v1::Po
         no_microphone: a.no_microphone || b.no_microphone,
         // A rule of the computer, not of a session: the server's stays.
         no_lan_discovery: a.no_lan_discovery,
+        no_lan_direct: a.no_lan_direct,
     }
 }
 

@@ -251,6 +251,7 @@
           <label class="check"><input id="policy-mic" type="checkbox"> <span data-i18n="admin.policy_microphone">No technician's microphone</span></label>
           <label class="check"><input id="policy-lock" type="checkbox"> <span data-i18n="admin.policy_lock">Lock the computer when the session ends</span></label>
           <label class="check"><input id="policy-lan" type="checkbox"> <span data-i18n="admin.policy_lan">Not visible on the local network</span></label>
+          <label class="check"><input id="policy-lan-direct" type="checkbox"> <span data-i18n="admin.policy_lan_direct">No connections on the local network without the server</span></label>
           <label class="select-row"><span data-i18n="admin.policy_idle">End sessions without activity after (minutes, 0 never)</span> <input id="policy-idle" type="number" min="0" max="1440" step="1" value="0"></label>
           <label class="check"><input id="policy-no-record" type="checkbox"> <span data-i18n="admin.policy_no_record">No recordings by whoever connects</span></label>
           <label class="check hidden" id="policy-record-row"><input id="policy-record" type="checkbox"> <span data-i18n="admin.policy_record">Record every session (sent to the server)</span></label>
@@ -567,6 +568,7 @@
       <p><strong id="incoming-name"></strong> <span id="incoming-id" class="mono"></span><br>
         <span data-i18n="incoming.text">wants to see and control this computer.</span></p>
       <p id="incoming-support" class="hint hidden" data-i18n="incoming.support">The technician who took your support request.</p>
+      <p id="incoming-local" class="hint hidden" data-i18n="incoming.local">From this local network, without the server: the name and ID are what that computer says, nobody checked them.</p>
       <p class="hint" data-i18n="incoming.warning">Accept only if you know who is helping you.</p>
       <p id="incoming-countdown" class="hint"></p>
       <div class="actions">
