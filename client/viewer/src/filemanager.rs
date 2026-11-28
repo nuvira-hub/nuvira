@@ -148,6 +148,12 @@ impl FileManager {
                 } else {
                     ""
                 })
+                // Tests: every pointer and drag event of the page in the log.
+                .with_initialization_script(if std::env::var_os("NUVIRA_FM_GTK_DEBUG").is_some() {
+                    "window.NUVIRA_FM_DEBUG = true;"
+                } else {
+                    ""
+                })
                 .with_ipc_handler({
                     let proxy = proxy.clone();
                     move |request| {

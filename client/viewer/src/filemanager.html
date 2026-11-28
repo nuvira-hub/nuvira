@@ -242,6 +242,17 @@
   // own drag and drop in WebKitGTK, where the view embedded in the window gets no
   // moves during a press (window.NUVIRA_NATIVE_DRAG, set by the viewer).
   const nativeDrag = !!window.NUVIRA_NATIVE_DRAG;
+  if (window.NUVIRA_FM_DEBUG) {
+    const counts = {};
+    for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "mousedown", "mousemove", "mouseup", "dragstart", "dragover", "drop", "dragend", "click"]) {
+      addEventListener(type, (ev) => {
+        counts[type] = (counts[type] || 0) + 1;
+        if (!type.endsWith("move") && type !== "dragover" || counts[type] % 15 === 1) {
+          send({ op: "log", text: `${type} #${counts[type]} at ${ev.clientX},${ev.clientY} buttons=${ev.buttons} target=${ev.target.tagName}` });
+        }
+      }, true);
+    }
+  }
   let press = null;
   function draggedPaths(side, entry) {
     const s = sides[side];
