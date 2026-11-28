@@ -70,4 +70,4 @@ Priority legend: **M** = MVP, **1** = version 1.0, **2** = later versions.
 | Chat during the session | M |
 | Credits "NuviraHub © 2026 Alessandro Blason · AGPL-3.0 · Source code" in the client and the console (licence requirement) | M |
 | Interface in English, Italian, French, German and Spanish (D15) | M |
-| Whiteboard/annotations on the remote screen | 2 |
+| Whiteboard/annotations on the remote screen (done 2026-11-28, [50](50-drawing.md)) | 2 |

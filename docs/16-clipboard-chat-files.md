@@ -56,7 +56,23 @@ The "File" button of the toolbar (shown when the agent says it supports it, `Hel
 
 Tests of 2026-10-27, NUC → PC-LABORATORIO (service) through the NAS server: 30 MB upload (same SHA-256; the file is owned by the user, not SYSTEM), upload resumed after 10 MB already there, 25 MB download, download resumed after 8 MB, the service configuration (readable only by SYSTEM) refused with "access denied"; window with both panes opened from the toolbar.
 
-To do: sending whole folders, creating, renaming and deleting files and folders.
+**Drag and drop and folders** (2026-11-28):
+
+- Rows dragged from one pane to the other are sent or downloaded, into the folder row under the pointer or the folder shown (no folder open on that side: a notice says so).
+- Files and folders dragged from the system's file manager (Explorer, Finder, Nemo, Dolphin, Nautilus) onto the window go to the remote folder shown.
+- Folders go with their files and subfolders, both ways: one transfer per file. Downloads walk the remote listings; uploads create the missing folders at the agent as the signed-in person (`FileChunk.create_dir`; older agents refuse a folder that is not there). Empty folders are not created, links are not followed, and at most 10,000 files go per folder (a notice says the rest did not). Folders can be selected and sent with the buttons too.
+- In the web client (NuviraHub Pro), files and folders dropped on the open file manager go to the folder shown; elsewhere on the page they go to Downloads, as before.
+- Linux: WebKitGTK, embedded in the session's window, gives the page no events of a press that moves, so the viewer follows that drag through GTK's own events. Drops from the system reach the window (winit) with no position: they go to the remote folder shown.
+
+Tried on 2026-11-28 with real drags (Windows SendInput, Linux uinput, macOS over Screen Sharing), every result checked with SHA-256 and Unicode names (`è`, `ù`, `日本`):
+
+- Explorer → window (Windows 10 → Mint), Nemo → window (Mint → Windows 10), Finder → window (macOS → Mint);
+- pane to pane both ways on Windows, Linux and macOS, also into a folder row;
+- web client in Firefox: a folder dropped through the page's own drop event, built in the page because Playwright cannot drag from the system's file manager.
+
+Not tried: dragging from the remote desktop out of the session window (A15 b, not done).
+
+Still to do: creating, renaming and deleting files and folders.
 
 ## Copy and paste of files (2026-11-15)
 

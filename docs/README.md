@@ -46,3 +46,4 @@
 | 47 | [Invitation links](47-invitations.md) | NuviraHub Pro: a link that opens or downloads NuviraHub and asks one technician for support (nuvirahub:// links) |
 | 48 | [Statistics log](48-statistics-log.md) | Optional JSON Lines file of a session (`NUVIRA_STATS`): frames, latency, bitrate, losses, QUIC, CPU and memory per interval, agent and viewer; relay counters in the server log (`NUVIRA_RELAY_STATS`) |
 | 49 | [Computers on this network](49-lan-discovery.md) | The NuviraHub computers of the same local network listed in the app (DNS-SD of each system), to connect without typing the ID, and reached directly when the server cannot be (SPAKE2 with the password); setting and Pro rules |
+| 50 | [Drawing on the remote screen](50-drawing.md) | The technician's pen: pen, highlighter, arrow, shapes, text, eraser, shown on the controlled screen on top of everything (Windows, macOS, X11, Wayland), fading unless kept |
