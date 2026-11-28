@@ -142,15 +142,9 @@ impl FileManager {
                 .with_background_color((0x1f, 0x25, 0x2b, 0xff))
                 .with_bounds(full(&window))
                 .with_initialization_script(crate::toolbar::init_script())
-                // WebKitGTK: rows dragged with the page's own drag and drop (see the page).
+                // WebKitGTK: rows dragged through GTK's events (see `gtk_row_drag`).
                 .with_initialization_script(if cfg!(target_os = "linux") {
-                    "window.NUVIRA_NATIVE_DRAG = true;"
-                } else {
-                    ""
-                })
-                // Tests: every pointer and drag event of the page in the log.
-                .with_initialization_script(if std::env::var_os("NUVIRA_FM_GTK_DEBUG").is_some() {
-                    "window.NUVIRA_FM_DEBUG = true;"
+                    "window.NUVIRA_GTK_DRAG = true;"
                 } else {
                     ""
                 })
@@ -179,7 +173,7 @@ impl FileManager {
         })
         .context("file manager WebView")?;
         #[cfg(target_os = "linux")]
-        gtk_drops(&webview, proxy);
+        gtk_row_drag(&webview);
         window.focus_window();
         self.ui = Some(Ui { window, webview, _context: context });
         Ok(())
@@ -494,86 +488,65 @@ impl FileManager {
     }
 }
 
-/// Linux: files dragged from the file manager onto the WebKitGTK view. wry's own
-/// drop handler waits for data offered under one particular target number, which
-/// WebKitGTK 2.4x does not use: nothing ever arrived. Here the drop asks for the
-/// `text/uri-list` itself and stops WebKit's own handling of it.
+/// Linux: rows dragged from one pane to the other. WebKitGTK, embedded in the
+/// winit window, hands the page no DOM event of a press that moves (neither the
+/// press, the moves nor the release; clicks arrive), while GTK gets all of them:
+/// the drag is followed here and told to the page (`fm.gtkDrag`). Files dropped
+/// from the system's file manager reach the window instead (winit, `window_event`).
 #[cfg(target_os = "linux")]
-fn gtk_drops(webview: &WebView, proxy: EventLoopProxy<NetEvent>) {
+fn gtk_row_drag(webview: &WebView) {
     use std::cell::Cell;
     use std::rc::Rc;
 
     use gtk::prelude::*;
+    use webkit2gtk::WebViewExt;
     use wry::WebViewExtUnix;
 
     let view = webview.webview();
-    let send = Rc::new(move |kind: &str, paths: Vec<String>, x: i32, y: i32| {
-        let body =
-            json!({ "op": "os_drag", "kind": kind, "paths": paths, "x": x, "y": y, "physical": false });
-        let _ = proxy.send_event(NetEvent::FileManager(body.to_string()));
-    });
-    if std::env::var_os("NUVIRA_FM_GTK_DEBUG").is_some() {
-        view.connect_button_press_event(|_, e| {
-            info!("gtk press {:?} at {:?}", e.button(), e.position());
-            gtk::glib::Propagation::Proceed
-        });
-        view.connect_button_release_event(|_, e| {
-            info!("gtk release {:?} at {:?}", e.button(), e.position());
-            gtk::glib::Propagation::Proceed
-        });
-        let n = Rc::new(Cell::new(0u32));
-        view.connect_motion_notify_event(move |_, e| {
-            n.set(n.get() + 1);
-            if n.get() % 15 == 0 {
-                info!("gtk motion {} at {:?} state {:?}", n.get(), e.position(), e.state());
+    // Where the left button went down, and whether the pointer moved far enough.
+    let press: Rc<Cell<Option<(f64, f64, bool)>>> = Rc::new(Cell::new(None));
+    let tell = |view: &webkit2gtk::WebView, kind: &str, x: f64, y: f64| {
+        let script = format!("window.fm && fm.gtkDrag({kind:?}, {x}, {y})");
+        view.run_javascript(&script, None::<&gtk::gio::Cancellable>, |_| {});
+    };
+    {
+        let press = press.clone();
+        view.connect_button_press_event(move |_, e| {
+            if e.button() == 1 && e.event_type() == gtk::gdk::EventType::ButtonPress {
+                let (x, y) = e.position();
+                press.set(Some((x, y, false)));
             }
             gtk::glib::Propagation::Proceed
         });
-        view.connect_drag_begin(|_, _| info!("gtk drag begin"));
-        view.connect_drag_failed(|_, _, r| {
-            info!("gtk drag failed {r:?}");
+    }
+    {
+        let press = press.clone();
+        view.connect_motion_notify_event(move |view, e| {
+            let Some((x0, y0, started)) = press.get() else { return gtk::glib::Propagation::Proceed };
+            if !e.state().contains(gtk::gdk::ModifierType::BUTTON1_MASK) {
+                press.set(None);
+                return gtk::glib::Propagation::Proceed;
+            }
+            let (x, y) = e.position();
+            if !started {
+                if (x - x0).hypot(y - y0) < 6.0 {
+                    return gtk::glib::Propagation::Proceed;
+                }
+                press.set(Some((x0, y0, true)));
+                tell(view, "start", x0, y0);
+            }
+            tell(view, "move", x, y);
             gtk::glib::Propagation::Proceed
         });
     }
-    // Where the drop happened, until its data arrives.
-    let dropping: Rc<Cell<Option<(i32, i32)>>> = Rc::new(Cell::new(None));
-    {
-        let send = send.clone();
-        view.connect_drag_motion(move |_, context, x, y, _| {
-            // Rows dragged inside the page are the page's business.
-            if context.drag_get_source_widget().is_none() {
-                send("over", Vec::new(), x, y);
-            }
-            false
-        });
-    }
-    {
-        let send = send.clone();
-        view.connect_drag_leave(move |_, _, _| send("leave", Vec::new(), 0, 0));
-    }
-    {
-        let dropping = dropping.clone();
-        view.connect_drag_drop(move |widget, context, x, y, time| {
-            if context.drag_get_source_widget().is_some() {
-                return false;
-            }
-            dropping.set(Some((x, y)));
-            widget.drag_get_data(context, &gtk::gdk::Atom::intern("text/uri-list"), time);
-            true
-        });
-    }
-    view.connect_drag_data_received(move |widget, context, _, _, data, _, time| {
-        let Some((x, y)) = dropping.take() else { return };
-        let paths: Vec<String> = data
-            .uris()
-            .iter()
-            .filter_map(|uri| {
-                gtk::glib::filename_from_uri(uri).ok().map(|(p, _)| p.to_string_lossy().into_owned())
-            })
-            .collect();
-        send("drop", paths, x, y);
-        context.drag_finish(true, false, time);
-        widget.stop_signal_emission_by_name("drag-data-received");
+    view.connect_button_release_event(move |view, e| {
+        if e.button() == 1
+            && let Some((_, _, true)) = press.take()
+        {
+            let (x, y) = e.position();
+            tell(view, "end", x, y);
+        }
+        gtk::glib::Propagation::Proceed
     });
 }
 

@@ -64,6 +64,9 @@ libc = "0.2"
 # and its events handled in the winit loop.
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+# The file manager follows drags through the WebView's own GTK events (the same
+# version as wry's).
+webkit2gtk = "=2.0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

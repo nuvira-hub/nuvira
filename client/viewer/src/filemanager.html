@@ -171,7 +171,7 @@
       row.addEventListener("dblclick", () => {
         if (e.dir) { s.selected.clear(); list(side, e.path); buttons(); }
       });
-      prepareRow(row, side, e);
+      row.addEventListener("pointerdown", (ev) => pressRow(ev, side, e));
       body.append(row);
     }
     box.replaceChildren(table);
@@ -237,93 +237,61 @@
     if (target.row) target.row.classList.add("target");
   }
 
-  // Dragging rows to the other pane. With the pointer where the engine passes
-  // the moves on while the button is held (WebView2, WKWebView); with the page's
-  // own drag and drop in WebKitGTK, where the view embedded in the window gets no
-  // moves during a press (window.NUVIRA_NATIVE_DRAG, set by the viewer).
-  const nativeDrag = !!window.NUVIRA_NATIVE_DRAG;
-  if (window.NUVIRA_FM_DEBUG) {
-    const counts = {};
-    for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "mousedown", "mousemove", "mouseup", "dragstart", "dragover", "drop", "dragend", "click"]) {
-      addEventListener(type, (ev) => {
-        counts[type] = (counts[type] || 0) + 1;
-        if (!type.endsWith("move") && type !== "dragover" || counts[type] % 15 === 1) {
-          send({ op: "log", text: `${type} #${counts[type]} at ${ev.clientX},${ev.clientY} buttons=${ev.buttons} target=${ev.target.tagName}` });
-        }
-      }, true);
-    }
-  }
+  // Dragging rows to the other pane, with the pointer (no system drag and drop).
+  // WebKitGTK hands the page no events of a press that moves: there the viewer
+  // follows the drag through GTK and calls fm.gtkDrag (window.NUVIRA_GTK_DRAG).
+  const gtkDrag = !!window.NUVIRA_GTK_DRAG;
   let press = null;
-  function draggedPaths(side, entry) {
-    const s = sides[side];
-    return s.selected.has(entry.path) ? [...s.selected] : [entry.path];
+  function pressRow(ev, side, entry) {
+    if (gtkDrag || ev.button !== 0) return;
+    press = { side, entry, x: ev.clientX, y: ev.clientY, ghost: null };
   }
-  function dropRows(from, paths, target) {
+  function dragMove(x, y) {
+    if (!press) return;
+    if (!press.ghost) {
+      if (Math.hypot(x - press.x, y - press.y) < 6) return;
+      const s = sides[press.side];
+      press.paths = s.selected.has(press.entry.path) ? [...s.selected] : [press.entry.path];
+      press.ghost = document.createElement("div");
+      press.ghost.className = "ghost";
+      press.ghost.textContent = press.paths.length === 1 ? press.entry.name : t("fm.items", { n: press.paths.length });
+      document.body.append(press.ghost);
+    }
+    press.ghost.style.left = `${x + 14}px`;
+    press.ghost.style.top = `${y + 10}px`;
+    const target = dropTarget(x, y);
+    mark(target && target.side !== press.side ? target : null);
+  }
+  function dragEnd(x, y) {
+    const p = press;
+    press = null;
+    if (!p || !p.ghost) return;
+    p.ghost.remove();
     mark(null);
-    if (!target || target.side === from) return;
+    const target = dropTarget(x, y);
+    if (!target || target.side === p.side) return;
     if (!target.dir) {
       toast(t(target.side === "remote" ? "fm.open_remote_folder" : "fm.open_local_folder"));
       return;
     }
-    transfer(from, paths, target.dir);
+    transfer(p.side, p.paths, target.dir);
   }
-  function pressRow(ev, side, entry) {
-    if (nativeDrag || ev.button !== 0) return;
-    press = { side, entry, x: ev.clientX, y: ev.clientY, ghost: null };
-  }
-  function prepareRow(row, side, entry) {
-    if (!nativeDrag) {
-      row.addEventListener("pointerdown", (ev) => pressRow(ev, side, entry));
-      return;
+  // A drag of the engine's own would take the pointer from the page.
+  addEventListener("dragstart", (ev) => ev.preventDefault());
+  addEventListener("pointermove", (ev) => dragMove(ev.clientX, ev.clientY));
+  addEventListener("pointerup", (ev) => dragEnd(ev.clientX, ev.clientY));
+  // From the viewer (WebKitGTK): a drag that started at (x, y), its moves and end.
+  function gtkDragEvent(kind, x, y) {
+    if (kind === "start") {
+      const row = document.elementFromPoint(x, y)?.closest("tr.item");
+      const pane = row && row.closest(".pane");
+      const entry = pane && sides[pane.id].entries.find((e) => e.path === row.dataset.path);
+      press = entry ? { side: pane.id, entry, x, y, ghost: null } : null;
+    } else if (kind === "move") {
+      dragMove(x, y);
+    } else {
+      dragEnd(x, y);
     }
-    row.draggable = true;
-    row.addEventListener("dragstart", (ev) => {
-      press = { side, entry, paths: draggedPaths(side, entry) };
-      ev.dataTransfer.effectAllowed = "copy";
-      ev.dataTransfer.setData("text/plain", press.paths.join(" "));
-    });
-    row.addEventListener("dragend", () => { press = null; mark(null); });
-  }
-  if (nativeDrag) {
-    addEventListener("dragover", (ev) => {
-      if (!press) return;
-      const target = dropTarget(ev.clientX, ev.clientY);
-      const ok = target && target.side !== press.side;
-      mark(ok ? target : null);
-      if (ok) { ev.preventDefault(); ev.dataTransfer.dropEffect = "copy"; }
-    });
-    addEventListener("drop", (ev) => {
-      if (!press) return;
-      ev.preventDefault();
-      const p = press;
-      press = null;
-      dropRows(p.side, p.paths, dropTarget(ev.clientX, ev.clientY));
-    });
-  } else {
-    // A drag of the engine's own would take the pointer from the page.
-    addEventListener("dragstart", (ev) => ev.preventDefault());
-    addEventListener("pointermove", (ev) => {
-      if (!press) return;
-      if (!press.ghost) {
-        if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) < 6) return;
-        press.paths = draggedPaths(press.side, press.entry);
-        press.ghost = document.createElement("div");
-        press.ghost.className = "ghost";
-        press.ghost.textContent = press.paths.length === 1 ? press.entry.name : t("fm.items", { n: press.paths.length });
-        document.body.append(press.ghost);
-      }
-      press.ghost.style.left = `${ev.clientX + 14}px`;
-      press.ghost.style.top = `${ev.clientY + 10}px`;
-      const target = dropTarget(ev.clientX, ev.clientY);
-      mark(target && target.side !== press.side ? target : null);
-    });
-    addEventListener("pointerup", (ev) => {
-      const p = press;
-      press = null;
-      if (!p || !p.ghost) return;
-      p.ghost.remove();
-      dropRows(p.side, p.paths, dropTarget(ev.clientX, ev.clientY));
-    });
   }
 
   // Files and folders dragged from the system's file manager (the WebView's drop
@@ -384,6 +352,7 @@
   }
 
   window.fm = {
+    gtkDrag: gtkDragEvent,
     update(state) {
       if (state.os_drag) osDrag(state.os_drag);
       if (state.notice) toast(state.notice);

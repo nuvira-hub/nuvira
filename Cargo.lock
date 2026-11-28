@@ -3980,6 +3980,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "webkit2gtk",
  "wgpu",
  "windows",
  "winit",
