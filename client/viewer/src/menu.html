@@ -36,6 +36,11 @@
   .check { grid-row: span 2; color: var(--check); font-weight: 700; padding-top: 1px; }
   .label { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hint { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  button.single { grid-template-columns: 18px 1fr; align-items: center; }
+  button.single .check { grid-row: auto; padding-top: 0; }
+  button:disabled { opacity: .45; cursor: default; }
+  button:disabled:hover { background: transparent; }
+  hr { border: 0; border-top: 1px solid #d5e3e8; margin: 4px 6px; }
 </style>
 </head>
 <body>
@@ -56,7 +61,7 @@
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") close();
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      const all = [...document.querySelectorAll("button")];
+      const all = [...document.querySelectorAll("button:not(:disabled)")];
       const i = all.indexOf(document.activeElement);
       const next = e.key === "ArrowDown" ? (i + 1) % all.length : (i - 1 + all.length) % all.length;
       all[next].focus();
@@ -70,6 +75,10 @@
       const box = document.getElementById("items");
       box.replaceChildren();
       for (const item of items) {
+        if (item.action === "-") {
+          box.append(document.createElement("hr"));
+          continue;
+        }
         const b = document.createElement("button");
         b.setAttribute("role", "menuitemradio");
         b.setAttribute("aria-checked", String(Boolean(item.checked)));
@@ -85,17 +94,27 @@
         const full = item.hint ? t(item.hint) : "";
         const colon = full.search(/\s?:\s/);
         hint.textContent = colon > 0 ? full.slice(full.indexOf(":", colon) + 1).trim() : full;
-        b.append(check, label, hint);
-        b.title = full;
+        b.append(check, label);
+        if (hint.textContent) b.append(hint);
+        else b.classList.add("single");
+        b.title = full || "";
+        b.disabled = !!item.disabled;
         b.addEventListener("click", () => {
           open = false;
+          // An item that opens a menu of its own (the guests of a hand-over):
+          // this one closes first.
+          if (item.action.startsWith("menu:")) {
+            send("menuclose");
+            send(item.action);
+            return;
+          }
           send(item.action);
           send("menuclose");
         });
         box.append(b);
       }
       open = true;
-      (box.querySelector('[aria-checked="true"]') || box.firstChild)?.focus();
+      (box.querySelector('button[aria-checked="true"]:not(:disabled)') || box.querySelector("button:not(:disabled)"))?.focus();
     },
   };
 </script>

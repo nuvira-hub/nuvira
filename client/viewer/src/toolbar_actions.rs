@@ -145,7 +145,13 @@ impl App {
                     let hint = t("tb.handover_hint");
                     let list: Vec<toolbar::MenuItem> = items
                         .iter()
-                        .map(|(action, name)| toolbar::MenuItem { action, label: name, hint: &hint, checked: false })
+                        .map(|(action, name)| toolbar::MenuItem {
+                            action,
+                            label: name,
+                            hint: &hint,
+                            checked: false,
+                            disabled: false,
+                        })
                         .collect();
                     if menu.is_open() || list.is_empty() {
                         menu.hide();
@@ -175,6 +181,7 @@ impl App {
                         label,
                         hint,
                         checked: name == current,
+                        disabled: false,
                     })
                     .collect();
                     // A second click on the button closes it.
@@ -183,6 +190,18 @@ impl App {
                     } else {
                         menu.show(f64::from(x), &items);
                         // The open menu keeps the keyboard.
+                        return;
+                    }
+                }
+            }
+            Action::MenuList(x, items) => {
+                if let Some(menu) = self.menu.as_mut() {
+                    let list: Vec<toolbar::MenuItem> = items.iter().map(toolbar::OwnedMenuItem::borrowed).collect();
+                    // A second click on the same button closes it.
+                    if menu.is_open() || list.is_empty() {
+                        menu.hide();
+                    } else {
+                        menu.show(f64::from(x), &list);
                         return;
                     }
                 }

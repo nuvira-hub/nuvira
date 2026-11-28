@@ -38,6 +38,7 @@ const CODE: (f64, f64) = (440.0, 150.0);
 const MENU_WIDTH: f64 = 300.0;
 const MENU_ITEM: f64 = 40.0;
 const MENU_PADDING: f64 = 8.0;
+const MENU_SEPARATOR: f64 = 9.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -100,6 +101,9 @@ pub enum Action {
     HandOverConfirmed(u64),
     /// Switch sides: shows this computer's screen there, or takes control back.
     SwitchSides,
+    /// One of the toolbar's drop-down groups (View, Tools, Actions), with the
+    /// buttons it holds as the page sees them now, under `x`.
+    MenuList(i32, Vec<OwnedMenuItem>),
     /// The pen on or off (drawing on the remote screen).
     Draw,
     DrawTool(crate::drawing::Tool),
@@ -120,6 +124,10 @@ impl Action {
         if let Some(rest) = s.strip_prefix("menu:") {
             let (kind, x) = rest.split_once(':')?;
             return Some(Self::Menu(kind.to_string(), x.parse().ok()?));
+        }
+        if let Some(rest) = s.strip_prefix("menulist:") {
+            let (x, json) = rest.split_once(':')?;
+            return Some(Self::MenuList(x.parse().ok()?, serde_json::from_str(json).ok()?));
         }
         if let Some(id) = s.strip_prefix("handover:") {
             return id.parse().ok().map(Self::HandOver);
@@ -292,17 +300,45 @@ pub struct Menu {
     _context: WebContext,
 }
 
-/// An item of the menu: the action sent when chosen, its name and hint as string keys.
+/// An item of the menu: the action sent when chosen, its name and hint as string
+/// keys (or plain text); `action` "-" is a separator.
 pub struct MenuItem<'a> {
     pub action: &'a str,
     pub label: &'a str,
     pub hint: &'a str,
     pub checked: bool,
+    pub disabled: bool,
+}
+
+/// An item of a drop-down group, as the toolbar's page sends it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct OwnedMenuItem {
+    pub action: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(default)]
+    pub checked: bool,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+impl OwnedMenuItem {
+    pub fn borrowed(&self) -> MenuItem<'_> {
+        MenuItem {
+            action: &self.action,
+            label: &self.label,
+            hint: &self.hint,
+            checked: self.checked,
+            disabled: self.disabled,
+        }
+    }
 }
 
 impl Menu {
     pub fn new(window: Arc<Window>, proxy: EventLoopProxy<NetEvent>) -> Result<Self> {
-        let bounds = menu_bounds(&window, 0.0, 1);
+        let bounds = menu_bounds(&window, 0.0, MENU_PADDING + MENU_ITEM);
         let (webview, context) = child_webview(&window, proxy, MENU_HTML, bounds, false).context("menu WebView")?;
         // As the chat panel: GTK maps the window only when it handles its events.
         #[cfg(target_os = "linux")]
@@ -326,15 +362,18 @@ impl Menu {
             .iter()
             .map(|i| {
                 format!(
-                    "{{action:{},label:{},hint:{},checked:{}}}",
+                    "{{action:{},label:{},hint:{},checked:{},disabled:{}}}",
                     js_string(i.action),
                     js_string(i.label),
                     js_string(i.hint),
-                    i.checked
+                    i.checked,
+                    i.disabled
                 )
             })
             .collect();
-        let _ = self.webview.set_bounds(menu_bounds(&self.window, x, items.len()));
+        let separators = items.iter().filter(|i| i.action == "-").count();
+        let height = MENU_PADDING + MENU_ITEM * (items.len() - separators) as f64 + MENU_SEPARATOR * separators as f64;
+        let _ = self.webview.set_bounds(menu_bounds(&self.window, x, height));
         let _ = self.webview.evaluate_script(&format!("window.nuvira && nuvira.show([{}])", list.join(",")));
         let _ = self.webview.set_visible(true);
         let _ = self.webview.focus();
@@ -351,11 +390,11 @@ impl Menu {
 }
 
 /// Under the toolbar, from the button's left edge, kept inside the window.
-fn menu_bounds(window: &Window, x: f64, items: usize) -> Rect {
+fn menu_bounds(window: &Window, x: f64, height: f64) -> Rect {
     let inner = window.inner_size().to_logical::<f64>(window.scale_factor());
     let bar_left = ((inner.width - BAR.0.min(inner.width)) / 2.0).round();
     let w = MENU_WIDTH.min(inner.width);
-    let h = (MENU_PADDING + MENU_ITEM * items as f64).min((inner.height - BAR.1 - 2.0).max(0.0));
+    let h = height.min((inner.height - BAR.1 - 2.0).max(0.0));
     let left = (bar_left + x).min(inner.width - w).max(0.0).round();
     Rect { position: LogicalPosition::new(left, BAR.1 + 2.0).into(), size: LogicalSize::new(w, h).into() }
 }
@@ -552,6 +591,11 @@ mod tests {
     fn menu_actions() {
         assert_eq!(Action::parse("menu:quality:412"), Some(Action::Menu("quality".into(), 412)));
         assert_eq!(Action::parse("menu:quality:x"), None);
+        let list = Action::parse(r#"menulist:120:[{"action":"files","label":"File","checked":true},{"action":"-"}]"#);
+        let Some(Action::MenuList(120, items)) = list else { panic!("{list:?}") };
+        assert_eq!(items.len(), 2);
+        assert!(items[0].checked && !items[0].disabled && items[1].action == "-");
+        assert_eq!(Action::parse("menulist:1:not json"), None);
         assert_eq!(Action::parse("menuclose"), Some(Action::MenuClose));
     }
 
