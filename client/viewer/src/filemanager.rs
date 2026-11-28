@@ -174,6 +174,21 @@ impl FileManager {
     }
 
     pub fn window_event(&mut self, event: &WindowEvent) {
+        // Linux (X11): the drag can reach the window (XdndAware, winit) rather than the
+        // WebKitGTK view embedded in it; winit tells no position: the remote folder shown.
+        #[cfg(target_os = "linux")]
+        {
+            let os_drag = |kind: &str, path: Option<&PathBuf>| {
+                let paths: Vec<String> = path.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                json!({ "op": "os_drag", "kind": kind, "paths": paths, "x": -1, "y": -1 }).to_string()
+            };
+            match event {
+                WindowEvent::HoveredFile(path) => self.message(&os_drag("enter", Some(path))),
+                WindowEvent::HoveredFileCancelled => self.message(&os_drag("leave", None)),
+                WindowEvent::DroppedFile(path) => self.message(&os_drag("drop", Some(path))),
+                _ => {}
+            }
+        }
         match event {
             WindowEvent::CloseRequested => self.ui = None,
             WindowEvent::Resized(_) => {
