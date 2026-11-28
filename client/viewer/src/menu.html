@@ -97,7 +97,8 @@
         b.append(check, label);
         if (hint.textContent) b.append(hint);
         else b.classList.add("single");
-        b.title = full || "";
+        // No tooltip: the hint is on the second line, and WebKitGTK's tooltip stayed
+        // over the items below, taking their clicks.
         b.disabled = !!item.disabled;
         b.addEventListener("click", () => {
           open = false;
