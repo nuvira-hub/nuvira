@@ -47,6 +47,10 @@ impl App {
             self.printing.window_event(&event);
             return;
         }
+        // The pen on: the mouse and keyboard draw here instead of going there.
+        if self.drawing_event(&event) {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => {
                 self.release_keys();

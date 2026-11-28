@@ -14,6 +14,13 @@ impl App {
         use toolbar::Action;
         match action {
             Action::SecureAttention => self.send(Event::SecureAttention(SecureAttention {})),
+            Action::Draw => self.toggle_drawing(),
+            Action::DrawTool(tool) => self.set_draw_tool(tool),
+            Action::DrawColor(color) => self.set_draw_color(color),
+            Action::DrawKeep => self.toggle_draw_keep(),
+            Action::DrawUndo => self.undo_drawing(),
+            Action::DrawClear => self.clear_drawings(),
+            Action::DrawTest => self.draw_test(),
             Action::ViewOnly => {
                 if !self.view_only {
                     // Before stopping sending, whatever is pressed is released.

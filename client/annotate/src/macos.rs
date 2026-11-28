@@ -44,7 +44,12 @@ impl Helper {
         let exe = std::env::current_exe()?;
         let mut child = std::process::Command::new(exe)
             .arg(ARG)
-            .args([area.left.to_string(), area.top.to_string(), area.width.to_string(), area.height.to_string()])
+            .args([
+                area.left.to_string(),
+                area.top.to_string(),
+                area.width.to_string(),
+                area.height.to_string(),
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -212,7 +217,9 @@ fn frame_of(area: Area) -> NSRect {
     let most = screens.iter().map(|s| s.4).fold(1.0, f64::max);
     // One screen streamed: that screen's points; all of them: at the largest scale.
     let one = screens.iter().find(|s| {
-        (s.0 * most) as i32 == area.left && (s.1 * most) as i32 == area.top && (s.2 * s.4) as u32 == area.width
+        (s.0 * most) as i32 == area.left
+            && (s.1 * most) as i32 == area.top
+            && (s.2 * s.4) as u32 == area.width
     });
     let (x, y, w, h) = match one {
         Some(s) => (s.0, s.1, s.2, s.3),
@@ -288,7 +295,8 @@ mod tests {
 
     #[test]
     fn commands_survive_the_pipe() {
-        let a = nuvira_proto::v1::Annotation { id: 7, points: vec![0.5, 0.25], done: true, ..Default::default() };
+        let a =
+            nuvira_proto::v1::Annotation { id: 7, points: vec![0.5, 0.25], done: true, ..Default::default() };
         let mut bytes = encode(&Command::Draw(a.clone()));
         bytes.extend(encode(&Command::Area(Area { left: -10, top: 20, width: 300, height: 400 })));
         let mut input = bytes.as_slice();

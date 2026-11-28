@@ -399,6 +399,7 @@ pub(super) async fn handshake(
             wallpaper: false,
             restart_safe_mode: false,
             microphone: false,
+            annotations: false,
         });
         return Ok((ctrl_tx, ctrl_rx, None, None, false, false));
     }
@@ -438,6 +439,7 @@ pub(super) async fn handshake(
         wallpaper: agent.wallpaper,
         restart_safe_mode: agent.restart && agent.restart_safe_mode,
         microphone: agent.microphone && !terminal_only && nuvira_audio::microphone::available(),
+        annotations: agent.annotations && !terminal_only,
     });
 
     let input_tx = FramedSend::new(conn.open_uni().await?);

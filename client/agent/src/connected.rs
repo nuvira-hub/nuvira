@@ -81,6 +81,9 @@ pub(crate) async fn run_session(
         .filter(|_| nuvira_capture::wallpaper::available())
         .map(|g| g.ctx.access_dir.join(WALLPAPER_STATE));
     let _wallpaper = RestoreWallpaper(wallpaper_state.clone());
+    // The technician's drawings on this screen (any viewer of the session, each in
+    // a window of its own): where the system can show them.
+    let annotations_offered = !terminal_only && config.synthetic.is_none() && nuvira_annotate::available();
     // Minutes without activity after which the session ends: the computer's
     // setting and the server's rules, the shorter (0: never). Not for guests nor
     // terminal-only sessions.
@@ -231,6 +234,7 @@ pub(crate) async fn run_session(
         lock_on_end: gate.is_some() && lock::available(),
         idle_limit: idle_limit > 0,
         wallpaper: wallpaper_state.is_some(),
+        annotations: annotations_offered,
         restart_safe_mode: safe_mode_offered,
         microphone: mic_offered,
         // Files through the clipboard: with the clipboard and the files.
@@ -394,6 +398,9 @@ pub(crate) async fn run_session(
         stats: stats.clone(),
     };
     let (mut display, first) = source.start(config.display).await?;
+    // Opened with the first drawing, closed with the session.
+    let mut annotations: Option<nuvira_annotate::Overlay> = None;
+    let mut annotations_failed = false;
     ctrl_tx.send(&video_format(&display)).await?;
     if let Some(msg) = displays_message(config, &display) {
         ctrl_tx.send(&msg).await?;
@@ -1221,6 +1228,26 @@ pub(crate) async fn run_session(
                     info!(on = set.on, played = state.on, "technician's microphone asked");
                     let _ = mic_on_tx.send(set.on && mic_offered);
                     ctrl_tx.send(&control(Msg::MicrophoneState(state))).await?;
+                }
+                Some(Msg::Annotation(a)) if annotations_offered && !annotations_failed => {
+                    let r = screen_rect(&display);
+                    let area = nuvira_annotate::Area { left: r.left, top: r.top, width: r.width, height: r.height };
+                    if annotations.is_none() {
+                        match nuvira_annotate::Overlay::start(area) {
+                            Ok(overlay) => {
+                                info!("drawings of the viewer shown on the screen");
+                                annotations = Some(overlay);
+                            }
+                            Err(e) => {
+                                warn!("drawings cannot be shown: {e:#}");
+                                annotations_failed = true;
+                            }
+                        }
+                    }
+                    if let Some(overlay) = &annotations {
+                        overlay.set_area(area);
+                        overlay.draw(a);
+                    }
                 }
                 Some(Msg::SetWallpaper(set)) => {
                     if let Some(state) = wallpaper_state.clone() {

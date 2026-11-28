@@ -86,6 +86,7 @@ pub(crate) fn local_hello() -> Hello {
         two_factor: false,
         idle_limit: false,
         wallpaper: false,
+        annotations: false,
         restart_safe_mode: false,
         microphone: false,
         reopen: false,

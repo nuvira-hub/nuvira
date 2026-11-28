@@ -100,6 +100,16 @@ pub enum Action {
     HandOverConfirmed(u64),
     /// Switch sides: shows this computer's screen there, or takes control back.
     SwitchSides,
+    /// The pen on or off (drawing on the remote screen).
+    Draw,
+    DrawTool(crate::drawing::Tool),
+    /// 0xRRGGBB.
+    DrawColor(u32),
+    DrawKeep,
+    DrawUndo,
+    DrawClear,
+    /// Tests: a few drawings sent (`--draw-after`).
+    DrawTest,
 }
 
 impl Action {
@@ -119,6 +129,12 @@ impl Action {
         }
         if let Some(text) = s.strip_prefix("chat:") {
             return Some(Self::ChatSend(text.to_string()));
+        }
+        if let Some(name) = s.strip_prefix("draw-tool:") {
+            return crate::drawing::Tool::parse(name).map(Self::DrawTool);
+        }
+        if let Some(hex) = s.strip_prefix("draw-color:") {
+            return u32::from_str_radix(hex, 16).ok().map(Self::DrawColor);
         }
         if let Some(name) = s.strip_prefix("quality:") {
             return Some(Self::Quality(match name {
@@ -152,6 +168,10 @@ impl Action {
             "files" => Self::FileManager,
             "menuclose" => Self::MenuClose,
             "switch" => Self::SwitchSides,
+            "draw" => Self::Draw,
+            "draw-keep" => Self::DrawKeep,
+            "draw-undo" => Self::DrawUndo,
+            "draw-clear" => Self::DrawClear,
             _ => return None,
         })
     }

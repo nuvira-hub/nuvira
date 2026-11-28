@@ -209,6 +209,11 @@ struct Args {
     #[arg(long, hide = true, value_name = "SECONDS")]
     screenshot_after: Option<u64>,
 
+    /// Tests: this many seconds after connecting, sends a few drawings to the
+    /// remote screen, kept (as the toolbar's pen would).
+    #[arg(long, hide = true, value_name = "SECONDS")]
+    draw_after: Option<u64>,
+
     /// File manager, automated tests: downloads this remote file into --download-dir
     /// once connected (repeatable), then exits when all transfers are over.
     #[arg(long, value_name = "REMOTE_FILE")]
@@ -304,6 +309,9 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         shown: None,
         saving_screenshot: false,
         screenshot_after: args.screenshot_after,
+        draw_after: args.draw_after,
+        annotations_offered: false,
+        drawing: Default::default(),
         lock: LockOnEnd { wanted: args.lock_on_end, ..LockOnEnd::default() },
         idle_warned: false,
         hide_wallpaper: args.hide_wallpaper,

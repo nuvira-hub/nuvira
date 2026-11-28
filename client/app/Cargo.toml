@@ -21,6 +21,7 @@ nuvira-service = { path = "../service" }
 nuvira-update = { path = "../update" }
 nuvira-viewer = { path = "../viewer" }
 nuvira-capture.workspace = true
+nuvira-annotate.workspace = true
 nuvira-codec.workspace = true
 nuvira-discovery.workspace = true
 nuvira-i18n.workspace = true

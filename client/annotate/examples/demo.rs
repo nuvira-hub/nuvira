@@ -13,7 +13,12 @@ fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter("info").init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let n = |i: usize, d: i64| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
-    let area = Area { left: n(0, 0) as i32, top: n(1, 0) as i32, width: n(2, 1280) as u32, height: n(3, 720) as u32 };
+    let area = Area {
+        left: n(0, 0) as i32,
+        top: n(1, 0) as i32,
+        width: n(2, 1280) as u32,
+        height: n(3, 720) as u32,
+    };
     let seconds = n(4, 8) as u64;
     let overlay = Overlay::start(area)?;
     let a = |id: u32, tool: AnnotationTool, color: u32, points: &[f32], text: &str, keep: bool| Annotation {

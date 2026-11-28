@@ -162,7 +162,8 @@ impl Board {
             let px = |(x, y): (f32, f32)| (x * w, y * h);
             match d.tool {
                 AnnotationTool::AnnotationPen | AnnotationTool::AnnotationHighlighter => {
-                    let width = if d.tool == AnnotationTool::AnnotationHighlighter { line * 4.0 } else { line };
+                    let width =
+                        if d.tool == AnnotationTool::AnnotationHighlighter { line * 4.0 } else { line };
                     let mut pb = PathBuilder::new();
                     let mut points = d.points.iter().map(|p| px(*p));
                     let Some(first) = points.next() else { continue };
@@ -220,7 +221,8 @@ impl Board {
                 AnnotationTool::AnnotationRectangle | AnnotationTool::AnnotationEllipse => {
                     let (Some(a), Some(b)) = (d.points.first(), d.points.get(1)) else { continue };
                     let ((x0, y0), (x1, y1)) = (px(*a), px(*b));
-                    let Some(rect) = tiny_skia::Rect::from_ltrb(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
+                    let Some(rect) =
+                        tiny_skia::Rect::from_ltrb(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
                     else {
                         continue;
                     };

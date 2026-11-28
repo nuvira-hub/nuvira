@@ -85,6 +85,8 @@ pub enum NetEvent {
         restart_safe_mode: bool,
         /// It plays this computer's microphone (SetMicrophone).
         microphone: bool,
+        /// It shows drawings on its screen (Annotation).
+        annotations: bool,
     },
     /// Whether the microphone is played there, or why not ("@key").
     Microphone {

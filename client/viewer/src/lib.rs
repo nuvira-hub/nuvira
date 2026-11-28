@@ -7,6 +7,7 @@
 
 mod cli;
 mod cpu;
+mod drawing;
 mod filemanager;
 mod keys;
 mod net;
@@ -257,6 +258,11 @@ struct App {
     saving_screenshot: bool,
     /// `--screenshot-after`.
     screenshot_after: Option<u64>,
+    /// Tests: this many seconds after connecting, sends a few drawings.
+    draw_after: Option<u64>,
+    /// The agent shows drawings (A8), and the pen's state.
+    annotations_offered: bool,
+    drawing: drawing::Drawing,
     /// Locking the remote computer at the end of the session.
     lock: LockOnEnd,
     /// `--hide-wallpaper`: asked again at every connection.

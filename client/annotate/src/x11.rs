@@ -126,7 +126,12 @@ impl Surface for Window {
                     while x < w && row[(x * 4 + 3) as usize] >= 96 {
                         x += 1;
                     }
-                    rects.push(Rectangle { x: start as i16, y: y as i16, width: (x - start) as u16, height: 1 });
+                    rects.push(Rectangle {
+                        x: start as i16,
+                        y: y as i16,
+                        width: (x - start) as u16,
+                        height: 1,
+                    });
                 }
             }
             let _ = self.conn.shape_rectangles(
@@ -139,14 +144,26 @@ impl Surface for Window {
                 &rects,
             );
         }
-        let _ = self.conn.put_image(ImageFormat::Z_PIXMAP, self.win, self.gc, w as u16, h as u16, 0, 0, 0, 32, &data);
+        let _ = self.conn.put_image(
+            ImageFormat::Z_PIXMAP,
+            self.win,
+            self.gc,
+            w as u16,
+            h as u16,
+            0,
+            0,
+            0,
+            32,
+            &data,
+        );
         self.last = Some((data, w as u16, h as u16));
         if !self.mapped {
             let _ = self.conn.map_window(self.win);
             self.mapped = true;
         }
         if self.raised.elapsed() > Duration::from_millis(500) {
-            let _ = self.conn.configure_window(self.win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+            let _ =
+                self.conn.configure_window(self.win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
             self.raised = Instant::now();
         }
         let _ = self.conn.flush();

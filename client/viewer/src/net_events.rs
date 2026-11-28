@@ -68,8 +68,16 @@ impl App {
                 wallpaper,
                 restart_safe_mode,
                 microphone,
+                annotations,
             } => {
                 self.restart_safe_mode = restart_safe_mode;
+                self.annotations_offered = annotations;
+                if !annotations && self.drawing.on {
+                    self.toggle_drawing();
+                }
+                if let Some(toolbar) = &self.toolbar {
+                    toolbar.update(&format!("{{annotations:{annotations}}}"));
+                }
                 // Off at every connection: the technician turns it on.
                 self.microphone = (microphone, false);
                 if microphone && self.microphone_at_start {
@@ -220,6 +228,13 @@ impl App {
                 println!("@connected\t{agent}");
                 for path in std::mem::take(&mut self.pending_files) {
                     self.send_file(path);
+                }
+                if let Some(secs) = self.draw_after.take() {
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(secs));
+                        let _ = proxy.send_event(NetEvent::Toolbar(toolbar::Action::DrawTest));
+                    });
                 }
                 if let Some(secs) = self.screenshot_after.take() {
                     let proxy = self.proxy.clone();

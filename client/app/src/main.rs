@@ -840,6 +840,8 @@ fn main() {
     nuvira_input::privacy::overlay_if_asked();
     // macOS: the wallpaper's helper (see nuvira_capture::wallpaper).
     nuvira_capture::wallpaper::helper_if_asked();
+    // macOS: the window of the technician's drawings (see nuvira_annotate).
+    nuvira_annotate::helper_if_asked();
     // Before anything can replace the file (an update).
     started_as();
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
