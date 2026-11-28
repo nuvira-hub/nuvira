@@ -171,7 +171,9 @@
       row.addEventListener("dblclick", () => {
         if (e.dir) { s.selected.clear(); list(side, e.path); buttons(); }
       });
+      // Both: WebKitGTK sometimes gave a mousedown without its pointerdown.
       row.addEventListener("pointerdown", (ev) => pressRow(ev, side, e));
+      row.addEventListener("mousedown", (ev) => pressRow(ev, side, e));
       body.append(row);
     }
     box.replaceChildren(table);
@@ -240,9 +242,9 @@
   // Dragging rows to the other pane, with the pointer (no system drag and drop).
   let press = null;
   function pressRow(ev, side, entry) {
-    if (ev.button !== 0) return;
+    if (ev.button !== 0 || (press && press.entry === entry)) return;
     press = { side, entry, x: ev.clientX, y: ev.clientY, ghost: null };
-    send({ op: "log", text: `pointerdown ${side} ${entry.name} type=${ev.pointerType}` });
+    send({ op: "log", text: `${ev.type} ${side} ${entry.name}` });
   }
   // A drag of the engine's own (WebKitGTK drags the row's text) would take the
   // pointer: no more moves reach the page until the button is released.
@@ -252,9 +254,8 @@
   });
   addEventListener("selectstart", (ev) => { if (press) ev.preventDefault(); });
   let moves = 0;
-  addEventListener("mousemove", (ev) => { if (press && ++moves % 20 === 0) send({ op: "log", text: `mousemove ${moves} buttons=${ev.buttons}` }); });
-  addEventListener("pointermove", (ev) => {
-    if (press && moves % 20 === 1) send({ op: "log", text: `pointermove buttons=${ev.buttons}` });
+  function pressMove(ev) {
+    if (press && ++moves % 20 === 0) send({ op: "log", text: `${ev.type} ${moves} buttons=${ev.buttons}` });
     if (!press) return;
     if (!press.ghost) {
       if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) < 6) return;
@@ -270,10 +271,12 @@
     press.ghost.style.top = `${ev.clientY + 10}px`;
     const target = dropTarget(ev.clientX, ev.clientY);
     mark(target && target.side !== press.side ? target : null);
-  });
+  }
+  addEventListener("pointermove", pressMove);
+  addEventListener("mousemove", pressMove);
   addEventListener("pointercancel", () => send({ op: "log", text: "pointercancel" }));
-  addEventListener("pointerup", (ev) => {
-    send({ op: "log", text: `pointerup press=${!!press}` });
+  function release(ev) {
+    send({ op: "log", text: `${ev.type} press=${!!press}` });
     const p = press;
     press = null;
     if (!p || !p.ghost) return;
@@ -286,7 +289,9 @@
       return;
     }
     transfer(p.side, p.paths, target.dir);
-  });
+  }
+  addEventListener("pointerup", release);
+  addEventListener("mouseup", release);
 
   // Files and folders dragged from the system's file manager (the WebView's drop
   // handler): onto the remote pane they are sent to the folder under the pointer.
