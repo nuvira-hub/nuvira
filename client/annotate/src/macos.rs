@@ -132,8 +132,8 @@ fn decode(input: &mut impl Read) -> Option<Command> {
 }
 
 thread_local! {
-    /// The window (main thread only).
-    static WINDOW: RefCell<Option<Retained<NSWindow>>> = const { RefCell::new(None) };
+    /// The windows, one per screen covered (main thread only).
+    static WINDOWS: RefCell<Vec<Retained<NSWindow>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The helper: never returns.
@@ -149,8 +149,6 @@ pub fn run_helper() -> ! {
     let app = NSApplication::sharedApplication(mtm);
     // No Dock icon, no menu bar.
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    let window = make_window(mtm, frame_of(area));
-    WINDOW.with_borrow_mut(|w| *w = Some(window));
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut input = std::io::stdin().lock();
@@ -163,7 +161,7 @@ pub fn run_helper() -> ! {
         std::process::exit(0);
     });
     std::thread::spawn(move || {
-        crate::run(MainQueue, rx, area);
+        crate::run(MainQueue { pieces: Vec::new() }, rx, area);
         std::process::exit(0);
     });
     app.run();
@@ -171,7 +169,7 @@ pub fn run_helper() -> ! {
 }
 
 fn make_window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
-    // SAFETY: plain window creation on the main thread; kept in WINDOW.
+    // SAFETY: plain window creation on the main thread; kept in WINDOWS.
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
@@ -199,11 +197,54 @@ fn make_window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
     window
 }
 
-/// The window's frame (Cocoa points, origin at the bottom left of the main
-/// screen) for the capture's pixels `area`, laid out as `nuvira_capture` does:
-/// each screen's position in points times the largest scale, its own pixels.
-fn frame_of(area: Area) -> NSRect {
-    let screens: Vec<(f64, f64, f64, f64, f64)> = CGDisplay::active_displays()
+/// A screen: left, top, width, height in global points, and its pixels per point.
+type Screen = (f64, f64, f64, f64, f64);
+
+/// The part of the drawings' picture one window shows: its frame in global points
+/// (top-left origin) and the rectangle of the picture, in its pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Piece {
+    points: (f64, f64, f64, f64),
+    crop: (u32, u32, u32, u32),
+}
+
+/// The windows for the capture's pixels `area`, laid out as `nuvira_capture` does:
+/// one screen streamed, its own pixels; all of them, each screen's position in
+/// points times the largest scale, side by side. A window cannot span screens on
+/// macOS (each screen has its own Spaces): one window per screen covered.
+fn pieces(screens: &[Screen], area: Area) -> Vec<Piece> {
+    let most = screens.iter().map(|s| s.4).fold(1.0, f64::max);
+    if let Some(s) = screens.iter().find(|s| {
+        (s.0 * most) as i32 == area.left
+            && (s.1 * most) as i32 == area.top
+            && (s.2 * s.4) as u32 == area.width
+    }) {
+        return vec![Piece { points: (s.0, s.1, s.2, s.3), crop: (0, 0, area.width, area.height) }];
+    }
+    screens
+        .iter()
+        .filter_map(|s| {
+            // The screen in the picture's pixels.
+            let l = (s.0 * most).round() as i64 - area.left as i64;
+            let t = (s.1 * most).round() as i64 - area.top as i64;
+            let (w, h) = ((s.2 * most).round() as i64, (s.3 * most).round() as i64);
+            let (x0, y0) = (l.max(0), t.max(0));
+            let (x1, y1) = ((l + w).min(area.width as i64), (t + h).min(area.height as i64));
+            (x1 > x0 && y1 > y0).then(|| Piece {
+                points: (
+                    s.0 + (x0 - l) as f64 / most,
+                    s.1 + (y0 - t) as f64 / most,
+                    (x1 - x0) as f64 / most,
+                    (y1 - y0) as f64 / most,
+                ),
+                crop: (x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32),
+            })
+        })
+        .collect()
+}
+
+fn screens() -> Vec<Screen> {
+    CGDisplay::active_displays()
         .unwrap_or_default()
         .into_iter()
         .map(|id| {
@@ -213,77 +254,89 @@ fn frame_of(area: Area) -> NSRect {
             let scale = (pixels as f64 / b.size.width.max(1.0)).max(1.0);
             (b.origin.x, b.origin.y, b.size.width, b.size.height, scale)
         })
-        .collect();
-    let most = screens.iter().map(|s| s.4).fold(1.0, f64::max);
-    // One screen streamed: that screen's points; all of them: at the largest scale.
-    let one = screens.iter().find(|s| {
-        (s.0 * most) as i32 == area.left
-            && (s.1 * most) as i32 == area.top
-            && (s.2 * s.4) as u32 == area.width
-    });
-    let (x, y, w, h) = match one {
-        Some(s) => (s.0, s.1, s.2, s.3),
-        None => (
-            area.left as f64 / most,
-            area.top as f64 / most,
-            area.width as f64 / most,
-            area.height as f64 / most,
-        ),
-    };
+        .collect()
+}
+
+/// Cocoa's frame (origin at the bottom left of the main screen) of global points.
+fn cocoa_frame((x, y, w, h): (f64, f64, f64, f64)) -> NSRect {
     let main_height = CGDisplay::main().bounds().size.height;
     NSRect::new(NSPoint::new(x, main_height - y - h), NSSize::new(w, h))
 }
 
 /// The helper's [`Surface`]: every step done on the main thread.
-struct MainQueue;
+struct MainQueue {
+    pieces: Vec<Piece>,
+}
 
-fn on_main(work: impl FnOnce(&NSWindow) + Send + 'static) {
+fn on_main(work: impl FnOnce(MainThreadMarker, &mut Vec<Retained<NSWindow>>) + Send + 'static) {
     dispatch2::DispatchQueue::main().exec_async(move || {
-        WINDOW.with_borrow(|w| {
-            if let Some(window) = w {
-                work(window);
-            }
-        });
+        // SAFETY: work given to the main queue runs on the main thread.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        WINDOWS.with_borrow_mut(|windows| work(mtm, windows));
     });
 }
 
 impl Surface for MainQueue {
     fn place(&mut self, area: Area) {
-        on_main(move |window| window.setFrame_display(frame_of(area), false));
+        self.pieces = pieces(&screens(), area);
+        let frames: Vec<_> = self.pieces.iter().map(|p| p.points).collect();
+        on_main(move |mtm, windows| {
+            for w in windows.drain(..) {
+                w.close();
+            }
+            *windows = frames.into_iter().map(|f| make_window(mtm, cocoa_frame(f))).collect();
+        });
     }
 
     fn show(&mut self, pixmap: &Pixmap) {
-        let (w, h) = (pixmap.width(), pixmap.height());
-        let data = Arc::new(pixmap.data().to_vec());
-        on_main(move |window| {
-            let provider = CGDataProvider::from_buffer(data);
-            let image = CGImage::new(
-                w as usize,
-                h as usize,
-                8,
-                32,
-                w as usize * 4,
-                &CGColorSpace::create_device_rgb(),
-                kCGImageAlphaPremultipliedLast,
-                &provider,
-                false,
-                kCGRenderingIntentDefault,
-            );
-            if let Some(layer) = window.contentView().and_then(|v| v.layer()) {
-                // SAFETY: a CGImage is an object the layer takes as its contents.
-                unsafe {
-                    let object = &*(foreign_types::ForeignType::as_ptr(&image) as *const AnyObject);
-                    layer.setContents(Some(object));
+        let parts: Vec<(Arc<Vec<u8>>, u32, u32)> = self
+            .pieces
+            .iter()
+            .map(|p| {
+                let (x, y, w, h) = p.crop;
+                let part = tiny_skia::IntRect::from_xywh(x as i32, y as i32, w, h)
+                    .and_then(|r| pixmap.clone_rect(r));
+                match part {
+                    Some(part) => (Arc::new(part.data().to_vec()), part.width(), part.height()),
+                    None => (Arc::new(vec![0; 4]), 1, 1),
                 }
-            }
-            if !window.isVisible() {
-                window.orderFrontRegardless();
+            })
+            .collect();
+        on_main(move |_, windows| {
+            for (window, (data, w, h)) in windows.iter().zip(parts) {
+                let provider = CGDataProvider::from_buffer(data);
+                let image = CGImage::new(
+                    w as usize,
+                    h as usize,
+                    8,
+                    32,
+                    w as usize * 4,
+                    &CGColorSpace::create_device_rgb(),
+                    kCGImageAlphaPremultipliedLast,
+                    &provider,
+                    false,
+                    kCGRenderingIntentDefault,
+                );
+                if let Some(layer) = window.contentView().and_then(|v| v.layer()) {
+                    // SAFETY: a CGImage is an object the layer takes as its contents.
+                    unsafe {
+                        let object = &*(foreign_types::ForeignType::as_ptr(&image) as *const AnyObject);
+                        layer.setContents(Some(object));
+                    }
+                }
+                if !window.isVisible() {
+                    window.orderFrontRegardless();
+                }
             }
         });
     }
 
     fn hide(&mut self) {
-        on_main(|window| window.orderOut(None));
+        on_main(|_, windows| {
+            for w in windows.iter() {
+                w.orderOut(None);
+            }
+        });
     }
 
     fn pump(&mut self) {}
@@ -292,6 +345,22 @@ impl Surface for MainQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_screens_get_a_window_each() {
+        // Main 1920x1080 at scale 1, a Retina 1280x720 points to its right.
+        let screens = [(0.0, 0.0, 1920.0, 1080.0, 1.0), (1920.0, 0.0, 1280.0, 720.0, 2.0)];
+        let p = pieces(&screens, Area { left: 0, top: 0, width: 6400, height: 2160 });
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0], Piece { points: (0.0, 0.0, 1920.0, 1080.0), crop: (0, 0, 3840, 2160) });
+        assert_eq!(p[1], Piece { points: (1920.0, 0.0, 1280.0, 720.0), crop: (3840, 0, 2560, 1440) });
+        // One screen: that screen's own pixels.
+        let one = pieces(&screens, Area { left: 3840, top: 0, width: 2560, height: 1440 });
+        assert_eq!(one, vec![Piece { points: (1920.0, 0.0, 1280.0, 720.0), crop: (0, 0, 2560, 1440) }]);
+        let main = pieces(&screens, Area { left: 0, top: 0, width: 1920, height: 1080 });
+        assert_eq!(main.len(), 1);
+        assert_eq!(main[0].points, (0.0, 0.0, 1920.0, 1080.0));
+    }
 
     #[test]
     fn commands_survive_the_pipe() {
