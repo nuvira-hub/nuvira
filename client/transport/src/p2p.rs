@@ -81,7 +81,7 @@ fn reachable(addr: SocketAddr, ipv6_socket: bool) -> bool {
 
 /// The session's UDP socket: dual-stack if the system has IPv6, otherwise of the
 /// relay's family (IPv6 off, or a system without dual-stack sockets).
-fn session_udp(relay: SocketAddr) -> std::io::Result<UdpSocket> {
+pub(crate) fn session_udp(relay: SocketAddr) -> std::io::Result<UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
     let dual = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)).and_then(|s| {
         s.set_only_v6(false)?;
@@ -422,7 +422,7 @@ async fn session_socket(route: &Route) -> Result<(UdpSocket, Vec<SocketAddr>)> {
 /// relay and directly.
 pub async fn agent_endpoint(identity: &Identity, route: &Route) -> Result<Endpoint> {
     let (certs, key) = identity.tls_cert();
-    let verifier = PeerKey { expected: route.peer_public_key, provider: provider() };
+    let verifier = PeerKey { expected: Some(route.peer_public_key), provider: provider() };
     let mut tls = rustls::ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(Arc::new(verifier))
@@ -446,7 +446,7 @@ const DIRECT_GRACE: Duration = Duration::from_millis(1500);
 /// Viewer side: tries the direct path and the relay together and prefers the direct one.
 pub async fn viewer_connect(identity: &Identity, route: &Route) -> Result<(Connection, Path)> {
     let (certs, key) = identity.tls_cert();
-    let verifier = PeerKey { expected: route.peer_public_key, provider: provider() };
+    let verifier = PeerKey { expected: Some(route.peer_public_key), provider: provider() };
     let mut tls = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
@@ -538,26 +538,38 @@ async fn choose<C: Send + 'static, E: std::fmt::Display + Send + 'static>(
 
 /// Does the certificate use this Ed25519 public key?
 pub fn cert_has_key(cert: &CertificateDer<'_>, key: &PublicKey) -> bool {
+    cert_key(cert).is_some_and(|k| k == *key)
+}
+
+/// The Ed25519 public key of the certificate, if it has one.
+pub fn cert_key(cert: &CertificateDer<'_>) -> Option<PublicKey> {
     // DER SubjectPublicKeyInfo of an Ed25519 key (RFC 8410): fixed prefix + 32 bytes.
     const ED25519_SPKI_PREFIX: [u8; 12] =
         [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
-    let Ok(parsed) = webpki::EndEntityCert::try_from(cert) else { return false };
+    let parsed = webpki::EndEntityCert::try_from(cert).ok()?;
     let spki = parsed.subject_public_key_info();
-    spki.as_ref().len() == 44 && spki.as_ref()[..12] == ED25519_SPKI_PREFIX && spki.as_ref()[12..] == key[..]
+    let spki = spki.as_ref();
+    (spki.len() == 44 && spki[..12] == ED25519_SPKI_PREFIX).then(|| spki[12..].try_into().ok()).flatten()
 }
 
 /// Checks that the other device's certificate uses the expected key.
 /// The handshake signature (verify_tls13_signature) then proves that the other
 /// side holds the private key.
 #[derive(Debug)]
-struct PeerKey {
-    expected: PublicKey,
-    provider: Arc<CryptoProvider>,
+pub(crate) struct PeerKey {
+    /// `None`: any device key (the direct connection without the server, where the
+    /// other side proves itself with the password afterwards, see `crate::lan`).
+    pub(crate) expected: Option<PublicKey>,
+    pub(crate) provider: Arc<CryptoProvider>,
 }
 
 impl PeerKey {
     fn check(&self, cert: &CertificateDer<'_>) -> Result<(), rustls::Error> {
-        if cert_has_key(cert, &self.expected) {
+        let ok = match &self.expected {
+            Some(expected) => cert_has_key(cert, expected),
+            None => cert_key(cert).is_some(),
+        };
+        if ok {
             Ok(())
         } else {
             Err(rustls::Error::General("the device does not have the key given by the server".into()))

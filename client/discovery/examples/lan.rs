@@ -16,6 +16,7 @@ async fn main() -> anyhow::Result<()> {
                 name: args.get(2).cloned().unwrap_or_default(),
                 os: this_os().into(),
                 server: args.get(4).cloned().unwrap_or_else(|| "00000000".into()),
+                ..Default::default()
             };
             let _held = announce(&a).await?;
             println!("announced {a:?}");
@@ -27,7 +28,10 @@ async fn main() -> anyhow::Result<()> {
             let found = scan(Duration::from_secs(secs(1, 3))).await?;
             println!("{} found in {:?}", found.len(), started.elapsed());
             for f in found {
-                println!("{} {:<30} {:<8} {}", f.id, f.name, f.os, f.server);
+                println!(
+                    "{} {:<30} {:<8} {} {:?}:{} {}",
+                    f.id, f.name, f.os, f.server, f.addrs, f.port, f.key
+                );
             }
         }
         _ => eprintln!("usage: announce ID NAME [SECONDS] [SERVER_TAG] | scan [SECONDS]"),

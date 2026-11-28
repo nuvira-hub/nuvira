@@ -32,7 +32,7 @@ const TXT_VERSION: &str = "1";
 const MAX_NAME: usize = 63;
 
 /// What an agent announces.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Announcement {
     /// The 9-digit ID on its server.
     pub id: String,
@@ -42,7 +42,17 @@ pub struct Announcement {
     pub os: String,
     /// [`server_tag`] of the server the ID belongs to.
     pub server: String,
+    /// Direct connection without the server (docs/49-lan-discovery.md): the UDP
+    /// port of the agent's listener, 0 when it has none.
+    pub port: u16,
+    /// Its device key (Ed25519, 64 hex digits), with `port`.
+    pub key: String,
+    /// Its IPv4 addresses on the local network, at most [`MAX_ADDRS`].
+    pub addrs: Vec<std::net::Ipv4Addr>,
 }
+
+/// Most addresses announced.
+pub const MAX_ADDRS: usize = 4;
 
 /// A computer found on the local network.
 pub type Found = Announcement;
@@ -50,19 +60,25 @@ pub type Found = Announcement;
 impl Announcement {
     /// The TXT record's strings (`key=value`).
     pub fn txt(&self) -> Vec<String> {
-        vec![
+        let mut txt = vec![
             format!("v={TXT_VERSION}"),
             format!("id={}", self.id),
             format!("n={}", short_name(&self.name)),
             format!("os={}", self.os),
             format!("s={}", self.server),
-        ]
+        ];
+        if self.port != 0 && valid_key(&self.key) && !self.addrs.is_empty() {
+            txt.push(format!("p={}", self.port));
+            txt.push(format!("k={}", self.key));
+            let addrs: Vec<String> = self.addrs.iter().take(MAX_ADDRS).map(|a| a.to_string()).collect();
+            txt.push(format!("a={}", addrs.join(",")));
+        }
+        txt
     }
 
     /// Back from a TXT record; `None` when it is not a valid announcement.
     pub fn from_txt<S: AsRef<str>>(strings: &[S]) -> Option<Self> {
-        let mut a =
-            Announcement { id: String::new(), name: String::new(), os: String::new(), server: String::new() };
+        let mut a = Announcement::default();
         for s in strings {
             let Some((key, value)) = s.as_ref().split_once('=') else { continue };
             match key {
@@ -70,8 +86,17 @@ impl Announcement {
                 "n" => a.name = short_name(value),
                 "os" => a.os = value.chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect(),
                 "s" => a.server = value.chars().filter(|c| c.is_ascii_hexdigit()).take(16).collect(),
+                "p" => a.port = value.parse().unwrap_or(0),
+                "k" => a.key = value.to_ascii_lowercase(),
+                "a" => {
+                    a.addrs = value.split(',').filter_map(|v| v.trim().parse().ok()).take(MAX_ADDRS).collect()
+                }
                 _ => {}
             }
+        }
+        // The direct connection needs all three.
+        if a.port == 0 || !valid_key(&a.key) || a.addrs.is_empty() {
+            (a.port, a.key, a.addrs) = (0, String::new(), Vec::new());
         }
         valid_id(&a.id).then_some(a)
     }
@@ -79,6 +104,25 @@ impl Announcement {
     /// The DNS-SD instance name: the ID, unique on the network.
     pub fn instance(&self) -> &str {
         &self.id
+    }
+}
+
+/// A device key as announced: 64 hex digits.
+fn valid_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl Announcement {
+    /// The announced device key, when there is one.
+    pub fn key_bytes(&self) -> Option<[u8; 32]> {
+        if !valid_key(&self.key) {
+            return None;
+        }
+        let mut out = [0u8; 32];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&self.key[2 * i..2 * i + 2], 16).ok()?;
+        }
+        Some(out)
     }
 }
 
@@ -174,6 +218,7 @@ mod tests {
             name: "Reception PC".into(),
             os: "windows".into(),
             server: "a1b2c3d4".into(),
+            ..Default::default()
         }
     }
 
@@ -181,6 +226,23 @@ mod tests {
     fn txt_round_trip() {
         let a = sample();
         assert_eq!(Announcement::from_txt(&a.txt()), Some(a));
+        // With the direct connection.
+        let mut d = sample();
+        d.port = 50123;
+        d.key = "ab".repeat(32);
+        d.addrs = vec!["192.168.1.20".parse().unwrap(), "10.0.0.7".parse().unwrap()];
+        let txt = d.txt();
+        assert!(txt.contains(&"a=192.168.1.20,10.0.0.7".to_string()));
+        let back = Announcement::from_txt(&txt).unwrap();
+        assert_eq!(back, d);
+        assert_eq!(back.key_bytes(), Some([0xab; 32]));
+        // Incomplete (no key, or an address list that does not parse): no direct connection.
+        let mut half = d.clone();
+        half.key = "xyz".into();
+        assert!(!half.txt().iter().any(|t| t.starts_with("p=")));
+        let key = format!("k={}", "ab".repeat(32));
+        let back = Announcement::from_txt(&["id=123456789", "p=1", &key, "a=x"]).unwrap();
+        assert_eq!((back.port, back.key.as_str(), back.addrs.len()), (0, "", 0));
     }
 
     #[test]

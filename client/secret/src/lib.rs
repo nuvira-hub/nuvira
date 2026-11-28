@@ -9,8 +9,8 @@
 
 use std::num::NonZeroU32;
 
-use ring::{hmac, pbkdf2};
 use ring::rand::{SecureRandom, SystemRandom};
+use ring::{hmac, pbkdf2};
 
 /// Each check costs a fraction of a second on an old PC: fine for a sign-in, slow
 /// for whoever tries passwords against a copy of the file.
@@ -68,6 +68,32 @@ pub fn verify(password: &str, hash: &str) -> bool {
     pbkdf2::verify(ALGORITHM, iterations, &salt, password.as_bytes(), &expected).is_ok()
 }
 
+/// The parameters and the derived key of a stored hash, for the direct
+/// connection without the server: the two sides prove they know the same derived
+/// key (docs/49-lan-discovery.md). `None` as [`verify`] would match nothing.
+pub struct Derived {
+    pub iterations: u32,
+    pub salt: Vec<u8>,
+    pub key: Vec<u8>,
+}
+
+/// See [`Derived`].
+pub fn derived(hash: &str) -> Option<Derived> {
+    parse(hash).map(|(iterations, salt, key)| Derived { iterations: iterations.get(), salt, key })
+}
+
+/// The key [`hash`] would derive from `password` with this salt and iterations
+/// (the other side of [`derived`]); `None` outside the accepted ranges, so that a
+/// computer on the network cannot make the viewer work for minutes.
+pub fn derive(password: &str, salt: &[u8], iterations: u32) -> Option<[u8; OUTPUT_LEN]> {
+    if !ITERATIONS_ACCEPTED.contains(&iterations) || salt.len() < SALT_MIN {
+        return None;
+    }
+    let mut out = [0u8; OUTPUT_LEN];
+    pbkdf2::derive(ALGORITHM, NonZeroU32::new(iterations)?, salt, password.as_bytes(), &mut out);
+    Some(out)
+}
+
 /// The text is a stored hash (and not a password in clear text): only the
 /// prefix, so that a malformed hash is never taken for a password.
 pub fn is_hash(text: &str) -> bool {
@@ -119,7 +145,9 @@ pub fn totp_uri(secret: &str, issuer: &str, account: &str) -> String {
     let enc = |s: &str| -> String {
         s.bytes()
             .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    (b as char).to_string()
+                }
                 _ => format!("%{b:02X}"),
             })
             .collect()
@@ -210,11 +238,26 @@ mod tests {
     }
 
     #[test]
+    fn derived_key_matches_the_hash() {
+        let stored = hash("Correct-Horse-9");
+        let d = derived(&stored).expect("well formed");
+        assert_eq!(d.iterations, ITERATIONS);
+        assert_eq!(derive("Correct-Horse-9", &d.salt, d.iterations).expect("in range").to_vec(), d.key);
+        assert_ne!(derive("correct-horse-9", &d.salt, d.iterations).expect("in range").to_vec(), d.key);
+        // Out of the accepted ranges: nothing derived.
+        assert!(derive("x", &d.salt, 99_999).is_none());
+        assert!(derive("x", &d.salt, 10_000_001).is_none());
+        assert!(derive("x", &d.salt[..15], d.iterations).is_none());
+        assert!(derived("pbkdf2-sha256$300000$00$00").is_none());
+    }
+
+    #[test]
     fn totp() {
         // RFC 6238, appendix B (SHA-1 key "12345678901234567890"), last 6 digits.
         let secret = base32_encode(b"12345678901234567890");
         assert_eq!(secret, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
-        let vectors = [(59, "287082"), (1111111109, "081804"), (1234567890, "005924"), (2000000000, "279037")];
+        let vectors =
+            [(59, "287082"), (1111111109, "081804"), (1234567890, "005924"), (2000000000, "279037")];
         for (time, code) in vectors {
             assert_eq!(totp_code(&secret, time / TOTP_STEP).as_deref(), Some(code), "{time}");
             assert_eq!(totp_verify(&secret, code, time), Some(time / TOTP_STEP));

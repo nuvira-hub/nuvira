@@ -806,3 +806,65 @@ message Key {
   string code = 1;
   bool down = 2;
 }
+
+// Direct connection on the local network without the server
+// (docs/49-lan-discovery.md): on the first bidirectional stream, before the
+// control channel, the two sides prove to each other that they know the same
+// password with SPAKE2 (one exchange per password the computer accepts), bound
+// to this QUIC connection's TLS exporter. Viewer and agent take turns:
+// LanHello, LanOffer, LanProof, LanConfirm, LanFinish, LanResult.
+message LanMessage {
+  oneof msg {
+    LanHello hello = 1;
+    LanOffer offer = 2;
+    LanProof proof = 3;
+    LanConfirm confirm = 4;
+    LanFinish finish = 5;
+    LanResult result = 6;
+  }
+}
+
+// From the viewer: who it says it is (not verified by any server).
+message LanHello {
+  string viewer_id = 1;
+  string viewer_name = 2;
+  string app_version = 3;
+}
+
+// From the agent: one entry per password it accepts.
+message LanOffer {
+  repeated LanSecret secrets = 1;
+}
+
+message LanSecret {
+  // Empty: the password itself (the temporary one). Otherwise PBKDF2-HMAC-SHA256
+  // of the password with this salt and iterations (permanent passwords, kept as
+  // nuvira_secret hashes).
+  bytes salt = 1;
+  uint32 iterations = 2;
+  // SPAKE2 message of the agent (side B).
+  bytes spake = 3;
+}
+
+// From the viewer: its SPAKE2 message (side A) for each secret, in order.
+message LanProof {
+  repeated bytes spake = 1;
+}
+
+// From the agent: HMAC-SHA256(key, "agent" || exporter) for each secret.
+message LanConfirm {
+  repeated bytes macs = 1;
+}
+
+// From the viewer: the secret whose confirmation it could check, and
+// HMAC-SHA256(key, "viewer" || exporter).
+message LanFinish {
+  uint32 index = 1;
+  bytes mac = 2;
+}
+
+// From the agent: the control channel may follow (ok), or why not ("@key").
+message LanResult {
+  bool ok = 1;
+  string message = 2;
+}

@@ -23,6 +23,8 @@ webpki-roots = "1"
 tracing.workspace = true
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["alloc", "ring"] }
 ring = "0.17"
+spake2 = "0.4"
+nuvira-secret = { path = "../secret" }
 
 [target.'cfg(windows)'.dependencies.windows]
 workspace = true

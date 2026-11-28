@@ -1,0 +1,433 @@
+//! Direct connection on the local network without the server
+//! (docs/49-lan-discovery.md), when the viewer cannot reach its server.
+//!
+//! The agent listens on a UDP port of its own and announces it with its public key
+//! ("On this network", `nuvira_discovery`). Without a server nobody vouches for
+//! that key, so before anything else the two sides prove to each other that they
+//! know the same password, with SPAKE2 (RustCrypto `spake2`, Ed25519 group): one
+//! exchange for each password the computer accepts (the temporary one; the
+//! permanent ones through their PBKDF2 key, which is all the computer keeps). The
+//! key confirmations are bound to this connection's TLS exporter, so an impostor
+//! that relays the messages between two TLS sessions of its own gets nowhere, and
+//! one that pretends to be the computer learns nothing it can test offline. Only
+//! then the viewer sends its password as usual (`Auth`, to a computer now proven),
+//! and the agent's checks run as for any other session.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use nuvira_proto::v1::{
+    LanConfirm, LanFinish, LanHello, LanMessage, LanOffer, LanProof, LanResult, LanSecret, lan_message::Msg,
+};
+use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+use quinn::{ClientConfig, Connection, Endpoint, EndpointConfig, ServerConfig, TokioRuntime};
+use ring::hmac;
+use spake2::{Ed25519Group, Identity as SpakeId, Password, Spake2};
+use tracing::debug;
+
+use crate::identity::{Identity, PublicKey};
+use crate::p2p::PeerKey;
+use crate::{ALPN, FramedRecv, FramedSend, provider, session_transport_config};
+
+/// Most passwords a computer offers (temporary, permanent, access profiles).
+pub const MAX_SECRETS: usize = 8;
+/// How long each step of the exchange may take.
+const STEP: Duration = Duration::from_secs(15);
+/// Label of the TLS exporter the confirmations are bound to.
+const EXPORTER_LABEL: &[u8] = b"nuvira lan pake";
+const VIEWER_SIDE: &[u8] = b"nuvira-viewer";
+const AGENT_SIDE: &[u8] = b"nuvira-agent";
+
+/// The agent's listener: QUIC on a port of its own (dual stack where the system
+/// allows it), with the device certificate; any viewer with a device key may
+/// connect, and must then prove it knows a password ([`agent_exchange`]).
+pub fn listener(identity: &Identity) -> Result<Endpoint> {
+    let (certs, key) = identity.tls_cert();
+    let verifier = PeerKey { expected: None, provider: provider() };
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_client_cert_verifier(Arc::new(verifier))
+        .with_single_cert(certs, key)?;
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    let mut config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
+    config.transport_config(session_transport_config());
+    let socket = crate::p2p::session_udp("0.0.0.0:0".parse().expect("address"))?;
+    Ok(Endpoint::new(EndpointConfig::default(), Some(config), socket, Arc::new(TokioRuntime))?)
+}
+
+/// The viewer's connection to an agent announced on the network: only to the key
+/// it announced, at the first of its addresses that answers.
+pub async fn connect(identity: &Identity, addrs: &[SocketAddr], agent_key: PublicKey) -> Result<Connection> {
+    let (certs, key) = identity.tls_cert();
+    let verifier = PeerKey { expected: Some(agent_key), provider: provider() };
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_client_auth_cert(certs, key)?;
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+    config.transport_config(session_transport_config());
+    let socket = crate::p2p::session_udp("0.0.0.0:0".parse().expect("address"))?;
+    let mut endpoint = Endpoint::new(EndpointConfig::default(), None, socket, Arc::new(TokioRuntime))?;
+    endpoint.set_default_client_config(config);
+    let mut attempts = tokio::task::JoinSet::new();
+    for &addr in addrs {
+        match endpoint.connect(addr, "nuvira-device") {
+            Ok(connecting) => {
+                attempts.spawn(async move { connecting.await.map_err(|e| (addr, e)) });
+            }
+            Err(e) => debug!(%addr, "direct attempt skipped: {e}"),
+        }
+    }
+    let deadline = tokio::time::sleep(Duration::from_secs(5));
+    tokio::pin!(deadline);
+    let mut last = None;
+    loop {
+        tokio::select! {
+            r = attempts.join_next() => match r {
+                Some(Ok(Ok(conn))) => return Ok(conn),
+                Some(Ok(Err((addr, e)))) => {
+                    debug!(%addr, "no direct connection: {e}");
+                    last = Some(format!("{addr}: {e}"));
+                }
+                Some(Err(e)) => debug!("attempt interrupted: {e}"),
+                None => bail!("the computer did not answer on the local network ({})", last.unwrap_or_default()),
+            },
+            () = &mut deadline => bail!("the computer did not answer on the local network within 5 s"),
+        }
+    }
+}
+
+/// The other side's device key, from its certificate.
+pub fn peer_key(conn: &Connection) -> Option<PublicKey> {
+    let certs = conn.peer_identity()?.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>().ok()?;
+    crate::p2p::cert_key(certs.first()?)
+}
+
+/// A password the agent accepts, as it keeps it.
+pub enum AgentSecret {
+    /// The password itself (the temporary one).
+    Plain(String),
+    /// A permanent password's PBKDF2 key, with its salt and iterations.
+    Derived { salt: Vec<u8>, iterations: u32, key: Vec<u8> },
+}
+
+fn message(msg: Msg) -> LanMessage {
+    LanMessage { msg: Some(msg) }
+}
+
+async fn receive(rx: &mut FramedRecv) -> Result<Msg> {
+    match tokio::time::timeout(STEP, rx.recv::<LanMessage>()).await {
+        Ok(Ok(Some(LanMessage { msg: Some(msg) }))) => Ok(msg),
+        Ok(Ok(_)) => bail!("the other side closed the exchange"),
+        Ok(Err(e)) => Err(e),
+        Err(_) => bail!("no answer within {} s", STEP.as_secs()),
+    }
+}
+
+fn exporter(conn: &Connection) -> Result<[u8; 32]> {
+    let mut out = [0u8; 32];
+    conn.export_keying_material(&mut out, EXPORTER_LABEL, b"")
+        .map_err(|_| anyhow::anyhow!("no keying material from TLS"))?;
+    Ok(out)
+}
+
+fn mac(key: &[u8], side: &[u8], exporter: &[u8]) -> Vec<u8> {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, key);
+    let mut ctx = hmac::Context::with_key(&key);
+    ctx.update(side);
+    ctx.update(exporter);
+    ctx.sign().as_ref().to_vec()
+}
+
+fn mac_ok(key: &[u8], side: &[u8], exporter: &[u8], tag: &[u8]) -> bool {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, key);
+    let mut data = side.to_vec();
+    data.extend_from_slice(exporter);
+    hmac::verify(&key, &data, tag).is_ok()
+}
+
+/// The viewer's first message.
+pub async fn send_hello(tx: &mut FramedSend, hello: LanHello) -> Result<()> {
+    tx.send(&message(Msg::Hello(hello))).await
+}
+
+/// The agent's first read.
+pub async fn receive_hello(rx: &mut FramedRecv) -> Result<LanHello> {
+    match receive(rx).await? {
+        Msg::Hello(hello) => Ok(hello),
+        _ => bail!("the viewer did not introduce itself"),
+    }
+}
+
+/// The agent's side, after [`receive_hello`]: `Some(index)` of the secret the
+/// viewer proved it knows, `None` when it knows none of them (a wrong password).
+/// The caller always answers with [`send_result`]: the viewer waits for it.
+pub async fn agent_exchange(
+    conn: &Connection,
+    tx: &mut FramedSend,
+    rx: &mut FramedRecv,
+    secrets: &[AgentSecret],
+) -> Result<Option<usize>> {
+    let secrets = &secrets[..secrets.len().min(MAX_SECRETS)];
+    let mut states = Vec::new();
+    let mut offer = Vec::new();
+    for secret in secrets {
+        let (input, salt, iterations): (&[u8], Vec<u8>, u32) = match secret {
+            AgentSecret::Plain(p) => (p.as_bytes(), Vec::new(), 0),
+            AgentSecret::Derived { salt, iterations, key } => (key, salt.clone(), *iterations),
+        };
+        let (state, spake) = Spake2::<Ed25519Group>::start_b(
+            &Password::new(input),
+            &SpakeId::new(VIEWER_SIDE),
+            &SpakeId::new(AGENT_SIDE),
+        );
+        states.push(state);
+        offer.push(LanSecret { salt, iterations, spake });
+    }
+    tx.send(&message(Msg::Offer(LanOffer { secrets: offer }))).await?;
+    let Msg::Proof(LanProof { spake }) = receive(rx).await? else { bail!("expected the viewer's proof") };
+    if spake.len() != states.len() {
+        bail!("the viewer's proof does not match the offer");
+    }
+    let exporter = exporter(conn)?;
+    // A malformed message gives no key: that secret cannot be proven.
+    let keys: Vec<Option<Vec<u8>>> =
+        states.into_iter().zip(&spake).map(|(state, msg)| state.finish(msg).ok()).collect();
+    let macs = keys
+        .iter()
+        .map(|k| match k {
+            Some(k) => mac(k, AGENT_SIDE, &exporter),
+            // Random-looking filler: the viewer cannot tell it from a real one.
+            None => mac(&exporter, b"none", &exporter),
+        })
+        .collect();
+    tx.send(&message(Msg::Confirm(LanConfirm { macs }))).await?;
+    let Msg::Finish(LanFinish { index, mac: tag }) = receive(rx).await? else {
+        bail!("expected the viewer's answer")
+    };
+    let index = index as usize;
+    Ok(keys
+        .get(index)
+        .and_then(Option::as_ref)
+        .filter(|k| mac_ok(k, VIEWER_SIDE, &exporter, &tag))
+        .map(|_| index))
+}
+
+/// The agent's verdict, after [`agent_exchange`].
+pub async fn send_result(tx: &mut FramedSend, result: Result<(), String>) -> Result<()> {
+    let (ok, message) = match result {
+        Ok(()) => (true, String::new()),
+        Err(m) => (false, m),
+    };
+    tx.send(&self::message(Msg::Result(LanResult { ok, message }))).await
+}
+
+/// The viewer's side, after [`send_hello`]: `Ok(true)` when this computer
+/// proved it knows `password` (and so did the viewer), then the agent's
+/// verdict; `Ok(false)` when none of its passwords is this one, or it is not the
+/// computer it claims to be (the two cannot be told apart, by design).
+pub async fn viewer_exchange(
+    conn: &Connection,
+    tx: &mut FramedSend,
+    rx: &mut FramedRecv,
+    password: &str,
+) -> Result<Result<(), String>> {
+    let Msg::Offer(LanOffer { secrets }) = receive(rx).await? else { bail!("expected the computer's offer") };
+    if secrets.is_empty() || secrets.len() > MAX_SECRETS {
+        bail!("the computer offered {} passwords", secrets.len());
+    }
+    // PBKDF2 takes a fraction of a second each: off the runtime's threads.
+    let password = password.to_string();
+    let salts: Vec<(Vec<u8>, u32)> = secrets.iter().map(|s| (s.salt.clone(), s.iterations)).collect();
+    let inputs: Vec<Option<Vec<u8>>> = tokio::task::spawn_blocking(move || {
+        salts
+            .iter()
+            .map(|(salt, iterations)| match salt.is_empty() {
+                true => Some(password.as_bytes().to_vec()),
+                false => nuvira_secret::derive(&password, salt, *iterations).map(|k| k.to_vec()),
+            })
+            .collect()
+    })
+    .await
+    .context("password derivation")?;
+    let mut states = Vec::new();
+    let mut proof = Vec::new();
+    for input in &inputs {
+        // A secret this side cannot derive (parameters out of range) still gets a
+        // message, from a random password, so that the order is kept.
+        let random;
+        let input: &[u8] = match input {
+            Some(i) => i,
+            None => {
+                random = nuvira_secret::random_password();
+                random.as_bytes()
+            }
+        };
+        let (state, spake) = Spake2::<Ed25519Group>::start_a(
+            &Password::new(input),
+            &SpakeId::new(VIEWER_SIDE),
+            &SpakeId::new(AGENT_SIDE),
+        );
+        states.push(state);
+        proof.push(spake);
+    }
+    let keys: Vec<Option<Vec<u8>>> =
+        states.into_iter().zip(&secrets).map(|(state, s)| state.finish(&s.spake).ok()).collect();
+    tx.send(&message(Msg::Proof(LanProof { spake: proof }))).await?;
+    let Msg::Confirm(LanConfirm { macs }) = receive(rx).await? else {
+        bail!("expected the computer's confirmation")
+    };
+    let exporter = exporter(conn)?;
+    let found = keys
+        .iter()
+        .zip(&macs)
+        .position(|(k, tag)| k.as_ref().is_some_and(|k| mac_ok(k, AGENT_SIDE, &exporter, tag)));
+    // Answered also when nothing matched, so that the computer counts a wrong
+    // password; its verdict is then not trusted (it proved nothing), only read.
+    let finish = match found {
+        Some(index) => {
+            let key = keys[index].as_ref().expect("found");
+            LanFinish { index: index as u32, mac: mac(key, VIEWER_SIDE, &exporter) }
+        }
+        None => LanFinish { index: u32::MAX, mac: Vec::new() },
+    };
+    tx.send(&message(Msg::Finish(finish))).await?;
+    let verdict = receive(rx).await;
+    if found.is_none() {
+        return Ok(Err(String::new()));
+    }
+    match verdict? {
+        Msg::Result(LanResult { ok: true, .. }) => Ok(Ok(())),
+        Msg::Result(LanResult { message, .. }) => Ok(Err(message)),
+        _ => bail!("expected the computer's answer"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity(name: &str) -> Identity {
+        let dir = std::env::temp_dir().join(format!("nuvira-lan-{}-{name}", std::process::id()));
+        Identity::load_or_create(&dir.join("device.key")).unwrap()
+    }
+
+    /// One connection: the agent offers `secrets`, the viewer types `password`.
+    async fn exchange(
+        agent: &Identity,
+        viewer: &Identity,
+        announced: PublicKey,
+        secrets: Vec<AgentSecret>,
+        password: &str,
+    ) -> Result<(Option<usize>, Result<(), String>)> {
+        let endpoint = listener(agent)?;
+        let port = endpoint.local_addr()?.port();
+        let agent_side = tokio::spawn(async move {
+            let conn = endpoint.accept().await.context("no connection")?.await?;
+            assert!(peer_key(&conn).is_some());
+            let (send, recv) = conn.accept_bi().await?;
+            let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+            let hello = receive_hello(&mut rx).await?;
+            assert_eq!(hello.viewer_id, "123456789");
+            let proved = agent_exchange(&conn, &mut tx, &mut rx, &secrets).await?;
+            let verdict = proved.map(|_| ()).ok_or_else(|| "@agent.wrong_password".to_string());
+            send_result(&mut tx, verdict).await?;
+            let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+            anyhow::Ok(proved)
+        });
+        let addrs = [SocketAddr::from(([127, 0, 0, 1], port))];
+        let conn = connect(viewer, &addrs, announced).await?;
+        let (send, recv) = conn.open_bi().await?;
+        let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+        send_hello(&mut tx, LanHello { viewer_id: "123456789".into(), ..Default::default() }).await?;
+        let verdict = viewer_exchange(&conn, &mut tx, &mut rx, password).await?;
+        conn.close(0u32.into(), b"done");
+        Ok((agent_side.await??, verdict))
+    }
+
+    fn secrets() -> Vec<AgentSecret> {
+        let stored = nuvira_secret::hash("Permanent-Pass-7");
+        let d = nuvira_secret::derived(&stored).unwrap();
+        vec![
+            AgentSecret::Plain("k7m2xq9d".into()),
+            AgentSecret::Derived { salt: d.salt, iterations: d.iterations, key: d.key },
+        ]
+    }
+
+    #[tokio::test]
+    async fn the_password_proves_both_sides() {
+        let (agent, viewer) = (identity("agent"), identity("viewer"));
+        let key = *agent.public_key();
+        // The temporary password, then the permanent one.
+        let (proved, verdict) = exchange(&agent, &viewer, key, secrets(), "k7m2xq9d").await.unwrap();
+        assert_eq!((proved, verdict), (Some(0), Ok(())));
+        let (proved, verdict) = exchange(&agent, &viewer, key, secrets(), "Permanent-Pass-7").await.unwrap();
+        assert_eq!((proved, verdict), (Some(1), Ok(())));
+        // A wrong password proves nothing, on either side.
+        let (proved, verdict) = exchange(&agent, &viewer, key, secrets(), "k7m2xq9e").await.unwrap();
+        assert_eq!((proved, verdict), (None, Err(String::new())));
+    }
+
+    /// An impostor on the network announces its own key, takes the viewer's
+    /// connection and opens one of its own to the real computer, passing every
+    /// message on: the two TLS sessions differ, so no confirmation checks.
+    #[tokio::test]
+    async fn a_relay_in_the_middle_gets_nowhere() {
+        let (agent, viewer, impostor) = (identity("agent3"), identity("viewer3"), identity("impostor3"));
+        let real = listener(&agent).unwrap();
+        let real_port = real.local_addr().unwrap().port();
+        let agent_key = *agent.public_key();
+        let agent_side = tokio::spawn(async move {
+            let conn = real.accept().await.context("no connection")?.await?;
+            let (send, recv) = conn.accept_bi().await?;
+            let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+            receive_hello(&mut rx).await?;
+            let proved = agent_exchange(&conn, &mut tx, &mut rx, &secrets()).await?;
+            send_result(&mut tx, proved.map(|_| ()).ok_or_else(|| "@agent.wrong_password".into())).await?;
+            let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+            anyhow::Ok(proved)
+        });
+        let fake = listener(&impostor).unwrap();
+        let fake_port = fake.local_addr().unwrap().port();
+        let fake_key = *impostor.public_key();
+        let middle = tokio::spawn(async move {
+            let from_viewer = fake.accept().await.context("no connection")?.await?;
+            let (vs, vr) = from_viewer.accept_bi().await?;
+            let (mut v_tx, mut v_rx) = (FramedSend::new(vs), FramedRecv::new(vr));
+            let to_agent =
+                connect(&impostor, &[SocketAddr::from(([127, 0, 0, 1], real_port))], agent_key).await?;
+            let (as_, ar) = to_agent.open_bi().await?;
+            let (mut a_tx, mut a_rx) = (FramedSend::new(as_), FramedRecv::new(ar));
+            // hello, offer, proof, confirm, finish, result: each passed on as it is.
+            for turn in 0..6 {
+                let (from, to) = if turn % 2 == 0 { (&mut v_rx, &mut a_tx) } else { (&mut a_rx, &mut v_tx) };
+                let Some(m) = from.recv::<LanMessage>().await? else { break };
+                to.send(&m).await?;
+            }
+            let _ = tokio::time::timeout(Duration::from_secs(2), from_viewer.closed()).await;
+            anyhow::Ok(())
+        });
+        let conn =
+            connect(&viewer, &[SocketAddr::from(([127, 0, 0, 1], fake_port))], fake_key).await.unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+        send_hello(&mut tx, LanHello { viewer_id: "123456789".into(), ..Default::default() }).await.unwrap();
+        // The right password, through the impostor: refused on both sides.
+        let verdict = viewer_exchange(&conn, &mut tx, &mut rx, "k7m2xq9d").await.unwrap();
+        assert_eq!(verdict, Err(String::new()));
+        conn.close(0u32.into(), b"done");
+        assert_eq!(agent_side.await.unwrap().unwrap(), None);
+        let _ = middle.await;
+    }
+
+    #[tokio::test]
+    async fn another_key_is_refused() {
+        let (agent, viewer, other) = (identity("agent2"), identity("viewer2"), identity("other2"));
+        // The announcement named another key: the TLS handshake fails.
+        assert!(exchange(&agent, &viewer, *other.public_key(), secrets(), "k7m2xq9d").await.is_err());
+    }
+}

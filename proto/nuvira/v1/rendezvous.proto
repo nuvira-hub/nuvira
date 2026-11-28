@@ -86,6 +86,15 @@ message SessionReport {
   uint64 bytes_out = 8;
   // Why the session ended badly, if it did.
   string error = 9;
+  // A session on the local network without the server (the viewer could not
+  // reach it): `session_id` was made by the agent, and the server learns of the
+  // session only from this report, with who asked for it (not verified by the
+  // server: what the viewer claimed, see docs/49-lan-discovery.md) and when.
+  bool local = 10;
+  string viewer_id = 11;
+  string viewer_name = 12;
+  // Unix seconds of the viewer's connection.
+  int64 started = 13;
 }
 
 // First message of every device: its Ed25519 public key (32 bytes).
@@ -173,6 +182,9 @@ message Policy {
   // The computer is not announced on its local network (the app's "On this
   // network" list): a rule of the computer, not of a session.
   bool no_lan_discovery = 17;
+  // The computer accepts no direct connection on its local network without the
+  // server (when the viewer cannot reach the server): a rule of the computer.
+  bool no_lan_direct = 18;
 }
 
 // ---------------------------------------------------------------------------
