@@ -506,6 +506,29 @@ fn gtk_drops(webview: &WebView, proxy: EventLoopProxy<NetEvent>) {
             json!({ "op": "os_drag", "kind": kind, "paths": paths, "x": x, "y": y, "physical": false });
         let _ = proxy.send_event(NetEvent::FileManager(body.to_string()));
     });
+    if std::env::var_os("NUVIRA_FM_GTK_DEBUG").is_some() {
+        view.connect_button_press_event(|_, e| {
+            info!("gtk press {:?} at {:?}", e.button(), e.position());
+            gtk::glib::Propagation::Proceed
+        });
+        view.connect_button_release_event(|_, e| {
+            info!("gtk release {:?} at {:?}", e.button(), e.position());
+            gtk::glib::Propagation::Proceed
+        });
+        let n = Rc::new(Cell::new(0u32));
+        view.connect_motion_notify_event(move |_, e| {
+            n.set(n.get() + 1);
+            if n.get() % 15 == 0 {
+                info!("gtk motion {} at {:?} state {:?}", n.get(), e.position(), e.state());
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        view.connect_drag_begin(|_, _| info!("gtk drag begin"));
+        view.connect_drag_failed(|_, _, r| {
+            info!("gtk drag failed {r:?}");
+            gtk::glib::Propagation::Proceed
+        });
+    }
     // Where the drop happened, until its data arrives.
     let dropping: Rc<Cell<Option<(i32, i32)>>> = Rc::new(Cell::new(None));
     {
