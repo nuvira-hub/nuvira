@@ -71,7 +71,40 @@ message ControlMessage {
     SetWallpaper set_wallpaper = 45;
     SetMicrophone set_microphone = 46;
     MicrophoneState microphone_state = 47;
+    Annotation annotation = 48;
   }
+}
+
+// From the viewer (agents with Hello.annotations): a drawing on the remote screen,
+// shown to the person at the PC on top of everything (and so in the picture). It
+// is sent while drawn: the same `id` again continues it. Coordinates are 0..1 of
+// the picture streamed.
+message Annotation {
+  uint32 id = 1;
+  AnnotationTool tool = 2;
+  // 0xRRGGBB.
+  uint32 color = 3;
+  // Line width (text: height) in thousandths of the picture's height.
+  uint32 width = 4;
+  // Pen and highlighter: points added to the line (x, y, x, y...); the shapes and
+  // the text: the two corners or the place, replacing the earlier ones.
+  repeated float points = 5;
+  string text = 6;
+  // Finished: it fades away after a few seconds, unless `keep`.
+  bool done = 7;
+  bool keep = 8;
+  // Removes drawing `id`; `clear`: all of them.
+  bool erase = 9;
+  bool clear = 10;
+}
+
+enum AnnotationTool {
+  ANNOTATION_PEN = 0;
+  ANNOTATION_HIGHLIGHTER = 1;
+  ANNOTATION_ARROW = 2;
+  ANNOTATION_RECTANGLE = 3;
+  ANNOTATION_ELLIPSE = 4;
+  ANNOTATION_TEXT = 5;
 }
 
 // From the viewer (both sides with Hello.microphone): the technician's
@@ -628,6 +661,8 @@ message Hello {
   // agent closes that end with the key only for viewers that set this; older
   // viewers get "end of session" as before, older agents ignore it.
   bool end_reason = 33;
+  // From the agent: it shows the viewer's drawings on its screen (Annotation).
+  bool annotations = 34;
 }
 
 // From the agent, after AuthResult and whenever it changes: what the viewer may do

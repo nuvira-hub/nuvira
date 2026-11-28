@@ -20,6 +20,7 @@ members = [
     "client/cups",
     "client/audio",
     "client/discovery",
+    "client/annotate",
 ]
 
 [workspace.package]
@@ -41,6 +42,7 @@ nuvira-cups = { path = "client/cups" }
 nuvira-audio = { path = "client/audio" }
 nuvira-pointer = { path = "client/pointer" }
 nuvira-discovery = { path = "client/discovery" }
+nuvira-annotate = { path = "client/annotate" }
 
 anyhow = "1"
 bytes = "1"
