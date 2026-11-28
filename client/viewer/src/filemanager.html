@@ -243,6 +243,13 @@
     if (ev.button !== 0) return;
     press = { side, entry, x: ev.clientX, y: ev.clientY, ghost: null };
   }
+  // A drag of the engine's own (WebKitGTK drags the row's text) would take the
+  // pointer: no more moves reach the page until the button is released.
+  addEventListener("dragstart", (ev) => {
+    ev.preventDefault();
+    send({ op: "log", text: "native dragstart stopped" });
+  });
+  addEventListener("selectstart", (ev) => { if (press) ev.preventDefault(); });
   addEventListener("pointermove", (ev) => {
     if (!press) return;
     if (!press.ghost) {
@@ -253,6 +260,7 @@
       press.ghost.className = "ghost";
       press.ghost.textContent = press.paths.length === 1 ? press.entry.name : t("fm.items", { n: press.paths.length });
       document.body.append(press.ghost);
+      send({ op: "log", text: `drag of ${press.paths.length} from ${press.side}` });
     }
     press.ghost.style.left = `${ev.clientX + 14}px`;
     press.ghost.style.top = `${ev.clientY + 10}px`;
