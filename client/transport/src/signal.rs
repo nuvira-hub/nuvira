@@ -310,6 +310,8 @@ pub mod known_server {
     }
 
     pub fn get(server: &str) -> Option<Fingerprint> {
+        // An empty setting is the public server (as for the connection itself).
+        let server = super::server_or_public(server);
         if key(server) == key(PUBLIC_SERVER) {
             return crate::parse_fingerprint(PUBLIC_SERVER_KEY).ok();
         }
@@ -593,6 +595,9 @@ mod tests {
         assert_eq!(server_or_public("nas.example:21117"), "nas.example:21117");
         let key = known_server::get(PUBLIC_SERVER).expect("built-in fingerprint");
         assert_eq!(known_server::get("CONNECT.nuvirahub.dev:21116"), Some(key));
+        // no server set: the public one, so its tag filters "On this network"
+        assert_eq!(known_server::get(""), Some(key));
+        assert_eq!(known_server::get("  "), Some(key));
         assert_eq!(crate::fingerprint_hex(&key), PUBLIC_SERVER_KEY);
     }
 }
