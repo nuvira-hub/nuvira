@@ -119,3 +119,29 @@ func TestSessionReportAfterReconnecting(t *testing.T) {
 		t.Fatalf("another device's session: %+v", o.events)
 	}
 }
+
+// A session on the local network without the server: the agent's report is the
+// first the server hears of it, passed on as Local with the viewer's claims.
+func TestLocalSessionReport(t *testing.T) {
+	s := newTestServer(t)
+	o := &observer{}
+	s.SetModules([]ext.Module{o})
+	agent := &client{device: &store.Device{ID: "111111111", Name: "Reception"}}
+	started := time.Now().Add(-10 * time.Minute).Unix()
+	s.report(agent, &pb.SessionReport{SessionId: "lan-k7m2xq9d", Local: true, ViewerId: "222222222",
+		ViewerName: "Laptop", Started: started, DurationS: 300, Access: "temporary"})
+	if len(o.events) != 1 {
+		t.Fatalf("events %+v", o.events)
+	}
+	ev := o.events[0]
+	if !ev.Local || ev.Unrouted || ev.Kind != ext.SessionEnded || ev.ID != "lan-k7m2xq9d" || ev.AgentID != "111111111" ||
+		ev.AgentName != "Reception" || ev.ViewerID != "222222222" || ev.ViewerName != "Laptop" || ev.Started.Unix() != started {
+		t.Fatalf("event %+v", ev)
+	}
+	// Without an id or a start: ignored.
+	s.report(agent, &pb.SessionReport{Local: true, Started: started})
+	s.report(agent, &pb.SessionReport{SessionId: "lan-x", Local: true})
+	if len(o.events) != 1 {
+		t.Fatalf("incomplete reports taken: %+v", o.events)
+	}
+}

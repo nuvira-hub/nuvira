@@ -135,6 +135,11 @@ type SessionEvent struct {
 	// SessionEnded: the server no longer had the session (it restarted since):
 	// a module only takes the report for a session of that agent it knows of.
 	Unrouted bool
+	// SessionEnded: a session on the local network without the server
+	// (Report.Local): the server hears of it only now. ID is the agent's own,
+	// ViewerID and ViewerName are what the viewer claimed, Started when it began.
+	Local   bool
+	Started time.Time
 	// SessionUnreported: when the session most likely ended.
 	End time.Time
 	// ViewerToken is the address book sign-in the viewer presented (requested

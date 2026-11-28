@@ -42,6 +42,22 @@ func (s *Server) event(ev ext.SessionEvent) {
 // (it restarted after routing it) goes to the modules marked Unrouted: the
 // session log takes it only for a session of that agent still without a report.
 func (s *Server) report(agent *client, r *pb.SessionReport) {
+	// A session on the local network, held while the server could not be reached
+	// by the viewer: the server never routed it, the modules learn of it now.
+	if r.GetLocal() {
+		if r.GetSessionId() == "" || r.GetStarted() <= 0 {
+			s.log.Debug("local session report without id or start", "from", agent.device.ID)
+			return
+		}
+		s.log.Info("session on the local network without the server", "session", r.SessionId, "from", agent.device.ID,
+			"viewer", r.ViewerId, "duration_s", r.DurationS, "access", r.Access)
+		s.event(ext.SessionEvent{
+			ID: r.SessionId, Kind: ext.SessionEnded, AgentID: agent.device.ID, AgentName: agent.device.Name,
+			ViewerID: r.ViewerId, ViewerName: r.ViewerName, Report: r, Local: true,
+			Started: time.Unix(r.Started, 0),
+		})
+		return
+	}
 	s.mu.Lock()
 	rt := s.routed[r.GetSessionId()]
 	ok := rt != nil && rt.agentID == agent.device.ID

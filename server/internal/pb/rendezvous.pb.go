@@ -659,7 +659,16 @@ type SessionReport struct {
 	BytesIn  uint64 `protobuf:"varint,7,opt,name=bytes_in,json=bytesIn,proto3" json:"bytes_in,omitempty"`
 	BytesOut uint64 `protobuf:"varint,8,opt,name=bytes_out,json=bytesOut,proto3" json:"bytes_out,omitempty"`
 	// Why the session ended badly, if it did.
-	Error         string `protobuf:"bytes,9,opt,name=error,proto3" json:"error,omitempty"`
+	Error string `protobuf:"bytes,9,opt,name=error,proto3" json:"error,omitempty"`
+	// A session on the local network without the server (the viewer could not
+	// reach it): `session_id` was made by the agent, and the server learns of the
+	// session only from this report, with who asked for it (not verified by the
+	// server: what the viewer claimed, see docs/49-lan-discovery.md) and when.
+	Local      bool   `protobuf:"varint,10,opt,name=local,proto3" json:"local,omitempty"`
+	ViewerId   string `protobuf:"bytes,11,opt,name=viewer_id,json=viewerId,proto3" json:"viewer_id,omitempty"`
+	ViewerName string `protobuf:"bytes,12,opt,name=viewer_name,json=viewerName,proto3" json:"viewer_name,omitempty"`
+	// Unix seconds of the viewer's connection.
+	Started       int64 `protobuf:"varint,13,opt,name=started,proto3" json:"started,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -755,6 +764,34 @@ func (x *SessionReport) GetError() string {
 		return x.Error
 	}
 	return ""
+}
+
+func (x *SessionReport) GetLocal() bool {
+	if x != nil {
+		return x.Local
+	}
+	return false
+}
+
+func (x *SessionReport) GetViewerId() string {
+	if x != nil {
+		return x.ViewerId
+	}
+	return ""
+}
+
+func (x *SessionReport) GetViewerName() string {
+	if x != nil {
+		return x.ViewerName
+	}
+	return ""
+}
+
+func (x *SessionReport) GetStarted() int64 {
+	if x != nil {
+		return x.Started
+	}
+	return 0
 }
 
 // First message of every device: its Ed25519 public key (32 bytes).
@@ -1080,8 +1117,11 @@ type Policy struct {
 	// The computer is not announced on its local network (the app's "On this
 	// network" list): a rule of the computer, not of a session.
 	NoLanDiscovery bool `protobuf:"varint,17,opt,name=no_lan_discovery,json=noLanDiscovery,proto3" json:"no_lan_discovery,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// The computer accepts no direct connection on its local network without the
+	// server (when the viewer cannot reach the server): a rule of the computer.
+	NoLanDirect   bool `protobuf:"varint,18,opt,name=no_lan_direct,json=noLanDirect,proto3" json:"no_lan_direct,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Policy) Reset() {
@@ -1229,6 +1269,13 @@ func (x *Policy) GetNoMicrophone() bool {
 func (x *Policy) GetNoLanDiscovery() bool {
 	if x != nil {
 		return x.NoLanDiscovery
+	}
+	return false
+}
+
+func (x *Policy) GetNoLanDirect() bool {
+	if x != nil {
+		return x.NoLanDirect
 	}
 	return false
 }
@@ -6145,7 +6192,7 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\n" +
 	"AliasState\x12\x14\n" +
 	"\x05alias\x18\x01 \x01(\tR\x05alias\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\x83\x02\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\xf1\x02\n" +
 	"\rSessionReport\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1d\n" +
@@ -6157,7 +6204,13 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\tfiles_out\x18\x06 \x01(\rR\bfilesOut\x12\x19\n" +
 	"\bbytes_in\x18\a \x01(\x04R\abytesIn\x12\x1b\n" +
 	"\tbytes_out\x18\b \x01(\x04R\bbytesOut\x12\x14\n" +
-	"\x05error\x18\t \x01(\tR\x05error\"\x82\x02\n" +
+	"\x05error\x18\t \x01(\tR\x05error\x12\x14\n" +
+	"\x05local\x18\n" +
+	" \x01(\bR\x05local\x12\x1b\n" +
+	"\tviewer_id\x18\v \x01(\tR\bviewerId\x12\x1f\n" +
+	"\vviewer_name\x18\f \x01(\tR\n" +
+	"viewerName\x12\x18\n" +
+	"\astarted\x18\r \x01(\x03R\astarted\"\x82\x02\n" +
 	"\bRegister\x12\x1d\n" +
 	"\n" +
 	"public_key\x18\x01 \x01(\fR\tpublicKey\x12\x1f\n" +
@@ -6182,7 +6235,7 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\bfeatures\x18\x03 \x03(\tR\bfeatures\x12\x14\n" +
 	"\x05alias\x18\x04 \x01(\tR\x05alias\x12\x1f\n" +
 	"\valias_error\x18\x05 \x01(\tR\n" +
-	"aliasError\"\xb3\x04\n" +
+	"aliasError\"\xd7\x04\n" +
 	"\x06Policy\x12%\n" +
 	"\x0econfirm_always\x18\x01 \x01(\bR\rconfirmAlways\x12\x19\n" +
 	"\bno_files\x18\x02 \x01(\bR\anoFiles\x12!\n" +
@@ -6204,7 +6257,8 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\vlock_on_end\x18\x0e \x01(\bR\tlockOnEnd\x12!\n" +
 	"\fidle_minutes\x18\x0f \x01(\rR\vidleMinutes\x12#\n" +
 	"\rno_microphone\x18\x10 \x01(\bR\fnoMicrophone\x12(\n" +
-	"\x10no_lan_discovery\x18\x11 \x01(\bR\x0enoLanDiscovery\"c\n" +
+	"\x10no_lan_discovery\x18\x11 \x01(\bR\x0enoLanDiscovery\x12\"\n" +
+	"\rno_lan_direct\x18\x12 \x01(\bR\vnoLanDirect\"c\n" +
 	"\x06Upload\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1d\n" +
 	"\n" +
