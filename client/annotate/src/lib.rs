@@ -12,12 +12,16 @@
 //!   mouse, on every Space. AppKit wants a main thread, which the agent's is not:
 //!   this same program runs again as a helper (`--nuvira-annotate`), fed on its
 //!   standard input, as the wallpaper's black windows.
-//! - Wayland: not yet ([`available`] says no, the viewer shows no button).
+//! - Linux, Wayland with layer-shell (KDE Plasma, wlroots): an overlay-layer
+//!   surface with no input region. Wayland without it (GNOME): not available
+//!   ([`available`] says no, the viewer shows no button).
 
 mod board;
 mod font;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod wayland;
 #[cfg(windows)]
 mod windows;
 #[cfg(target_os = "linux")]
@@ -45,7 +49,7 @@ pub fn available() -> bool {
     #[cfg(windows)]
     return true;
     #[cfg(target_os = "linux")]
-    return x11::available();
+    return if wayland_session() { wayland::available() } else { x11::available() };
     #[cfg(target_os = "macos")]
     // The sign-in screen's agent (root) has no person's desktop.
     // SAFETY: getuid has no preconditions.
@@ -58,6 +62,12 @@ pub fn available() -> bool {
 unsafe extern "C" {
     #[link_name = "getuid"]
     fn libc_getuid() -> u32;
+}
+
+/// A Wayland session (where an X client's window would be under the others).
+#[cfg(target_os = "linux")]
+fn wayland_session() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
 }
 
 pub(crate) enum Command {
@@ -80,17 +90,33 @@ impl Overlay {
             let (tx, rx) = mpsc::channel();
             let (ready_tx, ready_rx) = mpsc::channel();
             std::thread::Builder::new().name("annotations".into()).spawn(move || {
+                let started = |surface: anyhow::Result<()>| {
+                    let _ = ready_tx.send(surface);
+                };
                 #[cfg(windows)]
-                let surface = windows::Window::new(area);
-                #[cfg(target_os = "linux")]
-                let surface = x11::Window::new(area);
-                match surface {
+                match windows::Window::new(area) {
                     Ok(surface) => {
-                        let _ = ready_tx.send(Ok(()));
+                        started(Ok(()));
                         run(surface, rx, area);
                     }
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(e));
+                    Err(e) => started(Err(e)),
+                }
+                #[cfg(target_os = "linux")]
+                if wayland_session() {
+                    match wayland::Window::new(area) {
+                        Ok(surface) => {
+                            started(Ok(()));
+                            run(surface, rx, area);
+                        }
+                        Err(e) => started(Err(e)),
+                    }
+                } else {
+                    match x11::Window::new(area) {
+                        Ok(surface) => {
+                            started(Ok(()));
+                            run(surface, rx, area);
+                        }
+                        Err(e) => started(Err(e)),
                     }
                 }
             })?;
@@ -131,6 +157,10 @@ pub fn helper_if_asked() {
 pub(crate) trait Surface {
     /// Covers `area`.
     fn place(&mut self, area: Area);
+    /// The picture's size when the system decides it (a layer-shell surface).
+    fn size(&self) -> Option<(u32, u32)> {
+        None
+    }
     /// Shows this picture (premultiplied RGBA, the size of the area).
     fn show(&mut self, pixmap: &Pixmap);
     fn hide(&mut self);
@@ -189,7 +219,8 @@ pub(crate) fn run(mut surface: impl Surface, rx: mpsc::Receiver<Command>, mut ar
             }
             continue;
         }
-        if let Some(pixmap) = board.render(area.width, area.height, now) {
+        let (w, h) = surface.size().unwrap_or((area.width, area.height));
+        if let Some(pixmap) = board.render(w, h, now) {
             surface.show(&pixmap);
             shown = true;
         }

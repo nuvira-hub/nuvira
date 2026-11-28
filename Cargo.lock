@@ -3669,9 +3669,11 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "prost",
+ "smithay-client-toolkit",
  "tiny-skia",
  "tracing",
  "tracing-subscriber",
+ "wayland-client",
  "windows",
  "x11rb",
 ]
