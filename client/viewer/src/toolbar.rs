@@ -373,15 +373,20 @@ impl Menu {
             .collect();
         let separators = items.iter().filter(|i| i.action == "-").count();
         let height = MENU_PADDING + MENU_ITEM * (items.len() - separators) as f64 + MENU_SEPARATOR * separators as f64;
-        // Visible first: WebKitGTK does not lay out a hidden view at its new size
-        // (the items beyond the first stayed unpainted).
-        let _ = self.webview.set_visible(true);
-        let _ = self.webview.set_bounds(menu_bounds(&self.window, x, height));
+        // Linux: visible first, WebKitGTK does not lay out a hidden view at its new
+        // size (the items beyond the first stayed unpainted).
         #[cfg(target_os = "linux")]
-        while gtk::events_pending() {
-            gtk::main_iteration_do(false);
+        {
+            let _ = self.webview.set_visible(true);
+            let _ = self.webview.set_bounds(menu_bounds(&self.window, x, height));
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = self.webview.set_bounds(menu_bounds(&self.window, x, height));
         let _ = self.webview.evaluate_script(&format!("window.nuvira && nuvira.show([{}])", list.join(",")));
+        let _ = self.webview.set_visible(true);
         let _ = self.webview.focus();
         self.open = true;
     }
