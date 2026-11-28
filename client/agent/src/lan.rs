@@ -253,6 +253,14 @@ fn secrets(ctx: &SessionContext) -> Vec<AgentSecret> {
     out
 }
 
+/// Sends a refusal and waits a little for the viewer to read it and close the
+/// connection: closing it at once could discard the message (the close overtakes
+/// what is still on the stream).
+async fn refuse(conn: &quinn::Connection, tx: &mut FramedSend, message: &str) {
+    let _ = direct::send_result(tx, Err(message.into())).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
+}
+
 /// One direct connection: the password proven with SPAKE2, then the usual
 /// session. `Err` with the reason sent when the connection closes.
 async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> anyhow::Result<()> {
@@ -270,13 +278,13 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     let guess_key = format!("lan:{}", nuvira_secret::hex(&key));
     info!(%peer, viewer = viewer_id, verified, "direct connection on the local network");
     if ctx.guesses.lock().expect("guesses").check(&guess_key).is_some() {
-        direct::send_result(&mut tx, Err(WRONG_PASSWORD.into())).await?;
+        refuse(conn, &mut tx, WRONG_PASSWORD).await;
         anyhow::bail!(WRONG_PASSWORD);
     }
     if ctx.busy.load(Ordering::Relaxed) > 0 || ctx.attempts.load(Ordering::Relaxed) >= MAX_PENDING_SESSIONS {
         // Said before any password is asked: nothing secret is at stake (a shared
         // session is joined only through the server).
-        direct::send_result(&mut tx, Err("@agent.busy".into())).await?;
+        refuse(conn, &mut tx, "@agent.busy").await;
         anyhow::bail!("@agent.busy");
     }
     let started =
@@ -290,8 +298,7 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     let session_id = format!("lan-{}", nuvira_secret::random_password());
     let local = || LocalReport { viewer_id: viewer_id.clone(), viewer_name: viewer_name.clone(), started };
     ctx.attempts.fetch_add(1, Ordering::Relaxed);
-    let mut outcome = Outcome::default();
-    outcome.direct = true;
+    let mut outcome = Outcome { direct: true, ..Default::default() };
     let proved = direct::agent_exchange(conn, &mut tx, &mut rx, &secrets(ctx)).await;
     let proved = match proved {
         Ok(p) => p,
@@ -304,7 +311,7 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
         info!(viewer = viewer_id, "direct connection: no password proven");
         ctx.guesses.lock().expect("guesses").wrong(&guess_key);
         *outcome.access.lock().expect("access") = "wrong_password";
-        let _ = direct::send_result(&mut tx, Err(WRONG_PASSWORD.into())).await;
+        refuse(conn, &mut tx, WRONG_PASSWORD).await;
         after_session(ctx, &request, session_id, &outcome, Ok(()), Some(local()));
         anyhow::bail!(WRONG_PASSWORD);
     }
