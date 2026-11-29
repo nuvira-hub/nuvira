@@ -62,10 +62,17 @@ fn update_stale() -> Option<nuvira_update::Stale> {
     nuvira_update::read_stale(UPDATE_STALE.get()?)
 }
 
-/// The version the service cannot install, if any.
+/// The version the service cannot install, if any. Not once that version (or a
+/// later one) is installed anyway, by hand from the website: the service removes
+/// the file only at its next check, minutes or hours later.
 fn update_blocked() -> Option<String> {
     let text = std::fs::read_to_string(UPDATE_BLOCKED.get()?).ok()?;
-    Some(text.trim().to_string()).filter(|v| !v.is_empty())
+    still_blocked(text.trim())
+}
+
+/// `version` named by the blocked file, if it is still newer than this program.
+fn still_blocked(version: &str) -> Option<String> {
+    nuvira_update::newer(version, nuvira_update::CURRENT).then(|| version.to_string())
 }
 
 /// How often the agent looks at that file while an app is connected.
@@ -621,6 +628,16 @@ pub fn connect() -> Result<(mpsc::UnboundedReceiver<ToApp>, mpsc::UnboundedSende
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The app is not told about a blocked version that is already installed (by
+    /// hand from the website) or older; a newer one it is.
+    #[test]
+    fn installed_version_is_not_blocked() {
+        assert_eq!(still_blocked(nuvira_update::CURRENT), None);
+        assert_eq!(still_blocked("0.1.0"), None);
+        assert_eq!(still_blocked(""), None);
+        assert_eq!(still_blocked("999.0.0").as_deref(), Some("999.0.0"));
+    }
 
     /// The update crate's public host is the public server (APP-1: its updates
     /// go over HTTPS).
