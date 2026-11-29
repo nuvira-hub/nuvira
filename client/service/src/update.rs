@@ -35,6 +35,7 @@ pub fn spawn(stop: &'static AtomicBool) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("updates".into())
         .spawn(move || {
+            forget_installed(&config::data_dir());
             let mut next = Instant::now() + FIRST_CHECK;
             while !stop.load(Ordering::Relaxed) {
                 if Instant::now() < next {
@@ -116,6 +117,19 @@ fn check_and_apply(stop: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
+/// Removes the blocked mark and the attempts once their version (or a later one) is
+/// installed, also by hand from the website: the app must not keep saying that the
+/// version it runs could not be installed until the first check, 2 minutes later.
+fn forget_installed(dir: &Path) {
+    let blocked = dir.join(nuvira_update::BLOCKED_FILE);
+    let Ok(text) = std::fs::read_to_string(&blocked) else { return };
+    if !nuvira_update::newer(text.trim(), nuvira_update::CURRENT) {
+        info!("version {} is installed: the update is no longer blocked", text.trim());
+        let _ = std::fs::remove_file(&blocked);
+        let _ = std::fs::remove_file(dir.join(ATTEMPTS_FILE));
+    }
+}
+
 /// Counts one more installation of `version` in `path` and returns how many there were.
 fn count_attempt(path: &Path, version: &str) -> u32 {
     let before = std::fs::read_to_string(path).unwrap_or_default();
@@ -144,6 +158,24 @@ mod tests {
         std::fs::write(&path, "garbage").unwrap();
         assert_eq!(count_attempt(&path, "0.22.4"), 1);
         let _ = std::fs::remove_file(&path);
+    }
+
+    // A version installed by hand from the website is no longer "blocked"; a newer
+    // one still is.
+    #[test]
+    fn installed_version_is_not_blocked() {
+        let dir = std::env::temp_dir().join(format!("nuvira-blocked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (blocked, attempts) = (dir.join(nuvira_update::BLOCKED_FILE), dir.join(ATTEMPTS_FILE));
+        std::fs::write(&blocked, nuvira_update::CURRENT).unwrap();
+        std::fs::write(&attempts, format!("{} 2", nuvira_update::CURRENT)).unwrap();
+        forget_installed(&dir);
+        assert!(!blocked.exists() && !attempts.exists());
+        std::fs::write(&blocked, "999.0.0").unwrap();
+        std::fs::write(&attempts, "999.0.0 2").unwrap();
+        forget_installed(&dir);
+        assert!(blocked.exists() && attempts.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
