@@ -49,6 +49,25 @@
   const STRINGS = window.I18N || {};
   const t = (key) => STRINGS[key] || key;
   const send = (action) => window.ipc.postMessage(action);
+  // The second line of an item: the control's tip without its "Name: " part and,
+  // when the tip repeats the name, without it ("Record the session (MP4 video…)"
+  // gives "MP4 video…"); it starts in lower case like the others, only the name of
+  // the function above has a capital. Not an acronym (MP4), and in German not a
+  // noun: there only articles, prepositions and adjectives go lower case.
+  const DE_LOWER = /^(der|die|das|den|dem|des|ein|eine|einen|einem|einer|an|auf|aus|bei|für|in|im|mit|nach|von|vom|zu|zum|zur|alle|alles|entfernt\p{L}*|klicken|nur|nicht|mehr|weniger)$/iu;
+  function menuDetail(full, label, lang) {
+    const colon = full.search(/\s?:\s/);
+    let rest = colon > 0 ? full.slice(full.indexOf(":", colon) + 1).trim() : full.trim();
+    const name = label.replace(/\s*▸$/, "");
+    if (name && rest.toLowerCase().startsWith(name.toLowerCase())) {
+      const tail = rest.slice(name.length).trim();
+      if (tail.startsWith("(") && tail.endsWith(")")) rest = tail.slice(1, -1).trim();
+    }
+    const word = rest.match(/^\p{L}+/u)?.[0] ?? "";
+    const acronym = word.length > 1 && word[1] !== word[1].toLowerCase();
+    if (!word || acronym || (lang === "de" && !DE_LOWER.test(word))) return rest;
+    return rest[0].toLowerCase() + rest.slice(1);
+  }
   let open = false;
   const close = () => {
     if (open) {
@@ -90,10 +109,7 @@
         label.textContent = t(item.label);
         const hint = document.createElement("span");
         hint.className = "hint";
-        // The toolbar's hints start with the name ("Sharp: crisper text"): the rest.
-        const full = item.hint ? t(item.hint) : "";
-        const colon = full.search(/\s?:\s/);
-        hint.textContent = colon > 0 ? full.slice(full.indexOf(":", colon) + 1).trim() : full;
+        hint.textContent = item.hint ? menuDetail(t(item.hint), label.textContent, window.I18N_LANG) : "";
         b.append(check, label);
         if (hint.textContent) b.append(hint);
         else b.classList.add("single");
