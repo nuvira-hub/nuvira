@@ -567,12 +567,20 @@ pub async fn serve_via_server(
     let _ = ctx.events.send(AgentEvent::Password { password: current });
     let _ = ctx.events.send(AgentEvent::Access { view: access::View::of(&ctx.access_dir) });
 
+    let mut back_to_udp = false;
     loop {
-        let _ = ctx.events.send(AgentEvent::Connecting);
+        // Back to UDP the app keeps showing the computer reachable meanwhile.
+        if !std::mem::take(&mut back_to_udp) {
+            let _ = ctx.events.send(AgentEvent::Connecting);
+        }
         let expected =
             opts.server_key.or_else(|| nuvira_transport::signal::known_server::get(&opts.server_name));
         match signal_loop(&ctx, &opts, &identity, server, expected, &mut commands).await {
             Ok(()) => return Ok(()),
+            Err(e) if e.is::<signalling::BackToUdp>() => {
+                back_to_udp = true;
+                continue;
+            }
             Err(e) => {
                 warn!("connection with nuvira-server lost: {e:#}; retrying in 5 s");
                 let _ = ctx.events.send(AgentEvent::Offline { reason: format!("{e:#}") });
