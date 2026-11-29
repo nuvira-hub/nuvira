@@ -142,6 +142,9 @@ function renderAddressBook(state) {
   $("account-title").classList.toggle("hidden", !pro && !account);
   $("account-out").classList.toggle("hidden", Boolean(account) || !pro);
   $("account-in").classList.toggle("hidden", !account);
+  // Who is signed in, and a way out, on the address book page itself.
+  $("address-book-account").classList.toggle("hidden", !account);
+  if (account) $("address-book-account-name").textContent = `${account.username} · ${t(`role.${account.role}`)}`;
   if (account) $("account-name").textContent = `${t("settings.signed_in", { name: account.username })} · ${t(`role.${account.role}`)}`;
   renderTwoFactor(account);
   paintBookMessage(state.address_book_error ?? null);
@@ -452,6 +455,7 @@ $("login-form").addEventListener("submit", async (e) => {
 });
 
 $("address-book-logout").addEventListener("click", () => invoke("address_book_logout"));
+$("address-book-signout").addEventListener("click", () => invoke("address_book_logout"));
 
 $("login-sso").addEventListener("click", async () => {
   const button = $("login-sso");

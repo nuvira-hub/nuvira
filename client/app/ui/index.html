@@ -160,7 +160,10 @@
       <!-- Address book -->
       <section id="sec-address-book" class="page hidden">
         <header class="page-head">
-          <h1 data-i18n="address_book.title">Address book</h1>
+          <div class="page-title">
+            <h1 data-i18n="address_book.title">Address book</h1>
+            <p id="address-book-account" class="hint hidden"><span id="address-book-account-name"></span> · <button type="button" id="address-book-signout" class="link" data-i18n="settings.logout">Sign out</button></p>
+          </div>
           <div id="address-book-tools" class="tools hidden">
             <input id="address-book-search" type="search" autocomplete="off" data-i18n-placeholder="address_book.search" placeholder="Search name, company, ID…">
             <button id="address-book-new" class="primary" data-i18n="address_book.new">New entry</button>
