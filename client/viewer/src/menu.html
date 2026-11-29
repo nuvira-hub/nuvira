@@ -102,15 +102,12 @@
         b.disabled = !!item.disabled;
         b.addEventListener("click", () => {
           open = false;
-          // An item that opens a menu of its own (the guests of a hand-over):
-          // this one closes first.
-          if (item.action.startsWith("menu:")) {
-            send("menuclose");
-            send(item.action);
-            return;
-          }
-          send(item.action);
+          // The menu closes first, giving the keyboard back to the session window;
+          // then the action, so that a window it opens (tunnels, terminal, file
+          // manager) or a menu of its own (the guests of a hand-over) stays in front
+          // instead of going behind the session.
           send("menuclose");
+          send(item.action);
         });
         box.append(b);
       }
