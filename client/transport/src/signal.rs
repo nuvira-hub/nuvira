@@ -135,6 +135,48 @@ pub async fn connect_auto(
     }
 }
 
+/// Whether a QUIC server answers over UDP at `server`, without connecting to it:
+/// a packet with an unknown QUIC version gets a Version Negotiation back (RFC 9000,
+/// 6.1). Used while signalling goes through the WebSocket to notice that UDP gets
+/// through again; nothing is registered and no session is touched.
+pub async fn udp_answers(server: SocketAddr) -> bool {
+    let bind: SocketAddr = if server.is_ipv4() { ([0, 0, 0, 0], 0).into() } else { ([0u16; 8], 0).into() };
+    let Ok(socket) = tokio::net::UdpSocket::bind(bind).await else { return false };
+    let mut ids = [0u8; 16];
+    let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut ids);
+    let probe = version_probe(ids[..8].try_into().expect("8"), ids[8..].try_into().expect("8"));
+    for _ in 0..3 {
+        if socket.send_to(&probe, server).await.is_err() {
+            return false;
+        }
+        let mut buf = [0u8; 1500];
+        let answer =
+            tokio::time::timeout(std::time::Duration::from_secs(1), socket.recv_from(&mut buf)).await;
+        if let Ok(Ok((n, from))) = answer
+            && from == server
+            && is_version_negotiation(&buf[..n])
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// A client Initial-sized long-header packet with a reserved version (0x1a2a3a4a).
+fn version_probe(dcid: &[u8; 8], scid: &[u8; 8]) -> Vec<u8> {
+    let mut p = vec![0xC0, 0x1a, 0x2a, 0x3a, 0x4a, 8];
+    p.extend_from_slice(dcid);
+    p.push(8);
+    p.extend_from_slice(scid);
+    p.resize(1200, 0);
+    p
+}
+
+/// A long-header packet with version 0: Version Negotiation.
+fn is_version_negotiation(packet: &[u8]) -> bool {
+    packet.len() >= 7 && packet[0] & 0x80 != 0 && packet[1..5] == [0, 0, 0, 0]
+}
+
 /// Does the error mean the server was not reached (rather than a refusal)?
 fn is_unreachable(e: &anyhow::Error) -> bool {
     e.chain().any(|c| {
@@ -475,6 +517,30 @@ pub mod known_server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The probe is a client long-header packet of Initial size with the reserved
+    /// version; only a long header with version 0 counts as the answer.
+    #[test]
+    fn version_probe_shape() {
+        let p = version_probe(&[1; 8], &[2; 8]);
+        assert_eq!(p.len(), 1200);
+        assert_eq!(&p[..6], &[0xC0, 0x1a, 0x2a, 0x3a, 0x4a, 8]);
+        assert!(is_version_negotiation(&[0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]));
+        assert!(!is_version_negotiation(&[0x40, 0, 0, 0, 0, 0, 0]));
+        assert!(!is_version_negotiation(&[0x80, 0, 0, 0, 1, 0, 0]));
+        assert!(!is_version_negotiation(&[0x80, 0, 0]));
+    }
+
+    /// A real QUIC endpoint (quinn, as nuvira-server's) answers the probe; a port
+    /// with nobody behind does not.
+    #[tokio::test]
+    async fn udp_answers_a_quic_server_only() {
+        let (config, _) = crate::server_config().unwrap();
+        let server = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        assert!(udp_answers(server.local_addr().unwrap()).await);
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        assert!(!udp_answers(silent.local_addr().unwrap()).await);
+    }
 
     /// Review NET-13 (b): the first socket's packets go nowhere (as when the relay
     /// forwards them to a stale link); the handshake is started again from a new

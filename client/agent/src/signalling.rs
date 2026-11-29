@@ -19,6 +19,43 @@ use crate::{
     inventory, normal_end, random_password, reopen, session, shared, stats, switches, watched,
 };
 
+/// While signalling goes through the WebSocket fallback, how often the agent looks
+/// whether UDP gets through again (a firewall or a proxy fixed since). Tests set
+/// another period in seconds with `NUVIRA_UDP_RECHECK`.
+fn udp_recheck_every() -> Duration {
+    std::env::var("NUVIRA_UDP_RECHECK")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|&s: &u64| s > 0)
+        .map_or(Duration::from_secs(10 * 60), Duration::from_secs)
+}
+
+/// [`signal_loop`] ends to connect again over UDP, which answers again: not a
+/// loss of the server (no "offline", no wait before reconnecting).
+#[derive(Debug)]
+pub(crate) struct BackToUdp;
+
+impl std::fmt::Display for BackToUdp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UDP answers again: reconnecting without the WebSocket")
+    }
+}
+
+impl std::error::Error for BackToUdp {}
+
+/// Nothing would notice the connection to the server going away for a moment: no
+/// session in progress or arriving (also on the local network), nobody asked at
+/// the PC, no network scan running, no support request waiting in the queue.
+fn quiet(ctx: &SessionContext, accepted: &HashMap<String, Request>, scanning: bool) -> bool {
+    ctx.busy.load(Ordering::Relaxed) == 0
+        && ctx.attempts.load(Ordering::Relaxed) == 0
+        && accepted.is_empty()
+        && !scanning
+        && ctx.waiting.lock().expect("waiting").is_none()
+        && ctx.pending.lock().expect("requests").is_empty()
+        && ctx.support_ticket.lock().expect("support").is_none()
+}
+
 /// Ticket of a support request: 128 random bits in hex.
 fn support_ticket() -> String {
     let mut bytes = [0u8; 16];
@@ -115,6 +152,11 @@ pub(crate) async fn signal_loop(
     // sent when it ends.
     let (scan_tx, mut scan_rx) = mpsc::channel::<nuvira_proto::v1::NetworkScan>(1);
     let mut scanning: Option<tokio::task::JoinHandle<()>> = None;
+    // On the WebSocket chosen by `Auto`: back to UDP when it answers again, between
+    // sessions (udp_recheck_every).
+    let recheck_udp = websocket && opts.transport == nuvira_transport::signal::TransportMode::Auto;
+    let every = udp_recheck_every();
+    let mut udp_recheck = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
 
     // A support request still open from the last connection (a network cut, the
     // server restarted): the server dropped it when this device went away, so it is
@@ -135,6 +177,17 @@ pub(crate) async fn signal_loop(
         let reply = tokio::select! {
             Some(report) = reports.recv() => Some(client_message::Msg::SessionReport(report)),
             Some(scan) = scan_rx.recv() => Some(client_message::Msg::NetworkScan(scan)),
+            _ = udp_recheck.tick(), if recheck_udp => {
+                let busy = || !quiet(ctx, &accepted, scanning.as_ref().is_some_and(|s| !s.is_finished()));
+                if busy() {
+                    None
+                } else if nuvira_transport::signal::udp_answers(server).await && !busy() {
+                    info!("nuvira-server answers over UDP again: leaving the WebSocket");
+                    return Err(BackToUdp.into());
+                } else {
+                    None
+                }
+            }
             _ = inventory_tick.tick(), if send_inventory => {
                 match tokio::task::spawn_blocking(inventory::collect).await {
                     Ok(inv) => Some(client_message::Msg::Inventory(inv)),
