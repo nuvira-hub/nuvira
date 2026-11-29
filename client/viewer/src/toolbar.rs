@@ -502,8 +502,9 @@ fn child_webview(
 /// above every window when the WebView is a child of the session window).
 pub fn init_script() -> String {
     format!(
-        "window.I18N = {}; document.addEventListener('contextmenu', e => e.preventDefault());",
-        nuvira_i18n::json()
+        "window.I18N = {}; window.I18N_LANG = \"{}\"; document.addEventListener('contextmenu', e => e.preventDefault());",
+        nuvira_i18n::json(),
+        nuvira_i18n::lang()
     )
 }
 
