@@ -663,6 +663,12 @@ message Hello {
   bool end_reason = 33;
   // From the agent: it shows the viewer's drawings on its screen (Annotation).
   bool annotations = 34;
+  // System tools (docs/internal S2): from the agent, it serves StreamOpen.system
+  // (processes, services, logs); from the viewer, it can use them. A viewer
+  // with terminal_only and system_tools asks for a session without the screen
+  // with all the tools (terminal, files, processes, services, logs); an older
+  // agent sees only terminal_only and gives today's terminal session.
+  bool system_tools = 35;
 }
 
 // From the agent, after AuthResult and whenever it changes: what the viewer may do
@@ -681,6 +687,8 @@ message Permissions {
   bool resolution = 8;
   // The computer's sound (off: the agent stops sending it).
   bool audio = 9;
+  // System tools: processes, services, logs (StreamOpen.system).
+  bool system = 10;
   // What the person at the PC switched off themselves (the rest is by the rules).
   repeated string switched_off = 7;
 }
@@ -697,7 +705,129 @@ message StreamOpen {
     // in, a window connected to it; closing the stream (the technician takes
     // control back) closes the window.
     ReverseOpen reverse = 3;
+    // System tools (agents with Hello.system_tools): after this message the
+    // viewer sends SystemRequest and the agent answers each with a SystemAnswer
+    // of the same id, in order, all length-delimited on this stream.
+    SystemOpen system = 4;
   }
+}
+
+message SystemOpen {}
+
+// A request of the system tools. Every change (ending a process, a service
+// action) is shown to the person at the PC as it happens.
+message SystemRequest {
+  uint32 id = 1;
+  oneof req {
+    ProcessListRequest processes = 2;
+    ProcessEnd end_process = 3;
+    ServiceListRequest services = 4;
+    ServiceAction service_action = 5;
+    LogQuery logs = 6;
+  }
+}
+
+// The answer to the SystemRequest with the same id: error ("@key", or
+// "@key: detail") when it failed; no answer field for a change that worked.
+message SystemAnswer {
+  uint32 id = 1;
+  string error = 2;
+  oneof answer {
+    ProcessList processes = 3;
+    ServiceList services = 4;
+    LogEntries logs = 5;
+  }
+}
+
+message ProcessListRequest {}
+
+message ProcessInfo {
+  uint32 pid = 1;
+  uint32 parent = 2; // 0 none or not known
+  string name = 3;
+  string user = 4; // "" not known
+  // CPU use in percent of the whole computer since the previous list (0 in the first).
+  float cpu = 5;
+  uint64 memory = 6; // bytes (resident)
+  int64 started = 7; // unix seconds
+  string command = 8; // command line ("" not readable)
+  string path = 9; // executable ("" not readable)
+  // The agent's account may end it.
+  bool can_end = 10;
+}
+
+message ProcessList {
+  repeated ProcessInfo processes = 1;
+  uint32 cpus = 2;
+  uint64 memory_total = 3; // bytes
+}
+
+// started must match the process's (an ID reused by another process is refused).
+// force: kill at once; otherwise ask it to close (Windows: close its windows,
+// else end it; Unix: SIGTERM).
+message ProcessEnd {
+  uint32 pid = 1;
+  int64 started = 2;
+  bool force = 3;
+}
+
+message ServiceListRequest {}
+
+message ServiceInfo {
+  string name = 1; // the ID used in ServiceAction (Windows service name, systemd unit, launchd label)
+  string display_name = 2;
+  string description = 3;
+  // "running", "stopped", "starting", "stopping", "failed", "unknown".
+  string state = 4;
+  // "auto", "delayed" (Windows), "manual", "disabled", "" (not known / not applicable).
+  string start = 5;
+  // "system" or "user" (systemd --user units, launchd gui domain).
+  string scope = 6;
+  // The agent's account may start, stop and restart it (and change start on Windows).
+  bool can_change = 7;
+  uint32 pid = 8; // 0 not running or not known
+}
+
+message ServiceList {
+  repeated ServiceInfo services = 1;
+}
+
+// action: "start", "stop", "restart", "set_start" (start: "auto", "delayed",
+// "manual", "disabled"; Windows only).
+message ServiceAction {
+  string name = 1;
+  string scope = 2;
+  string action = 3;
+  string start = 4;
+}
+
+// level: 0 all, 1 errors, 2 warnings and errors. since: unix seconds (0: the
+// last hour). source: "" the default one; Windows "System", "Application",
+// "Security"; Linux "system", "user"; macOS "system". At most limit entries
+// (≤ 1000, 0: 500), newest first.
+message LogQuery {
+  string source = 1;
+  uint32 level = 2;
+  int64 since = 3;
+  string text = 4;
+  uint32 limit = 5;
+}
+
+message LogEntry {
+  int64 time_ms = 1; // unix milliseconds
+  // 1 error (also critical), 2 warning, 3 information, 4 debug / verbose.
+  uint32 level = 2;
+  string source = 3; // provider, unit or process
+  uint32 event_id = 4; // Windows event ID, 0 elsewhere
+  string message = 5;
+}
+
+message LogEntries {
+  repeated LogEntry entries = 1;
+  // The sources this computer offers (for the viewer's list).
+  repeated string sources = 2;
+  // More entries matched than were sent.
+  bool truncated = 3;
 }
 
 message ReverseOpen {

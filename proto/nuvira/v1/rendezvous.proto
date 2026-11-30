@@ -95,6 +95,12 @@ message SessionReport {
   string viewer_name = 12;
   // Unix seconds of the viewer's connection.
   int64 started = 13;
+  // What the session used besides the screen (system tools, docs/internal S2).
+  bool no_screen = 14; // a session without the screen
+  bool terminal = 15; // a terminal was opened
+  uint32 tunnels = 16; // TCP tunnels opened
+  uint32 processes_ended = 17;
+  uint32 services_changed = 18;
 }
 
 // First message of every device: its Ed25519 public key (32 bytes).
@@ -185,6 +191,8 @@ message Policy {
   // The computer accepts no direct connection on its local network without the
   // server (when the viewer cannot reach the server): a rule of the computer.
   bool no_lan_direct = 18;
+  // No system tools (processes, services, logs) in sessions.
+  bool no_system_tools = 19;
 }
 
 // ---------------------------------------------------------------------------

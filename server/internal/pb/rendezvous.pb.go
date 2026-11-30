@@ -668,9 +668,15 @@ type SessionReport struct {
 	ViewerId   string `protobuf:"bytes,11,opt,name=viewer_id,json=viewerId,proto3" json:"viewer_id,omitempty"`
 	ViewerName string `protobuf:"bytes,12,opt,name=viewer_name,json=viewerName,proto3" json:"viewer_name,omitempty"`
 	// Unix seconds of the viewer's connection.
-	Started       int64 `protobuf:"varint,13,opt,name=started,proto3" json:"started,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Started int64 `protobuf:"varint,13,opt,name=started,proto3" json:"started,omitempty"`
+	// What the session used besides the screen (system tools, docs/internal S2).
+	NoScreen        bool   `protobuf:"varint,14,opt,name=no_screen,json=noScreen,proto3" json:"no_screen,omitempty"` // a session without the screen
+	Terminal        bool   `protobuf:"varint,15,opt,name=terminal,proto3" json:"terminal,omitempty"`                 // a terminal was opened
+	Tunnels         uint32 `protobuf:"varint,16,opt,name=tunnels,proto3" json:"tunnels,omitempty"`                   // TCP tunnels opened
+	ProcessesEnded  uint32 `protobuf:"varint,17,opt,name=processes_ended,json=processesEnded,proto3" json:"processes_ended,omitempty"`
+	ServicesChanged uint32 `protobuf:"varint,18,opt,name=services_changed,json=servicesChanged,proto3" json:"services_changed,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SessionReport) Reset() {
@@ -790,6 +796,41 @@ func (x *SessionReport) GetViewerName() string {
 func (x *SessionReport) GetStarted() int64 {
 	if x != nil {
 		return x.Started
+	}
+	return 0
+}
+
+func (x *SessionReport) GetNoScreen() bool {
+	if x != nil {
+		return x.NoScreen
+	}
+	return false
+}
+
+func (x *SessionReport) GetTerminal() bool {
+	if x != nil {
+		return x.Terminal
+	}
+	return false
+}
+
+func (x *SessionReport) GetTunnels() uint32 {
+	if x != nil {
+		return x.Tunnels
+	}
+	return 0
+}
+
+func (x *SessionReport) GetProcessesEnded() uint32 {
+	if x != nil {
+		return x.ProcessesEnded
+	}
+	return 0
+}
+
+func (x *SessionReport) GetServicesChanged() uint32 {
+	if x != nil {
+		return x.ServicesChanged
 	}
 	return 0
 }
@@ -1119,7 +1160,9 @@ type Policy struct {
 	NoLanDiscovery bool `protobuf:"varint,17,opt,name=no_lan_discovery,json=noLanDiscovery,proto3" json:"no_lan_discovery,omitempty"`
 	// The computer accepts no direct connection on its local network without the
 	// server (when the viewer cannot reach the server): a rule of the computer.
-	NoLanDirect   bool `protobuf:"varint,18,opt,name=no_lan_direct,json=noLanDirect,proto3" json:"no_lan_direct,omitempty"`
+	NoLanDirect bool `protobuf:"varint,18,opt,name=no_lan_direct,json=noLanDirect,proto3" json:"no_lan_direct,omitempty"`
+	// No system tools (processes, services, logs) in sessions.
+	NoSystemTools bool `protobuf:"varint,19,opt,name=no_system_tools,json=noSystemTools,proto3" json:"no_system_tools,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1276,6 +1319,13 @@ func (x *Policy) GetNoLanDiscovery() bool {
 func (x *Policy) GetNoLanDirect() bool {
 	if x != nil {
 		return x.NoLanDirect
+	}
+	return false
+}
+
+func (x *Policy) GetNoSystemTools() bool {
+	if x != nil {
+		return x.NoSystemTools
 	}
 	return false
 }
@@ -6211,7 +6261,7 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\n" +
 	"AliasState\x12\x14\n" +
 	"\x05alias\x18\x01 \x01(\tR\x05alias\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\xf1\x02\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\x98\x04\n" +
 	"\rSessionReport\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1d\n" +
@@ -6229,7 +6279,12 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\tviewer_id\x18\v \x01(\tR\bviewerId\x12\x1f\n" +
 	"\vviewer_name\x18\f \x01(\tR\n" +
 	"viewerName\x12\x18\n" +
-	"\astarted\x18\r \x01(\x03R\astarted\"\x82\x02\n" +
+	"\astarted\x18\r \x01(\x03R\astarted\x12\x1b\n" +
+	"\tno_screen\x18\x0e \x01(\bR\bnoScreen\x12\x1a\n" +
+	"\bterminal\x18\x0f \x01(\bR\bterminal\x12\x18\n" +
+	"\atunnels\x18\x10 \x01(\rR\atunnels\x12'\n" +
+	"\x0fprocesses_ended\x18\x11 \x01(\rR\x0eprocessesEnded\x12)\n" +
+	"\x10services_changed\x18\x12 \x01(\rR\x0fservicesChanged\"\x82\x02\n" +
 	"\bRegister\x12\x1d\n" +
 	"\n" +
 	"public_key\x18\x01 \x01(\fR\tpublicKey\x12\x1f\n" +
@@ -6254,7 +6309,7 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\bfeatures\x18\x03 \x03(\tR\bfeatures\x12\x14\n" +
 	"\x05alias\x18\x04 \x01(\tR\x05alias\x12\x1f\n" +
 	"\valias_error\x18\x05 \x01(\tR\n" +
-	"aliasError\"\xd7\x04\n" +
+	"aliasError\"\xff\x04\n" +
 	"\x06Policy\x12%\n" +
 	"\x0econfirm_always\x18\x01 \x01(\bR\rconfirmAlways\x12\x19\n" +
 	"\bno_files\x18\x02 \x01(\bR\anoFiles\x12!\n" +
@@ -6277,7 +6332,8 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\fidle_minutes\x18\x0f \x01(\rR\vidleMinutes\x12#\n" +
 	"\rno_microphone\x18\x10 \x01(\bR\fnoMicrophone\x12(\n" +
 	"\x10no_lan_discovery\x18\x11 \x01(\bR\x0enoLanDiscovery\x12\"\n" +
-	"\rno_lan_direct\x18\x12 \x01(\bR\vnoLanDirect\"c\n" +
+	"\rno_lan_direct\x18\x12 \x01(\bR\vnoLanDirect\x12&\n" +
+	"\x0fno_system_tools\x18\x13 \x01(\bR\rnoSystemTools\"c\n" +
 	"\x06Upload\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1d\n" +
 	"\n" +
