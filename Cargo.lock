@@ -3807,9 +3807,15 @@ dependencies = [
 name = "nuvira-diagnostics"
 version = "0.99.8"
 dependencies = [
+ "futures-util",
  "nuvira-proto",
  "nuvira-systools",
+ "plist",
+ "tokio",
  "tracing",
+ "tracing-subscriber",
+ "windows",
+ "zbus",
 ]
 
 [[package]]

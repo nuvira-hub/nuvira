@@ -19,10 +19,16 @@
 
 use nuvira_proto::v1::{DiskHealth, RecentErrors, SoftwareInventory, SoftwareItem, Updates};
 
+mod disks;
+mod timed;
+mod updates;
+#[cfg(windows)]
+mod winwmi;
+
 /// The physical disks' health (Windows Storage API as LocalSystem, Linux
 /// udisks2 properties, macOS `diskutil`). Cheap: called with every inventory.
 pub fn disks() -> Vec<DiskHealth> {
-    todo!("implementation: disks.rs")
+    disks::disks()
 }
 
 /// Pending updates from the system's own last check. `previous` is the
@@ -30,8 +36,7 @@ pub fn disks() -> Vec<DiskHealth> {
 /// `security_since` and `reboot_since` forward; `now` is unix seconds.
 /// Called every 4 hours.
 pub fn updates(previous: Option<&Updates>, now: i64) -> Updates {
-    let _ = (previous, now);
-    todo!("implementation: updates.rs")
+    updates::updates(previous, now)
 }
 
 /// Errors of the system log in the last 24 hours and automatic services that
