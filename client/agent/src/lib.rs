@@ -9,6 +9,7 @@ mod abr;
 pub mod access;
 pub mod cli;
 mod connected;
+mod diagnostics;
 #[cfg(any(windows, test))]
 mod display_awake;
 #[cfg(windows)]

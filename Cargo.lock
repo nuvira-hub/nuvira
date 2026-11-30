@@ -3632,6 +3632,7 @@ dependencies = [
  "nuvira-clipboard",
  "nuvira-codec",
  "nuvira-cups",
+ "nuvira-diagnostics",
  "nuvira-discovery",
  "nuvira-i18n",
  "nuvira-input",
@@ -3809,7 +3810,12 @@ version = "0.99.8"
 dependencies = [
  "nuvira-proto",
  "nuvira-systools",
+ "plist",
+ "prost",
+ "serde_json",
+ "sha2",
  "tracing",
+ "windows",
 ]
 
 [[package]]

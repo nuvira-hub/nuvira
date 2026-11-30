@@ -170,6 +170,24 @@ pub(crate) async fn signal_loop(
     let send_inventory = signal.features.iter().any(|f| f == "pro.inventory");
     *ctx.features.lock().expect("features") = signal.features.clone();
     let mut inventory_tick = tokio::time::interval(inventory::INTERVAL);
+    // The inventory is collected in a task of its own (the disks' health may
+    // take a second): the loop never waits for it.
+    let (inventory_tx, mut inventory_rx) = mpsc::channel::<nuvira_proto::v1::Inventory>(1);
+    let collect_inventory = || {
+        let tx = inventory_tx.clone();
+        tokio::spawn(async move {
+            if let Ok(inv) = tokio::task::spawn_blocking(inventory::collect).await {
+                let _ = tx.send(inv).await;
+            }
+        });
+    };
+    // Diagnostics (S3): refreshed in the background; an inventory goes at once
+    // when their first round is done and when the software changes. The
+    // software list follows the inventory in parts, one every PART_PACE.
+    let mut diagnostics_changed = send_inventory.then(|| crate::diagnostics::changes(&ctx.access_dir));
+    let mut software = crate::diagnostics::Sending::default();
+    let mut part_tick = tokio::time::interval(crate::diagnostics::PART_PACE);
+    part_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Network scans asked by the server (NuviraHub Pro): one at a time, the result
     // sent when it ends.
     let (scan_tx, mut scan_rx) = mpsc::channel::<nuvira_proto::v1::NetworkScan>(1);
@@ -211,10 +229,22 @@ pub(crate) async fn signal_loop(
                 }
             }
             _ = inventory_tick.tick(), if send_inventory => {
-                match tokio::task::spawn_blocking(inventory::collect).await {
-                    Ok(inv) => Some(client_message::Msg::Inventory(inv)),
-                    Err(_) => None,
-                }
+                collect_inventory();
+                None
+            }
+            Ok(()) = async { diagnostics_changed.as_mut().expect("guarded").changed().await },
+                if diagnostics_changed.is_some() =>
+            {
+                collect_inventory();
+                None
+            }
+            Some(mut inv) = inventory_rx.recv() => {
+                software.fill(&mut inv, &crate::diagnostics::snapshot());
+                part_tick.reset();
+                Some(client_message::Msg::Inventory(inv))
+            }
+            _ = part_tick.tick(), if software.pending() => {
+                software.next_part().map(client_message::Msg::Software)
             }
             msg = signal.rx.recv() => match msg? {
                 Some(server_message::Msg::Policy(policy)) => {
