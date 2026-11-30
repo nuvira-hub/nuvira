@@ -43,6 +43,7 @@ impl App {
                 if let Some(notice) = &self.notice {
                     notice.set_text(&t("viewer.pending"));
                 }
+                self.tools.status(&t("viewer.pending"));
             }
             NetEvent::Connected {
                 agent,
@@ -69,6 +70,7 @@ impl App {
                 restart_safe_mode,
                 microphone,
                 annotations,
+                system_tools,
             } => {
                 self.restart_safe_mode = restart_safe_mode;
                 self.annotations_offered = annotations;
@@ -149,6 +151,20 @@ impl App {
                     _ if self.tunnels.has_any() => warn!("tunnels not available on this agent"),
                     _ => {}
                 }
+                // The system tools: until Permissions says otherwise, allowed when offered.
+                self.system_tools = (system_tools, system_tools);
+                self.fm_offered = file_manager;
+                if !agent.is_empty() {
+                    self.tools.set_agent(&agent);
+                }
+                self.tools.set_offer(remote_windows, terminal, file_manager, system_tools);
+                match (system_tools, self.sys_link.clone()) {
+                    (true, Some(link)) => self.tools.connect(link),
+                    _ => self.tools.disconnect(),
+                }
+                if let Some(toolbar) = &self.toolbar {
+                    toolbar.update(&format!("{{systools:{system_tools}}}"));
+                }
                 if self.terminal_only {
                     // For the NuviraHub app, which reads the output: the session started (address book).
                     println!("@connected\t{agent}");
@@ -156,6 +172,19 @@ impl App {
                         self.agent = agent;
                     }
                     self.terminals.set_title(&tf("term.title", &[("agent", &self.agent)]));
+                    // Without the screen, an agent without the tools (older): its terminal
+                    // in place of the Tools window, which closes.
+                    if self.no_screen && !system_tools && self.tools.is_open() {
+                        info!("the agent has no system tools: terminal only");
+                        let title = tf("term.title", &[("agent", &self.agent)]);
+                        let note = t("tools.only_terminal");
+                        match self.terminals.open(event_loop, self.proxy.clone(), &title, &note) {
+                            Ok(()) => {
+                                self.tools.window_event(&winit::event::WindowEvent::CloseRequested);
+                            }
+                            Err(e) => error!("terminal not available: {e:#}"),
+                        }
+                    }
                     return;
                 }
                 info!("remote screen {width}x{height}");
@@ -463,6 +492,14 @@ impl App {
                 }
             }
             NetEvent::TerminalPage { window, body } => self.terminals.message(window, &body),
+            NetEvent::ToolsPage(body) => match self.tools.message(&body, &self.proxy) {
+                Some(crate::tools::Wanted::Terminal) => self.open_terminal(event_loop),
+                Some(crate::tools::Wanted::FileManager) => self.open_file_manager(event_loop),
+                None => {}
+            },
+            NetEvent::SystemAnswer { id, answer } => self.tools.answer(id, answer),
+            NetEvent::SystemClosed { id, error } => self.tools.closed(id, &error),
+            NetEvent::ToolsSaved(result) => self.tools.saved(result),
             NetEvent::TunnelPage(body) => self.tunnels.message(&body),
             NetEvent::PrintJob { name, data } => {
                 if let Some(text) = self.printing.arrived(name, data, event_loop, &self.proxy) {
@@ -588,7 +625,19 @@ impl App {
                     None => {}
                 }
             }
-            NetEvent::Permissions { input, files, terminal, tunnel, resolution, audio, switched_off } => {
+            NetEvent::Permissions {
+                input,
+                files,
+                terminal,
+                tunnel,
+                resolution,
+                audio,
+                system,
+                switched_off,
+            } => {
+                self.system_tools.1 = system;
+                let tools = self.system_tools.0 && system;
+                self.tools.set_offer(self.remote_windows, terminal, files && self.fm_offered, tools);
                 // Switched off there: the agent put the screen back; on again: asked again.
                 if resolution != self.adapt.allowed && self.adapt.available {
                     self.adapt.allowed = resolution;
@@ -630,7 +679,7 @@ impl App {
                     // The sound button only while the person there lets the sound through.
                     let sound = self.sound.is_some() && audio;
                     toolbar.update(&format!(
-                        "{{fileManager:{files},terminal:{terminal},tunnel:{tunnel},soundAvailable:{sound}}}"
+                        "{{fileManager:{files},terminal:{terminal},tunnel:{tunnel},soundAvailable:{sound},systools:{tools}}}"
                     ));
                 }
                 self.update_toolbar_state();
@@ -869,11 +918,12 @@ impl App {
                 };
                 self.close_saying(event_loop, message, false);
             }
-            NetEvent::Disconnected { reason, .. } if self.terminal_only && !self.terminals.is_empty() => {
+            NetEvent::Disconnected { reason, .. } if self.terminal_only && self.no_screen_windows() => {
                 // The windows stay open with the reason; closing them exits.
                 info!("disconnected: {reason}");
                 self.exit_reason = Some(format!("disconnected: {reason}"));
                 self.terminals.status(&closed_text(&reason));
+                self.tools.session_closed(&closed_text(&reason));
             }
             NetEvent::Disconnected { reason, .. } => {
                 info!("disconnected: {reason}");

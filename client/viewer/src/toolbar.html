@@ -108,6 +108,9 @@
   <button id="terminal" data-menu="tools" data-i18n-title="tb.terminal" hidden>
     <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 9l3 3-3 3M12 15h5"/></svg>
   </button>
+  <button id="systools" data-menu="tools" data-i18n-title="tb.systools" hidden>
+    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15l3-4 3 3 4-6"/></svg>
+  </button>
   <button id="tunnels" data-menu="tools" data-i18n-title="tb.tunnels" hidden>
     <svg viewBox="0 0 24 24"><path d="M3 12h4M17 12h4M7 8l-4 4 4 4M17 8l4 4-4 4M10 12h4"/></svg>
   </button>
@@ -199,7 +202,7 @@
   for (const node of document.querySelectorAll("[data-i18n-title]")) node.title = t(node.dataset.i18nTitle);
 
   const send = (action) => window.ipc.postMessage(action);
-  for (const id of ["switch", "sendfile", "files", "terminal", "tunnels", "chat", "sas", "viewonly", "sound", "privacy", "mic", "screenshot", "record", "lock", "restart", "resolution", "actual", "fullscreen", "collapse", "expand", "close"]) {
+  for (const id of ["switch", "sendfile", "files", "terminal", "systools", "tunnels", "chat", "sas", "viewonly", "sound", "privacy", "mic", "screenshot", "record", "lock", "restart", "resolution", "actual", "fullscreen", "collapse", "expand", "close"]) {
     document.getElementById(id).addEventListener("click", () => send(id));
   }
 
@@ -307,6 +310,7 @@
       if ("secureAttention" in state) document.getElementById("sas").hidden = !state.secureAttention;
       if ("terminal" in state) document.getElementById("terminal").hidden = !state.terminal;
       if ("tunnel" in state) document.getElementById("tunnels").hidden = !state.tunnel;
+      if ("systools" in state) document.getElementById("systools").hidden = !state.systools;
       if ("privacyAvailable" in state) document.getElementById("privacy").hidden = !state.privacyAvailable;
       if ("soundAvailable" in state) document.getElementById("sound").hidden = !state.soundAvailable;
       if ("sound" in state) {

@@ -60,9 +60,10 @@ pub(crate) fn launch_viewer(
     command.args(["viewer", "--server", &server, &device_id]);
     // A session that ends by itself says why in the viewer, before it closes.
     command.arg("--error-dialog");
-    // A shell of the remote computer, without its desktop.
+    // Without the screen: the Tools window (terminal, files, processes, services,
+    // logs); with an older agent the viewer opens the terminal alone.
     if terminal {
-        command.arg("--terminal");
+        command.arg("--no-screen");
     }
     if let Some(key) = load_settings().server_key {
         command.args(["--server-key", &key]);

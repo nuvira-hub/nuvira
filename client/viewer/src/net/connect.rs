@@ -287,7 +287,7 @@ pub(super) async fn handshake(
     direct: bool,
     password: Option<String>,
     proxy: &EventLoopProxy<NetEvent>,
-    terminal_only: bool,
+    (terminal_only, no_screen): (bool, bool),
     audio: bool,
 ) -> Result<(FramedSend, FramedRecv, Option<FramedSend>, Option<FramedRecv>, bool, bool)> {
     let (send, recv) = conn.open_bi().await?;
@@ -324,6 +324,9 @@ pub(super) async fn handshake(
             microphone: !terminal_only && nuvira_audio::microphone::available(),
             // The end by the person at the PC comes as "@agent.ended_at_computer".
             end_reason: true,
+            // It can use the system tools; with terminal_only, a session without the
+            // screen with all the tools (`--terminal` alone keeps the terminal session).
+            system_tools: !terminal_only || no_screen,
             ..Default::default()
         })))
         .await?;
@@ -369,23 +372,27 @@ pub(super) async fn handshake(
             _ => bail!("no answer to the password"),
         }
     }
-    // Terminal only: no video and no input channel.
+    // Terminal only, or without the screen: no video and no input channel.
     if terminal_only {
-        if !agent.terminal {
+        // The agent gives the session without the screen with all the tools; an older
+        // one (or one without the tools) the terminal only.
+        let tools = no_screen && agent.system_tools;
+        if !tools && !agent.terminal {
             bail!("{}", nuvira_i18n::t("viewer.terminal_unavailable"));
         }
-        info!(agent = agent.device_name, "connected (terminal)");
+        info!(agent = agent.device_name, tools, "connected (without the screen)");
         let _ = proxy.send_event(NetEvent::Connected {
             agent: agent.device_name,
             direct,
             width: 0,
             height: 0,
-            file_manager: false,
+            // In the session without the screen the agent offers the file manager.
+            file_manager: tools && agent.file_manager,
             secure_attention: false,
             remote_mac: agent.os == "macos",
             remote_windows: remote_is_windows(&agent.os),
             privacy: false,
-            terminal: true,
+            terminal: agent.terminal,
             tunnel: agent.tunnel,
             restart: false,
             restart_users: false,
@@ -400,6 +407,7 @@ pub(super) async fn handshake(
             restart_safe_mode: false,
             microphone: false,
             annotations: false,
+            system_tools: tools,
         });
         return Ok((ctrl_tx, ctrl_rx, None, None, false, false));
     }
@@ -440,6 +448,7 @@ pub(super) async fn handshake(
         restart_safe_mode: agent.restart && agent.restart_safe_mode,
         microphone: agent.microphone && !terminal_only && nuvira_audio::microphone::available(),
         annotations: agent.annotations && !terminal_only,
+        system_tools: agent.system_tools,
     });
 
     let input_tx = FramedSend::new(conn.open_uni().await?);

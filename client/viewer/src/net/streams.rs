@@ -56,6 +56,41 @@ pub(super) async fn run_terminal(
     }
 }
 
+/// The system tools of one Tools window (agents with `Hello.system_tools`): opens
+/// its stream, then each request goes out and its answer comes back (same id, in
+/// order), until the window closes (`rx` closed: the stream is finished) or the
+/// agent closes the stream.
+pub(super) async fn run_system(
+    conn: &nuvira_transport::Connection,
+    id: u32,
+    mut rx: mpsc::UnboundedReceiver<nuvira_proto::v1::SystemRequest>,
+    proxy: &EventLoopProxy<NetEvent>,
+) -> Result<()> {
+    use nuvira_proto::v1::{StreamOpen, SystemAnswer, SystemOpen, stream_open::Kind};
+
+    let (send, recv) = conn.open_bi().await?;
+    let (mut tx, mut stream_rx) = (FramedSend::new(send), FramedRecv::new(recv));
+    tx.send(&StreamOpen { kind: Some(Kind::System(SystemOpen {})) }).await?;
+    info!(id, "system tools opened");
+    loop {
+        tokio::select! {
+            request = rx.recv() => match request {
+                Some(request) => tx.send(&request).await?,
+                None => {
+                    let _ = tx.finish();
+                    return Ok(());
+                }
+            },
+            answer = stream_rx.recv::<SystemAnswer>() => match answer? {
+                Some(answer) => {
+                    let _ = proxy.send_event(NetEvent::SystemAnswer { id, answer });
+                }
+                None => return Ok(()),
+            },
+        }
+    }
+}
+
 /// Switch sides, at the technician's: a session of this computer's screen served
 /// inside a stream of the session (`nuvira_transport::nested`), by the agent code
 /// the app hands over ([`crate::REVERSE_HOST`]).

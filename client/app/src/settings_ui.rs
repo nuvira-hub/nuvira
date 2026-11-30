@@ -82,6 +82,21 @@ pub(crate) fn set_terminal_allowed(app: AppHandle, state: State<NuviraApp>, allo
     Ok(())
 }
 
+/// Like [`set_privacy_allowed`], for the system tools (processes, services, logs).
+#[tauri::command]
+pub(crate) fn set_system_tools_allowed(
+    app: AppHandle,
+    state: State<NuviraApp>,
+    allowed: bool,
+) -> Result<(), String> {
+    let mut settings = load_settings();
+    settings.no_system_tools = !allowed;
+    save_settings(&settings).map_err(|e| e.to_string())?;
+    state.send(AgentCommand::AllowSystemTools { allow: allowed });
+    state.update(&app, |ui| ui.system_tools_allowed = allowed);
+    Ok(())
+}
+
 /// Like [`set_privacy_allowed`], for the TCP tunnels.
 #[tauri::command]
 pub(crate) fn set_tunnel_allowed(app: AppHandle, state: State<NuviraApp>, allowed: bool) -> Result<(), String> {
