@@ -3928,8 +3928,12 @@ dependencies = [
 name = "nuvira-systools"
 version = "0.99.8"
 dependencies = [
+ "libc",
  "nuvira-proto",
+ "serde_json",
+ "sysinfo",
  "tracing",
+ "windows",
 ]
 
 [[package]]

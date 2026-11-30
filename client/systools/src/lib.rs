@@ -20,6 +20,45 @@
 
 use nuvira_proto::v1::{LogEntries, LogQuery, ProcessEnd, ProcessList, ServiceAction, ServiceList};
 
+mod common;
+mod processes;
+
+#[cfg(any(target_os = "linux", test))]
+mod linux;
+#[cfg(any(target_os = "macos", test))]
+mod macos;
+#[cfg(windows)]
+mod win;
+
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(target_os = "macos")]
+use macos as os;
+#[cfg(windows)]
+use win as os;
+
+/// Other systems: processes through sysinfo only.
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+mod os {
+    pub mod services {
+        use crate::{Error, common};
+        use nuvira_proto::v1::{ServiceAction, ServiceList};
+        pub fn list() -> Result<ServiceList, Error> {
+            Err(common::unsupported())
+        }
+        pub fn action(_: &ServiceAction) -> Result<String, Error> {
+            Err(common::unsupported())
+        }
+    }
+    pub mod logs {
+        use crate::{Error, common};
+        use nuvira_proto::v1::{LogEntries, LogQuery};
+        pub fn query(_: &LogQuery) -> Result<LogEntries, Error> {
+            Err(common::unsupported())
+        }
+    }
+}
+
 /// An error to send to the viewer: an "@key" text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(pub String);
@@ -34,16 +73,18 @@ impl std::error::Error for Error {}
 
 /// The processes of the computer. Keep one per session: the CPU use of a list
 /// is measured since the previous list.
-pub struct Processes {}
+pub struct Processes {
+    inner: processes::Lister,
+}
 
 impl Processes {
     pub fn new() -> Self {
-        todo!("implementation")
+        Self { inner: processes::Lister::new() }
     }
 
     /// The processes now.
     pub fn list(&mut self) -> ProcessList {
-        todo!("implementation")
+        self.inner.list()
     }
 }
 
@@ -55,26 +96,34 @@ impl Default for Processes {
 
 /// Ends a process (`req.started` must match: a reused ID is `@system.changed`).
 /// Returns the process's name, for the notice shown to the person at the PC.
+///
+/// Not forced, it asks the process to close and waits up to 5 seconds: when it
+/// is still running then, the answer is `@system.failed: still running` (the
+/// viewer can then offer to end it by force). On Windows a process without
+/// windows cannot be asked: it is ended at once (as `ProcessEnd` says).
 pub fn end_process(req: &ProcessEnd) -> Result<String, Error> {
-    let _ = req;
-    todo!("implementation")
+    processes::end(req)
 }
 
 /// The services of the computer (Windows SCM, systemd system and user units,
 /// launchd system and gui domains).
 pub fn services() -> Result<ServiceList, Error> {
-    todo!("implementation")
+    os::services::list()
 }
 
 /// Starts, stops, restarts a service or changes its start (Windows). Returns
 /// its display name, for the notice shown to the person at the PC.
 pub fn service_action(action: &ServiceAction) -> Result<String, Error> {
-    let _ = action;
-    todo!("implementation")
+    if common::is_own_service(&action.name) {
+        return Err(common::denied());
+    }
+    if !matches!(action.action.as_str(), "start" | "stop" | "restart" | "set_start") {
+        return Err(common::failed("unknown action"));
+    }
+    os::services::action(action)
 }
 
 /// Entries of a system log, newest first (`LogQuery` in session.proto).
 pub fn logs(query: &LogQuery) -> Result<LogEntries, Error> {
-    let _ = query;
-    todo!("implementation")
+    os::logs::query(query)
 }
