@@ -102,6 +102,7 @@ pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 /// "YYYY-MM-DDTHH:MM:SS" (UTC) of unix seconds.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn iso_utc(secs: i64) -> String {
     let (y, mo, d) = civil_from_days(secs.div_euclid(86400));
     let s = secs.rem_euclid(86400);
