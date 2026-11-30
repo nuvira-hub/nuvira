@@ -13,7 +13,8 @@ use tracing::{debug, info};
 /// How often the inventory is sent again.
 pub const INTERVAL: Duration = Duration::from_secs(15 * 60);
 
-/// Collects the inventory (a few tens of milliseconds: call it off the async threads).
+/// Collects the inventory (a few tens of milliseconds, the disks' health
+/// maybe a second: call it off the async threads).
 pub fn collect() -> Inventory {
     let mut system = System::new();
     system.refresh_memory();
@@ -66,7 +67,15 @@ pub fn collect() -> Inventory {
         uptime_s: System::uptime(),
         app_version: env!("CARGO_PKG_VERSION").into(),
         interfaces,
-        capabilities: vec![crate::netscan::CAPABILITY.into()],
+        capabilities: [crate::netscan::CAPABILITY]
+            .into_iter()
+            .chain(crate::diagnostics::CAPABILITIES)
+            .map(String::from)
+            .collect(),
+        // Cheap: with every inventory. The slow diagnostics are added by
+        // crate::diagnostics::Sending::fill.
+        disk_health: crate::diagnostics::disks(),
+        ..Default::default()
     }
 }
 
