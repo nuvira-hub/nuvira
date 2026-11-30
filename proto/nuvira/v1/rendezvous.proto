@@ -389,6 +389,11 @@ message SupportRequest {
   // An invitation's code (NuviraHub Pro, feature "pro.invite"): the request is
   // for the technician who made it.
   string invite = 5;
+  // The person asking, as they typed it in the app ("" not given): name and
+  // e-mail address, for the support team and a helpdesk ticket. name (field 2)
+  // stays the computer's name.
+  string user_name = 6;
+  string user_email = 7;
 }
 
 // To the device that asked: its place in the queue (1 = next), who took it, or

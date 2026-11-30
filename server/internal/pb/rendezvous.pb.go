@@ -2780,7 +2780,12 @@ type SupportRequest struct {
 	Cancel  bool                   `protobuf:"varint,4,opt,name=cancel,proto3" json:"cancel,omitempty"`
 	// An invitation's code (NuviraHub Pro, feature "pro.invite"): the request is
 	// for the technician who made it.
-	Invite        string `protobuf:"bytes,5,opt,name=invite,proto3" json:"invite,omitempty"`
+	Invite string `protobuf:"bytes,5,opt,name=invite,proto3" json:"invite,omitempty"`
+	// The person asking, as they typed it in the app ("" not given): name and
+	// e-mail address, for the support team and a helpdesk ticket. name (field 2)
+	// stays the computer's name.
+	UserName      string `protobuf:"bytes,6,opt,name=user_name,json=userName,proto3" json:"user_name,omitempty"`
+	UserEmail     string `protobuf:"bytes,7,opt,name=user_email,json=userEmail,proto3" json:"user_email,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2846,6 +2851,20 @@ func (x *SupportRequest) GetCancel() bool {
 func (x *SupportRequest) GetInvite() string {
 	if x != nil {
 		return x.Invite
+	}
+	return ""
+}
+
+func (x *SupportRequest) GetUserName() string {
+	if x != nil {
+		return x.UserName
+	}
+	return ""
+}
+
+func (x *SupportRequest) GetUserEmail() string {
+	if x != nil {
+		return x.UserEmail
 	}
 	return ""
 }
@@ -6365,13 +6384,16 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\bmax_uses\x18\b \x01(\rR\amaxUses\"6\n" +
 	"\aInvites\x12+\n" +
 	"\ainvites\x18\x01 \x03(\v2\x11.nuvira.v1.InviteR\ainvites\"\x14\n" +
-	"\x12GetAnonymousLimits\"\x86\x01\n" +
+	"\x12GetAnonymousLimits\"\xc2\x01\n" +
 	"\x0eSupportRequest\x12\x16\n" +
 	"\x06ticket\x18\x01 \x01(\tR\x06ticket\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12\x16\n" +
 	"\x06cancel\x18\x04 \x01(\bR\x06cancel\x12\x16\n" +
-	"\x06invite\x18\x05 \x01(\tR\x06invite\"\x93\x01\n" +
+	"\x06invite\x18\x05 \x01(\tR\x06invite\x12\x1b\n" +
+	"\tuser_name\x18\x06 \x01(\tR\buserName\x12\x1d\n" +
+	"\n" +
+	"user_email\x18\a \x01(\tR\tuserEmail\"\x93\x01\n" +
 	"\rSupportStatus\x12\x1a\n" +
 	"\bposition\x18\x01 \x01(\rR\bposition\x12\x19\n" +
 	"\btaken_by\x18\x02 \x01(\tR\atakenBy\x12\x16\n" +
