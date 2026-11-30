@@ -5,25 +5,27 @@
 //! session (permissions of the technician's account) and the settings of this
 //! computer come first, and nothing they do not allow becomes available here.
 //! Switching something off stops it at once: keyboard and mouse are released, open
-//! terminals, tunnels and file transfers end.
+//! terminals, tunnels, file transfers and system tools end.
 
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use tokio::sync::watch;
 
-pub const INPUT: u8 = 1;
-pub const CLIPBOARD: u8 = 2;
-pub const FILES: u8 = 4;
-pub const TERMINAL: u8 = 8;
-pub const TUNNEL: u8 = 16;
-pub const PRINT: u8 = 32;
-pub const RESOLUTION: u8 = 64;
-pub const AUDIO: u8 = 128;
+pub const INPUT: u16 = 1;
+pub const CLIPBOARD: u16 = 2;
+pub const FILES: u16 = 4;
+pub const TERMINAL: u16 = 8;
+pub const TUNNEL: u16 = 16;
+pub const PRINT: u16 = 32;
+pub const RESOLUTION: u16 = 64;
+pub const AUDIO: u16 = 128;
+/// System tools: processes, services, logs (`StreamOpen.system`).
+pub const SYSTEM: u16 = 256;
 
 /// The switches with their names (in the app's commands and in `Permissions`).
-pub const ALL: [(u8, &str); 8] = [
+pub const ALL: [(u16, &str); 9] = [
     (INPUT, "input"),
     (CLIPBOARD, "clipboard"),
     (FILES, "files"),
@@ -32,34 +34,35 @@ pub const ALL: [(u8, &str); 8] = [
     (PRINT, "print"),
     (RESOLUTION, "resolution"),
     (AUDIO, "audio"),
+    (SYSTEM, "system"),
 ];
 
-pub fn bit(name: &str) -> Option<u8> {
+pub fn bit(name: &str) -> Option<u16> {
     ALL.iter().find(|(_, n)| *n == name).map(|(b, _)| *b)
 }
 
-pub fn names(mask: u8) -> Vec<String> {
+pub fn names(mask: u16) -> Vec<String> {
     ALL.iter().filter(|(b, _)| mask & b != 0).map(|(_, n)| n.to_string()).collect()
 }
 
 /// Switches of a session: what it offers, and what is off now (bits).
 pub struct Switches {
-    offered: AtomicU8,
-    tx: watch::Sender<u8>,
+    offered: AtomicU16,
+    tx: watch::Sender<u16>,
 }
 
 impl Switches {
-    pub fn offered(&self) -> u8 {
+    pub fn offered(&self) -> u16 {
         self.offered.load(Ordering::Relaxed)
     }
 
     /// What the session has (set once it knows, after the hello).
-    pub fn set_offered(&self, offered: u8) {
+    pub fn set_offered(&self, offered: u16) {
         self.offered.store(offered, Ordering::Relaxed);
     }
 
     /// Sets one switch; false if the session does not offer it.
-    pub fn set(&self, bit: u8, on: bool) -> bool {
+    pub fn set(&self, bit: u16, on: bool) -> bool {
         if self.offered() & bit == 0 {
             return false;
         }
@@ -73,26 +76,26 @@ impl Switches {
 
 /// What the session reads: whether a switch is on, and when one goes off.
 #[derive(Clone)]
-pub struct Off(watch::Receiver<u8>);
+pub struct Off(watch::Receiver<u16>);
 
 /// A new set of switches (all on); the session keeps `Switches` alive as long as it runs.
 pub fn channel() -> (Arc<Switches>, Off) {
     let (tx, rx) = watch::channel(0);
-    (Arc::new(Switches { offered: AtomicU8::new(0), tx }), Off(rx))
+    (Arc::new(Switches { offered: AtomicU16::new(0), tx }), Off(rx))
 }
 
 impl Off {
-    pub fn is_on(&self, bit: u8) -> bool {
+    pub fn is_on(&self, bit: u16) -> bool {
         *self.0.borrow() & bit == 0
     }
 
     /// The bits off now.
-    pub fn mask(&self) -> u8 {
+    pub fn mask(&self) -> u16 {
         *self.0.borrow()
     }
 
     /// Ends when the switch goes off (never, if it stays on).
-    pub async fn switched_off(&self, bit: u8) {
+    pub async fn switched_off(&self, bit: u16) {
         let mut rx = self.0.clone();
         if rx.wait_for(|off| off & bit != 0).await.is_err() {
             std::future::pending::<()>().await;
@@ -100,7 +103,7 @@ impl Off {
     }
 
     /// Ends at the next change, with the new bits (never, once the switches are gone).
-    pub async fn changed(&mut self) -> u8 {
+    pub async fn changed(&mut self) -> u16 {
         if self.0.changed().await.is_err() {
             std::future::pending::<()>().await;
         }
@@ -109,7 +112,7 @@ impl Off {
 }
 
 /// Runs `fut` until the switch goes off: `None` if it was stopped that way.
-pub async fn until_off<F: Future>(off: Off, bit: u8, fut: F) -> Option<F::Output> {
+pub async fn until_off<F: Future>(off: Off, bit: u16, fut: F) -> Option<F::Output> {
     tokio::select! {
         out = fut => Some(out),
         () = off.switched_off(bit) => None,
@@ -136,5 +139,12 @@ mod tests {
         assert_eq!(until_off(off.clone(), FILES, async { 7 }).await, Some(7));
         assert_eq!(names(INPUT | PRINT), ["input", "print"]);
         assert_eq!(bit("tunnel"), Some(TUNNEL));
+        // The ninth switch, past the eight bits of the first version.
+        assert_eq!(bit("system"), Some(SYSTEM));
+        assert_eq!(names(SYSTEM | INPUT), ["input", "system"]);
+        switches.set_offered(INPUT | SYSTEM);
+        assert!(switches.set(SYSTEM, false));
+        assert_eq!(off.changed().await, SYSTEM);
+        assert!(!off.is_on(SYSTEM) && off.is_on(INPUT));
     }
 }

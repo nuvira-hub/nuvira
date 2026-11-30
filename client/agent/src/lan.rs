@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
 
 use nuvira_discovery::{Announcement, Announcer};
@@ -328,7 +328,8 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
             path: "lan",
             access: &outcome.access,
             terminal_only: AtomicBool::new(false),
-            profile_off: AtomicU8::new(0),
+            no_screen: AtomicBool::new(false),
+            profile_off: AtomicU16::new(0),
             claimed: AtomicBool::new(false),
             throttled: AtomicBool::new(false),
             end_reason: AtomicBool::new(false),

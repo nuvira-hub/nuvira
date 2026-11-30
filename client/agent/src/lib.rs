@@ -37,6 +37,7 @@ mod session_stats;
 mod shared;
 mod signalling;
 mod switches;
+mod system;
 mod terminal;
 mod tunnel;
 mod video;
@@ -209,6 +210,10 @@ pub enum AgentEvent {
         /// viewer whose name and ID nobody vouched for (`crate::lan`).
         #[serde(default)]
         local: bool,
+        /// The request is for a session without the screen with the system tools
+        /// (terminal, files, processes, services, logs).
+        #[serde(default)]
+        no_screen: bool,
     },
     /// The request is no longer pending (expired or already answered).
     IncomingClosed {
@@ -221,6 +226,9 @@ pub enum AgentEvent {
         /// Terminal only, no desktop: nothing shows on the screen.
         #[serde(default)]
         terminal: bool,
+        /// A session without the screen with the system tools (with `terminal`).
+        #[serde(default)]
+        no_screen: bool,
     },
     SessionEnded {
         error: Option<String>,
@@ -245,7 +253,8 @@ pub enum AgentEvent {
     },
     /// What the session in progress has (`offered`) and what the person at the PC
     /// switched off of it (`off`), by name: "input", "clipboard", "files",
-    /// "terminal", "tunnel", "print". At the start and at every change.
+    /// "terminal", "tunnel", "print", "resolution", "audio", "system". At the
+    /// start and at every change.
     Permissions {
         offered: Vec<String>,
         off: Vec<String>,
@@ -290,6 +299,14 @@ pub enum AgentEvent {
         #[serde(default)]
         invited_by: String,
     },
+    /// The technician changed something with the system tools (it worked), for
+    /// the strip: `what` is "process_ended", "service_started", "service_stopped",
+    /// "service_restarted" or "service_start_changed"; `name` the process's name
+    /// or the service's display name.
+    SystemAction {
+        what: String,
+        name: String,
+    },
 }
 
 /// What the person at the PC asks for.
@@ -332,6 +349,11 @@ pub enum AgentCommand {
     },
     /// The person at the PC allows TCP tunnels to the local network or not.
     AllowTunnel {
+        allow: bool,
+    },
+    /// The person at the PC allows the system tools (processes, services, logs)
+    /// or not (kept like `AllowPrivacy`; allowed until the app says otherwise).
+    AllowSystemTools {
         allow: bool,
     },
     /// The person at the PC allows remote printing or not (the NuviraHub printer
@@ -391,6 +413,9 @@ struct Permissions {
     print: bool,
     #[serde(default = "yes")]
     recording: bool,
+    /// The system tools (processes, services, logs).
+    #[serde(default = "yes")]
+    system_tools: bool,
     /// Lock the computer when a session ends.
     #[serde(default)]
     lock_on_end: bool,
@@ -421,6 +446,7 @@ impl Permissions {
                 tunnel: true,
                 print: true,
                 recording: true,
+                system_tools: true,
                 lock_on_end: false,
                 idle_minutes: 0,
                 lan: true,
@@ -543,6 +569,7 @@ pub async fn serve_via_server(
         allow_tunnel: AtomicBool::new(permissions.tunnel),
         allow_print: AtomicBool::new(permissions.print),
         allow_recording: AtomicBool::new(permissions.recording),
+        allow_system_tools: AtomicBool::new(permissions.system_tools),
         allow_lan: AtomicBool::new(permissions.lan),
         lock_on_end: AtomicBool::new(permissions.lock_on_end),
         lock_asked: AtomicBool::new(false),
@@ -557,6 +584,7 @@ pub async fn serve_via_server(
         wrong_codes: Mutex::new(Vec::new()),
         guesses: Mutex::new(Default::default()),
         reports: Default::default(),
+        usage: Default::default(),
         features: Mutex::new(Vec::new()),
         unattended: opts.unattended,
         restarting: Mutex::new(None),
@@ -648,6 +676,8 @@ struct SessionContext {
     allow_print: AtomicBool,
     /// The person at the PC allows recordings ([`AgentCommand::AllowRecording`]).
     allow_recording: AtomicBool,
+    /// The person at the PC allows the system tools ([`AgentCommand::AllowSystemTools`]).
+    allow_system_tools: AtomicBool,
     /// The person at the PC lets the computer be announced on the local network
     /// ([`AgentCommand::LanVisible`]).
     allow_lan: AtomicBool,
@@ -685,6 +715,8 @@ struct SessionContext {
     guesses: Mutex<guesses::Guesses>,
     /// End-of-session reports not given to the server yet ([`Reports`]).
     reports: Reports,
+    /// What the session in progress used besides the screen, for its report.
+    usage: Arc<stats::Usage>,
     /// The ID on the server and the server's tag, for the local network ([`lan`]).
     lan_id: Mutex<Option<lan::LanId>>,
     /// Something [`lan::run`] depends on changed (setting, rules, ID).
@@ -716,6 +748,7 @@ impl SessionContext {
             tunnel: self.allow_tunnel.load(Ordering::Relaxed),
             print: self.allow_print.load(Ordering::Relaxed),
             recording: self.allow_recording.load(Ordering::Relaxed),
+            system_tools: self.allow_system_tools.load(Ordering::Relaxed),
             lock_on_end: self.lock_on_end.load(Ordering::Relaxed),
             idle_minutes: self.idle_minutes.load(Ordering::Relaxed),
             lan: self.allow_lan.load(Ordering::Relaxed),

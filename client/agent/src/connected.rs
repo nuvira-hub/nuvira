@@ -26,7 +26,7 @@ use crate::video::{
 use crate::{
     AgentConfig, AgentEvent, FEC_MAX, FEC_MIN, FEC_START, HANDSHAKE_MESSAGE_LIMIT, MIN_BITRATE,
     RECORDING_START, Reverse, SessionContext, WRONG_PASSWORD, abr, control, files, fsops, lock, pointer,
-    printer, restart, reverse, same_secret, session_stats, shared, stats, switches, terminal, tunnel,
+    printer, restart, reverse, same_secret, session_stats, shared, stats, switches, system, terminal, tunnel,
 };
 
 /// [`run_session`], ending its statistics log (if any) with the reason it ended.
@@ -71,6 +71,9 @@ pub(crate) async fn run_session(
     }
     let viewer_protocol = hello.protocol_version;
     let terminal_only = hello.terminal_only;
+    // With terminal_only: a session without the screen with all the tools, if
+    // this agent offers the system tools (see `no_screen` below).
+    let viewer_system_tools = hello.system_tools;
     // The server's rules want every session recorded: by the viewer, which must be able to.
     let recording_required = policy.record_always && !terminal_only;
     let viewer_records = hello.recording;
@@ -127,6 +130,16 @@ pub(crate) async fn run_session(
         } else {
             None
         }
+    };
+    // System tools (processes, services, logs): checked at every request.
+    let system_off = off.clone();
+    let system_refused = move || -> Option<&'static str> {
+        system::refusal(
+            config.view_only || config.synthetic.is_some(),
+            reverse.is_some() || gate.is_some_and(|g| g.policy().no_system_tools),
+            gate.is_none_or(|g| g.ctx.allow_system_tools.load(Ordering::Relaxed)),
+            system_off.is_on(switches::SYSTEM),
+        )
     };
     // Privacy mode allowed by the person at the PC (always without the app: LAN tests).
     let privacy_allowed = || gate.is_none_or(|g| g.ctx.allow_privacy.load(Ordering::Relaxed));
@@ -209,6 +222,7 @@ pub(crate) async fn run_session(
             && nuvira_input::privacy::available(),
         terminal: terminal_refused().is_none(),
         tunnel: tunnel_refused().is_none(),
+        system_tools: system_refused().is_none(),
         restart: restart_available && !terminal_only,
         restart_users: restart_available && !terminal_only && restart::knows_users(),
         print: printer.is_some(),
@@ -245,17 +259,25 @@ pub(crate) async fn run_session(
             && !policy.no_files,
         ..local_hello()
     };
+    // A session without the screen with the tools: terminal, tunnels, files,
+    // processes, services, logs (an older viewer, or this agent without the
+    // system tools: the terminal-only session as before).
+    let no_screen = terminal_only && viewer_system_tools && hello.system_tools;
+    if let Some(gate) = gate {
+        gate.no_screen.store(no_screen, Ordering::Relaxed);
+    }
     // What the person at the PC can switch off: what this session has.
     let mut offered = 0;
     for (bit, has) in [
         (switches::INPUT, !terminal_only && !config.view_only && config.synthetic.is_none() && !policy.no_input),
         (switches::CLIPBOARD, !terminal_only && !config.view_only && config.synthetic.is_none() && !policy.no_clipboard),
-        (switches::FILES, !terminal_only && hello.file_manager),
+        (switches::FILES, (!terminal_only || no_screen) && hello.file_manager),
         (switches::TERMINAL, hello.terminal),
         (switches::TUNNEL, hello.tunnel),
         (switches::PRINT, hello.print),
         (switches::RESOLUTION, hello.resolution),
         (switches::AUDIO, hello.audio),
+        (switches::SYSTEM, hello.system_tools),
     ] {
         if has {
             offered |= bit;
@@ -307,6 +329,9 @@ pub(crate) async fn run_session(
             offered &= !profile_off;
             switches.set_offered(offered);
         }
+        if no_screen {
+            gate.ctx.usage.no_screen();
+        }
     } else if let Some(reverse) = reverse {
         let given = read_auth(&mut ctrl_rx).await?;
         let ok = same_secret(&given.password, &reverse.password);
@@ -323,7 +348,7 @@ pub(crate) async fn run_session(
     // The screens this session changed are put back however it ends.
     let owner = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
     let _screens = RestoreScreens(owner);
-    let tell_permissions = |off: u8| {
+    let tell_permissions = |off: u16| {
         if let Some(g) = gate {
             let _ = g.ctx.events.send(AgentEvent::Permissions {
                 offered: switches::names(offered),
@@ -333,11 +358,20 @@ pub(crate) async fn run_session(
         control(Msg::Permissions(permissions(offered, off)))
     };
 
+    // What the session uses besides the screen: told to the app and the report.
+    let notices = system::Notices {
+        events: gate.map(|g| g.ctx.events.clone()),
+        usage: gate.map(|g| g.ctx.usage.clone()),
+    };
+
     // Terminal only: no capture, no video, nothing on the screen.
     if terminal_only {
         ctrl_tx.send(&tell_permissions(0)).await?;
-        let refused = (&terminal_refused, &tunnel_refused);
-        return terminal_session(&conn, ctrl_tx, ctrl_rx, gate, refused, off, &tell_permissions).await;
+        let refused = (&terminal_refused, &tunnel_refused, &system_refused);
+        let view_only = config.view_only || config.synthetic.is_some();
+        let tools = Tools { no_screen, view_only, no_files: policy.no_files };
+        let permissions = &tell_permissions;
+        return terminal_session(&conn, ctrl_tx, ctrl_rx, gate, refused, off, permissions, tools, notices).await;
     }
 
     let keyframe = Arc::new(AtomicBool::new(true));
@@ -1620,7 +1654,13 @@ pub(crate) async fn run_session(
         r = video => r.context("sending video"),
         r = control_loop => r.context("control channel"),
         r = input => r.context("input channel"),
-        r = accept_streams(&conn, (&terminal_refused, &tunnel_refused), &off, switch_offered.then_some(&switch_tx)) => r,
+        r = accept_streams(
+            &conn,
+            (&terminal_refused, &tunnel_refused, &system_refused),
+            &off,
+            switch_offered.then_some(&switch_tx),
+            &notices,
+        ) => r,
         r = printing => r,
         r = audio => r.context("sound"),
         r = microphone => r.context("microphone"),
@@ -1634,24 +1674,52 @@ pub(crate) async fn run_session(
     result
 }
 
+/// What a session without the screen has besides terminals and tunnels.
+struct Tools {
+    /// With the system tools: also the file manager (requests on the control
+    /// channel, transfers on streams of their own) and `StreamOpen.system`.
+    no_screen: bool,
+    /// View only or a synthetic screen: no files.
+    view_only: bool,
+    /// The server's rules (with the session's limits) at its start: no files.
+    no_files: bool,
+}
+
 /// A session with terminals only: the control channel carries ping and chat, every
-/// other bidirectional stream of the viewer is a terminal.
+/// other bidirectional stream of the viewer is a terminal or a tunnel. Without the
+/// screen with the tools (`tools.no_screen`) it also serves the file manager and
+/// the system tools.
+#[allow(clippy::too_many_arguments)]
 async fn terminal_session(
     conn: &Connection,
     mut ctrl_tx: FramedSend,
     mut ctrl_rx: FramedRecv,
     gate: Option<&Gate<'_>>,
-    refused: Refusals<'_, impl Fn() -> Option<&'static str>, impl Fn() -> Option<&'static str>>,
+    refused: Refusals<
+        '_,
+        impl Fn() -> Option<&'static str>,
+        impl Fn() -> Option<&'static str>,
+        impl Fn() -> Option<&'static str>,
+    >,
     off: switches::Off,
-    tell_permissions: &impl Fn(u8) -> ControlMessage,
+    tell_permissions: &impl Fn(u16) -> ControlMessage,
+    tools: Tools,
+    notices: system::Notices,
 ) -> Result<()> {
-    info!("terminal session (no desktop)");
+    match tools.no_screen {
+        true => info!("session without the screen, with the tools"),
+        false => info!("terminal session (no desktop)"),
+    }
     let mut changes = off.clone();
     let (chat_tx, mut chat_rx) = mpsc::unbounded_channel::<String>();
     let events = gate.map(|g| {
         *g.ctx.chat.lock().expect("chat") = Some(chat_tx.clone());
         g.ctx.events.clone()
     });
+    // The file manager's answers and the outcome of the files received.
+    let (fs_tx, mut fs_rx) = mpsc::unbounded_channel::<nuvira_proto::v1::FsResponse>();
+    let (file_tx, mut file_rx) = mpsc::unbounded_channel::<nuvira_proto::v1::FileReceived>();
+    let files_refusal = || files_refused(tools.view_only, tools.no_files, off.is_on(switches::FILES));
     let control = async {
         loop {
             tokio::select! {
@@ -1666,10 +1734,37 @@ async fn terminal_session(
                             let _ = events.send(AgentEvent::Chat { text: chat.text });
                         }
                     }
+                    // The file manager, as in a session with the screen.
+                    Some(ControlMessage { msg: Some(Msg::FsRequest(request)) }) if tools.no_screen => {
+                        if let Some(error) = files_refusal() {
+                            let id = request.id;
+                            let answer = nuvira_proto::v1::FsResponse { id, error: error.into(), ..Default::default() };
+                            ctrl_tx.send(&control(Msg::FsResponse(answer))).await?;
+                            continue;
+                        }
+                        let (conn, off, fs_tx) = (conn.clone(), off.clone(), fs_tx.clone());
+                        tokio::spawn(async move {
+                            let id = request.id;
+                            let answer = switches::until_off(off, switches::FILES, fsops::handle(id, request.op, conn))
+                                .await
+                                .unwrap_or_else(|| nuvira_proto::v1::FsResponse {
+                                    id,
+                                    error: "@agent.files_switched_off".into(),
+                                    ..Default::default()
+                                });
+                            let _ = fs_tx.send(answer);
+                        });
+                    }
                     Some(_) => {}
                 },
                 Some(text) = chat_rx.recv() => {
                     ctrl_tx.send(&control(Msg::Chat(nuvira_proto::v1::Chat { text }))).await?;
+                }
+                Some(answer) = fs_rx.recv() => {
+                    ctrl_tx.send(&control(Msg::FsResponse(answer))).await?;
+                }
+                Some(done) = file_rx.recv() => {
+                    ctrl_tx.send(&control(Msg::FileReceived(done))).await?;
                 }
                 now = changes.changed() => {
                     ctrl_tx.send(&tell_permissions(now)).await?;
@@ -1677,9 +1772,24 @@ async fn terminal_session(
             }
         }
     };
+    // Files sent by the file manager: every unidirectional stream of the viewer
+    // (it opens no input stream without the screen).
+    let uploads = async {
+        if !tools.no_screen {
+            return std::future::pending::<Result<()>>().await;
+        }
+        while let Ok(stream) = conn.accept_uni().await {
+            let refused = files_refusal();
+            let (file_tx, events, off) = (file_tx.clone(), events.clone(), off.clone());
+            tokio::spawn(receive_upload(FramedRecv::new(stream), refused, off, file_tx, events));
+        }
+        // The connection ended: the control channel says why.
+        std::future::pending().await
+    };
     let result = tokio::select! {
         r = control => r.context("control channel"),
-        r = accept_streams(conn, refused, &off, None) => r,
+        r = accept_streams(conn, refused, &off, None, &notices) => r,
+        r = uploads => r,
     };
     if let Some(gate) = gate {
         *gate.ctx.chat.lock().expect("chat") = None;
@@ -1687,24 +1797,124 @@ async fn terminal_session(
     result
 }
 
-/// Why a terminal and a tunnel are refused, checked when each one opens.
-type Refusals<'a, T, U> = (&'a T, &'a U);
+/// Why the file manager is refused, if it is ("@key"): the server's rules, the
+/// session's switch, a session that cannot have files (view only).
+fn files_refused(view_only: bool, no_files: bool, switched_on: bool) -> Option<&'static str> {
+    if no_files {
+        Some("@agent.files_disabled")
+    } else if !switched_on {
+        Some("@agent.files_switched_off")
+    } else if view_only {
+        Some("@agent.files_view_only")
+    } else {
+        None
+    }
+}
 
-/// Every bidirectional stream of the viewer after the control one is a terminal or a
-/// TCP tunnel (its first message, `StreamOpen`, says which), served by a task of its
-/// own. It never ends by itself: the end of the connection is seen by the other
-/// channels of the session.
+/// A file sent by the viewer in a session without the screen: into the folder
+/// chosen in the file manager (with resume), or into Downloads. Nothing of the
+/// clipboard (the session has none).
+async fn receive_upload(
+    mut rx: FramedRecv,
+    refused: Option<&'static str>,
+    off: switches::Off,
+    file_tx: mpsc::UnboundedSender<nuvira_proto::v1::FileReceived>,
+    events: Option<mpsc::UnboundedSender<AgentEvent>>,
+) {
+    use nuvira_proto::v1::FileReceived;
+    let first = match rx.recv::<nuvira_proto::v1::FileChunk>().await {
+        Ok(Some(first)) => first,
+        _ => return,
+    };
+    if first.clipboard_file || first.clipboard_image {
+        return;
+    }
+    let (name, transfer_id) = (first.name.clone(), first.transfer_id);
+    if let Some(message) = refused {
+        let _ = file_tx.send(FileReceived { name, transfer_id, message: message.into(), ..Default::default() });
+        return;
+    }
+    // Switched off during the transfer: it stops there.
+    let stopped = |name: String| FileReceived {
+        name,
+        transfer_id,
+        message: "@agent.files_switched_off".into(),
+        ..Default::default()
+    };
+    let done = if transfer_id != 0 {
+        let Some(received) = switches::until_off(off, switches::FILES, fsops::receive(first, rx)).await else {
+            let _ = file_tx.send(stopped(name));
+            return;
+        };
+        match received {
+            Ok(path) => FileReceived { name, ok: true, transfer_id, path: path.display().to_string(), ..Default::default() },
+            Err(e) => {
+                warn!("file {name} not received: {e:#}");
+                FileReceived { name, transfer_id, message: format!("{e:#}"), ..Default::default() }
+            }
+        }
+    } else {
+        let Some(received) = switches::until_off(off, switches::FILES, files::receive(first, rx)).await else {
+            let _ = file_tx.send(stopped(name));
+            return;
+        };
+        match received {
+            Ok((name, path)) => {
+                if let Some(events) = &events {
+                    let path = path.display().to_string();
+                    let _ = events.send(AgentEvent::FileReceived { name: name.clone(), path });
+                }
+                FileReceived { name, ok: true, message: "@agent.downloads".into(), ..Default::default() }
+            }
+            Err((name, e)) => {
+                warn!("file {name} not received: {e:#}");
+                FileReceived { name, message: format!("{e:#}"), ..Default::default() }
+            }
+        }
+    };
+    let _ = file_tx.send(done);
+}
+
+/// Why a terminal, a tunnel and the system tools are refused: the first two
+/// checked when each one opens, the system tools at every request.
+type Refusals<'a, T, U, S> = (&'a T, &'a U, &'a S);
+
+/// Every bidirectional stream of the viewer after the control one is a terminal, a
+/// TCP tunnel, the system tools or switch sides (its first message, `StreamOpen`,
+/// says which), served by a task of its own. It never ends by itself: the end of
+/// the connection is seen by the other channels of the session.
 async fn accept_streams(
     conn: &Connection,
-    (terminal_refused, tunnel_refused): Refusals<'_, impl Fn() -> Option<&'static str>, impl Fn() -> Option<&'static str>>,
+    (terminal_refused, tunnel_refused, system_refused): Refusals<
+        '_,
+        impl Fn() -> Option<&'static str>,
+        impl Fn() -> Option<&'static str>,
+        impl Fn() -> Option<&'static str>,
+    >,
     off: &switches::Off,
     switch_sides: Option<&mpsc::UnboundedSender<nuvira_proto::v1::SwitchSides>>,
+    notices: &system::Notices,
 ) -> Result<()> {
     use nuvira_proto::v1::{StreamOpen, stream_open::Kind};
-    while let Ok((send, mut recv)) = conn.accept_bi().await {
+    // The system tools' streams ask here at every request whether they are still
+    // allowed (the check reads the session's state, which their tasks cannot hold).
+    type Check = tokio::sync::oneshot::Sender<Option<&'static str>>;
+    let (check_tx, mut check_rx) = mpsc::unbounded_channel::<Check>();
+    loop {
+        let (send, mut recv) = tokio::select! {
+            accepted = conn.accept_bi() => match accepted {
+                Ok(streams) => streams,
+                Err(_) => break,
+            },
+            Some(reply) = check_rx.recv() => {
+                let _ = reply.send(system_refused());
+                continue;
+            }
+        };
         let (terminal, tunnel) = (terminal_refused(), tunnel_refused());
         let off = off.clone();
         let switch_sides = switch_sides.cloned();
+        let (notices, check_tx) = (notices.clone(), check_tx.clone());
         tokio::spawn(async move {
             let limit = nuvira_transport::STREAM_HEADER_LIMIT;
             let open = match nuvira_transport::recv_one_with_limit::<StreamOpen>(&mut recv, limit).await {
@@ -1714,12 +1924,18 @@ async fn accept_streams(
             };
             let result = match open.kind {
                 Some(Kind::Terminal(t)) => {
+                    if terminal.is_none() {
+                        notices.terminal_opened();
+                    }
                     let size = t.size.unwrap_or_default();
                     let stop = off.switched_off(switches::TERMINAL);
                     terminal::serve(FramedSend::new(send), FramedRecv::new(recv), size, terminal, stop).await
                 }
                 // Switched off: the connection is cut.
                 Some(Kind::Tunnel(t)) => {
+                    if tunnel.is_none() {
+                        notices.tunnel_opened();
+                    }
                     switches::until_off(off, switches::TUNNEL, tunnel::serve(send, recv, t, tunnel)).await.unwrap_or(Ok(()))
                 }
                 // Switch sides: the window with the viewer's screen (an agent that
@@ -1728,6 +1944,24 @@ async fn accept_streams(
                     Some(report) => reverse::open_window(send, recv, open, report).await,
                     None => Ok(()),
                 },
+                // System tools: refused requests are answered with the reason;
+                // switched off, the stream is closed.
+                Some(Kind::System(_)) => {
+                    let refused = move || {
+                        let check_tx = check_tx.clone();
+                        async move {
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+                            let ended = Some("@agent.system_unavailable");
+                            match check_tx.send(tx) {
+                                Ok(()) => rx.await.unwrap_or(ended),
+                                Err(_) => ended,
+                            }
+                        }
+                    };
+                    let stop = off.switched_off(switches::SYSTEM);
+                    let channel = (FramedSend::new(send), FramedRecv::with_limit(recv, system::REQUEST_LIMIT));
+                    system::serve(channel, system::Real::default(), refused, stop, notices).await
+                }
                 None => Ok(()),
             };
             if let Err(e) = result {
@@ -1738,8 +1972,8 @@ async fn accept_streams(
     std::future::pending().await
 }
 
-pub(crate) fn permissions(offered: u8, off: u8) -> nuvira_proto::v1::Permissions {
-    let on = |bit: u8| offered & bit != 0 && off & bit == 0;
+pub(crate) fn permissions(offered: u16, off: u16) -> nuvira_proto::v1::Permissions {
+    let on = |bit: u16| offered & bit != 0 && off & bit == 0;
     nuvira_proto::v1::Permissions {
         input: on(switches::INPUT),
         clipboard: on(switches::CLIPBOARD),
@@ -1749,6 +1983,7 @@ pub(crate) fn permissions(offered: u8, off: u8) -> nuvira_proto::v1::Permissions
         print: on(switches::PRINT),
         resolution: on(switches::RESOLUTION),
         audio: on(switches::AUDIO),
+        system: on(switches::SYSTEM),
         switched_off: switches::names(off & offered),
     }
 }

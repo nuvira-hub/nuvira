@@ -28,6 +28,7 @@ nuvira-discovery.workspace = true
 nuvira-i18n.workspace = true
 nuvira-input.workspace = true
 nuvira-proto.workspace = true
+nuvira-systools.workspace = true
 nuvira-transport.workspace = true
 nuvira-update = { path = "../update" }
 prost.workspace = true

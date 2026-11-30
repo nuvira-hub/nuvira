@@ -2,7 +2,7 @@
 //! two-factor code, the support ticket or the hand-over token, the access rules and
 //! the confirmation by the person at the PC.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
@@ -64,8 +64,11 @@ pub(crate) struct Gate<'a> {
     pub(crate) access: &'a std::sync::Mutex<&'static str>,
     /// The viewer asked for a terminal only (set from its Hello).
     pub(crate) terminal_only: AtomicBool,
+    /// A session without the screen with the system tools (terminal only and
+    /// system tools in its Hello, both offered here): set from its Hello.
+    pub(crate) no_screen: AtomicBool,
     /// Switches off because of the profile whose password was given ([`access`]).
-    pub(crate) profile_off: AtomicU8,
+    pub(crate) profile_off: AtomicU16,
     /// This viewer's session is the one in progress ([`Gate::claim`]).
     pub(crate) claimed: AtomicBool,
     /// Refused as a wrong password without checking it ([`guesses`]): the
@@ -128,6 +131,7 @@ impl Gate<'_> {
         self.claimed.store(true, Ordering::Relaxed);
         // The transfer counters of the report are this session's.
         stats::reset();
+        self.ctx.usage.reset();
         Ok(())
     }
 
@@ -284,6 +288,7 @@ impl Gate<'_> {
             viewer_name: self.request.viewer_name.clone(),
             support,
             local: self.local.as_ref().is_some_and(|l| !l.verified),
+            no_screen: self.no_screen.load(Ordering::Relaxed),
         });
         let answer = tokio::time::timeout(CONFIRM_TIMEOUT, rx).await;
         ctx.pending.lock().expect("requests").remove(self.session_id);
@@ -366,6 +371,7 @@ impl Gate<'_> {
             viewer_name: self.request.viewer_name.clone(),
             direct: self.direct,
             terminal: self.terminal_only.load(Ordering::Relaxed),
+            no_screen: self.no_screen.load(Ordering::Relaxed),
         });
         Ok(())
     }
@@ -463,6 +469,7 @@ mod gate_characterisation {
             allow_tunnel: AtomicBool::new(true),
             allow_print: AtomicBool::new(true),
             allow_recording: AtomicBool::new(true),
+            allow_system_tools: AtomicBool::new(true),
             allow_lan: AtomicBool::new(true),
             lock_on_end: AtomicBool::new(false),
             lock_asked: AtomicBool::new(false),
@@ -473,6 +480,7 @@ mod gate_characterisation {
             wrong_codes: Mutex::new(Vec::new()),
             guesses: Mutex::new(Default::default()),
             reports: Default::default(),
+            usage: Default::default(),
             features: Mutex::new(Vec::new()),
             unattended: permanent,
             restarting: Mutex::new(None),
@@ -495,7 +503,7 @@ mod gate_characterisation {
     struct Verdict {
         result: Result<(), String>,
         access: &'static str,
-        profile_off: u8,
+        profile_off: u16,
     }
 
     fn gate<'a>(
@@ -512,7 +520,8 @@ mod gate_characterisation {
             path: "direct",
             access,
             terminal_only: AtomicBool::new(false),
-            profile_off: AtomicU8::new(0),
+            no_screen: AtomicBool::new(false),
+            profile_off: AtomicU16::new(0),
             claimed: AtomicBool::new(false),
             throttled: AtomicBool::new(false),
             end_reason: AtomicBool::new(false),
