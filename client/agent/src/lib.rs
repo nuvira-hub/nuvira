@@ -313,6 +313,12 @@ pub enum AgentCommand {
         /// An invitation's code: the request is for the technician who made it.
         #[serde(default)]
         invite: String,
+        /// The person asking, as typed in the app ("" not given). Defaulted, so
+        /// the commands of an app older than the agent (service) still parse.
+        #[serde(default)]
+        user_name: String,
+        #[serde(default)]
+        user_email: String,
     },
     CancelSupport,
     /// The person at the PC allows privacy mode or not (app settings). Kept in the

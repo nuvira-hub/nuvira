@@ -253,11 +253,73 @@ pub(crate) fn file_invite(exe: &str) -> Option<(String, String)> {
     Some((config.invite?, config.server.unwrap_or_default()))
 }
 
+/// Longest name of the person asking for support, in characters.
+const CONTACT_NAME_MAX: usize = 64;
+/// Longest e-mail address (RFC 5321 path limit), in bytes.
+const CONTACT_EMAIL_MAX: usize = 254;
+
+/// The name and e-mail address typed for a support request, trimmed. Both may
+/// be empty. Not good: the i18n key that says why.
+pub(crate) fn check_contact(name: &str, email: &str) -> Result<(String, String), &'static str> {
+    let (name, email) = (name.trim(), email.trim());
+    if name.chars().count() > CONTACT_NAME_MAX || name.chars().any(char::is_control) {
+        return Err("support.name_bad");
+    }
+    if !email.is_empty() && !plausible_email(email) {
+        return Err("support.email_bad");
+    }
+    Ok((name.to_string(), email.to_string()))
+}
+
+/// Looks like an address: one `@`, something on both sides, a dot inside the
+/// domain, no spaces. Whether it exists is the helpdesk's business.
+fn plausible_email(email: &str) -> bool {
+    if email.len() > CONTACT_EMAIL_MAX || email.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else { return false };
+    !local.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains("..")
+}
+
+/// The name and e-mail address of the last support request ("" none).
+pub(crate) fn saved_contact() -> (String, String) {
+    let settings = load_settings();
+    (settings.support_name.unwrap_or_default(), settings.support_email.unwrap_or_default())
+}
+
+/// Remembers who asked for support (checked with [`check_contact`]); emptied
+/// fields are forgotten.
+pub(crate) fn remember_contact(name: &str, email: &str) {
+    let mut settings = load_settings();
+    if set_contact(&mut settings, name, email)
+        && let Err(e) = save_settings(&settings)
+    {
+        warn!("settings not saved: {e:#}");
+    }
+}
+
+/// Puts the contact in `settings`: true if it changed.
+fn set_contact(settings: &mut Settings, name: &str, email: &str) -> bool {
+    let some = |v: &str| (!v.is_empty()).then(|| v.to_string());
+    let (name, email) = (some(name), some(email));
+    if settings.support_name == name && settings.support_email == email {
+        return false;
+    }
+    settings.support_name = name;
+    settings.support_email = email;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
-    use super::{FileConfig, file_config, load_settings_from, save_settings_to};
+    use super::{FileConfig, check_contact, file_config, load_settings_from, save_settings_to, set_contact};
     use crate::Settings;
 
     const KEY: &str = "eb4a40cdaac1e2d3948c053723f7a42f9aa6bcbcc7520f228cea427a15070fe3";
@@ -367,5 +429,60 @@ mod tests {
         let c = file_config(&format!("NuviraHub-host=nuvira.example.com,port=21216,key={KEY},invite=abcdefghjk (1).exe"));
         assert_eq!((c.server.as_deref(), c.invite.as_deref()), (Some("nuvira.example.com:21216"), Some("abcdefghjk")));
         assert_eq!(file_config("NuviraHub-host=a.example,invite=short.exe").invite, None);
+    }
+
+    /// Who asks for support: trimmed, optional, a plausible address or nothing.
+    #[test]
+    fn support_contact_checked() {
+        assert_eq!(check_contact("", ""), Ok((String::new(), String::new())));
+        assert_eq!(
+            check_contact("  Anna Rossi ", " anna.rossi@example.co.uk "),
+            Ok(("Anna Rossi".into(), "anna.rossi@example.co.uk".into()))
+        );
+        assert_eq!(check_contact("Anna", ""), Ok(("Anna".into(), String::new())));
+        assert_eq!(check_contact("", "a@b.it"), Ok((String::new(), "a@b.it".into())));
+        // 64 characters (not bytes) at most.
+        assert!(check_contact(&"è".repeat(64), "").is_ok());
+        assert_eq!(check_contact(&"a".repeat(65), ""), Err("support.name_bad"));
+        assert_eq!(check_contact("Anna\u{7}", ""), Err("support.name_bad"));
+        for bad in [
+            "anna",
+            "@example.com",
+            "anna@",
+            "anna@example",
+            "anna@@example.com",
+            "anna@b@example.com",
+            "anna rossi@example.com",
+            "anna@.example.com",
+            "anna@example.com.",
+            "anna@example..com",
+        ] {
+            assert_eq!(check_contact("", bad), Err("support.email_bad"), "{bad}");
+        }
+        let long = format!("{}@example.com", "a".repeat(254 - "@example.com".len()));
+        assert!(check_contact("", &long).is_ok());
+        assert_eq!(check_contact("", &format!("a{long}")), Err("support.email_bad"));
+    }
+
+    /// Remembered in app.json; emptied fields forgotten; old files have none.
+    #[test]
+    fn support_contact_remembered() {
+        let dir = test_dir("contact");
+        let path = dir.join("app.json");
+        std::fs::write(&path, r#"{"server":"s"}"#).unwrap();
+        let mut settings = load_settings_from(&path);
+        assert!(settings.support_name.is_none() && settings.support_email.is_none());
+        assert!(!set_contact(&mut settings, "", ""), "nothing to save");
+        assert!(set_contact(&mut settings, "Anna", "anna@example.com"));
+        save_settings_to(&path, &settings).unwrap();
+        let mut loaded = load_settings_from(&path);
+        assert_eq!(loaded.support_name.as_deref(), Some("Anna"));
+        assert_eq!(loaded.support_email.as_deref(), Some("anna@example.com"));
+        assert!(!set_contact(&mut loaded, "Anna", "anna@example.com"));
+        assert!(set_contact(&mut loaded, "Anna", ""));
+        save_settings_to(&path, &loaded).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("support_name") && !text.contains("support_email"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

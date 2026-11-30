@@ -110,7 +110,11 @@ pub(crate) fn try_send(app: &AppHandle) {
         }
     };
     let Some(commands) = state.commands.lock().expect("commands").clone() else { return };
-    if commands.send(AgentCommand::RequestSupport { message: String::new(), invite: code }).is_ok() {
+    // Who asks, as given in the last request from the "Ask for support" card.
+    let (user_name, user_email) = crate::settings::saved_contact();
+    let request =
+        AgentCommand::RequestSupport { message: String::new(), invite: code, user_name, user_email };
+    if commands.send(request).is_ok() {
         info!("support asked with the invitation");
         state.update(app, |ui| {
             if let Some(i) = ui.invite.as_mut() {

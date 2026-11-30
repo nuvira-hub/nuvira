@@ -321,6 +321,12 @@ struct Settings {
     /// Folder of the recordings, when not the default one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     record_dir: Option<String>,
+    /// The name and e-mail address the person gave in their last support request:
+    /// offered again, and sent with the requests of invitation links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    support_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    support_email: Option<String>,
 }
 
 /// Installed for the whole computer by the organisation (Linux, macOS).
@@ -707,20 +713,43 @@ fn request_support(
     state: State<NuviraApp>,
     message: String,
     invite: Option<String>,
+    user_name: Option<String>,
+    user_email: Option<String>,
 ) -> Result<(), String> {
     // An invitation's code typed by the person (docs/47-invitations.md).
     let invite = invite.map(|c| invite::normalize(&c)).unwrap_or_default();
     if !invite.is_empty() && !invite::valid_code(&invite) {
         return Err(t("support.invite_code_bad"));
     }
+    // Who asks, optional: remembered on this computer for the next request and
+    // for the requests of invitation links.
+    let (user_name, user_email) =
+        settings::check_contact(user_name.as_deref().unwrap_or(""), user_email.as_deref().unwrap_or(""))
+            .map_err(t)?;
+    settings::remember_contact(&user_name, &user_email);
     let commands = state.commands.lock().expect("commands").clone();
     let commands = commands.ok_or_else(|| t("support.not_online"))?;
-    commands.send(AgentCommand::RequestSupport { message, invite }).map_err(|_| t("support.not_online"))?;
+    commands
+        .send(AgentCommand::RequestSupport { message, invite, user_name, user_email })
+        .map_err(|_| t("support.not_online"))?;
     state.update(&app, |ui| {
         ui.support = Some(SupportUi::default());
         ui.support_error = None;
     });
     Ok(())
+}
+
+/// The name and e-mail address given last time, to fill the "Ask for support" card.
+#[derive(Serialize)]
+struct SupportContact {
+    name: String,
+    email: String,
+}
+
+#[tauri::command]
+fn support_contact() -> SupportContact {
+    let (name, email) = settings::saved_contact();
+    SupportContact { name, email }
 }
 
 /// The technician's attention for a request made for them (the taskbar flashes,
@@ -969,6 +998,7 @@ fn main() {
             install_service,
             repair_service,
             request_support,
+            support_contact,
             cancel_support,
             request_attention,
             invite::accept_invite,

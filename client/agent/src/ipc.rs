@@ -685,5 +685,33 @@ mod tests {
         assert!(matches!(command, AgentCommand::Respond { accept: true, .. }));
         let command: AgentCommand = serde_json::from_str(r#"{"command":"allow_privacy","allow":false}"#).unwrap();
         assert!(matches!(command, AgentCommand::AllowPrivacy { allow: false }));
+        // A support request of an older app (no person) and of a newer one; an
+        // older agent ignores the fields it does not know.
+        let command: AgentCommand =
+            serde_json::from_str(r#"{"command":"request_support","message":"m","invite":""}"#).unwrap();
+        assert!(matches!(command, AgentCommand::RequestSupport { user_name, user_email, .. }
+            if user_name.is_empty() && user_email.is_empty()));
+        let json = serde_json::to_string(&AgentCommand::RequestSupport {
+            message: "m".into(),
+            invite: String::new(),
+            user_name: "Anna".into(),
+            user_email: "anna@example.com".into(),
+        })
+        .unwrap();
+        let command: AgentCommand = serde_json::from_str(&json).unwrap();
+        assert!(matches!(command, AgentCommand::RequestSupport { user_name, user_email, .. }
+            if user_name == "Anna" && user_email == "anna@example.com"));
+        // The command as an agent of 0.99.8 knew it: the new fields are ignored.
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "command", rename_all = "snake_case")]
+        enum OldCommand {
+            RequestSupport {
+                message: String,
+                #[serde(default)]
+                invite: String,
+            },
+        }
+        let OldCommand::RequestSupport { message, invite } = serde_json::from_str(&json).unwrap();
+        assert_eq!((message.as_str(), invite.as_str()), ("m", ""));
     }
 }

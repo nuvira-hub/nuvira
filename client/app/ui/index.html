@@ -124,6 +124,8 @@
           </button>
           <form id="sq-form" class="stack">
             <span class="hint" data-i18n="support.ask_hint">Your request goes to the support team: the first free technician connects, and you accept.</span>
+            <input id="sq-name" maxlength="64" autocomplete="name" data-i18n-placeholder="support.your_name" placeholder="Your name (optional)">
+            <input id="sq-email" maxlength="254" autocomplete="email" inputmode="email" spellcheck="false" data-i18n-placeholder="support.your_email" placeholder="Your e-mail (optional)">
             <input id="sq-message" maxlength="500" data-i18n-placeholder="support.message" placeholder="What do you need? (optional)">
             <input id="sq-invite" class="mono" maxlength="20" autocomplete="off" spellcheck="false" data-i18n-placeholder="support.invite_code" placeholder="Invitation code, if the technician gave you one">
             <div class="actions"><span class="spacer"></span><button type="submit" class="primary" data-i18n="support.ask">Ask for support</button></div>

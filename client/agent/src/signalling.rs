@@ -63,6 +63,28 @@ fn support_ticket() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A new support request: `name` is this computer's, `user_name` and `user_email`
+/// the person's who asks ("" not given). Kept in `ctx.support_request` as sent, so
+/// that the request asked again after a reconnection says the same.
+fn support_request(
+    ticket: String,
+    device_name: &str,
+    message: String,
+    invite: String,
+    user_name: String,
+    user_email: String,
+) -> nuvira_proto::v1::SupportRequest {
+    nuvira_proto::v1::SupportRequest {
+        ticket,
+        name: device_name.to_string(),
+        message,
+        cancel: false,
+        invite,
+        user_name,
+        user_email,
+    }
+}
+
 /// What the report to the server says about a session, filled while it runs.
 #[derive(Default)]
 pub(crate) struct Outcome {
@@ -368,17 +390,11 @@ pub(crate) async fn signal_loop(
                     ctx.end_session.notify_waiters();
                     None
                 }
-                Some(AgentCommand::RequestSupport { message, invite }) => {
+                Some(AgentCommand::RequestSupport { message, invite, user_name, user_email }) => {
                     let ticket = support_ticket();
                     *ctx.support_ticket.lock().expect("support") = Some(ticket.clone());
                     info!(invitation = !invite.is_empty(), "support requested");
-                    let request = nuvira_proto::v1::SupportRequest {
-                        ticket,
-                        name: device_name.clone(),
-                        message,
-                        cancel: false,
-                        invite,
-                    };
+                    let request = support_request(ticket, &device_name, message, invite, user_name, user_email);
                     *ctx.support_request.lock().expect("support") = Some(request.clone());
                     Some(client_message::Msg::SupportRequest(request))
                 }
@@ -694,5 +710,30 @@ fn keep_alias(dir: &std::path::Path, alias: &str, error: &str) {
         if e.kind() != std::io::ErrorKind::NotFound {
             warn!("alias not saved: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn support_request_carries_the_person() {
+        let r = support_request(
+            "t".into(),
+            "PC-1",
+            "help".into(),
+            String::new(),
+            "Anna Rossi".into(),
+            "anna@example.com".into(),
+        );
+        assert_eq!(r.name, "PC-1");
+        assert_eq!(r.user_name, "Anna Rossi");
+        assert_eq!(r.user_email, "anna@example.com");
+        assert!(!r.cancel);
+        // Not given: empty, as before.
+        let r =
+            support_request("t".into(), "PC-1", String::new(), "code".into(), String::new(), String::new());
+        assert_eq!((r.user_name.as_str(), r.user_email.as_str(), r.invite.as_str()), ("", "", "code"));
     }
 }

@@ -106,14 +106,32 @@ $("sq-toggle").addEventListener("click", () => {
   try {
     localStorage.setItem("sq-expanded", collapsed ? "0" : "1");
   } catch {}
-  if (!collapsed) $("sq-message").focus();
+  if (!collapsed) $($("sq-name").value ? "sq-message" : "sq-name").focus();
 });
+
+// The name and e-mail address given last time on this computer (app.json).
+invoke("support_contact")
+  .then((c) => {
+    if (!$("sq-name").value) $("sq-name").value = c.name ?? "";
+    if (!$("sq-email").value) $("sq-email").value = c.email ?? "";
+  })
+  .catch(() => {});
 
 $("sq-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
     const invite = $("sq-invite").value.trim();
-    await invoke("request_support", { message: $("sq-message").value.trim(), invite: invite || null });
+    // Who asks (optional): kept by the app for the next request, so not emptied.
+    const userName = $("sq-name").value.trim();
+    const userEmail = $("sq-email").value.trim();
+    await invoke("request_support", {
+      message: $("sq-message").value.trim(),
+      invite: invite || null,
+      userName,
+      userEmail,
+    });
+    $("sq-name").value = userName;
+    $("sq-email").value = userEmail;
     $("sq-message").value = "";
     $("sq-invite").value = "";
     $("sq-error").classList.add("hidden");
