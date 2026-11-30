@@ -41,12 +41,16 @@
       <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
       <span id="session-text"></span>
       <span id="session-rec" class="rec hidden" data-i18n="session.recording">Recorded</span>
+      <span id="session-action" class="action hidden" role="alert"></span>
+      <button id="session-changes" class="on-accent hidden" aria-expanded="false" aria-controls="session-actions"></button>
       <button id="session-mic" class="on-accent hidden" data-i18n-title="session.mic_hint"></button>
       <button id="strip-chat" class="on-accent" data-i18n="session.chat">Chat</button>
       <button id="end-session" class="on-accent strong" data-i18n="session.end">End</button>
       <div id="session-switches" class="switches hidden" role="group" data-i18n-title="session.switch_hint">
         <span data-i18n="session.allowed">Allowed in this session:</span>
       </div>
+      <!-- What the system tools changed on this PC (agent_link.rs SystemAction) -->
+      <ul id="session-actions" class="actions hidden"></ul>
     </div>
 
     <main>
@@ -147,7 +151,7 @@
           <input id="remote-password" class="hero-password" type="password" data-i18n-placeholder="connect.password_placeholder" placeholder="Password">
           <div class="hero-actions">
             <button type="submit" class="primary hero-button" data-i18n="connect.button">Connect</button>
-            <button type="button" id="terminal-button" class="hero-button" data-i18n="connect.terminal">Terminal only</button>
+            <button type="button" id="terminal-button" class="hero-button" data-i18n="connect.terminal">Without the screen</button>
           </div>
           <p id="connect-message" class="message hidden"></p>
         </form>
@@ -247,6 +251,7 @@
           <label class="check"><input id="policy-clipboard" type="checkbox"> <span data-i18n="admin.policy_clipboard">No shared clipboard</span></label>
           <label class="check"><input id="policy-privacy" type="checkbox"> <span data-i18n="admin.policy_privacy">No privacy mode</span></label>
           <label class="check"><input id="policy-terminal" type="checkbox"> <span data-i18n="admin.policy_terminal">No remote terminal</span></label>
+          <label class="check"><input id="policy-system-tools" type="checkbox"> <span data-i18n="admin.policy_system_tools">No system tools (processes, services, logs)</span></label>
           <label class="check"><input id="policy-tunnel" type="checkbox"> <span data-i18n="admin.policy_tunnel">No TCP tunnels</span></label>
           <label class="check"><input id="policy-print" type="checkbox"> <span data-i18n="admin.policy_print">No remote printing</span></label>
           <label class="check"><input id="policy-input" type="checkbox"> <span data-i18n="admin.policy_input">No keyboard and mouse (view only)</span></label>
@@ -441,6 +446,8 @@
         <p class="hint" data-i18n="settings.idle_hint">When whoever controls this computer uses neither keyboard nor mouse nor files for that long, the session ends (a warning comes one minute before).</p>
         <label class="check"><input id="terminal-allowed" type="checkbox"> <span data-i18n="settings.terminal_allowed">Allow the remote terminal</span></label>
         <p class="hint" data-i18n="settings.terminal_hint">Whoever connects to this computer can open a command prompt with the rights of the user signed in, without seeing the desktop. The strip at the top says when a terminal is open.</p>
+        <label class="check"><input id="system-tools-allowed" type="checkbox"> <span data-i18n="settings.system_tools_allowed">Allow the system tools</span></label>
+        <p class="hint" data-i18n="settings.system_tools_hint">Whoever connects to this computer can see its processes, services and logs, end processes and start or stop services. The strip at the top says each change.</p>
         <label class="check"><input id="tunnel-allowed" type="checkbox"> <span data-i18n="settings.tunnel_allowed">Allow tunnels to the local network</span></label>
         <p class="hint" data-i18n="settings.tunnel_hint">With a NuviraHub Pro server, whoever controls this computer can reach through it the addresses of its local network, e.g. the router's web panel or another PC's Remote Desktop. Never internet addresses.</p>
         <label class="check"><input id="lan-visible" type="checkbox"> <span data-i18n="settings.lan_visible">Visible on this network</span></label>
@@ -571,7 +578,7 @@
     <div class="dialog">
       <h2 id="incoming-title" data-i18n="incoming.title">Connection request</h2>
       <p><strong id="incoming-name"></strong> <span id="incoming-id" class="mono"></span><br>
-        <span data-i18n="incoming.text">wants to see and control this computer.</span></p>
+        <span id="incoming-text" data-i18n="incoming.text">wants to see and control this computer.</span></p>
       <p id="incoming-support" class="hint hidden" data-i18n="incoming.support">The technician who took your support request.</p>
       <p id="incoming-local" class="hint hidden" data-i18n="incoming.local">From this local network, without the server: the name and ID are what that computer says, nobody checked them.</p>
       <p class="hint" data-i18n="incoming.warning">Accept only if you know who is helping you.</p>

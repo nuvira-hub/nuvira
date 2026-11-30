@@ -12,7 +12,8 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use crate::{
-    ChatLine, IncomingUi, NuviraApp, SessionUi, SupportUi, bring_to_front, invite, load_settings, save_settings,
+    ChatLine, IncomingUi, NuviraApp, SessionUi, SupportUi, SystemActionUi, bring_to_front, invite,
+    load_settings, save_settings,
 };
 
 fn now_ms() -> u64 {
@@ -130,7 +131,7 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
             ui.error = Some(reason);
         }),
         AgentEvent::Password { password } => state.update(app, |ui| ui.password = password),
-        AgentEvent::Incoming { session_id, viewer_id, viewer_name, support, local } => {
+        AgentEvent::Incoming { session_id, viewer_id, viewer_name, support, local, no_screen } => {
             state.update(app, |ui| {
                 ui.incoming = Some(IncomingUi {
                     session_id,
@@ -138,6 +139,7 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
                     viewer_name,
                     support,
                     local,
+                    no_screen,
                     deadline_ms: now_ms() + nuvira_agent::CONFIRM_TIMEOUT.as_millis() as u64,
                 })
             });
@@ -158,21 +160,25 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
                 ui.incoming = None;
             }
         }),
-        AgentEvent::SessionStarted { viewer_id, viewer_name, direct, terminal } => state.update(app, |ui| {
-            ui.session = Some(SessionUi {
-                viewer_id,
-                viewer_name,
-                direct,
-                terminal,
-                recording: false,
-                microphone: false,
-                microphone_muted: false,
-                offered: Vec::new(),
-                off: Vec::new(),
-                guests: Vec::new(),
-            });
-            ui.chat.clear();
-        }),
+        AgentEvent::SessionStarted { viewer_id, viewer_name, direct, terminal, no_screen } => {
+            state.update(app, |ui| {
+                ui.session = Some(SessionUi {
+                    viewer_id,
+                    viewer_name,
+                    direct,
+                    terminal,
+                    no_screen,
+                    actions: Vec::new(),
+                    recording: false,
+                    microphone: false,
+                    microphone_muted: false,
+                    offered: Vec::new(),
+                    off: Vec::new(),
+                    guests: Vec::new(),
+                });
+                ui.chat.clear();
+            })
+        }
         AgentEvent::FileReceived { name, path } => {
             info!("file received: {path}");
             let text = tf("chat.file_received", &[("name", &name)]);
@@ -212,6 +218,17 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
                 session.off = off;
             }
         }),
+        AgentEvent::SystemAction { what, name } => {
+            info!(what, name, "changed with the system tools by the controlling side");
+            let action = SystemActionUi { text: system_action_text(&what, &name), at_ms: now_ms() };
+            state.update(app, |ui| {
+                if let Some(session) = ui.session.as_mut() {
+                    session.actions.push(action);
+                    let extra = session.actions.len().saturating_sub(SYSTEM_ACTIONS_KEPT);
+                    session.actions.drain(..extra);
+                }
+            });
+        }
         AgentEvent::Guests { names } => {
             let joined = state.ui.lock().expect("state").session.as_ref().is_some_and(|s| names.len() > s.guests.len());
             state.update(app, |ui| {
@@ -238,6 +255,22 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
             }
         }),
     }
+}
+
+/// Changes made with the system tools kept on the strip (the latest ones).
+const SYSTEM_ACTIONS_KEPT: usize = 8;
+
+/// What the strip says of a change made with the system tools, at the time it happened.
+fn system_action_text(what: &str, name: &str) -> String {
+    let key = match what {
+        "process_ended" => "session.action_process_ended",
+        "service_started" => "session.action_service_started",
+        "service_stopped" => "session.action_service_stopped",
+        "service_restarted" => "session.action_service_restarted",
+        "service_start_changed" => "session.action_service_start_changed",
+        _ => "session.action_other",
+    };
+    tf(key, &[("name", name)])
 }
 
 #[cfg(any(windows, unix))]
@@ -275,6 +308,7 @@ pub(crate) fn send_permissions(commands: &mpsc::UnboundedSender<AgentCommand>) {
     let settings = load_settings();
     let _ = commands.send(AgentCommand::AllowPrivacy { allow: !settings.no_privacy });
     let _ = commands.send(AgentCommand::AllowTerminal { allow: !settings.no_terminal });
+    let _ = commands.send(AgentCommand::AllowSystemTools { allow: !settings.no_system_tools });
     let _ = commands.send(AgentCommand::AllowTunnel { allow: !settings.no_tunnel });
     let _ = commands.send(AgentCommand::AllowPrint { allow: !settings.no_print });
     let _ = commands.send(AgentCommand::AllowRecording { allow: !settings.no_recording });

@@ -1,0 +1,785 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: #161b20;
+    --panel: #1f252b;
+    --line: #2c343c;
+    --hover: #2a3138;
+    --select: #164a5c;
+    --text: #e6eaee;
+    --muted: #9aa6b1;
+    --accent: #3aa7cc;
+    --on: #0b1a20;
+    --ok: #6dd58c;
+    --warn: #f0c36b;
+    --danger: #f2b8b5;
+    --danger-strong: #e0605a;
+    --shade: rgba(0, 0, 0, .55);
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #eef1f4; --panel: #ffffff; --line: #d3d9df; --hover: #eaf0f4; --select: #d3ecf5;
+    --text: #1b2228; --muted: #5d6a75; --accent: #1d86ad; --on: #ffffff; --ok: #1f8a46;
+    --warn: #9a6400; --danger: #b3261e; --danger-strong: #c4372f; --shade: rgba(20, 30, 40, .35);
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --bg: #eef1f4; --panel: #ffffff; --line: #d3d9df; --hover: #eaf0f4; --select: #d3ecf5;
+      --text: #1b2228; --muted: #5d6a75; --accent: #1d86ad; --on: #ffffff; --ok: #1f8a46;
+      --warn: #9a6400; --danger: #b3261e; --danger-strong: #c4372f; --shade: rgba(20, 30, 40, .35);
+      color-scheme: light;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.35 "Segoe UI", system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; padding: 12px; gap: 12px; }
+  [hidden] { display: none !important; }
+  header.top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .tabs { display: flex; gap: 4px; padding: 4px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); }
+  .tabs button { border: 0; background: transparent; }
+  .tabs button.on { background: var(--accent); color: var(--on); font-weight: 600; }
+  .spacer { flex: 1; }
+  .status { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .links { display: flex; gap: 8px; }
+  button, select, input { height: 30px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
+    color: var(--text); font: inherit; }
+  button { min-width: 30px; padding: 0 12px; cursor: pointer; white-space: nowrap; }
+  button:hover:not(:disabled) { background: var(--hover); border-color: var(--accent); }
+  button:disabled, select:disabled, input:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on); font-weight: 600; }
+  button.danger { background: var(--danger-strong); border-color: var(--danger-strong); color: #fff; font-weight: 600; }
+  button.small { height: 24px; padding: 0 8px; font-size: 12px; }
+  button.icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2;
+    stroke-linecap: round; stroke-linejoin: round; vertical-align: -3px; margin-right: 6px; }
+  input, select { padding: 0 8px; min-width: 0; }
+  input[type="search"] { width: 220px; }
+  .banner { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--danger); color: var(--danger);
+    background: var(--panel); }
+  .banner.info { border-color: var(--line); color: var(--muted); }
+  .tab-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+  .bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .bar .summary { color: var(--muted); margin-left: auto; }
+  .note { margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line);
+    color: var(--muted); }
+  .note::before { content: "\1F512  "; }
+  .table-wrap { flex: 1; min-height: 0; overflow: auto; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  th { position: sticky; top: 0; z-index: 1; background: var(--panel); color: var(--muted); font-weight: 500;
+    text-align: left; padding: 8px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; }
+  th.sortable { cursor: pointer; }
+  th.sortable:hover { color: var(--text); }
+  th.sorted::after { content: " ▾"; }
+  th.sorted.asc::after { content: " ▴"; }
+  td { padding: 5px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid transparent; }
+  tbody tr.row:hover td { background: var(--hover); }
+  tbody tr.row.open td { background: var(--select); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.act, th.act { text-align: right; }
+  td.act { overflow: visible; }
+  td select { width: 100%; height: 26px; }
+  td.act button + button { margin-left: 6px; }
+  tr.detail td { white-space: pre-wrap; word-break: break-all; color: var(--muted); padding: 6px 12px 10px;
+    font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; font-size: 12px; background: var(--hover); }
+  .mono { font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; font-size: 12px; }
+  .muted { color: var(--muted); }
+  .empty { padding: 24px; text-align: center; color: var(--muted); }
+  .state { display: inline-flex; align-items: center; gap: 6px; }
+  .state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .state.running::before { background: var(--ok); }
+  .state.failed::before { background: var(--danger-strong); }
+  .state.starting::before, .state.stopping::before { background: var(--warn); }
+  .lvl { display: inline-flex; align-items: center; gap: 6px; }
+  .lvl::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .lvl.l1 { color: var(--danger); }
+  .lvl.l1::before { background: var(--danger-strong); }
+  .lvl.l2 { color: var(--warn); }
+  .lvl.l2::before { background: var(--warn); }
+  .lvl.l3::before { background: var(--accent); }
+  td.msg { cursor: pointer; }
+  td.msg.open { white-space: pre-wrap; word-break: break-word; }
+  .readonly { color: var(--muted); font-size: 12px; }
+  .foot { margin: 0; color: var(--muted); min-height: 1.35em; }
+  .shade { position: fixed; inset: 0; background: var(--shade); display: flex; align-items: center;
+    justify-content: center; padding: 16px; z-index: 20; }
+  .dialog { width: min(440px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 18px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 10px 40px rgba(0, 0, 0, .35); }
+  .dialog h2 { margin: 0; font-size: 15px; }
+  .dialog p { margin: 0; color: var(--muted); }
+  .dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; }
+  .toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 30; max-width: 80%;
+    padding: 8px 14px; border-radius: 8px; background: var(--panel); border: 1px solid var(--accent); }
+  .toast.bad { border-color: var(--danger-strong); color: var(--danger); }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="tabs" role="tablist">
+    <button type="button" data-tab="processes" class="on" data-i18n="tools.processes">Processes</button>
+    <button type="button" data-tab="services" data-i18n="tools.services">Services</button>
+    <button type="button" data-tab="logs" data-i18n="tools.logs">Logs</button>
+  </div>
+  <span class="spacer"></span>
+  <span class="status" id="status"></span>
+  <div class="links">
+    <button type="button" class="icon" id="open-terminal" hidden>
+      <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 9l3 3-3 3M12 15h5"/></svg><span data-i18n="tools.terminal">Terminal</span>
+    </button>
+    <button type="button" class="icon" id="open-files" hidden>
+      <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span data-i18n="tools.files">Files</span>
+    </button>
+  </div>
+</header>
+<div class="banner" id="banner" hidden></div>
+
+<section class="tab-panel" id="tab-processes">
+  <div class="bar">
+    <input type="search" id="p-search" data-i18n-placeholder="tools.search" placeholder="Search">
+    <span class="summary" id="p-summary"></span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <colgroup><col><col style="width:80px"><col style="width:150px"><col style="width:80px"><col style="width:100px"><col style="width:140px"><col style="width:150px"></colgroup>
+      <thead><tr>
+        <th class="sortable" data-sort="name" data-i18n="tools.p_name">Name</th>
+        <th class="sortable num" data-sort="pid">PID</th>
+        <th class="sortable" data-sort="user" data-i18n="tools.p_user">User</th>
+        <th class="sortable num" data-sort="cpu">CPU</th>
+        <th class="sortable num" data-sort="memory" data-i18n="tools.p_memory">Memory</th>
+        <th class="sortable" data-sort="started" data-i18n="tools.p_started">Started</th>
+        <th class="act"></th>
+      </tr></thead>
+      <tbody id="p-rows"></tbody>
+    </table>
+  </div>
+  <p class="foot" id="p-foot"></p>
+</section>
+
+<section class="tab-panel" id="tab-services" hidden>
+  <div class="bar">
+    <input type="search" id="s-search" data-i18n-placeholder="tools.search" placeholder="Search">
+    <select id="s-filter">
+      <option value="running" data-i18n="tools.s_running_only">Running</option>
+      <option value="all" data-i18n="tools.s_all">All</option>
+    </select>
+    <button type="button" id="s-refresh" data-i18n="tools.refresh">Refresh</button>
+    <span class="summary" id="s-summary"></span>
+  </div>
+  <p class="note" id="s-readonly" data-i18n="tools.s_readonly_note" hidden></p>
+  <div class="table-wrap">
+    <table>
+      <colgroup><col><col style="width:170px"><col style="width:110px"><col style="width:190px"><col style="width:80px"><col style="width:230px"></colgroup>
+      <thead><tr>
+        <th class="sortable" data-sort="display_name" data-i18n="tools.s_display_name">Name</th>
+        <th class="sortable" data-sort="name" data-i18n="tools.s_name">Service</th>
+        <th class="sortable" data-sort="state" data-i18n="tools.s_state">State</th>
+        <th class="sortable" data-sort="start" data-i18n="tools.s_start">Start</th>
+        <th class="sortable" data-sort="scope" data-i18n="tools.s_scope">Scope</th>
+        <th class="act"></th>
+      </tr></thead>
+      <tbody id="s-rows"></tbody>
+    </table>
+  </div>
+  <p class="foot" id="s-foot"></p>
+</section>
+
+<section class="tab-panel" id="tab-logs" hidden>
+  <form class="bar" id="l-form">
+    <select id="l-source" data-i18n-title="tools.l_source"><option value="" data-i18n="tools.l_default_source">Default</option></select>
+    <select id="l-level">
+      <option value="1" data-i18n="tools.l_errors">Errors</option>
+      <option value="2" data-i18n="tools.l_warnings" selected>Warnings and errors</option>
+      <option value="0" data-i18n="tools.l_all">All</option>
+    </select>
+    <select id="l-range">
+      <option value="3600" data-i18n="tools.l_hour" selected>Last hour</option>
+      <option value="86400" data-i18n="tools.l_day">Last day</option>
+      <option value="604800" data-i18n="tools.l_week">Last week</option>
+    </select>
+    <input type="search" id="l-text" data-i18n-placeholder="tools.l_text" placeholder="Text">
+    <button type="submit" class="primary" data-i18n="tools.l_search">Search</button>
+    <button type="button" id="l-export" data-i18n="tools.l_export" disabled>Export</button>
+  </form>
+  <div class="table-wrap">
+    <table>
+      <colgroup id="l-cols"></colgroup>
+      <thead><tr id="l-head"></tr></thead>
+      <tbody id="l-rows"></tbody>
+    </table>
+  </div>
+  <p class="foot" id="l-foot"></p>
+</section>
+
+<div class="shade" id="dialog" hidden>
+  <div class="dialog" role="dialog" aria-modal="true">
+    <h2 id="d-title"></h2>
+    <p id="d-text"></p>
+    <div class="buttons">
+      <button type="button" id="d-cancel" data-i18n="tools.cancel">Cancel</button>
+      <button type="button" id="d-ok" class="danger"></button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+  const params = new URLSearchParams(location.search);
+  const DEMO = params.has("demo");
+  if (params.get("theme")) document.documentElement.dataset.theme = params.get("theme");
+  const STRINGS = window.I18N || {};
+  const LANG = window.I18N_LANG || undefined;
+  const t = (key, args = {}) => (STRINGS[key] || key).replace(/\{(\w+)\}/g, (_, k) => args[k] ?? "");
+  for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.dataset.i18n);
+  for (const node of document.querySelectorAll("[data-i18n-placeholder]")) node.placeholder = t(node.dataset.i18nPlaceholder);
+  for (const node of document.querySelectorAll("[data-i18n-title]")) node.title = t(node.dataset.i18nTitle);
+  const $ = (id) => document.getElementById(id);
+  const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const button = (label, cls, action) => {
+    const b = el("button", cls, label);
+    b.type = "button";
+    b.addEventListener("click", (e) => { e.stopPropagation(); action(); });
+    return b;
+  };
+
+  // --- state given by the viewer ---
+  const S = { connected: false, allowed: true, closed: false, windows: false, agent: "" };
+  let tab = "processes";
+  let nextId = 0;
+  const pending = new Map(); // request id -> { kind, ... }
+
+  function request(kind, req, extra = {}) {
+    if (!S.connected || S.closed || !S.allowed) return 0;
+    const id = ++nextId;
+    pending.set(id, { kind, ...extra });
+    send({ op: "request", id, req });
+    return id;
+  }
+  const busy = (kind) => [...pending.values()].some((p) => p.kind === kind);
+
+  let toastTimer = null;
+  function toast(text, bad = false) {
+    const node = $("toast");
+    node.textContent = text;
+    node.className = "toast" + (bad ? " bad" : "");
+    node.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { node.hidden = true; }, bad ? 9000 : 5000);
+  }
+
+  let dialogAction = null;
+  function confirmBox(title, text, okLabel, action) {
+    $("d-title").textContent = title;
+    $("d-text").textContent = text;
+    $("d-ok").textContent = okLabel;
+    dialogAction = action;
+    $("dialog").hidden = false;
+    $("d-cancel").focus();
+  }
+  $("d-cancel").addEventListener("click", () => { $("dialog").hidden = true; dialogAction = null; });
+  $("d-ok").addEventListener("click", () => {
+    $("dialog").hidden = true;
+    const action = dialogAction;
+    dialogAction = null;
+    if (action) action();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("dialog").hidden) $("d-cancel").click();
+  });
+
+  // --- formatting ---
+  function bytes(n) {
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return (i === 0 ? n : n.toFixed(n < 10 ? 1 : 0)) + " " + units[i];
+  }
+  function when(seconds) {
+    if (!seconds) return "";
+    const d = new Date(seconds * 1000);
+    const today = new Date().toDateString() === d.toDateString();
+    return today ? d.toLocaleTimeString(LANG, { hour: "2-digit", minute: "2-digit" })
+      : d.toLocaleString(LANG, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  }
+  function stamp(ms) {
+    return new Date(ms).toLocaleString(LANG, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+  const contains = (q, ...fields) => !q || fields.some((f) => String(f ?? "").toLowerCase().includes(q));
+
+  // --- tabs ---
+  for (const b of document.querySelectorAll("[data-tab]")) {
+    b.addEventListener("click", () => showTab(b.dataset.tab));
+  }
+  function showTab(name) {
+    tab = name;
+    for (const b of document.querySelectorAll("[data-tab]")) b.classList.toggle("on", b.dataset.tab === name);
+    for (const p of ["processes", "services", "logs"]) $("tab-" + p).hidden = p !== name;
+    if (name === "processes") refreshProcesses();
+    if (name === "services" && !services.loaded) refreshServices();
+    if (name === "logs" && !logs.loaded) queryLogs();
+  }
+  $("open-terminal").addEventListener("click", () => send({ op: "terminal" }));
+  $("open-files").addEventListener("click", () => send({ op: "files" }));
+
+  // --- sorting (one state per table) ---
+  function sortable(table, sort, render) {
+    for (const th of table.querySelectorAll("th[data-sort]")) {
+      th.addEventListener("click", () => {
+        if (sort.key === th.dataset.sort) sort.asc = !sort.asc;
+        else { sort.key = th.dataset.sort; sort.asc = !["cpu", "memory", "started"].includes(sort.key); }
+        render();
+      });
+    }
+  }
+  function markSorted(table, sort) {
+    for (const th of table.querySelectorAll("th[data-sort]")) {
+      th.classList.toggle("sorted", th.dataset.sort === sort.key);
+      th.classList.toggle("asc", th.dataset.sort === sort.key && sort.asc);
+    }
+  }
+  function compare(sort) {
+    return (a, b) => {
+      const x = a[sort.key], y = b[sort.key];
+      const r = typeof x === "number" ? x - y : String(x).localeCompare(String(y), LANG, { sensitivity: "base" });
+      return sort.asc ? r : -r;
+    };
+  }
+
+  // --- processes ---
+  const procs = { list: [], cpus: 0, total: 0, sort: { key: "cpu", asc: false }, open: new Set(), ending: new Map(), loaded: false };
+  const procKey = (p) => p.pid + ":" + p.started;
+  sortable($("tab-processes"), procs.sort, renderProcesses);
+  $("p-search").addEventListener("input", renderProcesses);
+
+  function refreshProcesses() {
+    if (tab !== "processes" || document.hidden || busy("processes")) return;
+    request("processes", { processes: {} });
+  }
+  setInterval(refreshProcesses, 3000);
+  document.addEventListener("visibilitychange", refreshProcesses);
+
+  function renderProcesses() {
+    markSorted($("tab-processes"), procs.sort);
+    const q = $("p-search").value.trim().toLowerCase();
+    const rows = procs.list.filter((p) => contains(q, p.name, p.pid, p.user, p.command)).sort(compare(procs.sort));
+    const body = $("p-rows");
+    body.replaceChildren();
+    for (const p of rows) {
+      const key = procKey(p);
+      const tr = el("tr", "row" + (procs.open.has(key) ? " open" : ""));
+      const name = el("td", "", p.name);
+      name.title = p.command || p.path || p.name;
+      tr.append(name, el("td", "num", String(p.pid)), el("td", "", p.user || "—"),
+        el("td", "num", p.cpu.toFixed(1) + " %"), el("td", "num", bytes(p.memory)), el("td", "", when(p.started)));
+      const act = el("td", "act");
+      const since = procs.ending.get(key);
+      if (since && Date.now() - since > 2500) {
+        act.append(button(t("tools.p_end_now"), "small danger", () => endProcess(p, true)));
+      } else {
+        const end = button(t(since ? "tools.p_ending" : "tools.p_end"), "small", () => endProcess(p, false));
+        end.disabled = !p.can_end || !!since || !S.allowed;
+        if (!p.can_end) end.title = t("tools.p_cannot_end");
+        act.append(end);
+      }
+      tr.append(act);
+      tr.addEventListener("click", () => {
+        procs.open.has(key) ? procs.open.delete(key) : procs.open.add(key);
+        renderProcesses();
+      });
+      body.append(tr);
+      if (procs.open.has(key)) {
+        const detail = el("tr", "detail");
+        const td = el("td");
+        td.colSpan = 7;
+        td.textContent = [p.command && t("tools.p_command") + ": " + p.command, p.path && t("tools.p_path") + ": " + p.path,
+          p.parent && t("tools.p_parent") + ": " + p.parent].filter(Boolean).join("\n") || t("tools.p_no_details");
+        detail.append(td);
+        body.append(detail);
+      }
+    }
+    if (!rows.length) body.append(emptyRow(7, procs.loaded ? t("tools.nothing") : t("tools.loading")));
+    const cpu = procs.list.reduce((s, p) => s + p.cpu, 0);
+    const used = procs.list.reduce((s, p) => s + p.memory, 0);
+    $("p-summary").textContent = procs.loaded ? t("tools.p_summary", {
+      count: procs.list.length, cpu: Math.min(100, cpu).toFixed(0),
+      memory: bytes(used), total: procs.total ? bytes(procs.total) : "?",
+    }) : "";
+    $("p-foot").textContent = procs.loaded ? t("tools.p_hint") : "";
+  }
+
+  function endProcess(p, force) {
+    const args = { name: p.name, pid: p.pid };
+    confirmBox(t(force ? "tools.p_end_now_title" : "tools.p_end_title"),
+      t(force ? "tools.p_end_now_text" : "tools.p_end_text", args),
+      t(force ? "tools.p_end_now" : "tools.p_end"),
+      () => {
+        if (!force) procs.ending.set(procKey(p), Date.now());
+        request("end", { end_process: { pid: p.pid, started: p.started, force } }, { proc: p, force });
+        renderProcesses();
+      });
+  }
+
+  function emptyRow(cols, text) {
+    const tr = el("tr");
+    const td = el("td", "empty", text);
+    td.colSpan = cols;
+    tr.append(td);
+    return tr;
+  }
+
+  // --- services ---
+  const services = { list: [], sort: { key: "display_name", asc: true }, busy: new Set(), loaded: false };
+  sortable($("tab-services"), services.sort, renderServices);
+  $("s-search").addEventListener("input", renderServices);
+  $("s-filter").addEventListener("change", renderServices);
+  $("s-refresh").addEventListener("click", refreshServices);
+
+  function refreshServices() {
+    if (!busy("services")) request("services", { services: {} });
+  }
+
+  const STARTS = ["auto", "delayed", "manual", "disabled"];
+  function renderServices() {
+    markSorted($("tab-services"), services.sort);
+    const q = $("s-search").value.trim().toLowerCase();
+    const all = $("s-filter").value === "all";
+    const rows = services.list
+      .filter((s) => (all || s.state === "running") && contains(q, s.display_name, s.name, s.description))
+      .sort(compare(services.sort));
+    const body = $("s-rows");
+    body.replaceChildren();
+    for (const s of rows) {
+      const key = s.scope + "/" + s.name;
+      const tr = el("tr", "row");
+      const name = el("td", "", s.display_name || s.name);
+      name.title = s.description || s.display_name || s.name;
+      const id = el("td", "mono muted", s.name);
+      id.title = s.name;
+      const state = el("td");
+      state.append(el("span", "state " + s.state, t("tools.state_" + s.state)));
+      const start = el("td");
+      if (S.windows && s.can_change && s.scope === "system" && s.start) {
+        const select = el("select");
+        for (const v of STARTS) {
+          const o = el("option", "", t("tools.start_" + v));
+          o.value = v;
+          select.append(o);
+        }
+        select.value = s.start;
+        select.disabled = services.busy.has(key) || !S.allowed;
+        select.addEventListener("click", (e) => e.stopPropagation());
+        select.addEventListener("change", () => {
+          const value = select.value;
+          select.value = s.start;
+          const run = () => serviceAction(s, "set_start", value);
+          if (value === "disabled") {
+            confirmBox(t("tools.s_disable_title"), t("tools.s_disable_text", { name: s.display_name || s.name }), t("tools.start_disabled"), run);
+          } else run();
+        });
+        start.append(select);
+      } else {
+        start.textContent = s.start ? t("tools.start_" + s.start) : "—";
+      }
+      const scope = el("td", "", t("tools.scope_" + (s.scope || "system")));
+      const act = el("td", "act");
+      if (!s.can_change) {
+        const ro = el("span", "readonly", t("tools.s_readonly"));
+        ro.title = t("tools.s_readonly_why");
+        act.append(ro);
+      } else if (services.busy.has(key)) {
+        act.append(el("span", "readonly", t("tools.working")));
+      } else {
+        const running = s.state === "running";
+        const label = s.display_name || s.name;
+        const b1 = button(t("tools.s_start_action"), "small", () => serviceAction(s, "start"));
+        b1.disabled = running || s.state === "starting" || s.start === "disabled" || !S.allowed;
+        const b2 = button(t("tools.s_stop"), "small", () => confirmBox(t("tools.s_stop_title"), t("tools.s_stop_text", { name: label }), t("tools.s_stop"), () => serviceAction(s, "stop")));
+        b2.disabled = !running || !S.allowed;
+        const b3 = button(t("tools.s_restart"), "small", () => confirmBox(t("tools.s_restart_title"), t("tools.s_restart_text", { name: label }), t("tools.s_restart"), () => serviceAction(s, "restart")));
+        b3.disabled = !running || !S.allowed;
+        act.append(b1, b2, b3);
+      }
+      tr.append(name, id, state, start, scope, act);
+      body.append(tr);
+    }
+    if (!rows.length) body.append(emptyRow(6, services.loaded ? t("tools.nothing") : t("tools.loading")));
+    const running = services.list.filter((s) => s.state === "running").length;
+    $("s-summary").textContent = services.loaded ? t("tools.s_summary", { running, count: services.list.length }) : "";
+    $("s-readonly").hidden = !services.list.some((s) => !s.can_change);
+  }
+
+  function serviceAction(s, action, start = "") {
+    const key = s.scope + "/" + s.name;
+    services.busy.add(key);
+    const id = request("service", { service_action: { name: s.name, scope: s.scope, action, start } }, { key, action, label: s.display_name || s.name });
+    if (!id) services.busy.delete(key);
+    renderServices();
+  }
+
+  // --- logs ---
+  const logs = { entries: [], truncated: false, loaded: false, sources: [], open: new Set(), query: null };
+  $("l-form").addEventListener("submit", (e) => { e.preventDefault(); queryLogs(); });
+  for (const id of ["l-source", "l-level", "l-range"]) $(id).addEventListener("change", queryLogs);
+  $("l-export").addEventListener("click", exportLogs);
+
+  function queryLogs() {
+    const query = {
+      source: $("l-source").value,
+      level: Number($("l-level").value),
+      since: Math.floor(Date.now() / 1000) - Number($("l-range").value),
+      text: $("l-text").value.trim(),
+      limit: 1000,
+    };
+    logs.query = query;
+    if (request("logs", { logs: query })) {
+      $("l-foot").textContent = t("tools.loading");
+    }
+  }
+
+  const LEVELS = { 1: "tools.level_error", 2: "tools.level_warning", 3: "tools.level_info", 4: "tools.level_debug" };
+  function renderLogs() {
+    const body = $("l-rows");
+    body.replaceChildren();
+    // The event ID column only where there are IDs (Windows).
+    const ids = logs.entries.some((e) => e.event_id);
+    const cols = [["150px", "tools.l_time"], ["110px", "tools.l_level"], ["190px", "tools.l_source"]];
+    if (ids) cols.push(["70px", "tools.l_event", "num"]);
+    cols.push(["", "tools.l_message"]);
+    $("l-cols").replaceChildren(...cols.map(([w]) => { const c = el("col"); if (w) c.style.width = w; return c; }));
+    $("l-head").replaceChildren(...cols.map(([, key, cls]) => el("th", cls || "", t(key))));
+    logs.entries.forEach((e, i) => {
+      const tr = el("tr", "row");
+      const lvl = el("td");
+      lvl.append(el("span", "lvl l" + e.level, t(LEVELS[e.level] || "tools.level_info")));
+      const src = el("td", "", e.source);
+      src.title = e.source;
+      const msg = el("td", "msg" + (logs.open.has(i) ? " open" : ""), e.message);
+      msg.title = logs.open.has(i) ? "" : t("tools.l_expand");
+      tr.addEventListener("click", () => {
+        logs.open.has(i) ? logs.open.delete(i) : logs.open.add(i);
+        msg.classList.toggle("open", logs.open.has(i));
+        msg.title = logs.open.has(i) ? "" : t("tools.l_expand");
+      });
+      tr.append(el("td", "", stamp(e.time_ms)), lvl, src);
+      if (ids) tr.append(el("td", "num", e.event_id ? String(e.event_id) : ""));
+      tr.append(msg);
+      body.append(tr);
+    });
+    if (!logs.entries.length) body.append(emptyRow(cols.length, logs.loaded ? t("tools.l_none") : t("tools.loading")));
+    $("l-foot").textContent = !logs.loaded ? "" : logs.truncated
+      ? t("tools.l_truncated", { count: logs.entries.length }) : t("tools.l_count", { count: logs.entries.length });
+    $("l-export").disabled = !logs.entries.length;
+  }
+
+  function setSources(sources) {
+    if (!sources.length || sources.join("\n") === logs.sources.join("\n")) return;
+    logs.sources = sources;
+    const select = $("l-source");
+    const value = select.value;
+    select.replaceChildren();
+    for (const s of sources) {
+      const o = el("option", "", s);
+      o.value = s;
+      select.append(o);
+    }
+    select.value = sources.includes(value) ? value : sources[0];
+  }
+
+  function exportLogs() {
+    const q = logs.query || {};
+    const lines = [
+      t("tools.l_export_head", { agent: S.agent, source: $("l-source").selectedOptions[0]?.textContent || "", time: new Date().toLocaleString(LANG) }),
+      "",
+      ...logs.entries.map((e) => [new Date(e.time_ms).toISOString(), t(LEVELS[e.level] || "tools.level_info"), e.source,
+        e.event_id || "", e.message.replace(/\r?\n/g, "\n    ")].join("\t")),
+    ];
+    const day = new Date().toISOString().slice(0, 10);
+    const safe = (S.agent || "computer").replace(/[^\w.-]+/g, "_");
+    send({ op: "export", name: `logs-${safe}-${q.source || "default"}-${day}.txt`.replace(/[^\w.-]+/g, "_"), text: lines.join("\r\n") + "\r\n" });
+  }
+
+  // --- answers from the viewer ---
+  function answer(a) {
+    const p = pending.get(a.id);
+    if (!p) return;
+    pending.delete(a.id);
+    switch (p.kind) {
+      case "processes":
+        if (a.error) { $("p-foot").textContent = a.error; return; }
+        procs.list = a.processes.processes;
+        procs.cpus = a.processes.cpus;
+        procs.total = a.processes.memory_total;
+        procs.loaded = true;
+        // Processes asked to end that are gone are forgotten.
+        for (const key of procs.ending.keys()) if (!procs.list.some((x) => procKey(x) === key)) procs.ending.delete(key);
+        renderProcesses();
+        break;
+      case "end":
+        if (a.error) {
+          procs.ending.delete(procKey(p.proc));
+          toast(a.error, true);
+        } else {
+          toast(t(p.force ? "tools.p_ended_now" : "tools.p_asked", { name: p.proc.name }));
+        }
+        busy("processes") || request("processes", { processes: {} });
+        renderProcesses();
+        break;
+      case "services":
+        if (a.error) { $("s-foot").textContent = a.error; return; }
+        $("s-foot").textContent = "";
+        services.list = a.services.services;
+        services.loaded = true;
+        renderServices();
+        break;
+      case "service":
+        services.busy.delete(p.key);
+        if (a.error) toast(a.error, true);
+        else toast(t("tools.s_done_" + p.action, { name: p.label }));
+        refreshServices();
+        renderServices();
+        break;
+      case "logs":
+        if (a.error) { logs.loaded = true; logs.entries = []; renderLogs(); $("l-foot").textContent = a.error; return; }
+        logs.entries = a.logs.entries;
+        logs.truncated = a.logs.truncated;
+        logs.loaded = true;
+        logs.open.clear();
+        setSources(a.logs.sources);
+        renderLogs();
+        break;
+    }
+  }
+
+  function applyState() {
+    // Shown once connected; not offered (refused at the remote computer, or an
+    // agent without them): disabled, with the reason.
+    for (const [id, on, why] of [["open-terminal", S.terminal, "tools.terminal_off"], ["open-files", S.files, "tools.files_off"]]) {
+      $(id).hidden = !S.everConnected;
+      $(id).disabled = !on || S.closed;
+      $(id).title = on ? "" : t(why);
+    }
+    const banner = $("banner");
+    banner.className = "banner";
+    if (S.closed) {
+      banner.textContent = S.closedText;
+    } else if (S.everConnected && !S.allowed) {
+      banner.textContent = t("tools.switched_off");
+    } else if (!S.connected) {
+      banner.className = "banner info";
+      banner.textContent = S.status || t("tools.connecting");
+    }
+    banner.hidden = S.connected && S.allowed && !S.closed;
+    for (const node of document.querySelectorAll(".bar input, .bar select, .bar button")) {
+      node.disabled = !S.connected || S.closed || !S.allowed;
+    }
+    $("l-export").disabled = !logs.entries.length;
+    renderProcesses();
+    renderServices();
+  }
+
+  // Called by the viewer.
+  window.tools = {
+    state(state) {
+      const was = S.connected && S.allowed;
+      Object.assign(S, state);
+      if (S.connected) S.everConnected = true;
+      $("status").textContent = S.agent || "";
+      if (state.stream) {
+        // A new stream (connected again): the answers of the old one never come.
+        S.closed = false;
+        pending.clear();
+        services.busy.clear();
+      }
+      applyState();
+      if (S.connected && S.allowed && !S.closed && (!was || state.stream)) {
+        if (tab === "processes") refreshProcesses();
+        if (tab === "services") refreshServices();
+        if (tab === "logs") queryLogs();
+      }
+    },
+    answer,
+    closed(text) {
+      S.closed = true;
+      S.closedText = text;
+      pending.clear();
+      applyState();
+    },
+    saved(text, bad) {
+      toast(text, bad);
+    },
+  };
+
+  if (DEMO) demo();
+  renderProcesses();
+  renderServices();
+  renderLogs();
+  send({ op: "ready" });
+
+  // --- standalone preview with made-up data (tools.html?demo&tab=services&theme=light) ---
+  function demo() {
+    const now = Math.floor(Date.now() / 1000);
+    const procList = [
+      ["explorer.exe", 4312, "ANNA-PC\\anna", 1.2, 182e6, now - 9000, "C:\\Windows\\explorer.exe", true],
+      ["chrome.exe", 10244, "ANNA-PC\\anna", 7.8, 612e6, now - 5400, "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --profile-directory=Default", true],
+      ["svchost.exe", 1180, "NT AUTHORITY\\SYSTEM", 0.4, 38e6, now - 86000, "C:\\Windows\\system32\\svchost.exe -k netsvcs -p", false],
+      ["OUTLOOK.EXE", 8820, "ANNA-PC\\anna", 3.1, 288e6, now - 7000, "\"C:\\Program Files\\Microsoft Office\\root\\Office16\\OUTLOOK.EXE\"", true],
+      ["MsMpEng.exe", 3456, "NT AUTHORITY\\SYSTEM", 12.6, 240e6, now - 86000, "", false],
+      ["nuvira.exe", 7020, "ANNA-PC\\anna", 2.0, 96e6, now - 600, "\"C:\\Program Files\\NuviraHub\\nuvira.exe\" agent", true],
+      ["Teams.exe", 9312, "ANNA-PC\\anna", 0.9, 401e6, now - 3600, "", true],
+      ["spoolsv.exe", 2204, "NT AUTHORITY\\SYSTEM", 0.0, 12e6, now - 86000, "C:\\Windows\\System32\\spoolsv.exe", false],
+      ["notepad.exe", 11880, "ANNA-PC\\anna", 0.0, 14e6, now - 120, "notepad.exe C:\\Users\\anna\\Desktop\\todo.txt", true],
+    ].map(([name, pid, user, cpu, memory, started, command, can_end]) => ({ name, pid, parent: 1, user, cpu, memory, started, command, path: "", can_end }));
+    const svcList = [
+      ["Spooler", "Print Spooler", "running", "auto", true],
+      ["wuauserv", "Windows Update", "stopped", "manual", true],
+      ["WinDefend", "Microsoft Defender Antivirus Service", "running", "auto", false],
+      ["nuvira", "NuviraHub", "running", "auto", true],
+      ["W32Time", "Windows Time", "stopped", "manual", true],
+      ["BITS", "Background Intelligent Transfer Service", "running", "delayed", true],
+      ["Dhcp", "DHCP Client", "running", "auto", false],
+      ["SQLWriter", "SQL Server VSS Writer", "failed", "auto", true],
+    ].map(([name, display_name, state, start, can_change]) => ({ name, display_name, description: display_name + " service", state, start, scope: "system", can_change, pid: 0 }));
+    const msNow = Date.now();
+    const logList = [
+      [2, "Microsoft-Windows-DNS-Client", 1014, "Name resolution for the name wpad timed out after none of the configured DNS servers responded."],
+      [1, "Service Control Manager", 7031, "The SQL Server VSS Writer service terminated unexpectedly. It has done this 1 time(s). The following corrective action will be taken in 60000 milliseconds: Restart the service."],
+      [1, "Microsoft-Windows-Kernel-Power", 41, "The system has rebooted without cleanly shutting down first. This error could be caused if the system stopped responding, crashed, or lost power unexpectedly."],
+      [2, "Microsoft-Windows-Time-Service", 129, "NtpClient was unable to set a domain peer to use as a time source because of discovery error."],
+      [2, "disk", 153, "The IO operation at logical block address 0x1a2b3c for Disk 0 was retried."],
+      [1, "Application Error", 1000, "Faulting application name: OUTLOOK.EXE, version: 16.0.17928.20114\nFaulting module name: mso20win32client.dll\nException code: 0xc0000005"],
+    ].map(([level, source, event_id, message], i) => ({ time_ms: msNow - (i * 7 + 3) * 60000, level, source, event_id, message }));
+    let svcState = svcList;
+    window.ipc = {
+      postMessage(body) {
+        const m = JSON.parse(body);
+        if (m.op !== "request") return;
+        const r = m.req;
+        let a = { id: m.id, error: "" };
+        if (r.processes) a.processes = { processes: procList.map((p) => ({ ...p, cpu: Math.max(0, p.cpu + (Math.random() - .5)) })), cpus: 8, memory_total: 16e9 };
+        if (r.services) a.services = { services: svcState };
+        if (r.logs) a.logs = { entries: logList.filter((e) => !r.logs.level || e.level <= r.logs.level), sources: ["System", "Application", "Security"], truncated: false };
+        if (r.end_process && r.end_process.pid === 3456) a.error = t("system.denied");
+        setTimeout(() => window.tools.answer(a), 60);
+      },
+    };
+    window.tools.state({ agent: "ANNA-PC", connected: true, allowed: true, windows: true, terminal: true, files: true, stream: 1 });
+    const start = params.get("tab");
+    if (start) setTimeout(() => showTab(start), 0);
+    if (params.has("dialog")) setTimeout(() => endProcess(procList[3], false), 300);
+    if (params.has("ending")) setTimeout(() => { procs.ending.set(procKey(procList[1]), Date.now() - 5000); renderProcesses(); }, 200);
+    if (params.has("expand")) setTimeout(() => { procs.open.add(procKey(procList[1])); renderProcesses(); }, 200);
+  }
+</script>
+</body>
+</html>

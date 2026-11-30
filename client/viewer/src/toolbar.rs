@@ -64,6 +64,8 @@ pub enum Action {
     Terminal,
     /// Opens the TCP tunnels window.
     Tunnels,
+    /// Opens the Tools window (processes, services, logs).
+    SystemTools,
     /// Restart of the remote computer: asks for confirmation first.
     Restart,
     /// Restart confirmed in the dialog.
@@ -164,6 +166,7 @@ impl Action {
             "codecancel" => Self::CodeCancel,
             "terminal" => Self::Terminal,
             "tunnels" => Self::Tunnels,
+            "systools" => Self::SystemTools,
             "restart" => Self::Restart,
             "actual" => Self::ActualSize,
             "resolution" => Self::AdaptResolution,
@@ -622,6 +625,7 @@ mod tests {
         assert_eq!(Action::parse("code:123456"), Some(Action::Code("123456".into())));
         assert_eq!(Action::parse("codecancel"), Some(Action::CodeCancel));
         assert_eq!(Action::parse("terminal"), Some(Action::Terminal));
+        assert_eq!(Action::parse("systools"), Some(Action::SystemTools));
         assert_eq!(Action::parse("altro"), None);
         assert_eq!(Action::parse("display:1"), Some(Action::Display(1)));
         assert_eq!(Action::parse("quality:sharp"), Some(Action::Quality(Quality::Sharp)));

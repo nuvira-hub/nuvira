@@ -99,6 +99,10 @@ impl FileManager {
         self.ui.as_ref().is_some_and(|ui| ui.window.id() == id)
     }
 
+    pub fn is_open(&self) -> bool {
+        self.ui.is_some()
+    }
+
     /// Opens the window, or brings it to the front. It belongs to the session window
     /// (`owner`): it stays above it, also in full screen, and closes with it.
     pub fn open(

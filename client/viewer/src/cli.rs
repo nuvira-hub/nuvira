@@ -128,9 +128,16 @@ struct Args {
     #[arg(long, hide = true)]
     restart_check: bool,
 
-    /// Terminal only: a shell of the remote computer, without its desktop.
+    /// Terminal only: a shell of the remote computer, without its desktop (the
+    /// session of older versions; see `--no-screen`).
     #[arg(long)]
     terminal: bool,
+
+    /// Without the screen: the Tools window with terminal, files, processes,
+    /// services and logs of the remote computer. An agent without the tools gives
+    /// the terminal only, as `--terminal`.
+    #[arg(long, conflicts_with = "terminal")]
+    no_screen: bool,
 
     /// Automated tests: text typed in the first terminal as soon as its shell starts
     /// ("\n" becomes Enter).
@@ -362,7 +369,12 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         restart_check_at_start: args.restart_check,
         restart_users: false,
         restart_check_pending: false,
-        terminal_only: args.terminal,
+        terminal_only: args.terminal || args.no_screen,
+        no_screen: args.no_screen,
+        tools: Default::default(),
+        sys_link: None,
+        system_tools: (false, false),
+        fm_offered: false,
         terminals: Default::default(),
         term_link: None,
         tunnels: Default::default(),

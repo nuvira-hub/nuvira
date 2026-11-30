@@ -14,10 +14,10 @@ use winit::event_loop::EventLoopProxy;
 
 use super::audio::{receive_audio, start_player};
 use super::connect::{agent_reason, close, handshake, open_connection, viewer_gone};
-use super::streams::{ReverseHosting, forward, run_terminal};
+use super::streams::{ReverseHosting, forward, run_system, run_terminal};
 use super::transfer::{file_name, receive_download, send_file, send_upload};
 use super::video::{VideoLoss, cursor_png, decode_loop, receive_datagram_video, to_decoder};
-use super::{Denied, FrameSlot, NetEvent, Outgoing, SessionChannels, Target, TermCmd, TermIn, TunnelCmd, control};
+use super::{Denied, FrameSlot, NetEvent, Outgoing, SessionChannels, SysCmd, Target, TermCmd, TermIn, TunnelCmd, control};
 
 /// [`run_session`], ending its statistics log (if any) with the reason it ended.
 pub(super) async fn session(
@@ -26,10 +26,10 @@ pub(super) async fn session(
     proxy: EventLoopProxy<NetEvent>,
     windows: (Arc<FrameSlot>, Arc<crate::recorder::Switch>),
     channels: SessionChannels,
-    terminal_only: bool,
+    mode: (bool, bool),
 ) -> Result<()> {
     let recorder = Mutex::new(None);
-    let result = run_session(target, password, proxy, windows, channels, terminal_only, &recorder).await;
+    let result = run_session(target, password, proxy, windows, channels, mode, &recorder).await;
     if let Some(r) = recorder.into_inner().ok().flatten() {
         r.finish(nuvira_transport::stats::exit_reason(&result));
     }
@@ -41,8 +41,8 @@ async fn run_session(
     password: Option<String>,
     proxy: EventLoopProxy<NetEvent>,
     (slot, recording): (Arc<FrameSlot>, Arc<crate::recorder::Switch>),
-    (mut input_rx, mut control_rx, mut files_rx, downloads, (mut terminals_rx, mut tunnels_rx)): SessionChannels,
-    terminal_only: bool,
+    (mut input_rx, mut control_rx, mut files_rx, downloads, (mut terminals_rx, mut tunnels_rx, mut systools_rx)): SessionChannels,
+    (terminal_only, no_screen): (bool, bool),
     recorder: &Mutex<Option<nuvira_transport::stats::Recorder>>,
 ) -> Result<()> {
     // Until the session starts the viewer may close (window closed while connecting
@@ -56,7 +56,7 @@ async fn run_session(
     // The remote computer's sound, played here (none without an output device).
     let mut player = start_player(terminal_only);
     let (mut ctrl_tx, mut ctrl_rx, mut input_tx, video_rx, agent_audio, agent_files) = tokio::select! {
-        r = handshake(&conn, direct, password, &proxy, terminal_only, player.is_some()) => match r {
+        r = handshake(&conn, direct, password, &proxy, (terminal_only, no_screen), player.is_some()) => match r {
             Ok(channels) => channels,
             Err(e) => {
                 // The agent's own reason, unless it already gave it in its answer.
@@ -189,6 +189,41 @@ async fn run_session(
                         }
                     }
                     TermCmd::Close { id } => {
+                        open.remove(&id);
+                    }
+                }
+            }
+            std::future::pending::<anyhow::Result<()>>().await
+        }
+    };
+
+    // System tools: each Tools window on a stream of its own, served by a task.
+    let systools = {
+        let conn = conn.clone();
+        let proxy = proxy.clone();
+        async move {
+            type Requests = mpsc::UnboundedSender<nuvira_proto::v1::SystemRequest>;
+            let mut open = std::collections::HashMap::<u32, Requests>::new();
+            while let Some(cmd) = systools_rx.recv().await {
+                match cmd {
+                    SysCmd::Open { id } => {
+                        let (tx, rx) = mpsc::unbounded_channel();
+                        open.insert(id, tx);
+                        let (conn, proxy) = (conn.clone(), proxy.clone());
+                        tokio::spawn(async move {
+                            let error = match run_system(&conn, id, rx, &proxy).await {
+                                Ok(()) => String::new(),
+                                Err(e) => format!("{e:#}"),
+                            };
+                            let _ = proxy.send_event(NetEvent::SystemClosed { id, error });
+                        });
+                    }
+                    SysCmd::Request { id, request } => {
+                        if let Some(tx) = open.get(&id) {
+                            let _ = tx.send(request);
+                        }
+                    }
+                    SysCmd::Close { id } => {
                         open.remove(&id);
                     }
                 }
@@ -539,6 +574,7 @@ async fn run_session(
                             tunnel: p.tunnel,
                             resolution: p.resolution,
                             audio: p.audio,
+                            system: p.system,
                             switched_off: p.switched_off,
                         });
                     }
@@ -681,6 +717,7 @@ async fn run_session(
         r = control_loop => r.context("control channel"),
         r = streams => r.context("streams from the agent"),
         r = terminals => r,
+        r = systools => r,
         r = tunnels => r,
     };
     // The agent ended the session with a reason ("@key"): e.g. a time without activity.

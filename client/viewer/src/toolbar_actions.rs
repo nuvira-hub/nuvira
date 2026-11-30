@@ -1,6 +1,6 @@
 //! What the toolbar buttons do (`toolbar::Action`).
 
-use nuvira_i18n::{t, tf};
+use nuvira_i18n::t;
 use nuvira_proto::v1::{SecureAttention, input_event::Event};
 use tracing::{error, info};
 use winit::event_loop::ActiveEventLoop;
@@ -60,11 +60,14 @@ impl App {
                 return;
             }
             Action::Terminal => {
-                let title = tf("term.title", &[("agent", &self.agent)]);
-                if let Err(e) = self.terminals.open(event_loop, self.proxy.clone(), &title, "") {
-                    error!("terminal not available: {e:#}");
-                }
+                self.open_terminal(event_loop);
                 // The keyboard stays with the new window.
+                return;
+            }
+            Action::SystemTools => {
+                if let Err(e) = self.tools.open(event_loop, self.proxy.clone(), self.window.as_deref()) {
+                    error!("tools not available: {e:#}");
+                }
                 return;
             }
             Action::Restart => self.ask_restart(),
@@ -232,9 +235,7 @@ impl App {
                 return;
             }
             Action::FileManager => {
-                if let Err(e) = self.fm.open(event_loop, self.proxy.clone(), self.window.as_deref()) {
-                    error!("file manager not available: {e:#}");
-                }
+                self.open_file_manager(event_loop);
                 // The keyboard stays with the file manager: giving it back to the session
                 // brought the session window in front of the new one.
                 return;

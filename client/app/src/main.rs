@@ -162,6 +162,8 @@ struct UiState {
     privacy_allowed: bool,
     /// Remote terminal allowed on this PC (settings).
     terminal_allowed: bool,
+    /// System tools (processes, services, logs) allowed on this PC (settings).
+    system_tools_allowed: bool,
     /// TCP tunnels allowed on this PC (settings).
     tunnel_allowed: bool,
     /// Remote printing allowed on this PC (settings).
@@ -200,6 +202,14 @@ struct UiState {
     server_managed: bool,
 }
 
+/// A change made with the system tools on this PC, for the strip.
+#[derive(Debug, Clone, Serialize)]
+struct SystemActionUi {
+    text: String,
+    /// When it happened (ms since 1970).
+    at_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct ChatLine {
     /// Written by the person using this PC.
@@ -234,6 +244,9 @@ struct IncomingUi {
     support: bool,
     /// From the local network without the server: name and ID not checked.
     local: bool,
+    /// A session without the screen, with all the tools (terminal, files,
+    /// processes, services, logs): the request says it.
+    no_screen: bool,
     /// Request deadline (ms since 1970): the interface shows the countdown.
     deadline_ms: u64,
 }
@@ -245,6 +258,11 @@ struct SessionUi {
     direct: bool,
     /// Terminal only: nothing shows on the screen, the strip says it.
     terminal: bool,
+    /// Without the screen, with all the tools: the strip says it.
+    no_screen: bool,
+    /// What the system tools changed on this PC (process ended, service started...),
+    /// the latest last: the strip shows each one as it happens and keeps a few.
+    actions: Vec<SystemActionUi>,
     /// Whoever controls this PC is recording the session: the strip says it.
     recording: bool,
     /// The technician's microphone is played here: the strip says it.
@@ -291,6 +309,9 @@ struct Settings {
     /// The person at this PC does not allow the remote terminal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_terminal: bool,
+    /// The person at this PC does not allow the system tools (processes, services, logs).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_system_tools: bool,
     /// The person at this PC does not allow TCP tunnels to its network.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_tunnel: bool,
@@ -378,6 +399,7 @@ impl Settings {
         Self {
             no_privacy: true,
             no_terminal: true,
+            no_system_tools: true,
             no_tunnel: true,
             no_print: true,
             no_recording: true,
@@ -914,6 +936,7 @@ fn main() {
             password: password.clone(),
             privacy_allowed: !settings.no_privacy,
             terminal_allowed: !settings.no_terminal,
+            system_tools_allowed: !settings.no_system_tools,
             tunnel_allowed: !settings.no_tunnel,
             print_allowed: !settings.no_print,
             recording_allowed: !settings.no_recording,
@@ -987,6 +1010,7 @@ fn main() {
             settings_ui::choose_record_dir,
             settings_ui::open_record_dir,
             settings_ui::set_terminal_allowed,
+            settings_ui::set_system_tools_allowed,
             settings_ui::set_tunnel_allowed,
             settings_ui::set_lan_visible,
             settings_ui::lan_computers,

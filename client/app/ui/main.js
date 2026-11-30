@@ -129,6 +129,15 @@ $("terminal-allowed").addEventListener("change", async (e) => {
   }
 });
 
+$("system-tools-allowed").addEventListener("change", async (e) => {
+  try {
+    await invoke("set_system_tools_allowed", { allowed: e.target.checked });
+  } catch (err) {
+    console.error(err);
+    e.target.checked = !e.target.checked;
+  }
+});
+
 $("lan-visible").addEventListener("change", async (e) => {
   try {
     await invoke("set_lan_visible", { visible: e.target.checked });
@@ -325,6 +334,7 @@ function render(state) {
   $("privacy-settings").classList.toggle("hidden", state.platform !== "windows");
   $("privacy-allowed").checked = state.privacy_allowed;
   $("terminal-allowed").checked = state.terminal_allowed;
+  $("system-tools-allowed").checked = state.system_tools_allowed;
   $("tunnel-allowed").checked = state.tunnel_allowed;
   $("lan-visible").checked = state.lan_visible && !state.lan_off;
   $("lan-visible").disabled = state.lan_off;
@@ -423,7 +433,8 @@ function render(state) {
     const who = session.viewer_name || formatId(session.viewer_id);
     const path = t(session.direct ? "session.direct" : "session.relay");
     const guests = (session.guests ?? []).map((g) => (/^\d+$/.test(g) ? formatId(g) : g));
-    const key = session.terminal ? "session.strip_terminal" : guests.length ? "session.strip_shared" : "session.strip";
+    const key = session.no_screen ? "session.strip_no_screen"
+      : session.terminal ? "session.strip_terminal" : guests.length ? "session.strip_shared" : "session.strip";
     $("session-text").textContent = t(key, { who, path, others: guests.join(", ") });
   }
   $("session-rec").classList.toggle("hidden", !session?.recording);
@@ -431,6 +442,7 @@ function render(state) {
   $("session-mic").classList.toggle("hidden", !session?.microphone);
   $("session-mic").textContent = t(session?.microphone_muted ? "session.mic_unmute" : "session.mic_mute");
   renderSwitches(session);
+  renderSystemActions(session);
 
   const message = state.viewer_message;
   $("connect-message").classList.toggle("hidden", !message);
@@ -465,6 +477,40 @@ function renderSwitches(session) {
   });
   box.replaceChildren(box.firstElementChild, ...buttons);
 }
+
+// Changes made with the system tools (process ended, service started...): the
+// latest on the strip for a few seconds, all of them in a short list.
+let lastActionAt = 0;
+let actionTimer = null;
+function renderSystemActions(session) {
+  const actions = session?.actions ?? [];
+  const latest = actions[actions.length - 1];
+  if (!latest) {
+    lastActionAt = 0;
+    $("session-action").classList.add("hidden");
+    $("session-actions").classList.add("hidden");
+  } else if (latest.at_ms !== lastActionAt) {
+    lastActionAt = latest.at_ms;
+    $("session-action").textContent = latest.text;
+    $("session-action").classList.remove("hidden");
+    clearTimeout(actionTimer);
+    actionTimer = setTimeout(() => $("session-action").classList.add("hidden"), 8000);
+  }
+  const changes = $("session-changes");
+  changes.classList.toggle("hidden", actions.length === 0);
+  changes.textContent = t("session.changes", { count: actions.length });
+  const time = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  $("session-actions").replaceChildren(...actions.map((a) => {
+    const li = document.createElement("li");
+    li.textContent = `${time(a.at_ms)}  ${a.text}`;
+    return li;
+  }));
+}
+$("session-changes").addEventListener("click", () => {
+  const list = $("session-actions");
+  list.classList.toggle("hidden");
+  $("session-changes").setAttribute("aria-expanded", String(!list.classList.contains("hidden")));
+});
 
 function renderChat(state) {
   const available = Boolean(state.session) || state.chat.length > 0;
@@ -503,6 +549,8 @@ function renderIncoming(incoming) {
   $("incoming-name").textContent = incoming.viewer_name || t("incoming.unknown");
   $("incoming-support").classList.toggle("hidden", !incoming.support);
   $("incoming-local").classList.toggle("hidden", !incoming.local);
+  // Without the screen: what the tools let the other side do is said instead.
+  $("incoming-text").textContent = t(incoming.no_screen ? "incoming.text_no_screen" : "incoming.text");
   // A viewer on the local network that never had an ID: no ID shown.
   $("incoming-id").textContent = incoming.viewer_id ? t("incoming.id", { id: formatId(incoming.viewer_id) }) : "";
   const tick = () => {

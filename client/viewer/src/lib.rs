@@ -19,6 +19,7 @@ mod render;
 mod report;
 mod session_stats;
 mod terminal;
+mod tools;
 mod tunnels;
 mod toolbar;
 mod toolbar_actions;
@@ -339,8 +340,20 @@ struct App {
     restart_users: bool,
     /// RestartCheck sent: its answer opens the confirmation.
     restart_check_pending: bool,
-    /// `--terminal`: no session window, only terminals.
+    /// `--terminal` or `--no-screen`: no session window, only terminals (or the
+    /// Tools window, its terminals and its file manager).
     terminal_only: bool,
+    /// `--no-screen`: the Tools window, when the agent has the system tools.
+    no_screen: bool,
+    /// The Tools window: processes, services, logs.
+    tools: tools::Tools,
+    /// Towards the network for the Tools window.
+    sys_link: Option<UnboundedSender<net::SysCmd>>,
+    /// The agent has the system tools (Hello), and the session allows them now (Permissions).
+    system_tools: (bool, bool),
+    /// The agent answers the file manager (Hello; in a session without the screen
+    /// only with the tools).
+    fm_offered: bool,
     terminals: terminal::Terminals,
     tunnels: tunnels::Tunnels,
     /// Towards the network for the tunnels.
@@ -519,12 +532,19 @@ impl App {
     /// Connects to the agent (again, after a restart) with the window already open.
     fn start_session(&mut self) {
         let Some((target, password)) = self.connect.clone() else { return };
-        let session =
-            net::start(target, password, self.proxy.clone(), self.slot.clone(), self.recording.switch.clone(), false);
+        let session = net::start(
+            target,
+            password,
+            self.proxy.clone(),
+            self.slot.clone(),
+            self.recording.switch.clone(),
+            (false, false),
+        );
         self.input = Some(session.input);
         self.control = Some(session.control.clone());
         self.term_link = Some(session.terminals);
         self.tunnel_link = Some(session.tunnels);
+        self.sys_link = Some(session.systools);
         self.fm.connect(filemanager::Link {
             control: session.control,
             files: session.files.clone(),
@@ -630,6 +650,26 @@ impl App {
         self.notice(text, false);
     }
 
+    /// Windows of a session without the screen still open (Tools, terminals, file manager).
+    fn no_screen_windows(&self) -> bool {
+        !self.terminals.is_empty() || self.tools.is_open() || self.fm.is_open()
+    }
+
+    /// A new terminal window (toolbar, Tools window).
+    fn open_terminal(&mut self, event_loop: &ActiveEventLoop) {
+        let title = tf("term.title", &[("agent", &self.agent)]);
+        if let Err(e) = self.terminals.open(event_loop, self.proxy.clone(), &title, "") {
+            error!("terminal not available: {e:#}");
+        }
+    }
+
+    /// The file manager (toolbar, Tools window), above the session window if any.
+    fn open_file_manager(&mut self, event_loop: &ActiveEventLoop) {
+        if let Err(e) = self.fm.open(event_loop, self.proxy.clone(), self.window.as_deref()) {
+            error!("file manager not available: {e:#}");
+        }
+    }
+
     /// The session's links are dropped (it ended), before connecting again.
     fn drop_session(&mut self) {
         self.release_keys();
@@ -638,6 +678,8 @@ impl App {
         self.files = None;
         self.term_link = None;
         self.tunnel_link = None;
+        self.sys_link = None;
+        self.tools.disconnect();
         self.net_thread = None;
     }
 
@@ -920,17 +962,28 @@ impl ApplicationHandler<NetEvent> for App {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() || !self.terminals.is_empty() {
+        if self.window.is_some() || !self.terminals.is_empty() || self.tools.is_open() {
             return;
         }
         if self.terminal_only {
             #[cfg(target_os = "macos")]
             dock_icon();
-            let title = tf("term.title", &[("agent", &self.agent)]);
             let connecting = tf("viewer.connecting", &[("agent", &self.agent)]);
-            if let Err(e) = self.terminals.open(event_loop, self.proxy.clone(), &title, &connecting) {
-                error!("terminal not available: {e:#}");
-                self.exit_reason = Some(format!("terminal not available: {e:#}"));
+            // Without the screen the Tools window waits for the agent (an older one
+            // gets a terminal instead once connected); `--terminal` a terminal.
+            let opened = match self.no_screen {
+                true => {
+                    self.tools.set_agent(&self.agent);
+                    self.tools.open(event_loop, self.proxy.clone(), None).map(|()| self.tools.status(&connecting))
+                }
+                false => {
+                    let title = tf("term.title", &[("agent", &self.agent)]);
+                    self.terminals.open(event_loop, self.proxy.clone(), &title, &connecting)
+                }
+            };
+            if let Err(e) = opened {
+                error!("window not available: {e:#}");
+                self.exit_reason = Some(format!("window not available: {e:#}"));
                 event_loop.exit();
                 return;
             }
@@ -941,12 +994,19 @@ impl ApplicationHandler<NetEvent> for App {
                     self.proxy.clone(),
                     self.slot.clone(),
                     self.recording.switch.clone(),
-                    true,
+                    (true, self.no_screen),
                 );
                 self.input = Some(session.input);
-                self.control = Some(session.control);
+                self.control = Some(session.control.clone());
                 self.term_link = Some(session.terminals);
                 self.tunnel_link = Some(session.tunnels);
+                self.sys_link = Some(session.systools);
+                self.fm.connect(filemanager::Link {
+                    control: session.control,
+                    files: session.files.clone(),
+                    downloads: session.downloads.clone(),
+                });
+                self.files = Some(session.files);
                 self.net_thread = session.thread;
             }
             return;

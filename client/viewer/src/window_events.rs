@@ -27,16 +27,27 @@ impl App {
         {
             self.still_here();
         }
-        if self.terminals.owns(id) {
-            self.terminals.window_event(id, &event);
-            if self.terminal_only && self.terminals.is_empty() {
-                self.exit_reason.get_or_insert_with(|| "session closed by the user".into());
+        // Without the screen the session ends when the last of its windows closes
+        // (Tools, terminals, file manager).
+        let session_windows = |app: &mut Self, event_loop: &ActiveEventLoop| {
+            if app.terminal_only && !app.no_screen_windows() {
+                app.exit_reason.get_or_insert_with(|| "session closed by the user".into());
                 event_loop.exit();
             }
+        };
+        if self.terminals.owns(id) {
+            self.terminals.window_event(id, &event);
+            session_windows(self, event_loop);
+            return;
+        }
+        if self.tools.owns(id) {
+            self.tools.window_event(&event);
+            session_windows(self, event_loop);
             return;
         }
         if self.fm.owns(id) {
             self.fm.window_event(&event);
+            session_windows(self, event_loop);
             return;
         }
         if self.tunnels.owns(id) {

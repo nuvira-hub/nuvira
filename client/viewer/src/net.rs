@@ -87,6 +87,8 @@ pub enum NetEvent {
         microphone: bool,
         /// It shows drawings on its screen (Annotation).
         annotations: bool,
+        /// It serves the system tools: processes, services, logs (StreamOpen.system).
+        system_tools: bool,
     },
     /// Whether the microphone is played there, or why not ("@key").
     Microphone {
@@ -136,6 +138,21 @@ pub enum NetEvent {
         code: i32,
         error: String,
     },
+    /// Answer of the agent to a request of the Tools window `id` (its stream).
+    SystemAnswer {
+        id: u32,
+        answer: nuvira_proto::v1::SystemAnswer,
+    },
+    /// The stream of the Tools window `id` ended; `error` when it broke.
+    SystemClosed {
+        id: u32,
+        error: String,
+    },
+    /// Message of the Tools window's page.
+    ToolsPage(String),
+    /// A text exported from the Tools window was written (`Ok`: the file), or why not
+    /// (`Err("")`: the dialog was cancelled).
+    ToolsSaved(Result<std::path::PathBuf, String>),
     /// Message of a terminal window's page.
     TerminalPage {
         window: winit::window::WindowId,
@@ -152,6 +169,8 @@ pub enum NetEvent {
         resolution: bool,
         /// The remote computer's sound (off: the person there switched it off).
         audio: bool,
+        /// The system tools (processes, services, logs).
+        system: bool,
         /// Switched off by the person there ("input", "clipboard", "files", …).
         switched_off: Vec<String>,
     },
@@ -346,7 +365,7 @@ type SessionChannels = (
     mpsc::UnboundedReceiver<Msg>,
     mpsc::UnboundedReceiver<Outgoing>,
     Downloads,
-    (mpsc::UnboundedReceiver<TermCmd>, mpsc::UnboundedReceiver<TunnelCmd>),
+    (mpsc::UnboundedReceiver<TermCmd>, mpsc::UnboundedReceiver<TunnelCmd>, mpsc::UnboundedReceiver<SysCmd>),
 );
 
 /// Commands for the remote terminals, from the windows to the network.
@@ -355,6 +374,14 @@ pub enum TermCmd {
     Input { id: u32, data: Vec<u8> },
     Resize { id: u32, cols: u16, rows: u16 },
     /// Closing the stream ends the shell on the agent.
+    Close { id: u32 },
+}
+
+/// System tools: each Tools window has a stream of its own to the agent.
+pub enum SysCmd {
+    Open { id: u32 },
+    Request { id: u32, request: nuvira_proto::v1::SystemRequest },
+    /// Closing the stream (the window closed).
     Close { id: u32 },
 }
 
@@ -386,23 +413,27 @@ pub struct Session {
     pub terminals: mpsc::UnboundedSender<TermCmd>,
     /// TCP tunnels.
     pub tunnels: mpsc::UnboundedSender<TunnelCmd>,
+    /// System tools (Tools windows).
+    pub systools: mpsc::UnboundedSender<SysCmd>,
     /// To be joined before exiting; `None` when the thread could not be started (the
     /// window was told with `Disconnected`).
     pub thread: Option<std::thread::JoinHandle<()>>,
 }
 
-/// Starts the session on a dedicated thread.
+/// Starts the session on a dedicated thread. `terminal_only`: without the screen;
+/// with `no_screen` too it asks for all the tools (an older agent gives the terminal).
 pub fn start(
     target: Target,
     password: Option<String>,
     proxy: EventLoopProxy<NetEvent>,
     slot: Arc<FrameSlot>,
     recording: Arc<crate::recorder::Switch>,
-    terminal_only: bool,
+    (terminal_only, no_screen): (bool, bool),
 ) -> Session {
     let (input_tx, input_rx) = mpsc::unbounded_channel();
     let (terminals_tx, terminals_rx) = mpsc::unbounded_channel();
     let (tunnels_tx, tunnels_rx) = mpsc::unbounded_channel();
+    let (systools_tx, systools_rx) = mpsc::unbounded_channel();
     let (control_tx, control_rx) = mpsc::unbounded_channel();
     let (files_tx, files_rx) = mpsc::unbounded_channel();
     let downloads = Downloads::default();
@@ -421,8 +452,9 @@ pub fn start(
                     return;
                 }
             };
-            let channels = (input_rx, control_rx, files_rx, session_downloads, (terminals_rx, tunnels_rx));
-            let (reason, retry) = match rt.block_on(session(target, password, proxy.clone(), (slot, recording), channels, terminal_only)) {
+            let channels = (input_rx, control_rx, files_rx, session_downloads, (terminals_rx, tunnels_rx, systools_rx));
+            let mode = (terminal_only, no_screen);
+            let (reason, retry) = match rt.block_on(session(target, password, proxy.clone(), (slot, recording), channels, mode)) {
                 Ok(()) => ("session ended".to_string(), true),
                 // A computer still restarting refuses with "@agent.restarting": it will be back.
                 Err(e) => {
@@ -437,7 +469,7 @@ pub fn start(
             let _ = failed.send_event(NetEvent::Disconnected { reason, retry: false });
         })
         .ok();
-    Session { input: input_tx, control: control_tx, files: files_tx, downloads, terminals: terminals_tx, tunnels: tunnels_tx, thread }
+    Session { input: input_tx, control: control_tx, files: files_tx, downloads, terminals: terminals_tx, tunnels: tunnels_tx, systools: systools_tx, thread }
 }
 
 /// The agent refused the access, with its reason ("@key" or text).

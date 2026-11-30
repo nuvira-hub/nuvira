@@ -760,6 +760,9 @@ pub struct PolicyUi {
     pub no_lan_discovery: bool,
     #[serde(default)]
     pub no_lan_direct: bool,
+    /// No system tools (processes, services, logs).
+    #[serde(default)]
+    pub no_system_tools: bool,
 }
 
 impl From<pb::Policy> for PolicyUi {
@@ -783,6 +786,7 @@ impl From<pb::Policy> for PolicyUi {
             no_microphone: p.no_microphone,
             no_lan_discovery: p.no_lan_discovery,
             no_lan_direct: p.no_lan_direct,
+            no_system_tools: p.no_system_tools,
         }
     }
 }
@@ -808,6 +812,7 @@ impl From<PolicyUi> for pb::Policy {
             no_microphone: p.no_microphone,
             no_lan_discovery: p.no_lan_discovery,
             no_lan_direct: p.no_lan_direct,
+            no_system_tools: p.no_system_tools,
         }
     }
 }
