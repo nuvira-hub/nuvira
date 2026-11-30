@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -469,6 +469,13 @@ pub(crate) async fn signal_loop(
                     }
                     None
                 }
+                Some(AgentCommand::AllowSystemTools { allow }) => {
+                    if ctx.allow_system_tools.swap(allow, Ordering::Relaxed) != allow {
+                        info!(allow, "system tools allowed by the person at the PC");
+                        ctx.save_permissions();
+                    }
+                    None
+                }
                 Some(AgentCommand::Switch { name, on }) => {
                     let switches = ctx.switches.lock().expect("switches").clone();
                     match (switches, switches::bit(&name)) {
@@ -539,6 +546,7 @@ pub(crate) fn after_session(
     // transfers are none (they stay the session's), and an attempt
     // that never authenticated had none.
     let counted = join || outcome.claimed;
+    let usage = if counted { ctx.usage.now() } else { stats::UsageNow::default() };
     let (files_in, files_out, bytes_in, bytes_out) = match counted {
         true => (
             stats::FILES_IN.load(Ordering::Relaxed),
@@ -569,6 +577,11 @@ pub(crate) fn after_session(
         viewer_id: local.viewer_id,
         viewer_name: local.viewer_name,
         started: local.started,
+        no_screen: usage.no_screen,
+        terminal: usage.terminal,
+        tunnels: usage.tunnels,
+        processes_ended: usage.processes_ended,
+        services_changed: usage.services_changed,
     });
     if !join {
         let ended = AgentEvent::SessionEnded { error: result.err().map(|e| format!("{e:#}")) };
@@ -658,7 +671,8 @@ async fn relayed_session(
         },
         access: &outcome.access,
         terminal_only: AtomicBool::new(false),
-        profile_off: AtomicU8::new(0),
+        no_screen: AtomicBool::new(false),
+        profile_off: AtomicU16::new(0),
         claimed: AtomicBool::new(false),
         throttled: AtomicBool::new(false),
         end_reason: AtomicBool::new(false),

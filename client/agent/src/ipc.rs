@@ -175,7 +175,7 @@ impl Snapshot {
                 return;
             }
             // Chat messages only matter to the app connected at that moment.
-            AgentEvent::Chat { .. } | AgentEvent::FileReceived { .. } => return,
+            AgentEvent::Chat { .. } | AgentEvent::FileReceived { .. } | AgentEvent::SystemAction { .. } => return,
             // Repeated with the session (an app opened during it still shows the notice).
             AgentEvent::Recording { .. } => &mut self.recording,
             AgentEvent::Microphone { .. } => &mut self.microphone,
@@ -713,5 +713,74 @@ mod tests {
         }
         let OldCommand::RequestSupport { message, invite } = serde_json::from_str(&json).unwrap();
         assert_eq!((message.as_str(), invite.as_str()), ("m", ""));
+    }
+
+    /// System tools (S2): the new fields, event and command, both ways with older
+    /// apps and agents.
+    #[test]
+    fn system_tools_round_trip() {
+        // From an older agent: no no_screen, read as false.
+        let old = r#"{"type":"event","event":{"event":"incoming","session_id":"s","viewer_id":"1","viewer_name":"T"}}"#;
+        let ToApp::Event { event: AgentEvent::Incoming { no_screen, .. } } =
+            serde_json::from_str(old).unwrap()
+        else {
+            panic!("not an incoming request")
+        };
+        assert!(!no_screen);
+        let old =
+            r#"{"event":"session_started","viewer_id":"1","viewer_name":"T","direct":true,"terminal":true}"#;
+        let AgentEvent::SessionStarted { terminal, no_screen, .. } = serde_json::from_str(old).unwrap()
+        else {
+            panic!("not a session")
+        };
+        assert!(terminal && !no_screen);
+        // From this agent.
+        let event = AgentEvent::Incoming {
+            session_id: "s".into(),
+            viewer_id: "1".into(),
+            viewer_name: "T".into(),
+            support: false,
+            local: false,
+            no_screen: true,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(matches!(serde_json::from_str(&json).unwrap(), AgentEvent::Incoming { no_screen: true, .. }));
+        // An older app ignores the field it does not know.
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "event", rename_all = "snake_case")]
+        enum OldEvent {
+            Incoming { session_id: String },
+        }
+        let OldEvent::Incoming { session_id } = serde_json::from_str(&json).unwrap();
+        assert_eq!(session_id, "s");
+        let event = AgentEvent::SessionStarted {
+            viewer_id: "1".into(),
+            viewer_name: "T".into(),
+            direct: false,
+            terminal: true,
+            no_screen: true,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains(r#""no_screen":true"#));
+        assert!(matches!(
+            serde_json::from_str(&json).unwrap(),
+            AgentEvent::SessionStarted { no_screen: true, .. }
+        ));
+        let event = AgentEvent::SystemAction { what: "service_stopped".into(), name: "Print Spooler".into() };
+        let json = serde_json::to_string(&event).unwrap();
+        assert_eq!(json, r#"{"event":"system_action","what":"service_stopped","name":"Print Spooler"}"#);
+        assert!(matches!(serde_json::from_str(&json).unwrap(),
+            AgentEvent::SystemAction { what, name } if what == "service_stopped" && name == "Print Spooler"));
+        // Only for the app connected at that moment: not repeated to a later one.
+        let mut snapshot = Snapshot::default();
+        snapshot.apply(&event);
+        assert_eq!(snapshot.events().count(), 0);
+        // The setting.
+        let json = serde_json::to_string(&AgentCommand::AllowSystemTools { allow: false }).unwrap();
+        assert_eq!(json, r#"{"command":"allow_system_tools","allow":false}"#);
+        assert!(matches!(
+            serde_json::from_str(&json).unwrap(),
+            AgentCommand::AllowSystemTools { allow: false }
+        ));
     }
 }

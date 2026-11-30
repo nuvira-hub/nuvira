@@ -3639,6 +3639,7 @@ dependencies = [
  "nuvira-portal",
  "nuvira-proto",
  "nuvira-secret",
+ "nuvira-systools",
  "nuvira-transport",
  "nuvira-update",
  "proptest",
