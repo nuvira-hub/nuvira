@@ -3925,6 +3925,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuvira-systools"
+version = "0.99.8"
+dependencies = [
+ "nuvira-proto",
+ "tracing",
+]
+
+[[package]]
 name = "nuvira-transport"
 version = "0.99.8"
 dependencies = [

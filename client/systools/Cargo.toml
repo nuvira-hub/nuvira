@@ -1,0 +1,11 @@
+[package]
+name = "nuvira-systools"
+description = "System tools of a session: processes, services and system logs (Windows, Linux, macOS)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+nuvira-proto.workspace = true
+tracing.workspace = true
