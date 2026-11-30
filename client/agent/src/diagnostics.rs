@@ -31,6 +31,11 @@ const PART_BYTES: usize = 48 * 1024;
 /// Pause between two parts of the software list (the signalling's other
 /// messages go in between).
 pub const PART_PACE: Duration = Duration::from_millis(100);
+
+/// Least time between an inventory and a follow-up one with new diagnostics:
+/// the Pro server stores a changed inventory only 30 s after the previous one
+/// (inventory module, minChanged).
+pub const FOLLOWUP_GAP: Duration = Duration::from_secs(35);
 /// The last `Updates` (carries `security_since` and `reboot_since` across
 /// restarts), protobuf, in the agent's data folder.
 const UPDATES_FILE: &str = "updates.state";

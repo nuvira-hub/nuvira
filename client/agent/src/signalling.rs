@@ -188,6 +188,11 @@ pub(crate) async fn signal_loop(
     let mut software = crate::diagnostics::Sending::default();
     let mut part_tick = tokio::time::interval(crate::diagnostics::PART_PACE);
     part_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The server stores a changed inventory only FOLLOWUP_GAP after the
+    // previous one (and an unchanged one every 5 minutes): a follow-up asked
+    // sooner waits for it.
+    let mut last_inventory: Option<tokio::time::Instant> = None;
+    let mut followup: Option<tokio::time::Instant> = None;
     // Network scans asked by the server (NuviraHub Pro): one at a time, the result
     // sent when it ends.
     let (scan_tx, mut scan_rx) = mpsc::channel::<nuvira_proto::v1::NetworkScan>(1);
@@ -235,12 +240,20 @@ pub(crate) async fn signal_loop(
             Ok(()) = async { diagnostics_changed.as_mut().expect("guarded").changed().await },
                 if diagnostics_changed.is_some() =>
             {
+                let earliest = last_inventory.map(|t| t + crate::diagnostics::FOLLOWUP_GAP);
+                let now = tokio::time::Instant::now();
+                followup = Some(earliest.map_or(now, |t| t.max(now)));
+                None
+            }
+            _ = async { tokio::time::sleep_until(followup.expect("guarded")).await }, if followup.is_some() => {
+                followup = None;
                 collect_inventory();
                 None
             }
             Some(mut inv) = inventory_rx.recv() => {
                 software.fill(&mut inv, &crate::diagnostics::snapshot());
                 part_tick.reset();
+                last_inventory = Some(tokio::time::Instant::now());
                 Some(client_message::Msg::Inventory(inv))
             }
             _ = part_tick.tick(), if software.pending() => {
