@@ -30,6 +30,9 @@ message ClientMessage {
     SetAlias set_alias = 10;
     // Result of a ScanNetwork (NuviraHub Pro, network scan).
     NetworkScan network_scan = 11;
+    // Installed software (NuviraHub Pro, diagnostics S3): sent in parts after
+    // start and when Inventory.software_hash changes.
+    SoftwareInventory software = 12;
   }
 }
 
@@ -433,8 +436,97 @@ message Inventory {
   string app_version = 11;
   repeated NetworkInterface interfaces = 12;
   // What this agent can do for the server beyond the inventory, e.g.
-  // "network_scan" (ScanNetwork): older agents send none.
+  // "network_scan" (ScanNetwork), "diagnostics" (fields 14-16), "software"
+  // (ClientMessage.software): older agents send none.
   repeated string capabilities = 13;
+  // Diagnostics (S3; absent: not known, never an alarm).
+  repeated DiskHealth disk_health = 14;
+  Updates updates = 15;
+  RecentErrors recent_errors = 16;
+  // SHA-256 (hex) of the installed software list last sent in full
+  // (ClientMessage.software); "" none yet.
+  string software_hash = 17;
+}
+
+// Health of a physical disk. Read-only sources: Windows Storage API, udisks2,
+// diskutil. Values not known are 0 / "" (temperature, wear, hours, errors).
+message DiskHealth {
+  string name = 1; // device ("\.\PhysicalDrive0", "/dev/nvme0n1", "disk0")
+  string model = 2;
+  string bus = 3; // "nvme", "sata", "usb", "virtual", "" not known
+  string media = 4; // "ssd", "hdd", "" not known
+  // "ok", "warning" (degraded, wear or errors reported), "failing", "unknown".
+  string state = 5;
+  int32 temperature_c = 6;
+  uint32 wear_percent = 7; // percentage of rated life used (NVMe/SSD)
+  uint64 power_on_hours = 8;
+  uint64 media_errors = 9; // uncorrected / bad sectors / NVMe media errors
+  uint64 size = 10; // bytes
+}
+
+// Pending operating system updates, from the system's own last check (the
+// agent never searches online nor refreshes caches).
+message Updates {
+  // "wua" (Windows Update), "packagekit", "apt", "macos", "" none available.
+  string source = 1;
+  uint32 pending = 2;
+  uint32 security = 3;
+  uint32 important = 4; // Windows: important (auto-selected) updates
+  // "yes", "no", "" not known.
+  string reboot_required = 5;
+  int64 last_check = 6; // unix seconds of the system's last successful check (0 not known)
+  int64 last_install = 7; // unix seconds of the last successful install (0 not known)
+  // Unix seconds since when security updates have been pending, as seen by
+  // the agent (0: none pending or not known).
+  int64 security_since = 8;
+  // Unix seconds since when a restart has been needed, as seen by the agent.
+  int64 reboot_since = 9;
+  string error = 10; // why it could not be read ("" fine)
+  repeated string titles = 11; // up to 20 pending updates' titles, security first
+}
+
+// Errors of the system log in the last 24 hours and automatic services that
+// are not running.
+message RecentErrors {
+  uint32 errors_24h = 1;
+  repeated ErrorSource top_sources = 2; // up to 5, most errors first
+  repeated string failed_services = 3; // display names, up to 20
+  string error = 4; // why the log could not be read ("" fine)
+}
+
+message ErrorSource {
+  string source = 1;
+  uint32 count = 2;
+  string last_message = 3; // up to 300 characters
+  int64 last_time = 4; // unix seconds
+}
+
+// The installed software, in parts of at most 48 KiB (signalling messages are
+// limited to 64 KiB): part 0..parts-1 of the list whose SHA-256 is hash. The
+// server keeps the parts of one hash until it has all of them.
+message SoftwareInventory {
+  string hash = 1;
+  uint32 part = 2;
+  uint32 parts = 3;
+  repeated SoftwareItem items = 4;
+  // The list was cut at the agent's limit (5000 entries).
+  bool truncated = 5;
+}
+
+message SoftwareItem {
+  string name = 1;
+  string version = 2;
+  string publisher = 3;
+  int64 installed = 4; // unix seconds (0 not known)
+  uint64 size = 5; // bytes (0 not known)
+  // "machine" or "user" (Windows per-user installs, flatpak --user, ~/Applications).
+  string scope = 6;
+  // "registry", "msix", "deb", "rpm", "flatpak", "snap", "app", "brew".
+  string source = 7;
+  string id = 8; // registry key / package name / bundle ID
+  // An application a person uses (Windows always; Linux: owns a menu entry,
+  // flatpak, snap; macOS .app), not a library or system package.
+  bool user_facing = 9;
 }
 
 message Disk {

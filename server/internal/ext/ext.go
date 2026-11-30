@@ -161,6 +161,13 @@ type InventoryDesk interface {
 	Inventory(deviceID, remoteAddr string, inv *pb.Inventory)
 }
 
+// SoftwareDesk is implemented by the diagnostics of the light RMM module
+// (NuviraHub Pro): it gets the parts of the installed software lists the
+// devices send (ClientMessage.software).
+type SoftwareDesk interface {
+	Software(deviceID string, sw *pb.SoftwareInventory)
+}
+
 // NetworkScanDesk is implemented by the network scan module (NuviraHub Pro): it
 // gets what a device found on its local networks after a SendScanNetwork.
 type NetworkScanDesk interface {

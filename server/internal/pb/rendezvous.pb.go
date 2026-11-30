@@ -93,6 +93,7 @@ type ClientMessage struct {
 	//	*ClientMessage_Inventory
 	//	*ClientMessage_SetAlias
 	//	*ClientMessage_NetworkScan
+	//	*ClientMessage_Software
 	Msg           isClientMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -234,6 +235,15 @@ func (x *ClientMessage) GetNetworkScan() *NetworkScan {
 	return nil
 }
 
+func (x *ClientMessage) GetSoftware() *SoftwareInventory {
+	if x != nil {
+		if x, ok := x.Msg.(*ClientMessage_Software); ok {
+			return x.Software
+		}
+	}
+	return nil
+}
+
 type isClientMessage_Msg interface {
 	isClientMessage_Msg()
 }
@@ -287,6 +297,12 @@ type ClientMessage_NetworkScan struct {
 	NetworkScan *NetworkScan `protobuf:"bytes,11,opt,name=network_scan,json=networkScan,proto3,oneof"`
 }
 
+type ClientMessage_Software struct {
+	// Installed software (NuviraHub Pro, diagnostics S3): sent in parts after
+	// start and when Inventory.software_hash changes.
+	Software *SoftwareInventory `protobuf:"bytes,12,opt,name=software,proto3,oneof"`
+}
+
 func (*ClientMessage_Register) isClientMessage_Msg() {}
 
 func (*ClientMessage_Proof) isClientMessage_Msg() {}
@@ -308,6 +324,8 @@ func (*ClientMessage_Inventory) isClientMessage_Msg() {}
 func (*ClientMessage_SetAlias) isClientMessage_Msg() {}
 
 func (*ClientMessage_NetworkScan) isClientMessage_Msg() {}
+
+func (*ClientMessage_Software) isClientMessage_Msg() {}
 
 type ServerMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3017,8 +3035,16 @@ type Inventory struct {
 	AppVersion      string              `protobuf:"bytes,11,opt,name=app_version,json=appVersion,proto3" json:"app_version,omitempty"`
 	Interfaces      []*NetworkInterface `protobuf:"bytes,12,rep,name=interfaces,proto3" json:"interfaces,omitempty"`
 	// What this agent can do for the server beyond the inventory, e.g.
-	// "network_scan" (ScanNetwork): older agents send none.
-	Capabilities  []string `protobuf:"bytes,13,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	// "network_scan" (ScanNetwork), "diagnostics" (fields 14-16), "software"
+	// (ClientMessage.software): older agents send none.
+	Capabilities []string `protobuf:"bytes,13,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	// Diagnostics (S3; absent: not known, never an alarm).
+	DiskHealth   []*DiskHealth `protobuf:"bytes,14,rep,name=disk_health,json=diskHealth,proto3" json:"disk_health,omitempty"`
+	Updates      *Updates      `protobuf:"bytes,15,opt,name=updates,proto3" json:"updates,omitempty"`
+	RecentErrors *RecentErrors `protobuf:"bytes,16,opt,name=recent_errors,json=recentErrors,proto3" json:"recent_errors,omitempty"`
+	// SHA-256 (hex) of the installed software list last sent in full
+	// (ClientMessage.software); "" none yet.
+	SoftwareHash  string `protobuf:"bytes,17,opt,name=software_hash,json=softwareHash,proto3" json:"software_hash,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3144,6 +3170,614 @@ func (x *Inventory) GetCapabilities() []string {
 	return nil
 }
 
+func (x *Inventory) GetDiskHealth() []*DiskHealth {
+	if x != nil {
+		return x.DiskHealth
+	}
+	return nil
+}
+
+func (x *Inventory) GetUpdates() *Updates {
+	if x != nil {
+		return x.Updates
+	}
+	return nil
+}
+
+func (x *Inventory) GetRecentErrors() *RecentErrors {
+	if x != nil {
+		return x.RecentErrors
+	}
+	return nil
+}
+
+func (x *Inventory) GetSoftwareHash() string {
+	if x != nil {
+		return x.SoftwareHash
+	}
+	return ""
+}
+
+// Health of a physical disk. Read-only sources: Windows Storage API, udisks2,
+// diskutil. Values not known are 0 / "" (temperature, wear, hours, errors).
+type DiskHealth struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"` // device ("\.\PhysicalDrive0", "/dev/nvme0n1", "disk0")
+	Model string                 `protobuf:"bytes,2,opt,name=model,proto3" json:"model,omitempty"`
+	Bus   string                 `protobuf:"bytes,3,opt,name=bus,proto3" json:"bus,omitempty"`     // "nvme", "sata", "usb", "virtual", "" not known
+	Media string                 `protobuf:"bytes,4,opt,name=media,proto3" json:"media,omitempty"` // "ssd", "hdd", "" not known
+	// "ok", "warning" (degraded, wear or errors reported), "failing", "unknown".
+	State         string `protobuf:"bytes,5,opt,name=state,proto3" json:"state,omitempty"`
+	TemperatureC  int32  `protobuf:"varint,6,opt,name=temperature_c,json=temperatureC,proto3" json:"temperature_c,omitempty"`
+	WearPercent   uint32 `protobuf:"varint,7,opt,name=wear_percent,json=wearPercent,proto3" json:"wear_percent,omitempty"` // percentage of rated life used (NVMe/SSD)
+	PowerOnHours  uint64 `protobuf:"varint,8,opt,name=power_on_hours,json=powerOnHours,proto3" json:"power_on_hours,omitempty"`
+	MediaErrors   uint64 `protobuf:"varint,9,opt,name=media_errors,json=mediaErrors,proto3" json:"media_errors,omitempty"` // uncorrected / bad sectors / NVMe media errors
+	Size          uint64 `protobuf:"varint,10,opt,name=size,proto3" json:"size,omitempty"`                                 // bytes
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DiskHealth) Reset() {
+	*x = DiskHealth{}
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DiskHealth) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DiskHealth) ProtoMessage() {}
+
+func (x *DiskHealth) ProtoReflect() protoreflect.Message {
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DiskHealth.ProtoReflect.Descriptor instead.
+func (*DiskHealth) Descriptor() ([]byte, []int) {
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *DiskHealth) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *DiskHealth) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *DiskHealth) GetBus() string {
+	if x != nil {
+		return x.Bus
+	}
+	return ""
+}
+
+func (x *DiskHealth) GetMedia() string {
+	if x != nil {
+		return x.Media
+	}
+	return ""
+}
+
+func (x *DiskHealth) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *DiskHealth) GetTemperatureC() int32 {
+	if x != nil {
+		return x.TemperatureC
+	}
+	return 0
+}
+
+func (x *DiskHealth) GetWearPercent() uint32 {
+	if x != nil {
+		return x.WearPercent
+	}
+	return 0
+}
+
+func (x *DiskHealth) GetPowerOnHours() uint64 {
+	if x != nil {
+		return x.PowerOnHours
+	}
+	return 0
+}
+
+func (x *DiskHealth) GetMediaErrors() uint64 {
+	if x != nil {
+		return x.MediaErrors
+	}
+	return 0
+}
+
+func (x *DiskHealth) GetSize() uint64 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+// Pending operating system updates, from the system's own last check (the
+// agent never searches online nor refreshes caches).
+type Updates struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// "wua" (Windows Update), "packagekit", "apt", "macos", "" none available.
+	Source    string `protobuf:"bytes,1,opt,name=source,proto3" json:"source,omitempty"`
+	Pending   uint32 `protobuf:"varint,2,opt,name=pending,proto3" json:"pending,omitempty"`
+	Security  uint32 `protobuf:"varint,3,opt,name=security,proto3" json:"security,omitempty"`
+	Important uint32 `protobuf:"varint,4,opt,name=important,proto3" json:"important,omitempty"` // Windows: important (auto-selected) updates
+	// "yes", "no", "" not known.
+	RebootRequired string `protobuf:"bytes,5,opt,name=reboot_required,json=rebootRequired,proto3" json:"reboot_required,omitempty"`
+	LastCheck      int64  `protobuf:"varint,6,opt,name=last_check,json=lastCheck,proto3" json:"last_check,omitempty"`       // unix seconds of the system's last successful check (0 not known)
+	LastInstall    int64  `protobuf:"varint,7,opt,name=last_install,json=lastInstall,proto3" json:"last_install,omitempty"` // unix seconds of the last successful install (0 not known)
+	// Unix seconds since when security updates have been pending, as seen by
+	// the agent (0: none pending or not known).
+	SecuritySince int64 `protobuf:"varint,8,opt,name=security_since,json=securitySince,proto3" json:"security_since,omitempty"`
+	// Unix seconds since when a restart has been needed, as seen by the agent.
+	RebootSince   int64    `protobuf:"varint,9,opt,name=reboot_since,json=rebootSince,proto3" json:"reboot_since,omitempty"`
+	Error         string   `protobuf:"bytes,10,opt,name=error,proto3" json:"error,omitempty"`   // why it could not be read ("" fine)
+	Titles        []string `protobuf:"bytes,11,rep,name=titles,proto3" json:"titles,omitempty"` // up to 20 pending updates' titles, security first
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Updates) Reset() {
+	*x = Updates{}
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Updates) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Updates) ProtoMessage() {}
+
+func (x *Updates) ProtoReflect() protoreflect.Message {
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Updates.ProtoReflect.Descriptor instead.
+func (*Updates) Descriptor() ([]byte, []int) {
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *Updates) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *Updates) GetPending() uint32 {
+	if x != nil {
+		return x.Pending
+	}
+	return 0
+}
+
+func (x *Updates) GetSecurity() uint32 {
+	if x != nil {
+		return x.Security
+	}
+	return 0
+}
+
+func (x *Updates) GetImportant() uint32 {
+	if x != nil {
+		return x.Important
+	}
+	return 0
+}
+
+func (x *Updates) GetRebootRequired() string {
+	if x != nil {
+		return x.RebootRequired
+	}
+	return ""
+}
+
+func (x *Updates) GetLastCheck() int64 {
+	if x != nil {
+		return x.LastCheck
+	}
+	return 0
+}
+
+func (x *Updates) GetLastInstall() int64 {
+	if x != nil {
+		return x.LastInstall
+	}
+	return 0
+}
+
+func (x *Updates) GetSecuritySince() int64 {
+	if x != nil {
+		return x.SecuritySince
+	}
+	return 0
+}
+
+func (x *Updates) GetRebootSince() int64 {
+	if x != nil {
+		return x.RebootSince
+	}
+	return 0
+}
+
+func (x *Updates) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *Updates) GetTitles() []string {
+	if x != nil {
+		return x.Titles
+	}
+	return nil
+}
+
+// Errors of the system log in the last 24 hours and automatic services that
+// are not running.
+type RecentErrors struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Errors_24H     uint32                 `protobuf:"varint,1,opt,name=errors_24h,json=errors24h,proto3" json:"errors_24h,omitempty"`
+	TopSources     []*ErrorSource         `protobuf:"bytes,2,rep,name=top_sources,json=topSources,proto3" json:"top_sources,omitempty"`             // up to 5, most errors first
+	FailedServices []string               `protobuf:"bytes,3,rep,name=failed_services,json=failedServices,proto3" json:"failed_services,omitempty"` // display names, up to 20
+	Error          string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`                                         // why the log could not be read ("" fine)
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *RecentErrors) Reset() {
+	*x = RecentErrors{}
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecentErrors) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecentErrors) ProtoMessage() {}
+
+func (x *RecentErrors) ProtoReflect() protoreflect.Message {
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecentErrors.ProtoReflect.Descriptor instead.
+func (*RecentErrors) Descriptor() ([]byte, []int) {
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *RecentErrors) GetErrors_24H() uint32 {
+	if x != nil {
+		return x.Errors_24H
+	}
+	return 0
+}
+
+func (x *RecentErrors) GetTopSources() []*ErrorSource {
+	if x != nil {
+		return x.TopSources
+	}
+	return nil
+}
+
+func (x *RecentErrors) GetFailedServices() []string {
+	if x != nil {
+		return x.FailedServices
+	}
+	return nil
+}
+
+func (x *RecentErrors) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+type ErrorSource struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Source        string                 `protobuf:"bytes,1,opt,name=source,proto3" json:"source,omitempty"`
+	Count         uint32                 `protobuf:"varint,2,opt,name=count,proto3" json:"count,omitempty"`
+	LastMessage   string                 `protobuf:"bytes,3,opt,name=last_message,json=lastMessage,proto3" json:"last_message,omitempty"` // up to 300 characters
+	LastTime      int64                  `protobuf:"varint,4,opt,name=last_time,json=lastTime,proto3" json:"last_time,omitempty"`         // unix seconds
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ErrorSource) Reset() {
+	*x = ErrorSource{}
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ErrorSource) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ErrorSource) ProtoMessage() {}
+
+func (x *ErrorSource) ProtoReflect() protoreflect.Message {
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ErrorSource.ProtoReflect.Descriptor instead.
+func (*ErrorSource) Descriptor() ([]byte, []int) {
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *ErrorSource) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *ErrorSource) GetCount() uint32 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+func (x *ErrorSource) GetLastMessage() string {
+	if x != nil {
+		return x.LastMessage
+	}
+	return ""
+}
+
+func (x *ErrorSource) GetLastTime() int64 {
+	if x != nil {
+		return x.LastTime
+	}
+	return 0
+}
+
+// The installed software, in parts of at most 48 KiB (signalling messages are
+// limited to 64 KiB): part 0..parts-1 of the list whose SHA-256 is hash. The
+// server keeps the parts of one hash until it has all of them.
+type SoftwareInventory struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Hash  string                 `protobuf:"bytes,1,opt,name=hash,proto3" json:"hash,omitempty"`
+	Part  uint32                 `protobuf:"varint,2,opt,name=part,proto3" json:"part,omitempty"`
+	Parts uint32                 `protobuf:"varint,3,opt,name=parts,proto3" json:"parts,omitempty"`
+	Items []*SoftwareItem        `protobuf:"bytes,4,rep,name=items,proto3" json:"items,omitempty"`
+	// The list was cut at the agent's limit (5000 entries).
+	Truncated     bool `protobuf:"varint,5,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SoftwareInventory) Reset() {
+	*x = SoftwareInventory{}
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SoftwareInventory) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SoftwareInventory) ProtoMessage() {}
+
+func (x *SoftwareInventory) ProtoReflect() protoreflect.Message {
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SoftwareInventory.ProtoReflect.Descriptor instead.
+func (*SoftwareInventory) Descriptor() ([]byte, []int) {
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *SoftwareInventory) GetHash() string {
+	if x != nil {
+		return x.Hash
+	}
+	return ""
+}
+
+func (x *SoftwareInventory) GetPart() uint32 {
+	if x != nil {
+		return x.Part
+	}
+	return 0
+}
+
+func (x *SoftwareInventory) GetParts() uint32 {
+	if x != nil {
+		return x.Parts
+	}
+	return 0
+}
+
+func (x *SoftwareInventory) GetItems() []*SoftwareItem {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+func (x *SoftwareInventory) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+type SoftwareItem struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Name      string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Version   string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
+	Publisher string                 `protobuf:"bytes,3,opt,name=publisher,proto3" json:"publisher,omitempty"`
+	Installed int64                  `protobuf:"varint,4,opt,name=installed,proto3" json:"installed,omitempty"` // unix seconds (0 not known)
+	Size      uint64                 `protobuf:"varint,5,opt,name=size,proto3" json:"size,omitempty"`           // bytes (0 not known)
+	// "machine" or "user" (Windows per-user installs, flatpak --user, ~/Applications).
+	Scope string `protobuf:"bytes,6,opt,name=scope,proto3" json:"scope,omitempty"`
+	// "registry", "msix", "deb", "rpm", "flatpak", "snap", "app", "brew".
+	Source string `protobuf:"bytes,7,opt,name=source,proto3" json:"source,omitempty"`
+	Id     string `protobuf:"bytes,8,opt,name=id,proto3" json:"id,omitempty"` // registry key / package name / bundle ID
+	// An application a person uses (Windows always; Linux: owns a menu entry,
+	// flatpak, snap; macOS .app), not a library or system package.
+	UserFacing    bool `protobuf:"varint,9,opt,name=user_facing,json=userFacing,proto3" json:"user_facing,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SoftwareItem) Reset() {
+	*x = SoftwareItem{}
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SoftwareItem) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SoftwareItem) ProtoMessage() {}
+
+func (x *SoftwareItem) ProtoReflect() protoreflect.Message {
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SoftwareItem.ProtoReflect.Descriptor instead.
+func (*SoftwareItem) Descriptor() ([]byte, []int) {
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *SoftwareItem) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SoftwareItem) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *SoftwareItem) GetPublisher() string {
+	if x != nil {
+		return x.Publisher
+	}
+	return ""
+}
+
+func (x *SoftwareItem) GetInstalled() int64 {
+	if x != nil {
+		return x.Installed
+	}
+	return 0
+}
+
+func (x *SoftwareItem) GetSize() uint64 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+func (x *SoftwareItem) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *SoftwareItem) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *SoftwareItem) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *SoftwareItem) GetUserFacing() bool {
+	if x != nil {
+		return x.UserFacing
+	}
+	return false
+}
+
 type Disk struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Mount         string                 `protobuf:"bytes,1,opt,name=mount,proto3" json:"mount,omitempty"`
@@ -3155,7 +3789,7 @@ type Disk struct {
 
 func (x *Disk) Reset() {
 	*x = Disk{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[29]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3167,7 +3801,7 @@ func (x *Disk) String() string {
 func (*Disk) ProtoMessage() {}
 
 func (x *Disk) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[29]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3180,7 +3814,7 @@ func (x *Disk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Disk.ProtoReflect.Descriptor instead.
 func (*Disk) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{29}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *Disk) GetMount() string {
@@ -3217,7 +3851,7 @@ type NetworkInterface struct {
 
 func (x *NetworkInterface) Reset() {
 	*x = NetworkInterface{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[30]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3229,7 +3863,7 @@ func (x *NetworkInterface) String() string {
 func (*NetworkInterface) ProtoMessage() {}
 
 func (x *NetworkInterface) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[30]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3242,7 +3876,7 @@ func (x *NetworkInterface) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkInterface.ProtoReflect.Descriptor instead.
 func (*NetworkInterface) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{30}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *NetworkInterface) GetName() string {
@@ -3275,7 +3909,7 @@ type Wake struct {
 
 func (x *Wake) Reset() {
 	*x = Wake{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[31]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3287,7 +3921,7 @@ func (x *Wake) String() string {
 func (*Wake) ProtoMessage() {}
 
 func (x *Wake) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[31]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3300,7 +3934,7 @@ func (x *Wake) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Wake.ProtoReflect.Descriptor instead.
 func (*Wake) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{31}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *Wake) GetMacs() []string {
@@ -3324,7 +3958,7 @@ type ScanNetwork struct {
 
 func (x *ScanNetwork) Reset() {
 	*x = ScanNetwork{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[32]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3336,7 +3970,7 @@ func (x *ScanNetwork) String() string {
 func (*ScanNetwork) ProtoMessage() {}
 
 func (x *ScanNetwork) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[32]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3349,7 +3983,7 @@ func (x *ScanNetwork) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScanNetwork.ProtoReflect.Descriptor instead.
 func (*ScanNetwork) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{32}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ScanNetwork) GetRequestId() string {
@@ -3386,7 +4020,7 @@ type NetworkScan struct {
 
 func (x *NetworkScan) Reset() {
 	*x = NetworkScan{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[33]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3398,7 +4032,7 @@ func (x *NetworkScan) String() string {
 func (*NetworkScan) ProtoMessage() {}
 
 func (x *NetworkScan) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[33]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3411,7 +4045,7 @@ func (x *NetworkScan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkScan.ProtoReflect.Descriptor instead.
 func (*NetworkScan) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{33}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *NetworkScan) GetRequestId() string {
@@ -3480,7 +4114,7 @@ type ScannedHost struct {
 
 func (x *ScannedHost) Reset() {
 	*x = ScannedHost{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[34]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3492,7 +4126,7 @@ func (x *ScannedHost) String() string {
 func (*ScannedHost) ProtoMessage() {}
 
 func (x *ScannedHost) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[34]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3505,7 +4139,7 @@ func (x *ScannedHost) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScannedHost.ProtoReflect.Descriptor instead.
 func (*ScannedHost) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{34}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *ScannedHost) GetIp() string {
@@ -3552,7 +4186,7 @@ type GetInventory struct {
 
 func (x *GetInventory) Reset() {
 	*x = GetInventory{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[35]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3564,7 +4198,7 @@ func (x *GetInventory) String() string {
 func (*GetInventory) ProtoMessage() {}
 
 func (x *GetInventory) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[35]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3577,7 +4211,7 @@ func (x *GetInventory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetInventory.ProtoReflect.Descriptor instead.
 func (*GetInventory) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{35}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *GetInventory) GetDeviceId() string {
@@ -3606,7 +4240,7 @@ type DeviceInventory struct {
 
 func (x *DeviceInventory) Reset() {
 	*x = DeviceInventory{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[36]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3618,7 +4252,7 @@ func (x *DeviceInventory) String() string {
 func (*DeviceInventory) ProtoMessage() {}
 
 func (x *DeviceInventory) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[36]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3631,7 +4265,7 @@ func (x *DeviceInventory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeviceInventory.ProtoReflect.Descriptor instead.
 func (*DeviceInventory) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{36}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *DeviceInventory) GetDeviceId() string {
@@ -3693,7 +4327,7 @@ type WakeDevice struct {
 
 func (x *WakeDevice) Reset() {
 	*x = WakeDevice{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[37]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3705,7 +4339,7 @@ func (x *WakeDevice) String() string {
 func (*WakeDevice) ProtoMessage() {}
 
 func (x *WakeDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[37]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3718,7 +4352,7 @@ func (x *WakeDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WakeDevice.ProtoReflect.Descriptor instead.
 func (*WakeDevice) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{37}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *WakeDevice) GetDeviceId() string {
@@ -3739,7 +4373,7 @@ type SessionNote struct {
 
 func (x *SessionNote) Reset() {
 	*x = SessionNote{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[38]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3751,7 +4385,7 @@ func (x *SessionNote) String() string {
 func (*SessionNote) ProtoMessage() {}
 
 func (x *SessionNote) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[38]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3764,7 +4398,7 @@ func (x *SessionNote) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionNote.ProtoReflect.Descriptor instead.
 func (*SessionNote) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{38}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *SessionNote) GetDeviceId() string {
@@ -3789,7 +4423,7 @@ type GetQueue struct {
 
 func (x *GetQueue) Reset() {
 	*x = GetQueue{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[39]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3801,7 +4435,7 @@ func (x *GetQueue) String() string {
 func (*GetQueue) ProtoMessage() {}
 
 func (x *GetQueue) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[39]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3814,7 +4448,7 @@ func (x *GetQueue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetQueue.ProtoReflect.Descriptor instead.
 func (*GetQueue) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{39}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{45}
 }
 
 type QueuedRequest struct {
@@ -3836,7 +4470,7 @@ type QueuedRequest struct {
 
 func (x *QueuedRequest) Reset() {
 	*x = QueuedRequest{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[40]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3848,7 +4482,7 @@ func (x *QueuedRequest) String() string {
 func (*QueuedRequest) ProtoMessage() {}
 
 func (x *QueuedRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[40]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3861,7 +4495,7 @@ func (x *QueuedRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueuedRequest.ProtoReflect.Descriptor instead.
 func (*QueuedRequest) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{40}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *QueuedRequest) GetId() string {
@@ -3929,7 +4563,7 @@ type Queue struct {
 
 func (x *Queue) Reset() {
 	*x = Queue{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[41]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3941,7 +4575,7 @@ func (x *Queue) String() string {
 func (*Queue) ProtoMessage() {}
 
 func (x *Queue) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[41]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3954,7 +4588,7 @@ func (x *Queue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Queue.ProtoReflect.Descriptor instead.
 func (*Queue) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{41}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *Queue) GetRequests() []*QueuedRequest {
@@ -3973,7 +4607,7 @@ type TakeRequest struct {
 
 func (x *TakeRequest) Reset() {
 	*x = TakeRequest{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[42]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3985,7 +4619,7 @@ func (x *TakeRequest) String() string {
 func (*TakeRequest) ProtoMessage() {}
 
 func (x *TakeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[42]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3998,7 +4632,7 @@ func (x *TakeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TakeRequest.ProtoReflect.Descriptor instead.
 func (*TakeRequest) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{42}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *TakeRequest) GetId() string {
@@ -4019,7 +4653,7 @@ type TakenRequest struct {
 
 func (x *TakenRequest) Reset() {
 	*x = TakenRequest{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[43]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4031,7 +4665,7 @@ func (x *TakenRequest) String() string {
 func (*TakenRequest) ProtoMessage() {}
 
 func (x *TakenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[43]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4044,7 +4678,7 @@ func (x *TakenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TakenRequest.ProtoReflect.Descriptor instead.
 func (*TakenRequest) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{43}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *TakenRequest) GetDeviceId() string {
@@ -4076,7 +4710,7 @@ type GetPolicy struct {
 
 func (x *GetPolicy) Reset() {
 	*x = GetPolicy{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[44]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4088,7 +4722,7 @@ func (x *GetPolicy) String() string {
 func (*GetPolicy) ProtoMessage() {}
 
 func (x *GetPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[44]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4101,7 +4735,7 @@ func (x *GetPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPolicy.ProtoReflect.Descriptor instead.
 func (*GetPolicy) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{44}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{50}
 }
 
 // At most 256 IDs per request.
@@ -4114,7 +4748,7 @@ type GetPresence struct {
 
 func (x *GetPresence) Reset() {
 	*x = GetPresence{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[45]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4126,7 +4760,7 @@ func (x *GetPresence) String() string {
 func (*GetPresence) ProtoMessage() {}
 
 func (x *GetPresence) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[45]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4139,7 +4773,7 @@ func (x *GetPresence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPresence.ProtoReflect.Descriptor instead.
 func (*GetPresence) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{45}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *GetPresence) GetDeviceIds() []string {
@@ -4161,7 +4795,7 @@ type Presence struct {
 
 func (x *Presence) Reset() {
 	*x = Presence{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[46]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4173,7 +4807,7 @@ func (x *Presence) String() string {
 func (*Presence) ProtoMessage() {}
 
 func (x *Presence) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[46]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4186,7 +4820,7 @@ func (x *Presence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Presence.ProtoReflect.Descriptor instead.
 func (*Presence) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{46}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *Presence) GetDeviceId() string {
@@ -4219,7 +4853,7 @@ type PresenceList struct {
 
 func (x *PresenceList) Reset() {
 	*x = PresenceList{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[47]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4231,7 +4865,7 @@ func (x *PresenceList) String() string {
 func (*PresenceList) ProtoMessage() {}
 
 func (x *PresenceList) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[47]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4244,7 +4878,7 @@ func (x *PresenceList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PresenceList.ProtoReflect.Descriptor instead.
 func (*PresenceList) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{47}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *PresenceList) GetDevices() []*Presence {
@@ -4285,7 +4919,7 @@ type ApiResponse struct {
 
 func (x *ApiResponse) Reset() {
 	*x = ApiResponse{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[48]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4297,7 +4931,7 @@ func (x *ApiResponse) String() string {
 func (*ApiResponse) ProtoMessage() {}
 
 func (x *ApiResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[48]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4310,7 +4944,7 @@ func (x *ApiResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApiResponse.ProtoReflect.Descriptor instead.
 func (*ApiResponse) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{48}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ApiResponse) GetId() uint32 {
@@ -4602,7 +5236,7 @@ type GetBranding struct {
 
 func (x *GetBranding) Reset() {
 	*x = GetBranding{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[49]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4614,7 +5248,7 @@ func (x *GetBranding) String() string {
 func (*GetBranding) ProtoMessage() {}
 
 func (x *GetBranding) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[49]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4627,7 +5261,7 @@ func (x *GetBranding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBranding.ProtoReflect.Descriptor instead.
 func (*GetBranding) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{49}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *GetBranding) GetProfile() string {
@@ -4648,7 +5282,7 @@ type Branding struct {
 
 func (x *Branding) Reset() {
 	*x = Branding{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[50]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4660,7 +5294,7 @@ func (x *Branding) String() string {
 func (*Branding) ProtoMessage() {}
 
 func (x *Branding) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[50]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4673,7 +5307,7 @@ func (x *Branding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Branding.ProtoReflect.Descriptor instead.
 func (*Branding) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{50}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *Branding) GetDoc() string {
@@ -4696,7 +5330,7 @@ type Login struct {
 
 func (x *Login) Reset() {
 	*x = Login{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[51]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4708,7 +5342,7 @@ func (x *Login) String() string {
 func (*Login) ProtoMessage() {}
 
 func (x *Login) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[51]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4721,7 +5355,7 @@ func (x *Login) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Login.ProtoReflect.Descriptor instead.
 func (*Login) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{51}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *Login) GetUsername() string {
@@ -4755,7 +5389,7 @@ type SsoBegin struct {
 
 func (x *SsoBegin) Reset() {
 	*x = SsoBegin{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[52]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4767,7 +5401,7 @@ func (x *SsoBegin) String() string {
 func (*SsoBegin) ProtoMessage() {}
 
 func (x *SsoBegin) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[52]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4780,7 +5414,7 @@ func (x *SsoBegin) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SsoBegin.ProtoReflect.Descriptor instead.
 func (*SsoBegin) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{52}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *SsoBegin) GetChallenge() string {
@@ -4800,7 +5434,7 @@ type SsoUrl struct {
 
 func (x *SsoUrl) Reset() {
 	*x = SsoUrl{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[53]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4812,7 +5446,7 @@ func (x *SsoUrl) String() string {
 func (*SsoUrl) ProtoMessage() {}
 
 func (x *SsoUrl) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[53]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4825,7 +5459,7 @@ func (x *SsoUrl) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SsoUrl.ProtoReflect.Descriptor instead.
 func (*SsoUrl) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{53}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *SsoUrl) GetUrl() string {
@@ -4845,7 +5479,7 @@ type SsoFinish struct {
 
 func (x *SsoFinish) Reset() {
 	*x = SsoFinish{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[54]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4857,7 +5491,7 @@ func (x *SsoFinish) String() string {
 func (*SsoFinish) ProtoMessage() {}
 
 func (x *SsoFinish) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[54]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4870,7 +5504,7 @@ func (x *SsoFinish) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SsoFinish.ProtoReflect.Descriptor instead.
 func (*SsoFinish) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{54}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *SsoFinish) GetVerifier() string {
@@ -4888,7 +5522,7 @@ type TwoFactorSetup struct {
 
 func (x *TwoFactorSetup) Reset() {
 	*x = TwoFactorSetup{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[55]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4900,7 +5534,7 @@ func (x *TwoFactorSetup) String() string {
 func (*TwoFactorSetup) ProtoMessage() {}
 
 func (x *TwoFactorSetup) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[55]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4913,7 +5547,7 @@ func (x *TwoFactorSetup) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TwoFactorSetup.ProtoReflect.Descriptor instead.
 func (*TwoFactorSetup) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{55}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{61}
 }
 
 type TwoFactorSecret struct {
@@ -4930,7 +5564,7 @@ type TwoFactorSecret struct {
 
 func (x *TwoFactorSecret) Reset() {
 	*x = TwoFactorSecret{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[56]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4942,7 +5576,7 @@ func (x *TwoFactorSecret) String() string {
 func (*TwoFactorSecret) ProtoMessage() {}
 
 func (x *TwoFactorSecret) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[56]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4955,7 +5589,7 @@ func (x *TwoFactorSecret) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TwoFactorSecret.ProtoReflect.Descriptor instead.
 func (*TwoFactorSecret) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{56}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *TwoFactorSecret) GetSecret() string {
@@ -4988,7 +5622,7 @@ type TwoFactorEnable struct {
 
 func (x *TwoFactorEnable) Reset() {
 	*x = TwoFactorEnable{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[57]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5000,7 +5634,7 @@ func (x *TwoFactorEnable) String() string {
 func (*TwoFactorEnable) ProtoMessage() {}
 
 func (x *TwoFactorEnable) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[57]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5013,7 +5647,7 @@ func (x *TwoFactorEnable) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TwoFactorEnable.ProtoReflect.Descriptor instead.
 func (*TwoFactorEnable) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{57}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *TwoFactorEnable) GetCode() string {
@@ -5033,7 +5667,7 @@ type RecoveryCodes struct {
 
 func (x *RecoveryCodes) Reset() {
 	*x = RecoveryCodes{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[58]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5045,7 +5679,7 @@ func (x *RecoveryCodes) String() string {
 func (*RecoveryCodes) ProtoMessage() {}
 
 func (x *RecoveryCodes) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[58]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5058,7 +5692,7 @@ func (x *RecoveryCodes) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecoveryCodes.ProtoReflect.Descriptor instead.
 func (*RecoveryCodes) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{58}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *RecoveryCodes) GetCodes() []string {
@@ -5078,7 +5712,7 @@ type TwoFactorDisable struct {
 
 func (x *TwoFactorDisable) Reset() {
 	*x = TwoFactorDisable{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[59]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5090,7 +5724,7 @@ func (x *TwoFactorDisable) String() string {
 func (*TwoFactorDisable) ProtoMessage() {}
 
 func (x *TwoFactorDisable) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[59]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5103,7 +5737,7 @@ func (x *TwoFactorDisable) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TwoFactorDisable.ProtoReflect.Descriptor instead.
 func (*TwoFactorDisable) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{59}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *TwoFactorDisable) GetPassword() string {
@@ -5129,7 +5763,7 @@ type TwoFactorReset struct {
 
 func (x *TwoFactorReset) Reset() {
 	*x = TwoFactorReset{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[60]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5141,7 +5775,7 @@ func (x *TwoFactorReset) String() string {
 func (*TwoFactorReset) ProtoMessage() {}
 
 func (x *TwoFactorReset) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[60]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5154,7 +5788,7 @@ func (x *TwoFactorReset) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TwoFactorReset.ProtoReflect.Descriptor instead.
 func (*TwoFactorReset) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{60}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *TwoFactorReset) GetAccountId() int64 {
@@ -5174,7 +5808,7 @@ type LoginToken struct {
 
 func (x *LoginToken) Reset() {
 	*x = LoginToken{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[61]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5186,7 +5820,7 @@ func (x *LoginToken) String() string {
 func (*LoginToken) ProtoMessage() {}
 
 func (x *LoginToken) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[61]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5199,7 +5833,7 @@ func (x *LoginToken) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoginToken.ProtoReflect.Descriptor instead.
 func (*LoginToken) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{61}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *LoginToken) GetToken() string {
@@ -5218,7 +5852,7 @@ type Logout struct {
 
 func (x *Logout) Reset() {
 	*x = Logout{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[62]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5230,7 +5864,7 @@ func (x *Logout) String() string {
 func (*Logout) ProtoMessage() {}
 
 func (x *Logout) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[62]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5243,7 +5877,7 @@ func (x *Logout) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Logout.ProtoReflect.Descriptor instead.
 func (*Logout) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{62}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{68}
 }
 
 type Session struct {
@@ -5258,7 +5892,7 @@ type Session struct {
 
 func (x *Session) Reset() {
 	*x = Session{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[63]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5270,7 +5904,7 @@ func (x *Session) String() string {
 func (*Session) ProtoMessage() {}
 
 func (x *Session) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[63]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5283,7 +5917,7 @@ func (x *Session) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Session.ProtoReflect.Descriptor instead.
 func (*Session) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{63}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *Session) GetToken() string {
@@ -5326,7 +5960,7 @@ type Account struct {
 
 func (x *Account) Reset() {
 	*x = Account{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[64]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5338,7 +5972,7 @@ func (x *Account) String() string {
 func (*Account) ProtoMessage() {}
 
 func (x *Account) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[64]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5351,7 +5985,7 @@ func (x *Account) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Account.ProtoReflect.Descriptor instead.
 func (*Account) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{64}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *Account) GetId() int64 {
@@ -5406,7 +6040,7 @@ type ChangePassword struct {
 
 func (x *ChangePassword) Reset() {
 	*x = ChangePassword{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[65]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5418,7 +6052,7 @@ func (x *ChangePassword) String() string {
 func (*ChangePassword) ProtoMessage() {}
 
 func (x *ChangePassword) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[65]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5431,7 +6065,7 @@ func (x *ChangePassword) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChangePassword.ProtoReflect.Descriptor instead.
 func (*ChangePassword) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{65}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *ChangePassword) GetOldPassword() string {
@@ -5457,7 +6091,7 @@ type GetBooks struct {
 
 func (x *GetBooks) Reset() {
 	*x = GetBooks{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[66]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5469,7 +6103,7 @@ func (x *GetBooks) String() string {
 func (*GetBooks) ProtoMessage() {}
 
 func (x *GetBooks) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[66]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5482,7 +6116,7 @@ func (x *GetBooks) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBooks.ProtoReflect.Descriptor instead.
 func (*GetBooks) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{66}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{72}
 }
 
 type Books struct {
@@ -5494,7 +6128,7 @@ type Books struct {
 
 func (x *Books) Reset() {
 	*x = Books{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[67]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5506,7 +6140,7 @@ func (x *Books) String() string {
 func (*Books) ProtoMessage() {}
 
 func (x *Books) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[67]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5519,7 +6153,7 @@ func (x *Books) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Books.ProtoReflect.Descriptor instead.
 func (*Books) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{67}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *Books) GetBooks() []*Book {
@@ -5550,7 +6184,7 @@ type Book struct {
 
 func (x *Book) Reset() {
 	*x = Book{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[68]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5562,7 +6196,7 @@ func (x *Book) String() string {
 func (*Book) ProtoMessage() {}
 
 func (x *Book) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[68]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5575,7 +6209,7 @@ func (x *Book) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Book.ProtoReflect.Descriptor instead.
 func (*Book) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{68}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *Book) GetId() int64 {
@@ -5640,7 +6274,7 @@ type BookMember struct {
 
 func (x *BookMember) Reset() {
 	*x = BookMember{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[69]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5652,7 +6286,7 @@ func (x *BookMember) String() string {
 func (*BookMember) ProtoMessage() {}
 
 func (x *BookMember) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[69]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5665,7 +6299,7 @@ func (x *BookMember) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BookMember.ProtoReflect.Descriptor instead.
 func (*BookMember) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{69}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *BookMember) GetAccountId() int64 {
@@ -5718,7 +6352,7 @@ type Entry struct {
 
 func (x *Entry) Reset() {
 	*x = Entry{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[70]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5730,7 +6364,7 @@ func (x *Entry) String() string {
 func (*Entry) ProtoMessage() {}
 
 func (x *Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[70]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5743,7 +6377,7 @@ func (x *Entry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Entry.ProtoReflect.Descriptor instead.
 func (*Entry) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{70}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *Entry) GetId() int64 {
@@ -5860,7 +6494,7 @@ type DeleteEntry struct {
 
 func (x *DeleteEntry) Reset() {
 	*x = DeleteEntry{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[71]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5872,7 +6506,7 @@ func (x *DeleteEntry) String() string {
 func (*DeleteEntry) ProtoMessage() {}
 
 func (x *DeleteEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[71]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5885,7 +6519,7 @@ func (x *DeleteEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEntry.ProtoReflect.Descriptor instead.
 func (*DeleteEntry) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{71}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *DeleteEntry) GetId() int64 {
@@ -5903,7 +6537,7 @@ type ListAccounts struct {
 
 func (x *ListAccounts) Reset() {
 	*x = ListAccounts{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[72]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5915,7 +6549,7 @@ func (x *ListAccounts) String() string {
 func (*ListAccounts) ProtoMessage() {}
 
 func (x *ListAccounts) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[72]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5928,7 +6562,7 @@ func (x *ListAccounts) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAccounts.ProtoReflect.Descriptor instead.
 func (*ListAccounts) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{72}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{78}
 }
 
 type Accounts struct {
@@ -5940,7 +6574,7 @@ type Accounts struct {
 
 func (x *Accounts) Reset() {
 	*x = Accounts{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[73]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5952,7 +6586,7 @@ func (x *Accounts) String() string {
 func (*Accounts) ProtoMessage() {}
 
 func (x *Accounts) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[73]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5965,7 +6599,7 @@ func (x *Accounts) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Accounts.ProtoReflect.Descriptor instead.
 func (*Accounts) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{73}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *Accounts) GetAccounts() []*Account {
@@ -5992,7 +6626,7 @@ type PutAccount struct {
 
 func (x *PutAccount) Reset() {
 	*x = PutAccount{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[74]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6004,7 +6638,7 @@ func (x *PutAccount) String() string {
 func (*PutAccount) ProtoMessage() {}
 
 func (x *PutAccount) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[74]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6017,7 +6651,7 @@ func (x *PutAccount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutAccount.ProtoReflect.Descriptor instead.
 func (*PutAccount) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{74}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *PutAccount) GetId() int64 {
@@ -6071,7 +6705,7 @@ type DeleteAccount struct {
 
 func (x *DeleteAccount) Reset() {
 	*x = DeleteAccount{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[75]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6083,7 +6717,7 @@ func (x *DeleteAccount) String() string {
 func (*DeleteAccount) ProtoMessage() {}
 
 func (x *DeleteAccount) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[75]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6096,7 +6730,7 @@ func (x *DeleteAccount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAccount.ProtoReflect.Descriptor instead.
 func (*DeleteAccount) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{75}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *DeleteAccount) GetId() int64 {
@@ -6120,7 +6754,7 @@ type PutBook struct {
 
 func (x *PutBook) Reset() {
 	*x = PutBook{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[76]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6132,7 +6766,7 @@ func (x *PutBook) String() string {
 func (*PutBook) ProtoMessage() {}
 
 func (x *PutBook) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[76]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6145,7 +6779,7 @@ func (x *PutBook) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutBook.ProtoReflect.Descriptor instead.
 func (*PutBook) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{76}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *PutBook) GetId() int64 {
@@ -6185,7 +6819,7 @@ type DeleteBook struct {
 
 func (x *DeleteBook) Reset() {
 	*x = DeleteBook{}
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[77]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6197,7 +6831,7 @@ func (x *DeleteBook) String() string {
 func (*DeleteBook) ProtoMessage() {}
 
 func (x *DeleteBook) ProtoReflect() protoreflect.Message {
-	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[77]
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6210,7 +6844,7 @@ func (x *DeleteBook) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteBook.ProtoReflect.Descriptor instead.
 func (*DeleteBook) Descriptor() ([]byte, []int) {
-	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{77}
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *DeleteBook) GetId() int64 {
@@ -6224,7 +6858,7 @@ var File_nuvira_v1_rendezvous_proto protoreflect.FileDescriptor
 
 const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\n" +
-	"\x1anuvira/v1/rendezvous.proto\x12\tnuvira.v1\"\xd8\x04\n" +
+	"\x1anuvira/v1/rendezvous.proto\x12\tnuvira.v1\"\x94\x05\n" +
 	"\rClientMessage\x121\n" +
 	"\bregister\x18\x01 \x01(\v2\x13.nuvira.v1.RegisterH\x00R\bregister\x12(\n" +
 	"\x05proof\x18\x02 \x01(\v2\x10.nuvira.v1.ProofH\x00R\x05proof\x12.\n" +
@@ -6237,7 +6871,8 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\tinventory\x18\t \x01(\v2\x14.nuvira.v1.InventoryH\x00R\tinventory\x122\n" +
 	"\tset_alias\x18\n" +
 	" \x01(\v2\x13.nuvira.v1.SetAliasH\x00R\bsetAlias\x12;\n" +
-	"\fnetwork_scan\x18\v \x01(\v2\x16.nuvira.v1.NetworkScanH\x00R\vnetworkScanB\x05\n" +
+	"\fnetwork_scan\x18\v \x01(\v2\x16.nuvira.v1.NetworkScanH\x00R\vnetworkScan\x12:\n" +
+	"\bsoftware\x18\f \x01(\v2\x1c.nuvira.v1.SoftwareInventoryH\x00R\bsoftwareB\x05\n" +
 	"\x03msg\"\xc6\x04\n" +
 	"\rServerMessage\x124\n" +
 	"\tchallenge\x18\x01 \x01(\v2\x14.nuvira.v1.ChallengeH\x00R\tchallenge\x127\n" +
@@ -6456,7 +7091,7 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\x06closed\x18\x03 \x01(\bR\x06closed\x12\x14\n" +
 	"\x05error\x18\x04 \x01(\tR\x05error\x12\x1d\n" +
 	"\n" +
-	"invited_by\x18\x05 \x01(\tR\tinvitedBy\"\xa4\x03\n" +
+	"invited_by\x18\x05 \x01(\tR\tinvitedBy\"\xed\x04\n" +
 	"\tInventory\x12\x0e\n" +
 	"\x02os\x18\x01 \x01(\tR\x02os\x12\x1d\n" +
 	"\n" +
@@ -6475,7 +7110,68 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\n" +
 	"interfaces\x18\f \x03(\v2\x1b.nuvira.v1.NetworkInterfaceR\n" +
 	"interfaces\x12\"\n" +
-	"\fcapabilities\x18\r \x03(\tR\fcapabilities\"P\n" +
+	"\fcapabilities\x18\r \x03(\tR\fcapabilities\x126\n" +
+	"\vdisk_health\x18\x0e \x03(\v2\x15.nuvira.v1.DiskHealthR\n" +
+	"diskHealth\x12,\n" +
+	"\aupdates\x18\x0f \x01(\v2\x12.nuvira.v1.UpdatesR\aupdates\x12<\n" +
+	"\rrecent_errors\x18\x10 \x01(\v2\x17.nuvira.v1.RecentErrorsR\frecentErrors\x12#\n" +
+	"\rsoftware_hash\x18\x11 \x01(\tR\fsoftwareHash\"\x99\x02\n" +
+	"\n" +
+	"DiskHealth\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
+	"\x05model\x18\x02 \x01(\tR\x05model\x12\x10\n" +
+	"\x03bus\x18\x03 \x01(\tR\x03bus\x12\x14\n" +
+	"\x05media\x18\x04 \x01(\tR\x05media\x12\x14\n" +
+	"\x05state\x18\x05 \x01(\tR\x05state\x12#\n" +
+	"\rtemperature_c\x18\x06 \x01(\x05R\ftemperatureC\x12!\n" +
+	"\fwear_percent\x18\a \x01(\rR\vwearPercent\x12$\n" +
+	"\x0epower_on_hours\x18\b \x01(\x04R\fpowerOnHours\x12!\n" +
+	"\fmedia_errors\x18\t \x01(\x04R\vmediaErrors\x12\x12\n" +
+	"\x04size\x18\n" +
+	" \x01(\x04R\x04size\"\xd8\x02\n" +
+	"\aUpdates\x12\x16\n" +
+	"\x06source\x18\x01 \x01(\tR\x06source\x12\x18\n" +
+	"\apending\x18\x02 \x01(\rR\apending\x12\x1a\n" +
+	"\bsecurity\x18\x03 \x01(\rR\bsecurity\x12\x1c\n" +
+	"\timportant\x18\x04 \x01(\rR\timportant\x12'\n" +
+	"\x0freboot_required\x18\x05 \x01(\tR\x0erebootRequired\x12\x1d\n" +
+	"\n" +
+	"last_check\x18\x06 \x01(\x03R\tlastCheck\x12!\n" +
+	"\flast_install\x18\a \x01(\x03R\vlastInstall\x12%\n" +
+	"\x0esecurity_since\x18\b \x01(\x03R\rsecuritySince\x12!\n" +
+	"\freboot_since\x18\t \x01(\x03R\vrebootSince\x12\x14\n" +
+	"\x05error\x18\n" +
+	" \x01(\tR\x05error\x12\x16\n" +
+	"\x06titles\x18\v \x03(\tR\x06titles\"\xa5\x01\n" +
+	"\fRecentErrors\x12\x1d\n" +
+	"\n" +
+	"errors_24h\x18\x01 \x01(\rR\terrors24h\x127\n" +
+	"\vtop_sources\x18\x02 \x03(\v2\x16.nuvira.v1.ErrorSourceR\n" +
+	"topSources\x12'\n" +
+	"\x0ffailed_services\x18\x03 \x03(\tR\x0efailedServices\x12\x14\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\"{\n" +
+	"\vErrorSource\x12\x16\n" +
+	"\x06source\x18\x01 \x01(\tR\x06source\x12\x14\n" +
+	"\x05count\x18\x02 \x01(\rR\x05count\x12!\n" +
+	"\flast_message\x18\x03 \x01(\tR\vlastMessage\x12\x1b\n" +
+	"\tlast_time\x18\x04 \x01(\x03R\blastTime\"\x9e\x01\n" +
+	"\x11SoftwareInventory\x12\x12\n" +
+	"\x04hash\x18\x01 \x01(\tR\x04hash\x12\x12\n" +
+	"\x04part\x18\x02 \x01(\rR\x04part\x12\x14\n" +
+	"\x05parts\x18\x03 \x01(\rR\x05parts\x12-\n" +
+	"\x05items\x18\x04 \x03(\v2\x17.nuvira.v1.SoftwareItemR\x05items\x12\x1c\n" +
+	"\ttruncated\x18\x05 \x01(\bR\ttruncated\"\xeb\x01\n" +
+	"\fSoftwareItem\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\tR\aversion\x12\x1c\n" +
+	"\tpublisher\x18\x03 \x01(\tR\tpublisher\x12\x1c\n" +
+	"\tinstalled\x18\x04 \x01(\x03R\tinstalled\x12\x12\n" +
+	"\x04size\x18\x05 \x01(\x04R\x04size\x12\x14\n" +
+	"\x05scope\x18\x06 \x01(\tR\x05scope\x12\x16\n" +
+	"\x06source\x18\a \x01(\tR\x06source\x12\x0e\n" +
+	"\x02id\x18\b \x01(\tR\x02id\x12\x1f\n" +
+	"\vuser_facing\x18\t \x01(\bR\n" +
+	"userFacing\"P\n" +
 	"\x04Disk\x12\x14\n" +
 	"\x05mount\x18\x01 \x01(\tR\x05mount\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x04R\x05total\x12\x1c\n" +
@@ -6701,7 +7397,7 @@ func file_nuvira_v1_rendezvous_proto_rawDescGZIP() []byte {
 }
 
 var file_nuvira_v1_rendezvous_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_nuvira_v1_rendezvous_proto_msgTypes = make([]protoimpl.MessageInfo, 78)
+var file_nuvira_v1_rendezvous_proto_msgTypes = make([]protoimpl.MessageInfo, 84)
 var file_nuvira_v1_rendezvous_proto_goTypes = []any{
 	(Role)(0),                  // 0: nuvira.v1.Role
 	(*ClientMessage)(nil),      // 1: nuvira.v1.ClientMessage
@@ -6733,55 +7429,61 @@ var file_nuvira_v1_rendezvous_proto_goTypes = []any{
 	(*SupportRequest)(nil),     // 27: nuvira.v1.SupportRequest
 	(*SupportStatus)(nil),      // 28: nuvira.v1.SupportStatus
 	(*Inventory)(nil),          // 29: nuvira.v1.Inventory
-	(*Disk)(nil),               // 30: nuvira.v1.Disk
-	(*NetworkInterface)(nil),   // 31: nuvira.v1.NetworkInterface
-	(*Wake)(nil),               // 32: nuvira.v1.Wake
-	(*ScanNetwork)(nil),        // 33: nuvira.v1.ScanNetwork
-	(*NetworkScan)(nil),        // 34: nuvira.v1.NetworkScan
-	(*ScannedHost)(nil),        // 35: nuvira.v1.ScannedHost
-	(*GetInventory)(nil),       // 36: nuvira.v1.GetInventory
-	(*DeviceInventory)(nil),    // 37: nuvira.v1.DeviceInventory
-	(*WakeDevice)(nil),         // 38: nuvira.v1.WakeDevice
-	(*SessionNote)(nil),        // 39: nuvira.v1.SessionNote
-	(*GetQueue)(nil),           // 40: nuvira.v1.GetQueue
-	(*QueuedRequest)(nil),      // 41: nuvira.v1.QueuedRequest
-	(*Queue)(nil),              // 42: nuvira.v1.Queue
-	(*TakeRequest)(nil),        // 43: nuvira.v1.TakeRequest
-	(*TakenRequest)(nil),       // 44: nuvira.v1.TakenRequest
-	(*GetPolicy)(nil),          // 45: nuvira.v1.GetPolicy
-	(*GetPresence)(nil),        // 46: nuvira.v1.GetPresence
-	(*Presence)(nil),           // 47: nuvira.v1.Presence
-	(*PresenceList)(nil),       // 48: nuvira.v1.PresenceList
-	(*ApiResponse)(nil),        // 49: nuvira.v1.ApiResponse
-	(*GetBranding)(nil),        // 50: nuvira.v1.GetBranding
-	(*Branding)(nil),           // 51: nuvira.v1.Branding
-	(*Login)(nil),              // 52: nuvira.v1.Login
-	(*SsoBegin)(nil),           // 53: nuvira.v1.SsoBegin
-	(*SsoUrl)(nil),             // 54: nuvira.v1.SsoUrl
-	(*SsoFinish)(nil),          // 55: nuvira.v1.SsoFinish
-	(*TwoFactorSetup)(nil),     // 56: nuvira.v1.TwoFactorSetup
-	(*TwoFactorSecret)(nil),    // 57: nuvira.v1.TwoFactorSecret
-	(*TwoFactorEnable)(nil),    // 58: nuvira.v1.TwoFactorEnable
-	(*RecoveryCodes)(nil),      // 59: nuvira.v1.RecoveryCodes
-	(*TwoFactorDisable)(nil),   // 60: nuvira.v1.TwoFactorDisable
-	(*TwoFactorReset)(nil),     // 61: nuvira.v1.TwoFactorReset
-	(*LoginToken)(nil),         // 62: nuvira.v1.LoginToken
-	(*Logout)(nil),             // 63: nuvira.v1.Logout
-	(*Session)(nil),            // 64: nuvira.v1.Session
-	(*Account)(nil),            // 65: nuvira.v1.Account
-	(*ChangePassword)(nil),     // 66: nuvira.v1.ChangePassword
-	(*GetBooks)(nil),           // 67: nuvira.v1.GetBooks
-	(*Books)(nil),              // 68: nuvira.v1.Books
-	(*Book)(nil),               // 69: nuvira.v1.Book
-	(*BookMember)(nil),         // 70: nuvira.v1.BookMember
-	(*Entry)(nil),              // 71: nuvira.v1.Entry
-	(*DeleteEntry)(nil),        // 72: nuvira.v1.DeleteEntry
-	(*ListAccounts)(nil),       // 73: nuvira.v1.ListAccounts
-	(*Accounts)(nil),           // 74: nuvira.v1.Accounts
-	(*PutAccount)(nil),         // 75: nuvira.v1.PutAccount
-	(*DeleteAccount)(nil),      // 76: nuvira.v1.DeleteAccount
-	(*PutBook)(nil),            // 77: nuvira.v1.PutBook
-	(*DeleteBook)(nil),         // 78: nuvira.v1.DeleteBook
+	(*DiskHealth)(nil),         // 30: nuvira.v1.DiskHealth
+	(*Updates)(nil),            // 31: nuvira.v1.Updates
+	(*RecentErrors)(nil),       // 32: nuvira.v1.RecentErrors
+	(*ErrorSource)(nil),        // 33: nuvira.v1.ErrorSource
+	(*SoftwareInventory)(nil),  // 34: nuvira.v1.SoftwareInventory
+	(*SoftwareItem)(nil),       // 35: nuvira.v1.SoftwareItem
+	(*Disk)(nil),               // 36: nuvira.v1.Disk
+	(*NetworkInterface)(nil),   // 37: nuvira.v1.NetworkInterface
+	(*Wake)(nil),               // 38: nuvira.v1.Wake
+	(*ScanNetwork)(nil),        // 39: nuvira.v1.ScanNetwork
+	(*NetworkScan)(nil),        // 40: nuvira.v1.NetworkScan
+	(*ScannedHost)(nil),        // 41: nuvira.v1.ScannedHost
+	(*GetInventory)(nil),       // 42: nuvira.v1.GetInventory
+	(*DeviceInventory)(nil),    // 43: nuvira.v1.DeviceInventory
+	(*WakeDevice)(nil),         // 44: nuvira.v1.WakeDevice
+	(*SessionNote)(nil),        // 45: nuvira.v1.SessionNote
+	(*GetQueue)(nil),           // 46: nuvira.v1.GetQueue
+	(*QueuedRequest)(nil),      // 47: nuvira.v1.QueuedRequest
+	(*Queue)(nil),              // 48: nuvira.v1.Queue
+	(*TakeRequest)(nil),        // 49: nuvira.v1.TakeRequest
+	(*TakenRequest)(nil),       // 50: nuvira.v1.TakenRequest
+	(*GetPolicy)(nil),          // 51: nuvira.v1.GetPolicy
+	(*GetPresence)(nil),        // 52: nuvira.v1.GetPresence
+	(*Presence)(nil),           // 53: nuvira.v1.Presence
+	(*PresenceList)(nil),       // 54: nuvira.v1.PresenceList
+	(*ApiResponse)(nil),        // 55: nuvira.v1.ApiResponse
+	(*GetBranding)(nil),        // 56: nuvira.v1.GetBranding
+	(*Branding)(nil),           // 57: nuvira.v1.Branding
+	(*Login)(nil),              // 58: nuvira.v1.Login
+	(*SsoBegin)(nil),           // 59: nuvira.v1.SsoBegin
+	(*SsoUrl)(nil),             // 60: nuvira.v1.SsoUrl
+	(*SsoFinish)(nil),          // 61: nuvira.v1.SsoFinish
+	(*TwoFactorSetup)(nil),     // 62: nuvira.v1.TwoFactorSetup
+	(*TwoFactorSecret)(nil),    // 63: nuvira.v1.TwoFactorSecret
+	(*TwoFactorEnable)(nil),    // 64: nuvira.v1.TwoFactorEnable
+	(*RecoveryCodes)(nil),      // 65: nuvira.v1.RecoveryCodes
+	(*TwoFactorDisable)(nil),   // 66: nuvira.v1.TwoFactorDisable
+	(*TwoFactorReset)(nil),     // 67: nuvira.v1.TwoFactorReset
+	(*LoginToken)(nil),         // 68: nuvira.v1.LoginToken
+	(*Logout)(nil),             // 69: nuvira.v1.Logout
+	(*Session)(nil),            // 70: nuvira.v1.Session
+	(*Account)(nil),            // 71: nuvira.v1.Account
+	(*ChangePassword)(nil),     // 72: nuvira.v1.ChangePassword
+	(*GetBooks)(nil),           // 73: nuvira.v1.GetBooks
+	(*Books)(nil),              // 74: nuvira.v1.Books
+	(*Book)(nil),               // 75: nuvira.v1.Book
+	(*BookMember)(nil),         // 76: nuvira.v1.BookMember
+	(*Entry)(nil),              // 77: nuvira.v1.Entry
+	(*DeleteEntry)(nil),        // 78: nuvira.v1.DeleteEntry
+	(*ListAccounts)(nil),       // 79: nuvira.v1.ListAccounts
+	(*Accounts)(nil),           // 80: nuvira.v1.Accounts
+	(*PutAccount)(nil),         // 81: nuvira.v1.PutAccount
+	(*DeleteAccount)(nil),      // 82: nuvira.v1.DeleteAccount
+	(*PutBook)(nil),            // 83: nuvira.v1.PutBook
+	(*DeleteBook)(nil),         // 84: nuvira.v1.DeleteBook
 }
 var file_nuvira_v1_rendezvous_proto_depIdxs = []int32{
 	6,  // 0: nuvira.v1.ClientMessage.register:type_name -> nuvira.v1.Register
@@ -6794,92 +7496,98 @@ var file_nuvira_v1_rendezvous_proto_depIdxs = []int32{
 	27, // 7: nuvira.v1.ClientMessage.support_request:type_name -> nuvira.v1.SupportRequest
 	29, // 8: nuvira.v1.ClientMessage.inventory:type_name -> nuvira.v1.Inventory
 	3,  // 9: nuvira.v1.ClientMessage.set_alias:type_name -> nuvira.v1.SetAlias
-	34, // 10: nuvira.v1.ClientMessage.network_scan:type_name -> nuvira.v1.NetworkScan
-	7,  // 11: nuvira.v1.ServerMessage.challenge:type_name -> nuvira.v1.Challenge
-	9,  // 12: nuvira.v1.ServerMessage.registered:type_name -> nuvira.v1.Registered
-	15, // 13: nuvira.v1.ServerMessage.incoming:type_name -> nuvira.v1.Incoming
-	18, // 14: nuvira.v1.ServerMessage.route:type_name -> nuvira.v1.Route
-	19, // 15: nuvira.v1.ServerMessage.error:type_name -> nuvira.v1.Error
-	49, // 16: nuvira.v1.ServerMessage.api:type_name -> nuvira.v1.ApiResponse
-	10, // 17: nuvira.v1.ServerMessage.policy:type_name -> nuvira.v1.Policy
-	28, // 18: nuvira.v1.ServerMessage.support_status:type_name -> nuvira.v1.SupportStatus
-	32, // 19: nuvira.v1.ServerMessage.wake:type_name -> nuvira.v1.Wake
-	4,  // 20: nuvira.v1.ServerMessage.alias_state:type_name -> nuvira.v1.AliasState
-	33, // 21: nuvira.v1.ServerMessage.scan_network:type_name -> nuvira.v1.ScanNetwork
-	10, // 22: nuvira.v1.Registered.policy:type_name -> nuvira.v1.Policy
-	10, // 23: nuvira.v1.Incoming.limits:type_name -> nuvira.v1.Policy
-	0,  // 24: nuvira.v1.Route.role:type_name -> nuvira.v1.Role
-	52, // 25: nuvira.v1.ApiRequest.login:type_name -> nuvira.v1.Login
-	62, // 26: nuvira.v1.ApiRequest.login_token:type_name -> nuvira.v1.LoginToken
-	63, // 27: nuvira.v1.ApiRequest.logout:type_name -> nuvira.v1.Logout
-	67, // 28: nuvira.v1.ApiRequest.get_books:type_name -> nuvira.v1.GetBooks
-	71, // 29: nuvira.v1.ApiRequest.put_entry:type_name -> nuvira.v1.Entry
-	72, // 30: nuvira.v1.ApiRequest.delete_entry:type_name -> nuvira.v1.DeleteEntry
-	66, // 31: nuvira.v1.ApiRequest.change_password:type_name -> nuvira.v1.ChangePassword
-	73, // 32: nuvira.v1.ApiRequest.list_accounts:type_name -> nuvira.v1.ListAccounts
-	75, // 33: nuvira.v1.ApiRequest.put_account:type_name -> nuvira.v1.PutAccount
-	76, // 34: nuvira.v1.ApiRequest.delete_account:type_name -> nuvira.v1.DeleteAccount
-	77, // 35: nuvira.v1.ApiRequest.put_book:type_name -> nuvira.v1.PutBook
-	78, // 36: nuvira.v1.ApiRequest.delete_book:type_name -> nuvira.v1.DeleteBook
-	71, // 37: nuvira.v1.ApiRequest.auto_add:type_name -> nuvira.v1.Entry
-	45, // 38: nuvira.v1.ApiRequest.get_policy:type_name -> nuvira.v1.GetPolicy
-	10, // 39: nuvira.v1.ApiRequest.put_policy:type_name -> nuvira.v1.Policy
-	46, // 40: nuvira.v1.ApiRequest.get_presence:type_name -> nuvira.v1.GetPresence
-	56, // 41: nuvira.v1.ApiRequest.two_factor_setup:type_name -> nuvira.v1.TwoFactorSetup
-	58, // 42: nuvira.v1.ApiRequest.two_factor_enable:type_name -> nuvira.v1.TwoFactorEnable
-	60, // 43: nuvira.v1.ApiRequest.two_factor_disable:type_name -> nuvira.v1.TwoFactorDisable
-	61, // 44: nuvira.v1.ApiRequest.two_factor_reset:type_name -> nuvira.v1.TwoFactorReset
-	53, // 45: nuvira.v1.ApiRequest.sso_begin:type_name -> nuvira.v1.SsoBegin
-	55, // 46: nuvira.v1.ApiRequest.sso_finish:type_name -> nuvira.v1.SsoFinish
-	40, // 47: nuvira.v1.ApiRequest.get_queue:type_name -> nuvira.v1.GetQueue
-	43, // 48: nuvira.v1.ApiRequest.take_request:type_name -> nuvira.v1.TakeRequest
-	39, // 49: nuvira.v1.ApiRequest.session_note:type_name -> nuvira.v1.SessionNote
-	36, // 50: nuvira.v1.ApiRequest.get_inventory:type_name -> nuvira.v1.GetInventory
-	38, // 51: nuvira.v1.ApiRequest.wake_device:type_name -> nuvira.v1.WakeDevice
-	50, // 52: nuvira.v1.ApiRequest.get_branding:type_name -> nuvira.v1.GetBranding
-	26, // 53: nuvira.v1.ApiRequest.get_anonymous_limits:type_name -> nuvira.v1.GetAnonymousLimits
-	10, // 54: nuvira.v1.ApiRequest.put_anonymous_limits:type_name -> nuvira.v1.Policy
-	21, // 55: nuvira.v1.ApiRequest.create_invite:type_name -> nuvira.v1.CreateInvite
-	22, // 56: nuvira.v1.ApiRequest.list_invites:type_name -> nuvira.v1.ListInvites
-	23, // 57: nuvira.v1.ApiRequest.delete_invite:type_name -> nuvira.v1.DeleteInvite
-	24, // 58: nuvira.v1.Invites.invites:type_name -> nuvira.v1.Invite
-	30, // 59: nuvira.v1.Inventory.disks:type_name -> nuvira.v1.Disk
-	31, // 60: nuvira.v1.Inventory.interfaces:type_name -> nuvira.v1.NetworkInterface
-	35, // 61: nuvira.v1.NetworkScan.hosts:type_name -> nuvira.v1.ScannedHost
-	29, // 62: nuvira.v1.DeviceInventory.inventory:type_name -> nuvira.v1.Inventory
-	41, // 63: nuvira.v1.Queue.requests:type_name -> nuvira.v1.QueuedRequest
-	47, // 64: nuvira.v1.PresenceList.devices:type_name -> nuvira.v1.Presence
-	64, // 65: nuvira.v1.ApiResponse.session:type_name -> nuvira.v1.Session
-	68, // 66: nuvira.v1.ApiResponse.books:type_name -> nuvira.v1.Books
-	71, // 67: nuvira.v1.ApiResponse.entry:type_name -> nuvira.v1.Entry
-	74, // 68: nuvira.v1.ApiResponse.accounts:type_name -> nuvira.v1.Accounts
-	69, // 69: nuvira.v1.ApiResponse.book:type_name -> nuvira.v1.Book
-	65, // 70: nuvira.v1.ApiResponse.account:type_name -> nuvira.v1.Account
-	10, // 71: nuvira.v1.ApiResponse.policy:type_name -> nuvira.v1.Policy
-	48, // 72: nuvira.v1.ApiResponse.presence:type_name -> nuvira.v1.PresenceList
-	57, // 73: nuvira.v1.ApiResponse.two_factor_secret:type_name -> nuvira.v1.TwoFactorSecret
-	59, // 74: nuvira.v1.ApiResponse.recovery_codes:type_name -> nuvira.v1.RecoveryCodes
-	54, // 75: nuvira.v1.ApiResponse.sso_url:type_name -> nuvira.v1.SsoUrl
-	42, // 76: nuvira.v1.ApiResponse.queue:type_name -> nuvira.v1.Queue
-	44, // 77: nuvira.v1.ApiResponse.taken:type_name -> nuvira.v1.TakenRequest
-	37, // 78: nuvira.v1.ApiResponse.inventory:type_name -> nuvira.v1.DeviceInventory
-	51, // 79: nuvira.v1.ApiResponse.branding:type_name -> nuvira.v1.Branding
-	24, // 80: nuvira.v1.ApiResponse.invite:type_name -> nuvira.v1.Invite
-	25, // 81: nuvira.v1.ApiResponse.invites:type_name -> nuvira.v1.Invites
-	65, // 82: nuvira.v1.Session.account:type_name -> nuvira.v1.Account
-	10, // 83: nuvira.v1.Account.limits:type_name -> nuvira.v1.Policy
-	69, // 84: nuvira.v1.Books.books:type_name -> nuvira.v1.Book
-	71, // 85: nuvira.v1.Book.entries:type_name -> nuvira.v1.Entry
-	70, // 86: nuvira.v1.Book.members:type_name -> nuvira.v1.BookMember
-	10, // 87: nuvira.v1.BookMember.limits:type_name -> nuvira.v1.Policy
-	65, // 88: nuvira.v1.Accounts.accounts:type_name -> nuvira.v1.Account
-	10, // 89: nuvira.v1.PutAccount.limits:type_name -> nuvira.v1.Policy
-	70, // 90: nuvira.v1.PutBook.members:type_name -> nuvira.v1.BookMember
-	91, // [91:91] is the sub-list for method output_type
-	91, // [91:91] is the sub-list for method input_type
-	91, // [91:91] is the sub-list for extension type_name
-	91, // [91:91] is the sub-list for extension extendee
-	0,  // [0:91] is the sub-list for field type_name
+	40, // 10: nuvira.v1.ClientMessage.network_scan:type_name -> nuvira.v1.NetworkScan
+	34, // 11: nuvira.v1.ClientMessage.software:type_name -> nuvira.v1.SoftwareInventory
+	7,  // 12: nuvira.v1.ServerMessage.challenge:type_name -> nuvira.v1.Challenge
+	9,  // 13: nuvira.v1.ServerMessage.registered:type_name -> nuvira.v1.Registered
+	15, // 14: nuvira.v1.ServerMessage.incoming:type_name -> nuvira.v1.Incoming
+	18, // 15: nuvira.v1.ServerMessage.route:type_name -> nuvira.v1.Route
+	19, // 16: nuvira.v1.ServerMessage.error:type_name -> nuvira.v1.Error
+	55, // 17: nuvira.v1.ServerMessage.api:type_name -> nuvira.v1.ApiResponse
+	10, // 18: nuvira.v1.ServerMessage.policy:type_name -> nuvira.v1.Policy
+	28, // 19: nuvira.v1.ServerMessage.support_status:type_name -> nuvira.v1.SupportStatus
+	38, // 20: nuvira.v1.ServerMessage.wake:type_name -> nuvira.v1.Wake
+	4,  // 21: nuvira.v1.ServerMessage.alias_state:type_name -> nuvira.v1.AliasState
+	39, // 22: nuvira.v1.ServerMessage.scan_network:type_name -> nuvira.v1.ScanNetwork
+	10, // 23: nuvira.v1.Registered.policy:type_name -> nuvira.v1.Policy
+	10, // 24: nuvira.v1.Incoming.limits:type_name -> nuvira.v1.Policy
+	0,  // 25: nuvira.v1.Route.role:type_name -> nuvira.v1.Role
+	58, // 26: nuvira.v1.ApiRequest.login:type_name -> nuvira.v1.Login
+	68, // 27: nuvira.v1.ApiRequest.login_token:type_name -> nuvira.v1.LoginToken
+	69, // 28: nuvira.v1.ApiRequest.logout:type_name -> nuvira.v1.Logout
+	73, // 29: nuvira.v1.ApiRequest.get_books:type_name -> nuvira.v1.GetBooks
+	77, // 30: nuvira.v1.ApiRequest.put_entry:type_name -> nuvira.v1.Entry
+	78, // 31: nuvira.v1.ApiRequest.delete_entry:type_name -> nuvira.v1.DeleteEntry
+	72, // 32: nuvira.v1.ApiRequest.change_password:type_name -> nuvira.v1.ChangePassword
+	79, // 33: nuvira.v1.ApiRequest.list_accounts:type_name -> nuvira.v1.ListAccounts
+	81, // 34: nuvira.v1.ApiRequest.put_account:type_name -> nuvira.v1.PutAccount
+	82, // 35: nuvira.v1.ApiRequest.delete_account:type_name -> nuvira.v1.DeleteAccount
+	83, // 36: nuvira.v1.ApiRequest.put_book:type_name -> nuvira.v1.PutBook
+	84, // 37: nuvira.v1.ApiRequest.delete_book:type_name -> nuvira.v1.DeleteBook
+	77, // 38: nuvira.v1.ApiRequest.auto_add:type_name -> nuvira.v1.Entry
+	51, // 39: nuvira.v1.ApiRequest.get_policy:type_name -> nuvira.v1.GetPolicy
+	10, // 40: nuvira.v1.ApiRequest.put_policy:type_name -> nuvira.v1.Policy
+	52, // 41: nuvira.v1.ApiRequest.get_presence:type_name -> nuvira.v1.GetPresence
+	62, // 42: nuvira.v1.ApiRequest.two_factor_setup:type_name -> nuvira.v1.TwoFactorSetup
+	64, // 43: nuvira.v1.ApiRequest.two_factor_enable:type_name -> nuvira.v1.TwoFactorEnable
+	66, // 44: nuvira.v1.ApiRequest.two_factor_disable:type_name -> nuvira.v1.TwoFactorDisable
+	67, // 45: nuvira.v1.ApiRequest.two_factor_reset:type_name -> nuvira.v1.TwoFactorReset
+	59, // 46: nuvira.v1.ApiRequest.sso_begin:type_name -> nuvira.v1.SsoBegin
+	61, // 47: nuvira.v1.ApiRequest.sso_finish:type_name -> nuvira.v1.SsoFinish
+	46, // 48: nuvira.v1.ApiRequest.get_queue:type_name -> nuvira.v1.GetQueue
+	49, // 49: nuvira.v1.ApiRequest.take_request:type_name -> nuvira.v1.TakeRequest
+	45, // 50: nuvira.v1.ApiRequest.session_note:type_name -> nuvira.v1.SessionNote
+	42, // 51: nuvira.v1.ApiRequest.get_inventory:type_name -> nuvira.v1.GetInventory
+	44, // 52: nuvira.v1.ApiRequest.wake_device:type_name -> nuvira.v1.WakeDevice
+	56, // 53: nuvira.v1.ApiRequest.get_branding:type_name -> nuvira.v1.GetBranding
+	26, // 54: nuvira.v1.ApiRequest.get_anonymous_limits:type_name -> nuvira.v1.GetAnonymousLimits
+	10, // 55: nuvira.v1.ApiRequest.put_anonymous_limits:type_name -> nuvira.v1.Policy
+	21, // 56: nuvira.v1.ApiRequest.create_invite:type_name -> nuvira.v1.CreateInvite
+	22, // 57: nuvira.v1.ApiRequest.list_invites:type_name -> nuvira.v1.ListInvites
+	23, // 58: nuvira.v1.ApiRequest.delete_invite:type_name -> nuvira.v1.DeleteInvite
+	24, // 59: nuvira.v1.Invites.invites:type_name -> nuvira.v1.Invite
+	36, // 60: nuvira.v1.Inventory.disks:type_name -> nuvira.v1.Disk
+	37, // 61: nuvira.v1.Inventory.interfaces:type_name -> nuvira.v1.NetworkInterface
+	30, // 62: nuvira.v1.Inventory.disk_health:type_name -> nuvira.v1.DiskHealth
+	31, // 63: nuvira.v1.Inventory.updates:type_name -> nuvira.v1.Updates
+	32, // 64: nuvira.v1.Inventory.recent_errors:type_name -> nuvira.v1.RecentErrors
+	33, // 65: nuvira.v1.RecentErrors.top_sources:type_name -> nuvira.v1.ErrorSource
+	35, // 66: nuvira.v1.SoftwareInventory.items:type_name -> nuvira.v1.SoftwareItem
+	41, // 67: nuvira.v1.NetworkScan.hosts:type_name -> nuvira.v1.ScannedHost
+	29, // 68: nuvira.v1.DeviceInventory.inventory:type_name -> nuvira.v1.Inventory
+	47, // 69: nuvira.v1.Queue.requests:type_name -> nuvira.v1.QueuedRequest
+	53, // 70: nuvira.v1.PresenceList.devices:type_name -> nuvira.v1.Presence
+	70, // 71: nuvira.v1.ApiResponse.session:type_name -> nuvira.v1.Session
+	74, // 72: nuvira.v1.ApiResponse.books:type_name -> nuvira.v1.Books
+	77, // 73: nuvira.v1.ApiResponse.entry:type_name -> nuvira.v1.Entry
+	80, // 74: nuvira.v1.ApiResponse.accounts:type_name -> nuvira.v1.Accounts
+	75, // 75: nuvira.v1.ApiResponse.book:type_name -> nuvira.v1.Book
+	71, // 76: nuvira.v1.ApiResponse.account:type_name -> nuvira.v1.Account
+	10, // 77: nuvira.v1.ApiResponse.policy:type_name -> nuvira.v1.Policy
+	54, // 78: nuvira.v1.ApiResponse.presence:type_name -> nuvira.v1.PresenceList
+	63, // 79: nuvira.v1.ApiResponse.two_factor_secret:type_name -> nuvira.v1.TwoFactorSecret
+	65, // 80: nuvira.v1.ApiResponse.recovery_codes:type_name -> nuvira.v1.RecoveryCodes
+	60, // 81: nuvira.v1.ApiResponse.sso_url:type_name -> nuvira.v1.SsoUrl
+	48, // 82: nuvira.v1.ApiResponse.queue:type_name -> nuvira.v1.Queue
+	50, // 83: nuvira.v1.ApiResponse.taken:type_name -> nuvira.v1.TakenRequest
+	43, // 84: nuvira.v1.ApiResponse.inventory:type_name -> nuvira.v1.DeviceInventory
+	57, // 85: nuvira.v1.ApiResponse.branding:type_name -> nuvira.v1.Branding
+	24, // 86: nuvira.v1.ApiResponse.invite:type_name -> nuvira.v1.Invite
+	25, // 87: nuvira.v1.ApiResponse.invites:type_name -> nuvira.v1.Invites
+	71, // 88: nuvira.v1.Session.account:type_name -> nuvira.v1.Account
+	10, // 89: nuvira.v1.Account.limits:type_name -> nuvira.v1.Policy
+	75, // 90: nuvira.v1.Books.books:type_name -> nuvira.v1.Book
+	77, // 91: nuvira.v1.Book.entries:type_name -> nuvira.v1.Entry
+	76, // 92: nuvira.v1.Book.members:type_name -> nuvira.v1.BookMember
+	10, // 93: nuvira.v1.BookMember.limits:type_name -> nuvira.v1.Policy
+	71, // 94: nuvira.v1.Accounts.accounts:type_name -> nuvira.v1.Account
+	10, // 95: nuvira.v1.PutAccount.limits:type_name -> nuvira.v1.Policy
+	76, // 96: nuvira.v1.PutBook.members:type_name -> nuvira.v1.BookMember
+	97, // [97:97] is the sub-list for method output_type
+	97, // [97:97] is the sub-list for method input_type
+	97, // [97:97] is the sub-list for extension type_name
+	97, // [97:97] is the sub-list for extension extendee
+	0,  // [0:97] is the sub-list for field type_name
 }
 
 func init() { file_nuvira_v1_rendezvous_proto_init() }
@@ -6899,6 +7607,7 @@ func file_nuvira_v1_rendezvous_proto_init() {
 		(*ClientMessage_Inventory)(nil),
 		(*ClientMessage_SetAlias)(nil),
 		(*ClientMessage_NetworkScan)(nil),
+		(*ClientMessage_Software)(nil),
 	}
 	file_nuvira_v1_rendezvous_proto_msgTypes[1].OneofWrappers = []any{
 		(*ServerMessage_Challenge)(nil),
@@ -6949,7 +7658,7 @@ func file_nuvira_v1_rendezvous_proto_init() {
 		(*ApiRequest_ListInvites)(nil),
 		(*ApiRequest_DeleteInvite)(nil),
 	}
-	file_nuvira_v1_rendezvous_proto_msgTypes[48].OneofWrappers = []any{
+	file_nuvira_v1_rendezvous_proto_msgTypes[54].OneofWrappers = []any{
 		(*ApiResponse_Session)(nil),
 		(*ApiResponse_Books)(nil),
 		(*ApiResponse_Entry)(nil),
@@ -6974,7 +7683,7 @@ func file_nuvira_v1_rendezvous_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nuvira_v1_rendezvous_proto_rawDesc), len(file_nuvira_v1_rendezvous_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   78,
+			NumMessages:   84,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

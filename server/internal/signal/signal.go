@@ -296,6 +296,16 @@ func (s *Server) handle(ctx context.Context, conn *quic.Conn) error {
 					d.Inventory(c.device.ID, conn.RemoteAddr().String(), m.Inventory)
 				}
 			}
+		case *pb.ClientMessage_Software:
+			// As the inventory: only from the device itself.
+			if c.apiOnly {
+				break
+			}
+			for _, mod := range s.modules {
+				if d, ok := mod.(ext.SoftwareDesk); ok {
+					d.Software(c.device.ID, m.Software)
+				}
+			}
 		case *pb.ClientMessage_NetworkScan:
 			// As the inventory: only from the device itself.
 			if c.apiOnly {
