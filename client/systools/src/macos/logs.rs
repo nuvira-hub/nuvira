@@ -34,7 +34,7 @@ pub fn query(query: &LogQuery) -> Result<LogEntries, Error> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| common::failed(e))?;
+        .map_err(common::failed)?;
     let mut stderr = child.stderr.take().expect("piped");
     let stderr = std::thread::spawn(move || {
         let mut s = String::new();
