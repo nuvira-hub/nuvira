@@ -62,6 +62,7 @@ impl Query {
     }
 
     /// Whether the text filter matches (case-insensitive, message or source).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn wants_text(&self, e: &LogEntry) -> bool {
         self.text.is_empty()
             || e.message.to_lowercase().contains(&self.text)
