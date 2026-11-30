@@ -578,7 +578,7 @@
     });
     if (!logs.entries.length) body.append(emptyRow(cols.length, logs.loaded ? t("tools.l_none") : t("tools.loading")));
     $("l-foot").textContent = !logs.loaded ? "" : logs.truncated
-      ? t("tools.l_truncated", { count: logs.entries.length }) : t("tools.l_count", { count: logs.entries.length });
+      ? t("tools.l_truncated", { count: logs.entries.length }) : logs.entries.length === 1 ? t("tools.l_count_one") : t("tools.l_count", { count: logs.entries.length });
     $("l-export").disabled = !logs.entries.length;
   }
 
