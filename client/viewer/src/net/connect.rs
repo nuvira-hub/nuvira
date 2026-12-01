@@ -361,6 +361,9 @@ pub(super) async fn handshake(
             camera: !terminal_only,
             // It has the saved credentials' window (S6): not without the screen.
             credentials: !terminal_only,
+            // When the agent at the sign-in screen ends (someone signed in) it says
+            // so, and the window connects again to the desktop's agent by itself.
+            signin_reconnect: !terminal_only,
             ..Default::default()
         })))
         .await?;

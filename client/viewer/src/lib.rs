@@ -99,6 +99,72 @@ const RESTART_FIRST_TRY: Duration = Duration::from_secs(20);
 const RESTART_RETRY: Duration = Duration::from_secs(5);
 const RESTART_WAIT: Duration = Duration::from_secs(10 * 60);
 
+/// What the viewer waits for before connecting again by itself (`App::restarting`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Rejoin {
+    /// The remote computer restarts (Restart, `RestartState.reconnect`).
+    #[default]
+    Restart,
+    /// The agent at the sign-in screen ended because someone signed in
+    /// ("@agent.signin_left"): the desktop's agent takes the same ID a moment later.
+    SignIn,
+    /// The agent of the person's session was stopped by its service
+    /// ("@agent.agent_restarting"): started again, or replaced by the sign-in
+    /// screen's after a sign-out.
+    Agent,
+}
+
+impl Rejoin {
+    /// The agent's close reason (translated, as `NetEvent::Disconnected` has it)
+    /// that starts this wait.
+    fn of_reason(reason: &str) -> Option<Rejoin> {
+        if reason == t("agent.signin_left") {
+            Some(Rejoin::SignIn)
+        } else if reason == t("agent.agent_restarting") {
+            Some(Rejoin::Agent)
+        } else {
+            None
+        }
+    }
+
+    /// The pause before the first attempt (a computer restarting takes a while to
+    /// go down; the next agent registers within seconds), the one between the
+    /// following attempts and how long to keep trying (a first sign-in can take a
+    /// while to start the desktop).
+    fn timing(self) -> (Duration, Duration, Duration) {
+        match self {
+            Rejoin::Restart => (RESTART_FIRST_TRY, RESTART_RETRY, RESTART_WAIT),
+            Rejoin::SignIn => (Duration::from_secs(2), Duration::from_secs(2), Duration::from_secs(3 * 60)),
+            Rejoin::Agent => (Duration::from_secs(2), Duration::from_secs(2), Duration::from_secs(60)),
+        }
+    }
+
+    /// The keys of: the notice while waiting, the window's title, the notice once
+    /// back, the message when it did not come back.
+    fn texts(self) -> [&'static str; 4] {
+        match self {
+            Rejoin::Restart => {
+                ["viewer.waiting_restart", "viewer.title_restarting", "viewer.restart_back", "viewer.restart_not_back"]
+            }
+            Rejoin::SignIn => {
+                ["viewer.waiting_signin", "viewer.title_signing_in", "viewer.signin_back", "viewer.signin_not_back"]
+            }
+            Rejoin::Agent => {
+                ["viewer.waiting_agent", "viewer.title_agent_restarting", "viewer.agent_back", "viewer.agent_not_back"]
+            }
+        }
+    }
+
+    /// For the log.
+    fn after(self) -> &'static str {
+        match self {
+            Rejoin::Restart => "the restart",
+            Rejoin::SignIn => "the sign-in",
+            Rejoin::Agent => "the agent's restart",
+        }
+    }
+}
+
 /// On Linux the WebViews can be children of the window only under X11 (wry), so
 /// the window goes through XWayland on a Wayland desktop; GTK, which draws them,
 /// is started here.
@@ -430,6 +496,8 @@ struct App {
     restarting: Option<Instant>,
     /// It restarted, but the viewer cannot connect again by itself (no permanent password).
     restarted: bool,
+    /// What the wait in `restarting` is for.
+    rejoin: Rejoin,
 }
 
 impl App {
@@ -751,11 +819,12 @@ impl App {
     }
 
     fn wait_for_restart(&mut self, reason: &str, pause: Duration) {
-        info!("waiting for the remote computer to restart ({reason}); trying again in {} s", pause.as_secs());
+        let [notice, title, ..] = self.rejoin.texts();
+        info!("waiting to connect again after {} ({reason}); trying again in {} s", self.rejoin.after(), pause.as_secs());
         self.drop_session();
-        self.show_notice(tf("viewer.waiting_restart", &[("agent", &self.agent)]));
+        self.show_notice(tf(notice, &[("agent", &self.agent)]));
         if let Some(window) = &self.window {
-            window.set_title(&tf("viewer.title_restarting", &[("agent", &self.agent)]));
+            window.set_title(&tf(title, &[("agent", &self.agent)]));
         }
         if let Some(toolbar) = &self.toolbar {
             toolbar.update("{restart:false}");

@@ -356,7 +356,42 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
                 }
             }
         });
+        // Run by a service, which stops it with SIGTERM: at the sign-in screen when
+        // someone signs in, in a person's session when it is started again (the
+        // desktop's autostart, an update) or the person signs out. The viewers are
+        // told before it ends, and connect again to the agent that takes the ID
+        // next (`Hello.signin_reconnect`).
+        #[cfg(unix)]
+        if args.signin_screen || ipc {
+            let key = match args.signin_screen {
+                true => crate::ending::SIGNIN_LEFT,
+                false => crate::ending::AGENT_RESTARTING,
+            };
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(mut terminate) => {
+                    tokio::spawn(async move {
+                        terminate.recv().await;
+                        info!("asked to end (SIGTERM): closing the sessions first");
+                        crate::LEAVE.ask(key);
+                        // Once the sessions are closed, at once: the runtime's
+                        // shutdown waits for blocking threads (a session's that
+                        // does not end, others), and the next agent waits for this
+                        // one. At most 3 s (the service kills it at 5 s).
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), crate::LEAVE.done()).await;
+                        std::process::exit(0);
+                    });
+                }
+                Err(e) => tracing::warn!("SIGTERM not handled: {e}"),
+            }
+        }
         let _commands = commands_tx;
-        crate::serve_via_server(config, opts, password, events_tx, commands_rx).await
+        let result = crate::serve_via_server(config, opts, password, events_tx, commands_rx).await;
+        // Asked to end and the sessions closed: at once, not after the runtime's
+        // shutdown (it waits for the blocking threads).
+        #[cfg(unix)]
+        if crate::LEAVE.was_asked() {
+            std::process::exit(0);
+        }
+        result
     })
 }

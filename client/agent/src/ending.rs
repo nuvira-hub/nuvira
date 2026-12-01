@@ -96,6 +96,56 @@ pub(crate) fn end_reason(result: &Result<()>, at_computer_told: bool) -> Vec<u8>
 /// refusal of an automatic reopen after it ([`Gate::refuse_reopen`]).
 pub(crate) const ENDED_AT_COMPUTER: &str = "@agent.ended_at_computer";
 
+/// The agent at the sign-in screen ends (someone signed in, its service stops it):
+/// the close reason of its sessions for viewers that connect again by themselves
+/// (`Hello.signin_reconnect`); the agent of the person's desktop takes the same ID
+/// a moment later.
+// Only the Linux and macOS services stop their agents with SIGTERM (`cli`).
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) const SIGNIN_LEFT: &str = "@agent.signin_left";
+
+/// The agent of a person's session is stopped by its service (SIGTERM): started
+/// again (at a sign-in the desktop's autostart restarts the one the system
+/// service started a moment before), or replaced by the sign-in screen's after a
+/// sign-out. The close reason of its sessions for the same viewers.
+pub(crate) const AGENT_RESTARTING: &str = "@agent.agent_restarting";
+
+/// The close reason of a session ended because the agent ends with `key`
+/// ([`SIGNIN_LEFT`], [`AGENT_RESTARTING`]): the key to viewers that reconnect by
+/// themselves, "end of session" to older ones (a normal end, at once, instead of
+/// a picture frozen until their timeout).
+pub(crate) fn leaving_reason(reconnects: bool, key: &str) -> Vec<u8> {
+    match reconnects {
+        true => key.as_bytes().to_vec(),
+        false => b"end of session".to_vec(),
+    }
+}
+
+/// How a session ended besides its own result: the person at the PC ended it, or
+/// the agent is leaving with that key ([`leaving_reason`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum EndedBy {
+    Session,
+    AtComputer,
+    Leaving(&'static str),
+}
+
+/// The close reason of a session that ended `by` with `result`, for a viewer that
+/// shows the end at the computer (`Hello.end_reason`) and reconnects after the
+/// sign-in screen (`Hello.signin_reconnect`) as it said.
+pub(crate) fn close_reason_of(
+    result: &Result<()>,
+    by: EndedBy,
+    shows_end: bool,
+    reconnects: bool,
+) -> Vec<u8> {
+    match by {
+        EndedBy::Leaving(key) => leaving_reason(reconnects, key),
+        EndedBy::AtComputer => end_reason(result, shows_end),
+        EndedBy::Session => end_reason(result, false),
+    }
+}
+
 /// The end of the video stream (review AGT-7): the viewer's stop of the video
 /// followed by its close with code 0 is a normal end; a stop without a close, or
 /// a close with another code, stays an error.

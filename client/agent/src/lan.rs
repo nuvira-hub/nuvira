@@ -23,7 +23,7 @@ use prost::Message;
 use tracing::{info, warn};
 
 use crate::connected::session;
-use crate::ending::{end_reason, normal_end};
+use crate::ending::{EndedBy, normal_end};
 use crate::gate::{Gate, LocalViewer};
 use crate::handshake::control_channel;
 use crate::signalling::{LocalReport, Outcome, after_session};
@@ -333,19 +333,19 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
             claimed: AtomicBool::new(false),
             throttled: AtomicBool::new(false),
             end_reason: AtomicBool::new(false),
+            signin_reconnect: AtomicBool::new(false),
             local: Some(LocalViewer { guess_key: guess_key.clone(), verified }),
         };
-        let mut at_computer = false;
+        let mut ended_by = EndedBy::Session;
         let result = tokio::select! {
             r = session(conn.clone(), streams, &ctx.config, Some(&gate), None) => r,
             _ = ctx.end_session.notified() => {
-                info!("session ended by the person at the PC");
-                at_computer = true;
+                ended_by = crate::ended_by_notice(ctx);
                 Ok(())
             }
         };
         let result = normal_end(result);
-        conn.close(0u32.into(), &end_reason(&result, at_computer && gate.end_reason.load(Ordering::Relaxed)));
+        conn.close(0u32.into(), &gate.close_reason(&result, ended_by));
         outcome.claimed = gate.claimed.swap(false, Ordering::Relaxed);
         result
     }

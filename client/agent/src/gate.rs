@@ -77,6 +77,9 @@ pub(crate) struct Gate<'a> {
     /// The viewer shows "@agent.ended_at_computer" as the end of the session
     /// (`Hello.end_reason`): the person at the PC's end is closed with that key.
     pub(crate) end_reason: AtomicBool,
+    /// The viewer connects again by itself when the agent at the sign-in screen
+    /// ends (`Hello.signin_reconnect`): that end is closed with "@agent.signin_left".
+    pub(crate) signin_reconnect: AtomicBool,
     /// A direct connection on the local network without the server ([`crate::lan`]).
     pub(crate) local: Option<LocalViewer>,
 }
@@ -107,11 +110,23 @@ impl Gate<'_> {
     /// Called with every viewer's Hello: it also keeps `Hello.end_reason`.
     pub(crate) fn refuse_reopen(&self, hello: &Hello) -> Result<()> {
         self.end_reason.store(hello.end_reason, Ordering::Relaxed);
+        self.signin_reconnect.store(hello.signin_reconnect, Ordering::Relaxed);
         if hello.reopen && self.ctx.ends.refuses_reopen(&self.request.viewer_id) {
             info!(viewer = self.request.viewer_id, "automatic reopen after a normal end: refused");
             bail!(ENDED_AT_COMPUTER);
         }
         Ok(())
+    }
+
+    /// What this viewer reads when its session closes after ending `by` with
+    /// `result`, after what its Hello said it shows.
+    pub(crate) fn close_reason(&self, result: &Result<()>, by: crate::ending::EndedBy) -> Vec<u8> {
+        crate::ending::close_reason_of(
+            result,
+            by,
+            self.end_reason.load(Ordering::Relaxed),
+            self.signin_reconnect.load(Ordering::Relaxed),
+        )
     }
 
     /// From here this viewer's session is the one in progress (not for a guest):
@@ -457,6 +472,7 @@ mod gate_characterisation {
             claims: Mutex::new(()),
             waiting: Mutex::new(None),
             end_session: Notify::new(),
+            leaving: Mutex::new(None),
             ends: Default::default(),
             hosts: Default::default(),
             shared: Mutex::new(None),
@@ -529,6 +545,7 @@ mod gate_characterisation {
             claimed: AtomicBool::new(false),
             throttled: AtomicBool::new(false),
             end_reason: AtomicBool::new(false),
+            signin_reconnect: AtomicBool::new(false),
             local: None,
         }
     }
@@ -1056,6 +1073,69 @@ mod gate_characterisation {
         assert_eq!(end_reason(&Err(anyhow!("timed out")), true), b"end of session".to_vec());
         // Still a normal end: recorded as such (an automatic reopen is refused after it).
         assert_eq!(reopen::Ended::of(&Ok(())), reopen::Ended::Normal);
+    }
+
+    /// The agent at the sign-in screen ends (someone signed in): a viewer that
+    /// connects again by itself (`Hello.signin_reconnect`) reads
+    /// "@agent.signin_left"; an older one "end of session" (a normal end at once).
+    /// The person at the PC's end and every other end are unchanged.
+    #[test]
+    fn the_end_of_the_signin_screen_says_so_to_viewers_that_reconnect() {
+        use crate::ending::EndedBy;
+        let f = fixture("signin-left", false, false, None);
+        let req = request(VIEWER, false);
+        let access = std::sync::Mutex::new("");
+        let gate = gate(&f.ctx, &req, &access, "s1");
+        gate.refuse_reopen(&Hello { signin_reconnect: true, ..Default::default() }).unwrap();
+        assert!(gate.signin_reconnect.load(Ordering::Relaxed), "kept from the Hello");
+        let signin = EndedBy::Leaving(crate::ending::SIGNIN_LEFT);
+        assert_eq!(gate.close_reason(&Ok(()), signin), b"@agent.signin_left".to_vec());
+        let restart = EndedBy::Leaving(crate::ending::AGENT_RESTARTING);
+        assert_eq!(gate.close_reason(&Ok(()), restart), b"@agent.agent_restarting".to_vec());
+        assert_eq!(gate.close_reason(&Ok(()), EndedBy::Session), b"end of session".to_vec());
+        assert_eq!(
+            gate.close_reason(&Ok(()), EndedBy::AtComputer),
+            b"end of session".to_vec(),
+            "no end_reason"
+        );
+        let idle = || Err(anyhow!("@agent.idle_ended").context("session"));
+        assert_eq!(gate.close_reason(&idle(), EndedBy::Session), b"@agent.idle_ended".to_vec());
+
+        gate.refuse_reopen(&Hello { end_reason: true, ..Default::default() }).unwrap();
+        assert!(!gate.signin_reconnect.load(Ordering::Relaxed), "an older viewer's Hello");
+        assert_eq!(gate.close_reason(&Ok(()), signin), b"end of session".to_vec(), "older viewers");
+        assert_eq!(gate.close_reason(&Ok(()), restart), b"end of session".to_vec(), "older viewers");
+        assert_eq!(gate.close_reason(&Ok(()), EndedBy::AtComputer), b"@agent.ended_at_computer".to_vec());
+    }
+
+    /// `LEAVE`: the sessions waiting on `end_session` wake up and
+    /// read that the agent is leaving (not the person at the PC's end); the agent
+    /// waits for them to close, at most `LEAVE_WAIT`.
+    #[tokio::test]
+    async fn leaving_wakes_the_sessions_with_its_reason() {
+        use crate::ending::EndedBy;
+        let f = fixture("leave", false, false, None);
+        assert_eq!(crate::ended_by_notice(&f.ctx), EndedBy::AtComputer);
+        f.ctx.attempts.fetch_add(1, Ordering::Relaxed);
+        let ctx = &f.ctx;
+        let notified = ctx.end_session.notified();
+        let session = async {
+            notified.await;
+            let by = crate::ended_by_notice(ctx);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            ctx.attempts.fetch_sub(1, Ordering::Relaxed);
+            by
+        };
+        let start = Instant::now();
+        let (by, ()) = tokio::join!(session, crate::leave(ctx, crate::ending::SIGNIN_LEFT));
+        assert_eq!(by, EndedBy::Leaving(crate::ending::SIGNIN_LEFT));
+        assert!(start.elapsed() >= Duration::from_millis(200), "waited for the session to close");
+        assert!(start.elapsed() < crate::LEAVE_WAIT, "{:?}", start.elapsed());
+        // A session that does not close is not waited for longer.
+        f.ctx.attempts.fetch_add(1, Ordering::Relaxed);
+        let start = Instant::now();
+        crate::leave(&f.ctx, crate::ending::SIGNIN_LEFT).await;
+        assert!(start.elapsed() >= crate::LEAVE_WAIT && start.elapsed() < crate::LEAVE_WAIT * 2);
     }
 
     /// The refusal comes right after the viewer's Hello, on the real session path:

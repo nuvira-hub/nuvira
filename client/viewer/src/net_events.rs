@@ -11,8 +11,7 @@ use winit::event_loop::ActiveEventLoop;
 use crate::keys::test_key_code;
 use crate::net::NetEvent;
 use crate::{
-    App, HANDOVER_TOKEN, Pointer, RESTART_FIRST_TRY, RESTART_RETRY, RESTART_WAIT, Stats, TAKEOVER_WAIT,
-    closed_text, net, recorder, render, toolbar,
+    App, HANDOVER_TOKEN, Pointer, Rejoin, Stats, TAKEOVER_WAIT, closed_text, net, recorder, render, toolbar,
 };
 
 impl App {
@@ -132,8 +131,9 @@ impl App {
                 self.adapt.sent = None;
                 self.adapt.display = 0;
                 if self.restarting.take().is_some() {
-                    info!("connected again after the restart");
-                    self.notice(&t("viewer.restart_back"), false);
+                    let rejoin = std::mem::take(&mut self.rejoin);
+                    info!("connected again after {}", rejoin.after());
+                    self.notice(&tf(rejoin.texts()[2], &[("agent", &agent)]), false);
                 }
                 if let Some((_, started)) = self.handover_after.as_mut() {
                     started.get_or_insert_with(Instant::now);
@@ -942,6 +942,7 @@ impl App {
                     self.notice(&tf("viewer.restart_failed", &[("reason", &reason)]), false);
                 } else if reconnect {
                     crate::events::restart();
+                    self.rejoin = Rejoin::Restart;
                     self.restarting = Some(Instant::now());
                     self.notice(&t("viewer.restarting"), true);
                 } else {
@@ -968,18 +969,31 @@ impl App {
                 self.drop_session();
                 self.reconnect_after(Duration::from_millis(if self.input.is_none() { 800 } else { 300 }));
             }
-            NetEvent::Disconnected { reason, retry }
-                if retry && self.restarting.is_some_and(|since| since.elapsed() < RESTART_WAIT) =>
+            // The agent ended and another takes the same ID a moment later, with the
+            // same password (`Hello.signin_reconnect`): the sign-in screen's after a
+            // sign-in (the desktop's), or the agent of the person's session started
+            // again by its service.
+            NetEvent::Disconnected { reason, .. }
+                if self.restarting.is_none() && !self.restarted && Rejoin::of_reason(&reason).is_some() =>
             {
-                // The first time the computer has only just started going down.
+                self.rejoin = Rejoin::of_reason(&reason).unwrap_or_default();
+                self.restarting = Some(Instant::now());
+                self.wait_for_restart(&reason, self.rejoin.timing().0);
+            }
+            NetEvent::Disconnected { reason, retry }
+                if retry && self.restarting.is_some_and(|since| since.elapsed() < self.rejoin.timing().2) =>
+            {
+                // A restart: the first time the computer has only just started going down.
                 let first = self.input.is_some() && self.notice.is_none();
-                self.wait_for_restart(&reason, if first { RESTART_FIRST_TRY } else { RESTART_RETRY });
+                let (first_try, retry, _) = self.rejoin.timing();
+                self.wait_for_restart(&reason, if first { first_try } else { retry });
             }
             NetEvent::Disconnected { reason, .. } if self.restarting.is_some() || self.restarted => {
-                info!("disconnected after the restart: {reason}");
-                self.exit_reason = Some(format!("disconnected after the restart: {reason}"));
+                let after = self.rejoin.after();
+                info!("disconnected after {after}: {reason}");
+                self.exit_reason = Some(format!("disconnected after {after}: {reason}"));
                 let message = match self.restarting {
-                    Some(_) => tf("viewer.restart_not_back", &[("agent", &self.agent), ("reason", &reason)]),
+                    Some(_) => tf(self.rejoin.texts()[3], &[("agent", &self.agent), ("reason", &reason)]),
                     None => tf("viewer.restarted", &[("agent", &self.agent)]),
                 };
                 self.close_saying(event_loop, message, false);
