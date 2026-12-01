@@ -33,6 +33,8 @@ message ClientMessage {
     // Installed software (NuviraHub Pro, diagnostics S3): sent in parts after
     // start and when Inventory.software_hash changes.
     SoftwareInventory software = 12;
+    // Saved credentials (S6, NuviraHub Pro): the outcome of a ServerMessage.credential.
+    CredentialResult credential_result = 13;
   }
 }
 
@@ -54,6 +56,11 @@ message ServerMessage {
     AliasState alias_state = 10;
     // Scan the local networks and answer with NetworkScan (NuviraHub Pro).
     ScanNetwork scan_network = 11;
+    // Saved credentials (S6, NuviraHub Pro): type this credential in the session
+    // named (agents with Hello.credentials). Sent only on the device's own
+    // signalling connection, never on an API-only one; answered with
+    // ClientMessage.credential_result.
+    Credential credential = 12;
   }
 }
 
@@ -106,6 +113,8 @@ message SessionReport {
   uint32 services_changed = 18;
   // The remote camera was shown in the session (S5).
   bool camera = 19;
+  // Saved credentials typed in the session (S6).
+  uint32 credentials = 20;
 }
 
 // First message of every device: its Ed25519 public key (32 bytes).
@@ -200,6 +209,8 @@ message Policy {
   bool no_system_tools = 19;
   // No remote camera in sessions (S5).
   bool no_camera = 20;
+  // No saved credentials typed in sessions (S6).
+  bool no_credentials = 21;
 }
 
 // ---------------------------------------------------------------------------
@@ -350,6 +361,13 @@ message ApiRequest {
     CreateInvite create_invite = 32;
     ListInvites list_invites = 33;
     DeleteInvite delete_invite = 34;
+    // Saved credentials (S6, NuviraHub Pro, feature "pro.credentials"), signed-in
+    // accounts: the ones the account may use on a device (answered with
+    // Credentials: names and user names, never passwords), and the request to
+    // type one in a session of this viewer (answered with nothing when the server
+    // sent it to the agent; the outcome comes from the agent in the session).
+    CredentialsFor credentials_for = 35;
+    UseCredential use_credential = 36;
   }
 }
 
@@ -686,6 +704,7 @@ message ApiResponse {
     Branding branding = 17;
     Invite invite = 18;
     Invites invites = 19;
+    Credentials credentials = 20;
   }
 }
 
@@ -877,4 +896,58 @@ message PutBook {
 
 message DeleteBook {
   int64 id = 1;
+}
+
+// --- Saved credentials (S6, NuviraHub Pro) ---
+
+message CredentialsFor {
+  string device_id = 1;
+}
+
+message CredentialInfo {
+  string id = 1;
+  string name = 2;
+  // May be empty (password only).
+  string user = 3;
+}
+
+message Credentials {
+  repeated CredentialInfo credentials = 1;
+}
+
+message UseCredential {
+  // The session (Route.session_id) of this viewer, accepted and not ended.
+  string session_id = 1;
+  string credential_id = 2;
+  // Type the user name, Tab, then the password (else only the password).
+  bool with_user = 3;
+  // Press Enter after the password (only when every check passed).
+  bool enter = 4;
+}
+
+// Server → agent. Never logged, never stored by the agent.
+message Credential {
+  string session_id = 1;
+  // Unique, single use; echoed in CredentialResult and CredentialState.
+  string request_id = 2;
+  string name = 3;
+  string user = 4;
+  string password = 5;
+  bool with_user = 6;
+  bool enter = 7;
+  // Unix seconds (server clock) after which the agent must not type it (60 s).
+  int64 expires = 8;
+  // Who asked (shown to the person at the computer): the account's name.
+  string account = 9;
+}
+
+// Agent → server.
+message CredentialResult {
+  string request_id = 1;
+  bool ok = 2;
+  // "@agent.credential_*" key when not ok: not_here (no such session / other
+  // viewer), expired, used (replay), switched_off, rules, unsupported (not
+  // Windows / no secure-desktop access), not_password_field, not_user_field,
+  // desktop_changed, failed (": detail").
+  string error = 3;
 }

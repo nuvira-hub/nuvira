@@ -48,6 +48,10 @@ type Host interface {
 	// result comes back to the NetworkScanDesk modules); false if it is not
 	// connected.
 	SendScanNetwork(deviceID string, req *pb.ScanNetwork) bool
+	// SendCredential sends a saved credential (S6) to the device's own
+	// signalling connection (never to an API-only connection of the same key);
+	// false if that connection is not there. The message is not logged.
+	SendCredential(deviceID string, cred *pb.Credential) bool
 }
 
 // Conn is the app connection an API request came on; the sign-in stays bound to it.
@@ -172,6 +176,13 @@ type SoftwareDesk interface {
 // gets what a device found on its local networks after a SendScanNetwork.
 type NetworkScanDesk interface {
 	NetworkScan(deviceID string, scan *pb.NetworkScan)
+}
+
+// CredentialDesk is implemented by the saved credentials module (NuviraHub
+// Pro, S6): it gets the outcome an agent sends for a credential
+// (ClientMessage.credential_result), only from the device's own connection.
+type CredentialDesk interface {
+	CredentialResult(deviceID string, res *pb.CredentialResult)
 }
 
 // SessionObserver is implemented by modules that want the steps of the sessions

@@ -72,6 +72,8 @@ message ControlMessage {
     SetMicrophone set_microphone = 46;
     MicrophoneState microphone_state = 47;
     Annotation annotation = 48;
+    // Agent → viewer: the outcome of a saved credential (S6).
+    CredentialState credential_state = 49;
   }
 }
 
@@ -673,6 +675,11 @@ message Hello {
   // and an app at the computer that can ask the person; from the viewer: it
   // can show it. Used only when both set it.
   bool camera = 36;
+  // Saved credentials (S6). From the agent: it can type them here (Windows,
+  // the service's agent, with access to the secure desktop); from the viewer:
+  // it has the menu. The credential itself never travels in the session: the
+  // server sends it to the agent (rendezvous ServerMessage.credential).
+  bool credentials = 37;
 }
 
 // From the agent, after AuthResult and whenever it changes: what the viewer may do
@@ -696,6 +703,8 @@ message Permissions {
   // The remote camera may be asked for (switch "camera"; the person is still
   // asked every time). Switched off during a view: the camera stream is closed.
   bool camera = 11;
+  // Saved credentials may be typed (switch "credentials").
+  bool credentials = 12;
   // What the person at the PC switched off themselves (the rest is by the rules).
   repeated string switched_off = 7;
 }
@@ -1088,4 +1097,14 @@ message LanFinish {
 message LanResult {
   bool ok = 1;
   string message = 2;
+}
+
+// Agent → viewer: a saved credential was typed or refused (S6). Never the
+// password nor the user name.
+message CredentialState {
+  string request_id = 1;
+  string name = 2;
+  bool ok = 3;
+  // "@agent.credential_*" key when not ok (see rendezvous CredentialResult).
+  string error = 4;
 }
