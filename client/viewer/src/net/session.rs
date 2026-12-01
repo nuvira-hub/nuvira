@@ -48,11 +48,13 @@ async fn run_session(
     // Until the session starts the viewer may close (window closed while connecting
     // or waiting for the confirmation): then nothing more is done, and a connection
     // already open is closed, or the agent would stay "busy" until the timeout.
-    let (conn, direct, upload, path) = tokio::select! {
+    let (conn, direct, upload, mut path) = tokio::select! {
         r = open_connection(target, password.as_deref()) => r?,
         () = viewer_gone(&mut input_rx) => return Ok(()),
     };
     recording.set_upload(upload);
+    // Before Connected (events arrive in order).
+    let _ = proxy.send_event(NetEvent::CredentialAccess(path.credentials.take()));
     // The remote computer's sound, played here (none without an output device).
     let mut player = start_player(terminal_only);
     let (mut ctrl_tx, mut ctrl_rx, mut input_tx, video_rx, agent_audio, agent_files) = tokio::select! {
@@ -603,8 +605,12 @@ async fn run_session(
                             audio: p.audio,
                             system: p.system,
                             camera: p.camera,
+                            credentials: p.credentials,
                             switched_off: p.switched_off,
                         });
+                    }
+                    Some(ControlMessage { msg: Some(Msg::CredentialState(c)) }) => {
+                        let _ = proxy.send_event(NetEvent::CredentialState { name: c.name, ok: c.ok, error: c.error });
                     }
                     Some(ControlMessage { msg: Some(Msg::MicrophoneState(m)) }) => {
                         let _ = proxy.send_event(NetEvent::Microphone { on: m.on, error: m.error });

@@ -58,6 +58,10 @@ impl App {
             self.camera.window_event(&event);
             return;
         }
+        if self.credentials.owns(id) {
+            self.credentials.window_event(&event);
+            return;
+        }
         if self.printing.owns(id) {
             self.printing.window_event(&event);
             return;

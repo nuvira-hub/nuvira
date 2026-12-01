@@ -18,6 +18,8 @@ pub(super) struct PathInfo {
     /// `direct`, `relay` or `websocket`.
     pub(super) path: &'static str,
     pub(super) session_id: Option<String>,
+    /// The server has saved credentials (S6): how to ask it for them.
+    pub(super) credentials: Option<crate::credentials::Access>,
 }
 
 /// Connection to the agent: direct, or asking nuvira-server for the route.
@@ -30,7 +32,7 @@ pub(super) async fn open_connection(
     use nuvira_transport::{identity::Identity, p2p, signal};
     match target {
         Target::Direct { addr, fingerprint } => {
-            let info = PathInfo { path: "direct", session_id: None };
+            let info = PathInfo { path: "direct", session_id: None, credentials: None };
             Ok((nuvira_transport::connect(addr, fingerprint).await?, true, None, info))
         }
         Target::Server { server, server_name, server_key, transport, server_ws, device_id, identity } => {
@@ -81,7 +83,7 @@ pub(super) async fn open_connection(
                 sig.tx
                     .send(client_message::Msg::Connect(Connect {
                         device_id: device_id.clone(),
-                        account_token,
+                        account_token: account_token.clone(),
                     }))
                     .await?;
                 let route = loop {
@@ -93,6 +95,7 @@ pub(super) async fn open_connection(
                     }
                 };
                 let session_id = route.session_id.clone();
+                let peer_id = route.peer_id.clone();
                 let route = p2p::Route {
                     relay: server,
                     transport: sig.transport.clone(),
@@ -120,6 +123,31 @@ pub(super) async fn open_connection(
                         identity: identity_path.clone(),
                         session: session_id.clone(),
                     });
+                // NuviraHub Pro: saved credentials, asked for with the same account
+                // and key on an API connection of their own to this server.
+                let credentials =
+                    crate::credentials::Access::for_server(&sig.features, &account_token, |token| {
+                        crate::credentials::Access {
+                            server_name: server_name.clone(),
+                            server,
+                            ws_url: ws_url.clone(),
+                            transport: match sig.transport {
+                                nuvira_transport::ServerTransport::WebSocket(_) => {
+                                    nuvira_transport::signal::TransportMode::WebSocket
+                                }
+                                nuvira_transport::ServerTransport::Udp => {
+                                    nuvira_transport::signal::TransportMode::Udp
+                                }
+                            },
+                            fingerprint: sig.server_fingerprint,
+                            identity: identity_path.clone(),
+                            token,
+                            session_id: session_id.clone(),
+                            device_id: Some(peer_id.clone())
+                                .filter(|p| !p.is_empty())
+                                .unwrap_or_else(|| device_id.clone()),
+                        }
+                    });
                 let (conn, path) = p2p::viewer_connect(&identity, &route).await?;
                 let remote = p2p::canonical(conn.remote_address());
                 let family = if remote.is_ipv6() { "IPv6" } else { "IPv4" };
@@ -131,6 +159,7 @@ pub(super) async fn open_connection(
                         (false, nuvira_transport::ServerTransport::Udp) => "relay",
                     },
                     session_id: Some(session_id),
+                    credentials,
                 };
                 anyhow::Ok((conn, path == p2p::Path::Direct, upload, info))
             };
@@ -251,7 +280,7 @@ impl LanTry {
         }
         let remote = nuvira_transport::p2p::canonical(conn.remote_address());
         info!(%remote, "connected on the local network without the server");
-        Ok((conn, true, None, PathInfo { path: "lan", session_id: None }))
+        Ok((conn, true, None, PathInfo { path: "lan", session_id: None, credentials: None }))
     }
 }
 
@@ -330,6 +359,8 @@ pub(super) async fn handshake(
             // It can show the remote camera (S5) in a window of its own: not in the
             // sessions without the screen.
             camera: !terminal_only,
+            // It has the saved credentials' window (S6): not without the screen.
+            credentials: !terminal_only,
             ..Default::default()
         })))
         .await?;
@@ -412,6 +443,7 @@ pub(super) async fn handshake(
             annotations: false,
             system_tools: tools,
             camera: false,
+            credentials: false,
         });
         return Ok((ctrl_tx, ctrl_rx, None, None, false, false));
     }
@@ -454,6 +486,7 @@ pub(super) async fn handshake(
         annotations: agent.annotations && !terminal_only,
         system_tools: agent.system_tools,
         camera: agent.camera && !terminal_only,
+        credentials: agent.credentials && !terminal_only,
     });
 
     let input_tx = FramedSend::new(conn.open_uni().await?);

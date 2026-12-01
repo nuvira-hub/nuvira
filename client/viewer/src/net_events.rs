@@ -72,6 +72,7 @@ impl App {
                 annotations,
                 system_tools,
                 camera,
+                credentials,
             } => {
                 self.restart_safe_mode = restart_safe_mode;
                 self.annotations_offered = annotations;
@@ -169,9 +170,17 @@ impl App {
                     self.camera.set_agent(&agent);
                 }
                 self.camera.connect(self.cam_link.clone(), camera);
+                // Saved credentials: shown once Permissions allows them.
+                if !agent.is_empty() {
+                    self.credentials.set_agent(&agent);
+                }
+                self.credentials.connect(credentials);
                 if let Some(toolbar) = &self.toolbar {
                     let camera = self.camera.available();
-                    toolbar.update(&format!("{{systools:{system_tools},camera:{camera}}}"));
+                    let credentials = self.credentials.available();
+                    toolbar.update(&format!(
+                        "{{systools:{system_tools},camera:{camera},credentials:{credentials}}}"
+                    ));
                 }
                 if self.terminal_only {
                     // For the NuviraHub app, which reads the output: the session started (address book).
@@ -517,6 +526,20 @@ impl App {
             NetEvent::CameraFrame { id } => self.camera.frame(id),
             NetEvent::CameraClosed { id, error } => self.camera.closed(id, &error),
             NetEvent::TunnelPage(body) => self.tunnels.message(&body),
+            NetEvent::CredentialAccess(access) => self.credentials.set_access(access, &self.proxy),
+            NetEvent::CredentialsPage(body) => {
+                // Sent: the session window to the front, where the outcome shows.
+                if self.credentials.message(&body)
+                    && let Some(window) = &self.window
+                {
+                    window.focus_window();
+                }
+            }
+            NetEvent::CredentialsAnswer(answer) => self.credentials.answer(answer),
+            NetEvent::CredentialState { name, ok, error } => {
+                let text = self.credentials.state(&name, ok, &error);
+                self.notice(&text, false);
+            }
             NetEvent::PrintJob { name, data } => {
                 if let Some(text) = self.printing.arrived(name, data, event_loop, &self.proxy) {
                     self.notice(&text, false);
@@ -650,11 +673,14 @@ impl App {
                 audio,
                 system,
                 camera,
+                credentials,
                 switched_off,
             } => {
                 self.system_tools.1 = system;
                 self.camera.set_allowed(camera);
                 let camera = self.camera.available();
+                self.credentials.set_allowed(credentials);
+                let credentials = self.credentials.available();
                 let tools = self.system_tools.0 && system;
                 self.tools.set_offer(self.remote_windows, terminal, files && self.fm_offered, tools);
                 // Switched off there: the agent put the screen back; on again: asked again.
@@ -704,7 +730,7 @@ impl App {
                     // The sound button only while the person there lets the sound through.
                     let sound = self.sound.is_some() && audio;
                     toolbar.update(&format!(
-                        "{{fileManager:{files},terminal:{terminal},tunnel:{tunnel},soundAvailable:{sound},systools:{tools},camera:{camera}}}"
+                        "{{fileManager:{files},terminal:{terminal},tunnel:{tunnel},soundAvailable:{sound},systools:{tools},camera:{camera},credentials:{credentials}}}"
                     ));
                 }
                 self.update_toolbar_state();

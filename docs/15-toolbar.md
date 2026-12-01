@@ -23,6 +23,7 @@ Dark bar at the top centre of the session window (`client/viewer/src/toolbar.rs`
 | Eye | View only: mouse and keyboard are not sent | viewer |
 | Screen with a slash | Privacy mode: the remote screen turns black and its mouse and keyboard are blocked (see [24-privacy-mode.md](24-privacy-mode.md)); only when the agent has it | agent: `SetPrivacy` (Windows) |
 | Two arrows | TCP tunnels (Pro, see [26-tcp-tunnel.md](26-tcp-tunnel.md)); only when the agent offers them | agent: tunnel streams |
+| Key | Saved credentials (S6, Pro): a window listing the credentials the technician's account may use on this computer (name and user name, never a password), with "Type password", "Type user name and password" and "then press Enter"; the viewer sends only the credential's ID to the server, on an API connection signed in with the app's account token. Without a sign-in the window says to sign in to the Pro account in the app. The agent's outcome is a notice ("Typed: name" / "Not typed") and a recording event | server: `CredentialsFor`, `UseCredential`; agent: `CredentialState` |
 | Prompt | Opens a remote terminal window (see [25-remote-terminal.md](25-remote-terminal.md)); only when the agent offers it | agent: terminal stream |
 | Chat, Send file | See [16-clipboard-chat-files.md](16-clipboard-chat-files.md) | viewer, agent |
 | Camera | Screenshot: the picture on screen saved as PNG in the user's Pictures folder + `NuviraHub` (`XDG_PICTURES_DIR` on Linux), named like the recordings (`NuviraHub 2026-11-15 16.22.10 PC-NAME.png`), with the remote pointer drawn where it is; written on a thread of its own, then a message with the folder. The PNG has the size the picture arrives with: fitted to the window it is the scaled picture, at real size (1:1) the remote screen's own. Works with every decoder (the hardware ones' picture is read back from the GPU). Web client: the same button downloads the canvas as PNG. Tests: `--screenshot-after SECONDS` | viewer |
@@ -38,7 +39,7 @@ Dark bar at the top centre of the session window (`client/viewer/src/toolbar.rs`
 The bar grew to some twenty buttons, so the occasional ones are grouped in three drop-downs:
 
 - **View ▾**: the quality (Balanced, Sharp, Smooth), the screens (1, 2…, All), adapt the remote resolution, real size.
-- **Tools ▾**: send files, file manager, terminal, system tools, remote camera (S5: only when the agent offers it and the session allows it; it opens the camera window, and the person at the computer is asked every time), tunnels, record the session.
+- **Tools ▾**: send files, file manager, terminal, system tools, remote camera (S5: only when the agent offers it and the session allows it; it opens the camera window, and the person at the computer is asked every time), saved credentials (S6, a key: only when the server has `pro.credentials`, the agent can type them there (`Hello.credentials`) and the session allows it (`Permissions.credentials`); it opens the saved credentials window), tunnels, record the session.
 - **Actions ▾**: switch sides, hand the session over (it opens the guests' menu), view only, privacy mode, lock when the session ends, restart.
 - **In the bar**: chat, sound, microphone, pen, screenshot, Ctrl+Alt+Del (Windows agents), full screen, collapse, close.
 
