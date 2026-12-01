@@ -221,6 +221,12 @@ struct Args {
     #[arg(long, hide = true, value_name = "SECONDS")]
     draw_after: Option<u64>,
 
+    /// Tests: toolbar actions at given seconds after connecting, as if clicked,
+    /// e.g. "5:display:1,12:privacy,20:resolution,25:display:65535,30:screenshot"
+    /// (the toolbar's action names; 65535 is "All").
+    #[arg(long, hide = true, value_name = "SECONDS:ACTION,...", value_parser = parse_timed_actions)]
+    actions: Option<TimedActions>,
+
     /// File manager, automated tests: downloads this remote file into --download-dir
     /// once connected (repeatable), then exits when all transfers are over.
     #[arg(long, value_name = "REMOTE_FILE")]
@@ -317,6 +323,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         saving_screenshot: false,
         screenshot_after: args.screenshot_after,
         draw_after: args.draw_after,
+        timed_actions: args.actions.map(|a| a.0).unwrap_or_default(),
         annotations_offered: false,
         drawing: Default::default(),
         lock: LockOnEnd { wanted: args.lock_on_end, ..LockOnEnd::default() },
@@ -495,4 +502,21 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
     drop(app.window.take());
     drop(app);
     Ok(())
+}
+
+/// `--actions`: toolbar actions with the second they are sent at.
+#[derive(Clone, Debug)]
+struct TimedActions(Vec<(u64, crate::toolbar::Action)>);
+
+fn parse_timed_actions(text: &str) -> Result<TimedActions, String> {
+    text.split(',')
+        .filter(|item| !item.trim().is_empty())
+        .map(|item| {
+            let (secs, name) = item.trim().split_once(':').ok_or_else(|| format!("{item}: expected SECONDS:ACTION"))?;
+            let secs = secs.parse().map_err(|_| format!("{item}: bad seconds"))?;
+            let action = crate::toolbar::Action::parse(name).ok_or_else(|| format!("{item}: unknown action"))?;
+            Ok((secs, action))
+        })
+        .collect::<Result<_, _>>()
+        .map(TimedActions)
 }

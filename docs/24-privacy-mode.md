@@ -97,7 +97,15 @@ Elevated window, 2026-11-10: PC-LABORATORIO with the service (SYSTEM) of 0.22.0,
 | Elevated Notepad in front | yes | yes | yes |
 | Keys received of 3 | 3 | 0 | 3 |
 
-Not tested yet: turning it off from the button or unticking the setting while privacy mode is on, two screens, an elevated window with the agent started by the user (no service).
+Not tested yet: unticking the setting while privacy mode is on, an elevated window with the agent started by the user (no service).
+
+Two screens, 2026-12-01: agent of main (0.99.8 + the ScreenConnect items) in the user's session on PC-STUDIO-NUC (Windows 11, Intel graphics, two 1920x1080 monitors: `\\.\DISPLAY1` primary at 0,0 and `\\.\DISPLAY4` at 1920,0), viewer on PC-LABORATORIO over the LAN with `--privacy` and the test option `--actions` (toolbar actions at set seconds):
+
+- One black window per monitor, `0,0 1920x1080` and `1920,0 1920x1080`, both with display affinity 17 (`WDA_EXCLUDEFROMCAPTURE`), read with `EnumWindows` during the session.
+- The technician's screenshots showed the real desktop on screen 1, on screen 2 and on "All" (3840x1080).
+- With privacy mode on, screen 1 changed to 1280x720 by the remote resolution: Windows moved the second monitor to 1280,0, and the windows followed (`0,0 1280x720`, `1280,0 1920x1080`); after the resolution was put back they covered the full monitors again.
+- Turned off from the toolbar button: no black window left, the desktop back on both monitors; on again: black on both.
+- Seen by the person at the PC: both monitors fully black with the message, no uncovered strip after either mode change, mouse and keyboard blocked while black and working again when off and at the end.
 
 Linux, 2026-11-07, agent on the Mint 22.3 VM (Cinnamon, X11, through the Pro test server), viewer on the Fedora 44 VM with `--privacy --input-test`. The VM's own mouse and keyboard were driven through its VNC console on the NAS (QEMU USB tablet), the pointer read with `XQueryPointer`:
 

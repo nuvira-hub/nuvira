@@ -264,6 +264,8 @@ struct App {
     screenshot_after: Option<u64>,
     /// Tests: this many seconds after connecting, sends a few drawings.
     draw_after: Option<u64>,
+    /// `--actions`: toolbar actions sent this many seconds after connecting.
+    timed_actions: Vec<(u64, toolbar::Action)>,
     /// The agent shows drawings (A8), and the pen's state.
     annotations_offered: bool,
     drawing: drawing::Drawing,

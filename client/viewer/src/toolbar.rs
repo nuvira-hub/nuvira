@@ -123,7 +123,7 @@ pub enum Action {
 }
 
 impl Action {
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         if let Some(index) = s.strip_prefix("display:") {
             return index.parse().ok().map(Self::Display);
         }
