@@ -18,7 +18,8 @@ Three rules protect the permanent passwords of a computer, set in the app
   until the 10 minutes have passed.
 - **Access profiles**: further permanent passwords, each with what it does not
   allow (keyboard and mouse, clipboard, files, terminal, tunnels, printing,
-  resolution, sound). Those are off for the whole session and the person at the
+  resolution, sound, system tools, camera, saved credentials; the app lists
+  the last three from the version with saved credentials). Those are off for the whole session and the person at the
   computer cannot switch them back on; without keyboard and mouse there is no
   privacy mode and no restart either. The main permanent password stays as it is.
 

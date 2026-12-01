@@ -24,6 +24,17 @@ The device then keeps a presence connection (QUIC, or WebSocket as a fallback) o
 
 The client must open the stream and send `Register`, then `Proof`, each within 10 s, or the server closes the connection; after `Registered` the stream may stay silent. Small-order Ed25519 public keys are refused as an invalid proof. A refused registration (invalid proof, old protocol, blocked, rate limited: too many registrations, new devices or connections from the address, see [deploy/README.md](../deploy/README.md#limits-per-address)) gets an `Error` with the reason, then the end of the stream; the server closes the connection when the client does, at most 1 s later. When the same device registers again, the older connection is closed the same way. The server gives up on a write to a device that does not read its stream for 30 s (the server's idle timeout) and closes that connection.
 
+**Saved credentials (S6, NuviraHub Pro).** On this connection only (never an
+API-only one, never through the relay or a session) the server can send an agent
+that offers them a `ServerMessage.credential` (`Credential`: session, single-use
+request ID, name, user name, password, with the user name, Enter, `expires` 60 s
+later on the server's clock, the technician's account). The agent answers with
+`ClientMessage.credential_result` (`CredentialResult`: the request ID, ok, or an
+`@agent.credential_*` key) once its session has checked it and typed it, or at
+once when no such session is in progress (`not_here`) or the request was seen
+before (`used`). Neither side logs the user name or the password; the agent
+wipes them after typing. See [52-saved-credentials.md](52-saved-credentials.md).
+
 ## 3. Starting a session
 
 ```
@@ -46,7 +57,7 @@ Technician (A)           Server                      Remote (B)
 
 | Channel | Type | Content |
 |---|---|---|
-| `control` | reliable stream | hello, authentication, video format, screens, quality, feedback for the adaptive bitrate, clipboard (with the keys to paste it, `Clipboard.paste`, towards agents with `Hello.paste`, from 0.22.3), chat, file outcome, privacy mode, remote restart, close |
+| `control` | reliable stream | hello, authentication, video format, screens, quality, feedback for the adaptive bitrate, clipboard (with the keys to paste it, `Clipboard.paste`, towards agents with `Hello.paste`, from 0.22.3), chat, file outcome, privacy mode, remote restart, the outcome of a saved credential (`CredentialState` from the agent: name, typed or the reason; never the user name or the password, which reach the agent from the server, not on this channel), close |
 | `input` | reliable stream | mouse, keyboard (physical keys by W3C code), wheel, Ctrl+Alt+Del; text typed as characters (`Text`, only towards agents with `Hello.text`, from 0.22.2) |
 | `video` | QUIC datagrams with forward error correction (`Hello.video_datagrams`), or a reliable stream with older devices | encoded frames, keyframe requests on the control channel |
 | `file` | one stream per file | name and size, then data; from the agent also clipboard images, downloads and printed documents (see [29-remote-printing.md](29-remote-printing.md)) |
