@@ -282,6 +282,14 @@ impl App {
                         let _ = proxy.send_event(NetEvent::Toolbar(toolbar::Action::DrawTest));
                     });
                 }
+                for (secs, action) in std::mem::take(&mut self.timed_actions) {
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(secs));
+                        tracing::info!("test action after {secs} s: {action:?}");
+                        let _ = proxy.send_event(NetEvent::Toolbar(action));
+                    });
+                }
                 if let Some(secs) = self.screenshot_after.take() {
                     let proxy = self.proxy.clone();
                     std::thread::spawn(move || {

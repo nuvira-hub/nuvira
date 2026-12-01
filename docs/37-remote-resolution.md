@@ -56,4 +56,11 @@ Tried on a laptop panel 2026-11-26 (Lenovo i7-8550U, Ubuntu 26.10 live, GNOME on
 
 The same panel under Windows 11 (same day): 1366x768 to 1280x720 for a 1280x720 viewer area (Media Foundation encoder at the new size), 1366x768 back at the end of the session.
 
-Not tried yet: a Windows PC with two monitors, an NVIDIA or AMD driver on Windows.
+Two monitors on Windows, 2026-12-01 (PC-STUDIO-NUC, Windows 11, Intel graphics, two 1920x1080 monitors side by side, primary on the left; viewer on PC-LABORATORIO with `--adapt-resolution` and the test option `--actions`), the layout read every 200 ms with `EnumDisplaySettings`:
+
+- Screen 1 adapted to 1280x720 for a 1280x720 area: Windows moved the second monitor from 1920,0 to 1280,0 by itself (no gap); put back, both at their positions again, 1920x1080, same refresh rates (59 and 60 Hz).
+- Switch to screen 2: screen 1 put back, screen 2 adapted (1920,0 1280x720); switch to "All": screen 2 put back, no change ("All" is never adapted); back to screen 1: adapted again; button off: put back.
+- The agent killed with screen 2 at 1280x720: `resolution.txt` held `\\.\DISPLAY4`, the screen stayed changed; the agent started again put it back at once and removed the file.
+- With privacy mode on: see [24-privacy-mode.md](24-privacy-mode.md) (the black windows follow the new layout).
+
+Not tried yet: an NVIDIA or AMD driver on Windows; two monitors on Linux and macOS.
