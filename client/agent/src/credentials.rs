@@ -41,6 +41,9 @@ pub(crate) const NOT_PASSWORD_FIELD: &str = "@agent.credential_not_password_fiel
 pub(crate) const NOT_USER_FIELD: &str = "@agent.credential_not_user_field";
 pub(crate) const DESKTOP_CHANGED: &str = "@agent.credential_desktop_changed";
 pub(crate) const FAILED: &str = "@agent.credential_failed";
+/// A user name or password with control characters is never typed.
+pub(crate) const CONTROL_CHARACTERS: &str =
+    "@agent.credential_failed: control characters in the saved credential";
 
 /// Clock difference allowed with the server: the credential's `expires` (server
 /// clock, 60 s after it was sent) is compared with this computer's clock, and
@@ -92,6 +95,12 @@ impl Secret {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// It has a control character (a line break, a tab…): typed, it would be
+    /// a key (Enter in the middle of a user name sends the prompt too early).
+    pub(crate) fn has_control(&self) -> bool {
+        self.0.chars().any(char::is_control)
     }
 
     /// The text as UTF-16 units, wiped when dropped too.
@@ -295,6 +304,11 @@ pub(crate) fn check(request: &Request, now: i64, refused: Option<&'static str>) 
     if now > request.expires.saturating_add(CLOCK_TOLERANCE_S) {
         return Err(EXPIRED);
     }
+    // The server refuses them when the credential is saved; an older server
+    // may not.
+    if request.user.has_control() || request.password.has_control() {
+        return Err(CONTROL_CHARACTERS);
+    }
     match refused {
         Some(reason) => Err(reason),
         None => Ok(()),
@@ -465,6 +479,22 @@ mod tests {
             expires,
             account: "Tech".into(),
         })
+    }
+
+    /// A line break or a tab in the user name or password is never typed.
+    #[test]
+    fn control_characters_refused() {
+        let now = 1_000;
+        let mut r = request("r1", "s1", now + 60);
+        assert_eq!(check(&r, now, None), Ok(()));
+        r.user = Secret::new(".\nuvira".into());
+        assert_eq!(check(&r, now, None), Err(CONTROL_CHARACTERS));
+        let mut r = request("r2", "s1", now + 60);
+        r.password = Secret::new("pass\tword".into());
+        assert_eq!(check(&r, now, None), Err(CONTROL_CHARACTERS));
+        let mut r = request("r3", "s1", now + 60);
+        r.user = Secret::new(".\\nuvira".into());
+        assert_eq!(check(&r, now, None), Ok(()), "a backslash is not a control character");
     }
 
     /// Never the user name nor the password in a Debug (a log line, a panic).
