@@ -373,6 +373,8 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         no_screen: args.no_screen,
         tools: Default::default(),
         sys_link: None,
+        camera: Default::default(),
+        cam_link: None,
         system_tools: (false, false),
         fm_offered: false,
         terminals: Default::default(),

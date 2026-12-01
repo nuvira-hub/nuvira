@@ -1,6 +1,7 @@
 //! What happens in the session, for the recording's events track (`mp4.rs`, see
 //! docs/31-session-recording.md, "Events in the recording"): files, chat, clipboard,
-//! terminals, tunnels, permissions, privacy, lock, restart, guests, system tools.
+//! terminals, tunnels, permissions, privacy, lock, restart, guests, system tools,
+//! the remote camera.
 //!
 //! The places where the viewer sees these call the functions below from any thread;
 //! each event gets its time (our clock) and goes into a queue that the decoding
@@ -363,6 +364,39 @@ pub fn service(name: &str, action: &str, start: &str) {
     push(event("service", fields, text));
 }
 
+/// The remote camera shown: its first picture (`name` the camera, the picture's size).
+pub fn camera_on(name: &str, width: u32, height: u32) {
+    if !on() {
+        return;
+    }
+    let name = cut(name, MAX_STRING);
+    let size = format!("{width}x{height}");
+    let text = match name.is_empty() {
+        true => tf("recev.camera_on_unnamed", &[("size", &size)]),
+        false => tf("recev.camera_on", &[("name", &name), ("size", &size)]),
+    };
+    let mut fields = Vec::new();
+    if !name.is_empty() {
+        fields.push(("n", Value::from(name)));
+    }
+    fields.push(("w", Value::from(width)));
+    fields.push(("h", Value::from(height)));
+    push(event("camera_on", fields, text));
+}
+
+/// The remote camera no longer shown; `by` `viewer` (the technician closed it) or
+/// `person` (stopped at the computer) when known.
+pub fn camera_off(by: Option<&str>) {
+    if !on() {
+        return;
+    }
+    let (key, fields) = match by {
+        Some(by @ ("viewer" | "person")) => (format!("recev.camera_off_{by}"), vec![("by", Value::from(by))]),
+        _ => ("recev.camera_off".to_string(), Vec::new()),
+    };
+    push(event("camera_off", fields, t(&key)));
+}
+
 /// The first event of a part after the first: the picture of `width` x `height`
 /// starts a new file (written by the recorder itself, not queued).
 pub fn screen(width: u32, height: u32) -> Event {
@@ -457,6 +491,11 @@ mod tests {
         service("Spooler", "set_start", "manual");
         service("Spooler", "restart", "");
         service("Spooler", "delete", "");
+        camera_on("Integrated Camera", 1280, 720);
+        camera_on("", 640, 480);
+        camera_off(Some("viewer"));
+        camera_off(Some("person"));
+        camera_off(None);
         let events = take();
         set_on(false);
         let jsons: Vec<&str> = events.iter().map(|e| e.json.as_str()).collect();
@@ -483,6 +522,11 @@ mod tests {
                 r#"{"k":"proc_end","n":"notepad.exe","pid":42}"#,
                 r#"{"k":"service","n":"Spooler","a":"start_type","v":"manual"}"#,
                 r#"{"k":"service","n":"Spooler","a":"restart"}"#,
+                r#"{"k":"camera_on","n":"Integrated Camera","w":1280,"h":720}"#,
+                r#"{"k":"camera_on","w":640,"h":480}"#,
+                r#"{"k":"camera_off","by":"viewer"}"#,
+                r#"{"k":"camera_off","by":"person"}"#,
+                r#"{"k":"camera_off"}"#,
             ]
         );
         // Every text is translated (no key left as it is).

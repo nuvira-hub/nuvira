@@ -41,7 +41,7 @@ async fn run_session(
     password: Option<String>,
     proxy: EventLoopProxy<NetEvent>,
     (slot, recording): (Arc<FrameSlot>, Arc<crate::recorder::Switch>),
-    (mut input_rx, mut control_rx, mut files_rx, downloads, (mut terminals_rx, mut tunnels_rx, mut systools_rx)): SessionChannels,
+    (mut input_rx, mut control_rx, mut files_rx, downloads, (mut terminals_rx, mut tunnels_rx, mut systools_rx, camera_rx)): SessionChannels,
     (terminal_only, no_screen): (bool, bool),
     recorder: &Mutex<Option<nuvira_transport::stats::Recorder>>,
 ) -> Result<()> {
@@ -231,6 +231,9 @@ async fn run_session(
             std::future::pending::<anyhow::Result<()>>().await
         }
     };
+
+    // The remote camera: each opening of the camera window on a stream of its own.
+    let camera = super::camera::serve(conn.clone(), camera_rx, proxy.clone());
 
     // TCP tunnels: a listener on this computer for each one, a stream for each connection.
     let tunnels = {
@@ -599,6 +602,7 @@ async fn run_session(
                             resolution: p.resolution,
                             audio: p.audio,
                             system: p.system,
+                            camera: p.camera,
                             switched_off: p.switched_off,
                         });
                     }
@@ -757,6 +761,7 @@ async fn run_session(
         r = streams => r.context("streams from the agent"),
         r = terminals => r,
         r = systools => r,
+        r = camera => r,
         r = tunnels => r,
     };
     // The agent ended the session with a reason ("@key"): e.g. a time without activity.

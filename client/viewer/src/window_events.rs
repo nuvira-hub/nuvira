@@ -54,6 +54,10 @@ impl App {
             self.tunnels.window_event(&event);
             return;
         }
+        if self.camera.owns(id) {
+            self.camera.window_event(&event);
+            return;
+        }
         if self.printing.owns(id) {
             self.printing.window_event(&event);
             return;

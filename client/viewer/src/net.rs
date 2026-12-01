@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use winit::event_loop::EventLoopProxy;
 
 mod audio;
+mod camera;
 mod connect;
 mod session;
 mod streams;
@@ -89,6 +90,8 @@ pub enum NetEvent {
         annotations: bool,
         /// It serves the system tools: processes, services, logs (StreamOpen.system).
         system_tools: bool,
+        /// Its camera may be asked for (StreamOpen.camera, S5).
+        camera: bool,
     },
     /// Whether the microphone is played there, or why not ("@key").
     Microphone {
@@ -150,6 +153,23 @@ pub enum NetEvent {
     },
     /// Message of the Tools window's page.
     ToolsPage(String),
+    /// Answer of the agent on the camera stream `id` (the person's answer, or
+    /// another camera opened).
+    CameraAnswer {
+        id: u32,
+        answer: nuvira_proto::v1::CameraAnswer,
+    },
+    /// A camera picture of the stream `id` is in the camera window's slot.
+    CameraFrame {
+        id: u32,
+    },
+    /// The camera stream `id` ended; `error` when it broke.
+    CameraClosed {
+        id: u32,
+        error: String,
+    },
+    /// Message of the camera window's page.
+    CameraPage(String),
     /// A text exported from the Tools window was written (`Ok`: the file), or why not
     /// (`Err("")`: the dialog was cancelled).
     ToolsSaved(Result<std::path::PathBuf, String>),
@@ -171,6 +191,8 @@ pub enum NetEvent {
         audio: bool,
         /// The system tools (processes, services, logs).
         system: bool,
+        /// The remote camera may be asked for (the person is still asked every time).
+        camera: bool,
         /// Switched off by the person there ("input", "clipboard", "files", …).
         switched_off: Vec<String>,
     },
@@ -365,7 +387,12 @@ type SessionChannels = (
     mpsc::UnboundedReceiver<Msg>,
     mpsc::UnboundedReceiver<Outgoing>,
     Downloads,
-    (mpsc::UnboundedReceiver<TermCmd>, mpsc::UnboundedReceiver<TunnelCmd>, mpsc::UnboundedReceiver<SysCmd>),
+    (
+        mpsc::UnboundedReceiver<TermCmd>,
+        mpsc::UnboundedReceiver<TunnelCmd>,
+        mpsc::UnboundedReceiver<SysCmd>,
+        mpsc::UnboundedReceiver<CamCmd>,
+    ),
 );
 
 /// Commands for the remote terminals, from the windows to the network.
@@ -382,6 +409,15 @@ pub enum SysCmd {
     Open { id: u32 },
     Request { id: u32, request: nuvira_proto::v1::SystemRequest },
     /// Closing the stream (the window closed).
+    Close { id: u32 },
+}
+
+/// The remote camera: each opening of the camera window has a stream of its own.
+pub enum CamCmd {
+    /// Asks for camera `device`; its pictures go to `slot`.
+    Open { id: u32, device: u32, slot: Arc<FrameSlot> },
+    Control { id: u32, control: nuvira_proto::v1::CameraControl },
+    /// Closing the stream (the window closed, or it asks again).
     Close { id: u32 },
 }
 
@@ -415,6 +451,8 @@ pub struct Session {
     pub tunnels: mpsc::UnboundedSender<TunnelCmd>,
     /// System tools (Tools windows).
     pub systools: mpsc::UnboundedSender<SysCmd>,
+    /// The remote camera (camera window).
+    pub camera: mpsc::UnboundedSender<CamCmd>,
     /// To be joined before exiting; `None` when the thread could not be started (the
     /// window was told with `Disconnected`).
     pub thread: Option<std::thread::JoinHandle<()>>,
@@ -434,6 +472,7 @@ pub fn start(
     let (terminals_tx, terminals_rx) = mpsc::unbounded_channel();
     let (tunnels_tx, tunnels_rx) = mpsc::unbounded_channel();
     let (systools_tx, systools_rx) = mpsc::unbounded_channel();
+    let (camera_tx, camera_rx) = mpsc::unbounded_channel();
     let (control_tx, control_rx) = mpsc::unbounded_channel();
     let (files_tx, files_rx) = mpsc::unbounded_channel();
     let downloads = Downloads::default();
@@ -452,7 +491,7 @@ pub fn start(
                     return;
                 }
             };
-            let channels = (input_rx, control_rx, files_rx, session_downloads, (terminals_rx, tunnels_rx, systools_rx));
+            let channels = (input_rx, control_rx, files_rx, session_downloads, (terminals_rx, tunnels_rx, systools_rx, camera_rx));
             let mode = (terminal_only, no_screen);
             let (reason, retry) = match rt.block_on(session(target, password, proxy.clone(), (slot, recording), channels, mode)) {
                 Ok(()) => ("session ended".to_string(), true),
@@ -469,7 +508,7 @@ pub fn start(
             let _ = failed.send_event(NetEvent::Disconnected { reason, retry: false });
         })
         .ok();
-    Session { input: input_tx, control: control_tx, files: files_tx, downloads, terminals: terminals_tx, tunnels: tunnels_tx, systools: systools_tx, thread }
+    Session { input: input_tx, control: control_tx, files: files_tx, downloads, terminals: terminals_tx, tunnels: tunnels_tx, systools: systools_tx, camera: camera_tx, thread }
 }
 
 /// The agent refused the access, with its reason ("@key" or text).

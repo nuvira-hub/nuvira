@@ -38,7 +38,7 @@ Dark bar at the top centre of the session window (`client/viewer/src/toolbar.rs`
 The bar grew to some twenty buttons, so the occasional ones are grouped in three drop-downs:
 
 - **View ▾**: the quality (Balanced, Sharp, Smooth), the screens (1, 2…, All), adapt the remote resolution, real size.
-- **Tools ▾**: send files, file manager, terminal, tunnels, record the session.
+- **Tools ▾**: send files, file manager, terminal, system tools, remote camera (S5: only when the agent offers it and the session allows it; it opens the camera window, and the person at the computer is asked every time), tunnels, record the session.
 - **Actions ▾**: switch sides, hand the session over (it opens the guests' menu), view only, privacy mode, lock when the session ends, restart.
 - **In the bar**: chat, sound, microphone, pen, screenshot, Ctrl+Alt+Del (Windows agents), full screen, collapse, close.
 
