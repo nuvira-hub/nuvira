@@ -85,7 +85,10 @@ function showBookMessage(text, ok = false) {
 }
 
 function paintBookMessage(serverError) {
-  if (serverError) bookMessage = { text: null, ok: false };
+  // "Sign-in expired" comes with the return to the sign-in form; the next refresh,
+  // already signed out, has no error: kept as the page's own message until the next
+  // action, so that whoever comes back later still sees why they were signed out.
+  if (serverError) bookMessage = { text: serverError === t("err.session_expired") ? serverError : null, ok: false };
   showMessage("address-book-message", serverError ?? bookMessage.text);
   $("address-book-message").classList.toggle("ok", !serverError && bookMessage.ok && Boolean(bookMessage.text));
 }
