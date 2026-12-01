@@ -84,6 +84,10 @@ pub fn installed_program() -> std::path::PathBuf {
 #[cfg(windows)]
 mod scm;
 #[cfg(windows)]
+mod swap;
+#[cfg(windows)]
+pub use swap::{clean_aside, move_file, put_aside};
+#[cfg(windows)]
 mod update;
 #[cfg(windows)]
 pub mod webview2;
