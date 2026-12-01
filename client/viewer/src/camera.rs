@@ -578,13 +578,24 @@ pub(crate) fn end_text(end: &End, agent: &str) -> String {
             // A key this viewer does not know (a newer agent): said as a refusal.
             match text.starts_with('@') || text.is_empty() {
                 true => tf("camera.refused", &[("reason", error)]),
-                false => text,
+                // The agent's texts are written to follow "access denied: ":
+                // shown on their own they start with a capital letter.
+                false => sentence(&text),
             }
         }
         End::Stopped => tf("camera.stopped", &[("agent", agent)]),
         End::Failed(reason) => tf("camera.failed", &[("reason", reason)]),
         End::NotAllowed => t("camera.not_allowed"),
         End::SessionEnded => t("camera.session_ended"),
+    }
+}
+
+/// `text` with its first letter in upper case.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
@@ -740,7 +751,7 @@ mod tests {
             // The agent's keys are not in this build yet: said as a refusal.
             assert!(text.contains("@agent.camera_not_accepted") && !text.contains("{reason}"), "{text}");
         } else {
-            assert_eq!(text, not_accepted);
+            assert_eq!(text, sentence(&not_accepted));
         }
         let unknown = end_text(&End::Refused("@agent.camera_newer: x".into()), "PC");
         assert!(unknown.contains("@agent.camera_newer: x") && !unknown.contains('{'), "{unknown}");
@@ -749,5 +760,8 @@ mod tests {
             assert!(!text.starts_with("camera.") && !text.contains('{'), "{text}");
         }
         assert!(end_text(&End::Stopped, "PC").contains("PC"));
+        assert_eq!(sentence("la fotocamera è usata"), "La fotocamera è usata");
+        assert_eq!(sentence("état"), "État");
+        assert_eq!(sentence(""), "");
     }
 }
