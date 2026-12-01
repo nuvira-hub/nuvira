@@ -316,6 +316,18 @@ func (s *Server) handle(ctx context.Context, conn *quic.Conn) error {
 					d.NetworkScan(c.device.ID, m.NetworkScan)
 				}
 			}
+		case *pb.ClientMessage_CredentialResult:
+			// Saved credentials (S6): only the device's own connection, which is
+			// the one the credential was sent on; an apiOnly one with the same
+			// key (a viewer, the app's address book) is not the agent.
+			if c.apiOnly {
+				break
+			}
+			for _, mod := range s.modules {
+				if d, ok := mod.(ext.CredentialDesk); ok {
+					d.CredentialResult(c.device.ID, m.CredentialResult)
+				}
+			}
 		default:
 			// A message of a newer app (or a Register sent again): ignored, so
 			// that new kinds of messages need no new server.
@@ -541,6 +553,19 @@ func (s *Server) SendScanNetwork(deviceID string, req *pb.ScanNetwork) bool {
 		return false
 	}
 	return c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_ScanNetwork{ScanNetwork: req}}) == nil
+}
+
+// SendCredential sends a saved credential (S6) to the device's own signalling
+// connection: s.online holds only those (setOnline skips apiOnly connections).
+// The message carries a password: it is never logged.
+func (s *Server) SendCredential(deviceID string, cred *pb.Credential) bool {
+	s.mu.Lock()
+	c := s.online[deviceID]
+	s.mu.Unlock()
+	if c == nil || c.apiOnly {
+		return false
+	}
+	return c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_Credential{Credential: cred}}) == nil
 }
 
 // SendSupportStatus tells a connected device the state of its support request.
