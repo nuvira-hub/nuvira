@@ -134,10 +134,21 @@ The viewer shows the reason (keys `@agent.credential_*`):
 - The focused field must be the right one: the technician clicks into it first.
   A program that does not mark its password field for UI Automation
   (`IsPassword`) is refused; nothing is typed.
-- Whether the sign-in screen and the UAC prompt take `KEYEVENTF_UNICODE` is to
-  be seen in the live tests; the keys of the layout are the fallback
-  (`NUVIRA_CREDENTIAL_TYPING=keys`). With Caps Lock on the keys mode turns the
-  Shift of letters around.
+- `KEYEVENTF_UNICODE` is taken by the lock screen, the sign-in screen and the
+  UAC credential prompt of Windows 11 (live test 2026-12-01); the keys of the
+  layout stay as a fallback (`NUVIRA_CREDENTIAL_TYPING=keys`, not needed so
+  far). With Caps Lock on the keys mode turns the Shift of letters around.
+- At the sign-in screen the password box must have the caret: right after the
+  screen appears the focus can be on the user's tile, and the request is
+  refused (nothing typed) until the technician clicks into the box.
+- On a computer in a domain the UAC prompt takes the user name as a domain one:
+  a local account is written `.\Administrator` (or `COMPUTER\Administrator`).
+- A user name or password with control characters (a line break, a tab) is
+  refused when saved and never typed (it would be a key: Enter in the middle).
+- A session that ends because the person signs out has no report from the agent:
+  its uses are in the audit and in the recording, not in the session's count.
+- Refusals by the server (rules, rate limits, permissions) are in the audit only;
+  the recording marks what the agent answered.
 - What the technician does with the keyboard at the same moment is not held
   back: their keys could mix with the typed ones.
 - The person at the computer sees the dots appear in the field, and the strip
@@ -153,7 +164,24 @@ the middle; Enter only at the end), the redacted Debug; the switch, the rules,
 the report's count, the app's event (`ipc.rs`), the access profile accepting
 `credentials`.
 
-Not tried yet (live tests on the Windows service agent to come): the UAC
-credential prompt, the lock screen and the sign-in screen after sign-out, user
-name and password with Tab, Enter, a wrong focus, `KEYEVENTF_UNICODE` versus the
-layout's keys on each of them, and the grep of every log for the test password.
+Live, 2026-12-01 (Windows 11 VM in a domain, the service's agent; viewer on
+Windows 10; NuviraHub Pro test server; details in nuvira-pro
+docs/internal/50, S6):
+
+- lock screen: "Type password" + Enter unlocked the session;
+- UAC credential prompt (administrators asked for credentials): "Type user name
+  and password" + Enter opened an elevated command prompt (High integrity);
+- sign-in screen after a sign-out: signed in, after a click into the box (the
+  first request, with the focus on the user's tile, was refused);
+- Notepad in focus on the desktop: refused (`not_password_field`), nothing
+  typed;
+- the switch "Saved credentials" off at the computer: the menu goes away, the
+  window says not allowed; the Pro rule: refused by the server; the rate limit:
+  refused after five a minute; the strip line at the computer;
+- the test password found in no log (server, agent, service, app, viewer,
+  upload), no database page (only ciphertext), no recording (server and
+  technician's copies), no webhook, no helpdesk note.
+
+Not tried: macOS and Linux (not offered by design), the keys mode
+(`NUVIRA_CREDENTIAL_TYPING=keys`, Unicode was taken everywhere), a computer not
+in a domain for the UAC prompt (same prompt, user name without `.\`).
