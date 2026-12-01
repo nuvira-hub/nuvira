@@ -162,6 +162,7 @@ impl ServerAgent {
             permanent_password_hash: spec.permanent_hash,
             info_file: Some(dir.join("info.txt")),
             unattended: false,
+            app: false,
         };
         let password = Arc::new(Mutex::new(PASSWORD.to_string()));
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
