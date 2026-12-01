@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nuvira-hub/nuvira/server/internal/limits"
+	"github.com/nuvira-hub/nuvira/server/internal/proxytrust"
 )
 
 type fromPacket struct {
@@ -174,8 +175,9 @@ func TestCharacterisesWebSocketAnyOriginManyConnections(t *testing.T) {
 	}
 }
 
-// More remoteHost cases: only the last header line counts, link-local peers are
-// not trusted as proxies, the header is ignored from public peers.
+// More remoteHost cases: only the last header line counts; with no
+// NUVIRA_TRUSTED_PROXIES only loopback is a proxy, so the header of a LAN peer
+// (private, link-local, CGNAT) is ignored like that of a public one.
 func TestRemoteHostMoreCases(t *testing.T) {
 	for _, c := range []struct {
 		remote string
@@ -184,16 +186,43 @@ func TestRemoteHostMoreCases(t *testing.T) {
 	}{
 		{"127.0.0.1:1", []string{"1.1.1.1", "2.2.2.2, 3.3.3.3"}, "3.3.3.3"},
 		{"127.0.0.1:1", []string{"1.1.1.1", "garbage"}, "127.0.0.1"}, // last line unreadable: the first is not used
-		{"10.0.0.2:1", []string{"2001:db8::7"}, "2001:db8::7"},
-		{"172.16.0.1:1", []string{" 4.4.4.4 "}, "4.4.4.4"},
-		{"[fd00::1]:1", []string{"5.5.5.5"}, "5.5.5.5"},
-		{"169.254.1.1:1", []string{"6.6.6.6"}, "169.254.1.1"}, // link-local: not a trusted proxy
+		{"10.0.0.2:1", []string{"2001:db8::7"}, "10.0.0.2"},          // LAN peer, not listed: ignored
+		{"172.16.0.1:1", []string{" 4.4.4.4 "}, "172.16.0.1"},
+		{"[fd00::1]:1", []string{"5.5.5.5"}, "fd00::1"},
+		{"169.254.1.1:1", []string{"6.6.6.6"}, "169.254.1.1"},
 		{"[fe80::1]:1", []string{"6.6.6.6"}, "fe80::1"},
-		{"100.64.0.1:1", []string{"7.7.7.7"}, "100.64.0.1"}, // CGNAT is not private
-		{"127.0.0.1:1", []string{"::ffff:8.8.8.8"}, "::ffff:8.8.8.8"},
+		{"100.64.0.1:1", []string{"7.7.7.7"}, "100.64.0.1"},
+		{"127.0.0.1:1", []string{"::ffff:8.8.8.8"}, "8.8.8.8"}, // one spelling per address (limits)
 		{"not-an-address", []string{"9.9.9.9"}, "not-an-address"},
+		// A LAN peer writing 127.0.0.1 passed the Pro allow-list (MSI-UBUNTU
+		// 2026-12-01); now its header is not read at all.
+		{"192.168.178.185:1", []string{"127.0.0.1"}, "192.168.178.185"},
+		{"10.0.0.2:1", []string{"::1"}, "10.0.0.2"},
+		{"127.0.0.1:1", []string{"127.0.0.1"}, "127.0.0.1"},
 	} {
 		req := &http.Request{RemoteAddr: c.remote, Header: http.Header{"X-Forwarded-For": c.fwd}}
+		if got := remoteHost(req); got != c.want {
+			t.Errorf("%s + %q: %s, want %s", c.remote, c.fwd, got, c.want)
+		}
+	}
+}
+
+// A proxy listed in NUVIRA_TRUSTED_PROXIES (e.g. Caddy in a Docker network) is
+// believed; another LAN peer still is not, and a listed proxy cannot forward a
+// loopback client (it is not the server's own machine).
+func TestRemoteHostTrustedProxies(t *testing.T) {
+	if err := proxytrust.Configure("172.18.0.0/16, 192.168.1.20", slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = proxytrust.Configure("", nil) })
+	for _, c := range []struct{ remote, fwd, want string }{
+		{"172.18.0.3:1", "198.51.100.1, 203.0.113.5", "203.0.113.5"},
+		{"192.168.1.20:1", "203.0.113.5", "203.0.113.5"},
+		{"192.168.1.21:1", "203.0.113.5", "192.168.1.21"},
+		{"172.18.0.3:1", "127.0.0.1", "172.18.0.3"},
+		{"127.0.0.1:1", "203.0.113.5", "203.0.113.5"},
+	} {
+		req := &http.Request{RemoteAddr: c.remote, Header: http.Header{"X-Forwarded-For": {c.fwd}}}
 		if got := remoteHost(req); got != c.want {
 			t.Errorf("%s + %q: %s, want %s", c.remote, c.fwd, got, c.want)
 		}

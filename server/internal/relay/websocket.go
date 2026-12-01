@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nuvira-hub/nuvira/server/internal/limits"
+	"github.com/nuvira-hub/nuvira/server/internal/proxytrust"
 )
 
 // WebSockets carries QUIC datagrams inside WebSocket connections, for devices
@@ -176,27 +176,11 @@ func (w *WebSockets) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// remoteHost is the client's address. Behind a reverse proxy (a connection from
-// this machine or the local network) it is the one the proxy adds last to
-// X-Forwarded-For; from the Internet the header is ignored, since anybody can
-// write it (it would dodge blocks and limits).
-func remoteHost(req *http.Request) string {
-	host, _, err := net.SplitHostPort(req.RemoteAddr)
-	if err != nil {
-		host = req.RemoteAddr
-	}
-	peer, err := netip.ParseAddr(host)
-	if err != nil || !(peer.IsLoopback() || peer.IsPrivate()) {
-		return host
-	}
-	if fwd := req.Header.Values("X-Forwarded-For"); len(fwd) > 0 {
-		list := strings.Split(fwd[len(fwd)-1], ",")
-		if last, err := netip.ParseAddr(strings.TrimSpace(list[len(list)-1])); err == nil {
-			return last.String()
-		}
-	}
-	return host
-}
+// remoteHost is the client's address: the peer's, or behind a trusted reverse
+// proxy (on loopback or in NUVIRA_TRUSTED_PROXIES) the one the proxy adds last
+// to X-Forwarded-For; from any other peer the header is ignored, since anybody
+// can write it (it would dodge blocks and limits). See package proxytrust.
+func remoteHost(req *http.Request) string { return proxytrust.Client(req) }
 
 func (w *WebSockets) send(addr wsAddr, b []byte) (int, error) {
 	w.mu.Lock()

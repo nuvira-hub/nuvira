@@ -16,5 +16,8 @@ services:
       - "21116:21116/tcp"
     environment:
       NUVIRA_LOG: info
+      # Behind a reverse proxy (e.g. Nginx Proxy Manager as another app): its
+      # address or network, e.g. 192.168.1.7; see deploy/README.md.
+      # NUVIRA_TRUSTED_PROXIES: ""
     volumes:
       - /mnt/POOL/apps/nuvira-server:/data

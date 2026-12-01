@@ -294,3 +294,18 @@ func TestHTTPIdleTimeout(t *testing.T) {
 		t.Fatalf("WebSocket after the idle timeout: %v", err)
 	}
 }
+
+// A malformed NUVIRA_TRUSTED_PROXIES stops the server at startup, before it
+// opens anything, with an error that names the setting.
+func TestMalformedTrustedProxiesStopsStartup(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	t.Setenv("NUVIRA_DATA_DIR", dir)
+	t.Setenv("NUVIRA_TRUSTED_PROXIES", "172.18.0.0/16, proxy.lan")
+	err := run()
+	if err == nil || !strings.Contains(err.Error(), "NUVIRA_TRUSTED_PROXIES") || !strings.Contains(err.Error(), "proxy.lan") {
+		t.Fatalf("run: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("data folder touched: %v", err)
+	}
+}

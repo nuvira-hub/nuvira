@@ -83,11 +83,19 @@ func (s *Server) upload(c *client, st *quic.Stream) error {
 	// The deadline moves forward as bytes arrive.
 	got, err := io.CopyN(sink, &idleReader{r: r, st: st}, int64(up.Size-offset))
 	complete := err == nil && uint64(got) == up.Size-offset
+	if !complete {
+		// Nothing more is read from the stream: the device is told to stop
+		// sending (STOP_SENDING). Without it a device still sending, because the
+		// sink failed (a full disk), waits forever on the stream's flow control.
+		st.CancelRead(0)
+	}
 	if ferr := sink.Finish(complete); ferr != nil {
 		s.log.Warn("upload not stored", "id", c.device.ID, "name", up.Name, "err", ferr)
 		return answer(&pb.UploadResult{Error: "@server.upload_failed"})
 	}
 	if !complete {
+		// The device learns it failed (if it still reads) and tries again later.
+		_ = answer(&pb.UploadResult{Error: "@server.upload_failed"})
 		return fmt.Errorf("upload interrupted after %d bytes: %w", offset+uint64(got), err)
 	}
 	s.log.Info("file received", "id", c.device.ID, "kind", up.Kind, "session", up.SessionId, "name", up.Name,

@@ -401,6 +401,8 @@ func (s *Server) register(conn *quic.Conn, stream *quic.Stream, read func() (*pb
 		return nil, errors.New("too many new devices from this address")
 	}
 	if err != nil {
+		// The database (a full disk): no device can sign in, the operator must see it.
+		s.log.Error("device not registered", "err", err)
 		return nil, err
 	}
 	c.device = device

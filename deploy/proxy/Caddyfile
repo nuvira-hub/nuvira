@@ -5,7 +5,10 @@
 # UDP 21116 does not go through here: forward it to the server directly.
 #
 # nuvira-server is the container's name on the same Docker network as Caddy;
-# with Caddy on the host use localhost:21116.
+# with Caddy on the host use localhost:21116. Unless Caddy reaches the server
+# on its loopback, list Caddy's address or Docker network on the server in
+# NUVIRA_TRUSTED_PROXIES (e.g. 172.30.0.0/24): otherwise the server ignores
+# X-Forwarded-For/-Proto (see deploy/README.md, "Behind a reverse proxy").
 nuvira.example.com {
 	reverse_proxy nuvira-server:21116
 }

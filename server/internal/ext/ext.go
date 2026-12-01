@@ -202,8 +202,8 @@ type SessionLimiter interface {
 
 // ConnectGuard is implemented by modules that decide which viewers may ask for a
 // connection at all (NuviraHub Pro: the list of allowed addresses). viewerIP is
-// the address the server sees the viewer from (behind a reverse proxy in the
-// LAN, the client's from X-Forwarded-For). A refusal carries the translation
+// the address the server sees the viewer from (behind a trusted reverse proxy,
+// the client's from X-Forwarded-For: see package proxytrust). A refusal carries the translation
 // key the viewer shows. The call is synchronous: keep it short.
 type ConnectGuard interface {
 	AllowConnect(viewerIP, viewerID, agentID string) (ok bool, reason string)

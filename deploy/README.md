@@ -18,6 +18,7 @@ Images for `linux/amd64` and `linux/arm64`, built `FROM scratch` (only the stati
 | Variable | `NUVIRA_LOG` | `info` | `debug`, `info`, `warn` |
 | Variable | `NUVIRA_WS_LISTEN` | `:21116` | `off` disables the WebSocket fallback |
 | Variable | `NUVIRA_RATE_LIMITS` | unset (= `on`) | limits per address on public addresses only; `all` also on local addresses; `off` none (see [Limits per address](#limits-per-address)) |
+| Variable | `NUVIRA_TRUSTED_PROXIES` | unset (= this machine only) | reverse proxies whose `X-Forwarded-For` / `X-Forwarded-Proto` are believed, as IP addresses or networks separated by commas, e.g. `172.30.0.0/24` or `192.168.1.20`; needed when the proxy is not on the server's own machine (another host, another container): see [Behind a reverse proxy](#behind-a-reverse-proxy-https) |
 | Variable | `NUVIRA_PUBLIC_URL` | unset | the server's address from outside, as `https://name` (the web console's address with NuviraHub Pro): the status page shows its name as the address to use from outside; Pro also uses it for the invitation links and single sign-on |
 
 The image runs as user 65532. With a bind mount owned by another user, run the container with that user (`--user UID:GID`) or give the folder to 65532.
@@ -51,7 +52,7 @@ The bursts let an office behind one address restart or install all its PCs at on
 - `all`: local addresses too. Use it when the server sees every client with a local address: behind a userland UDP proxy (rootless Docker or Podman port forwarding, Docker's userland proxy, a UDP load balancer). Docker's default port publishing and the host network keep the real addresses: there the default is right. The start-up log says which mode is active.
 - `off`: no limits at all.
 
-WebSocket clients behind a reverse proxy on the same machine or network are counted by the address the proxy adds last to `X-Forwarded-For`.
+WebSocket clients behind a trusted reverse proxy (on the server's machine or listed in `NUVIRA_TRUSTED_PROXIES`) are counted by the address the proxy adds last to `X-Forwarded-For`; from any other peer the header is ignored.
 
 Other protections, always active: devices **registered and never seen again** are removed from the database after 30 days (a device whose only connection lasted at most 10 minutes, with no alias, not connected, and not in an address book, history, inventory or support queue of the Pro modules); such a device coming back gets a new ID. Idle keep-alive HTTP connections are closed after 2 minutes (WebSocket tunnels are not affected). Blocks of devices, addresses and networks: `nuvira-server block ID|IP|NETWORK`, `unblock`, `blocked` (read by the running server within 30 seconds).
 
@@ -72,7 +73,32 @@ Ready configurations, with the name `nuvira.example.com` to replace:
 - [proxy/traefik-dynamic.yml](proxy/traefik-dynamic.yml): Traefik v3, file provider, with your certificate resolver;
 - Nginx Proxy Manager: a Proxy Host to `nuvira-server` port 21116, scheme http, **Websockets Support** on, SSL certificate from Let's Encrypt with Force SSL.
 
-The names in the files (`nuvira-server:21116`) work with the proxy on the same Docker network as the server; with the proxy on the host use `127.0.0.1:21116`. The proxy has to send `X-Forwarded-For` (all four do): from a local address the server takes the client's address from its last entry, for the limits per address and the Pro console's allowed addresses. With NuviraHub Pro set `NUVIRA_PUBLIC_URL=https://nuvira.example.com`.
+The names in the files (`nuvira-server:21116`) work with the proxy on the same Docker network as the server; with the proxy on the host use `127.0.0.1:21116`. The proxy has to send `X-Forwarded-For` (all four do): the server takes the client's address from its last entry, for the limits per address and the Pro console's allowed addresses and sign-in lock, and reads `X-Forwarded-Proto` to know that the browser used HTTPS. With NuviraHub Pro set `NUVIRA_PUBLIC_URL=https://nuvira.example.com`.
+
+**Tell the server which proxy to believe: `NUVIRA_TRUSTED_PROXIES`.** Anybody can write those headers, so the server believes them only from its own machine (loopback) and from the addresses in `NUVIRA_TRUSTED_PROXIES` (IP addresses or networks, separated by commas; a malformed value stops the server at start-up with a message). From any other peer it ignores them and uses the peer's address; a peer of the local network that sends them anyway gets a warning in the log (once per peer per hour) that names the address to set. Until 0.99.8 every local address was believed, so a PC of the LAN could write any address it liked and dodge the per-address limits and the Pro sign-in lock and allowed addresses. What to set:
+
+- Proxy on the server's machine, server on the host network or run without Docker (`127.0.0.1:21116`): nothing.
+- Proxy and server in containers on the same Docker network (the files above): the network of the two, fixed in the compose file so that it does not change, e.g.
+
+  ```yaml
+  services:
+    nuvira-server:
+      environment:
+        NUVIRA_TRUSTED_PROXIES: 172.30.0.0/24
+      networks: [proxy]
+    caddy:
+      networks: [proxy]
+  networks:
+    proxy:
+      ipam:
+        config:
+          - subnet: 172.30.0.0/24
+  ```
+
+- Proxy on the host, server in a container with its port published (`127.0.0.1:21116` reaches it through Docker): the server sees the Docker network's gateway, e.g. `172.17.0.1` for the default bridge (`docker network inspect bridge`, "Gateway").
+- Proxy on another host or with its own LAN address (Nginx Proxy Manager on a NAS, a container with a macvlan address): that address, e.g. `NUVIRA_TRUSTED_PROXIES=192.168.1.7`.
+
+If unsure, start the server, open the page through the proxy and read the warning in the log: it says what to set. Only the last proxy before the server is read: with two in a row (e.g. a CDN in front of Caddy), the address seen is the first proxy's.
 
 The apps use the tunnel through the proxy when told its address: unattended access `nuvira service install --server nuvira.example.com --server-ws wss://nuvira.example.com/nuvira`; for a single viewer or agent `--server-ws` on the command line. Without it the apps fall back to `ws://name:21116/nuvira`, the TCP port forwarded directly. Over `wss://` the apps accept only a certificate of a public authority (the web roots built in), as Let's Encrypt's: a self-signed certificate or a private CA is refused (`invalid peer certificate`).
 
