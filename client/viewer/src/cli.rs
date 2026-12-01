@@ -461,6 +461,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         closing: false,
         restarting: None,
         restarted: false,
+        signing_in: false,
     };
     for spec in &args.tunnel {
         app.tunnels.add_spec(spec).with_context(|| format!("--tunnel {spec}"))?;

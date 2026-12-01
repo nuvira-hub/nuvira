@@ -96,6 +96,48 @@ pub(crate) fn end_reason(result: &Result<()>, at_computer_told: bool) -> Vec<u8>
 /// refusal of an automatic reopen after it ([`Gate::refuse_reopen`]).
 pub(crate) const ENDED_AT_COMPUTER: &str = "@agent.ended_at_computer";
 
+/// The agent at the sign-in screen ends (someone signed in, its service stops it):
+/// the close reason of its sessions for viewers that connect again by themselves
+/// (`Hello.signin_reconnect`); the agent of the person's desktop takes the same ID
+/// a moment later.
+pub(crate) const SIGNIN_LEFT: &str = "@agent.signin_left";
+
+/// The close reason of a session ended because the agent at the sign-in screen
+/// ends: [`SIGNIN_LEFT`] to viewers that reconnect by themselves, "end of session"
+/// to older ones (a normal end, at once, instead of a picture frozen until their
+/// timeout).
+pub(crate) fn leaving_reason(reconnects: bool) -> Vec<u8> {
+    match reconnects {
+        true => SIGNIN_LEFT.as_bytes().to_vec(),
+        false => b"end of session".to_vec(),
+    }
+}
+
+/// How a session ended besides its own result: the person at the PC ended it, or
+/// the agent is leaving ([`leaving_reason`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum EndedBy {
+    Session,
+    AtComputer,
+    Leaving,
+}
+
+/// The close reason of a session that ended `by` with `result`, for a viewer that
+/// shows the end at the computer (`Hello.end_reason`) and reconnects after the
+/// sign-in screen (`Hello.signin_reconnect`) as it said.
+pub(crate) fn close_reason_of(
+    result: &Result<()>,
+    by: EndedBy,
+    shows_end: bool,
+    reconnects: bool,
+) -> Vec<u8> {
+    match by {
+        EndedBy::Leaving => leaving_reason(reconnects),
+        EndedBy::AtComputer => end_reason(result, shows_end),
+        EndedBy::Session => end_reason(result, false),
+    }
+}
+
 /// The end of the video stream (review AGT-7): the viewer's stop of the video
 /// followed by its close with code 0 is a normal end; a stop without a close, or
 /// a close with another code, stays an error.

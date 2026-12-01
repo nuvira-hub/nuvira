@@ -12,7 +12,7 @@ use nuvira_transport::Fingerprint;
 use tokio::sync::{Notify, mpsc};
 use tracing::{info, warn};
 
-use crate::ending::{closed_normally, end_reason};
+use crate::ending::{EndedBy, closed_normally};
 use crate::policy::{lock_after, set_policy};
 use crate::{
     AgentCommand, AgentEvent, Gate, MAX_PENDING_SESSIONS, Request, ServerOptions, SessionContext, access,
@@ -467,6 +467,10 @@ pub(crate) async fn signal_loop(
                     ctx.end_session.notify_waiters();
                     None
                 }
+                Some(AgentCommand::Leave) => {
+                    crate::leave(ctx).await;
+                    return Ok(());
+                }
                 Some(AgentCommand::RequestSupport { message, invite, user_name, user_email }) => {
                     let ticket = support_ticket();
                     *ctx.support_ticket.lock().expect("support") = Some(ticket.clone());
@@ -762,9 +766,10 @@ async fn relayed_session(
         claimed: AtomicBool::new(false),
         throttled: AtomicBool::new(false),
         end_reason: AtomicBool::new(false),
+        signin_reconnect: AtomicBool::new(false),
         local: None,
     };
-    let mut at_computer = false;
+    let mut ended_by = EndedBy::Session;
     let result = tokio::select! {
         r = async {
             match request.join {
@@ -773,15 +778,14 @@ async fn relayed_session(
             }
         } => r,
         _ = ctx.end_session.notified() => {
-            info!("session ended by the person at the PC");
-            at_computer = true;
+            ended_by = crate::ended_by_notice(ctx);
             Ok(())
         }
     };
     let result = normal_end(result);
     // The whole endpoint is closed: including a connection left over through the relay,
     // which would otherwise keep the agent "busy" until its timeout.
-    endpoint.close(0u32.into(), &end_reason(&result, at_computer && gate.end_reason.load(Ordering::Relaxed)));
+    endpoint.close(0u32.into(), &gate.close_reason(&result, ended_by));
     endpoint.wait_idle().await;
     if result.is_ok() {
         info!("session ended");

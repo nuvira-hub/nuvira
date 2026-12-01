@@ -99,6 +99,14 @@ const RESTART_FIRST_TRY: Duration = Duration::from_secs(20);
 const RESTART_RETRY: Duration = Duration::from_secs(5);
 const RESTART_WAIT: Duration = Duration::from_secs(10 * 60);
 
+/// After the agent at the sign-in screen ended because someone signed in
+/// ("@agent.signin_left"): the first attempt to reach the desktop's agent (it takes
+/// the same ID a moment later), the pause between the following ones and how long
+/// to keep trying (a first sign-in can take a while to start the desktop).
+const SIGNIN_FIRST_TRY: Duration = Duration::from_secs(2);
+const SIGNIN_RETRY: Duration = Duration::from_secs(2);
+const SIGNIN_WAIT: Duration = Duration::from_secs(3 * 60);
+
 /// On Linux the WebViews can be children of the window only under X11 (wry), so
 /// the window goes through XWayland on a Wayland desktop; GTK, which draws them,
 /// is started here.
@@ -430,6 +438,9 @@ struct App {
     restarting: Option<Instant>,
     /// It restarted, but the viewer cannot connect again by itself (no permanent password).
     restarted: bool,
+    /// The wait in `restarting` is for the desktop after a sign-in at the sign-in
+    /// screen ("@agent.signin_left"), not for a restart.
+    signing_in: bool,
 }
 
 impl App {
@@ -751,11 +762,20 @@ impl App {
     }
 
     fn wait_for_restart(&mut self, reason: &str, pause: Duration) {
-        info!("waiting for the remote computer to restart ({reason}); trying again in {} s", pause.as_secs());
+        let (notice, title) = match self.signing_in {
+            true => {
+                info!("waiting for the desktop after the sign-in ({reason}); trying again in {} s", pause.as_secs());
+                ("viewer.waiting_signin", "viewer.title_signing_in")
+            }
+            false => {
+                info!("waiting for the remote computer to restart ({reason}); trying again in {} s", pause.as_secs());
+                ("viewer.waiting_restart", "viewer.title_restarting")
+            }
+        };
         self.drop_session();
-        self.show_notice(tf("viewer.waiting_restart", &[("agent", &self.agent)]));
+        self.show_notice(tf(notice, &[("agent", &self.agent)]));
         if let Some(window) = &self.window {
-            window.set_title(&tf("viewer.title_restarting", &[("agent", &self.agent)]));
+            window.set_title(&tf(title, &[("agent", &self.agent)]));
         }
         if let Some(toolbar) = &self.toolbar {
             toolbar.update("{restart:false}");

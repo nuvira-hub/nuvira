@@ -368,6 +368,11 @@ pub enum AgentCommand {
         no_app: bool,
     },
     EndSession,
+    /// The agent at the sign-in screen is asked to end (its service sends SIGTERM
+    /// when someone signed in): its sessions are closed with the reason first
+    /// ([`leave`]). Never from the app.
+    #[serde(skip)]
+    Leave,
     /// Generates a new temporary password (answer: [`AgentEvent::Password`]).
     NewPassword,
     /// Chat message for the controlling side (session in progress).
@@ -580,6 +585,36 @@ pub async fn serve_direct(
     Ok(())
 }
 
+/// How long the agent that is leaving waits for its sessions to close (its
+/// service kills it 5 s after asking).
+const LEAVE_WAIT: Duration = Duration::from_secs(2);
+
+/// Why `end_session` woke a session: the agent leaving, or the person at the PC.
+fn ended_by_notice(ctx: &SessionContext) -> ending::EndedBy {
+    if ctx.leaving.load(Ordering::Relaxed) {
+        info!("session ended: the agent at the sign-in screen ends");
+        ending::EndedBy::Leaving
+    } else {
+        info!("session ended by the person at the PC");
+        ending::EndedBy::AtComputer
+    }
+}
+
+/// The agent at the sign-in screen ends ([`AgentCommand::Leave`]): every session,
+/// connecting or in progress, is closed with its reason (viewers that know it
+/// connect again to the desktop's agent), and given a moment to close.
+async fn leave(ctx: &SessionContext) {
+    info!(sessions = ctx.attempts.load(Ordering::Relaxed), "the agent ends: its sessions are closed first");
+    ctx.leaving.store(true, Ordering::Relaxed);
+    ctx.end_session.notify_waiters();
+    let deadline = Instant::now() + LEAVE_WAIT;
+    while ctx.attempts.load(Ordering::Relaxed) > 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The close of a direct connection on the local network is not waited for.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
 /// Registers the device with nuvira-server and accepts the incoming sessions.
 /// If the server goes away, it reconnects. It ends only when `commands` is closed.
 pub async fn serve_via_server(
@@ -617,6 +652,7 @@ pub async fn serve_via_server(
         claims: Mutex::new(()),
         waiting: Mutex::new(None),
         end_session: Notify::new(),
+        leaving: AtomicBool::new(false),
         ends: Default::default(),
         hosts: Default::default(),
         shared: Mutex::new(None),
@@ -717,6 +753,9 @@ struct SessionContext {
     /// then reopened) replaces the attempt instead of finding the PC busy.
     waiting: Mutex<Option<(String, Arc<Notify>)>>,
     end_session: Notify,
+    /// The agent is leaving ([`AgentCommand::Leave`]): `end_session` then ends the
+    /// sessions for that reason, not as the person at the PC's end.
+    leaving: AtomicBool,
     /// How each viewer's last session ended: an automatic reopen after a normal end
     /// is refused (`Hello.reopen`, see `reopen`).
     ends: reopen::Ends,

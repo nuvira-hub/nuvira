@@ -11,8 +11,8 @@ use winit::event_loop::ActiveEventLoop;
 use crate::keys::test_key_code;
 use crate::net::NetEvent;
 use crate::{
-    App, HANDOVER_TOKEN, Pointer, RESTART_FIRST_TRY, RESTART_RETRY, RESTART_WAIT, Stats, TAKEOVER_WAIT,
-    closed_text, net, recorder, render, toolbar,
+    App, HANDOVER_TOKEN, Pointer, RESTART_FIRST_TRY, RESTART_RETRY, RESTART_WAIT, SIGNIN_FIRST_TRY, SIGNIN_RETRY,
+    SIGNIN_WAIT, Stats, TAKEOVER_WAIT, closed_text, net, recorder, render, toolbar,
 };
 
 impl App {
@@ -132,8 +132,16 @@ impl App {
                 self.adapt.sent = None;
                 self.adapt.display = 0;
                 if self.restarting.take().is_some() {
-                    info!("connected again after the restart");
-                    self.notice(&t("viewer.restart_back"), false);
+                    match std::mem::take(&mut self.signing_in) {
+                        true => {
+                            info!("connected again after the sign-in");
+                            self.notice(&tf("viewer.signin_back", &[("agent", &agent)]), false);
+                        }
+                        false => {
+                            info!("connected again after the restart");
+                            self.notice(&t("viewer.restart_back"), false);
+                        }
+                    }
                 }
                 if let Some((_, started)) = self.handover_after.as_mut() {
                     started.get_or_insert_with(Instant::now);
@@ -968,19 +976,39 @@ impl App {
                 self.drop_session();
                 self.reconnect_after(Duration::from_millis(if self.input.is_none() { 800 } else { 300 }));
             }
+            // The agent at the sign-in screen ended because someone signed in: the
+            // desktop's agent takes the same ID a moment later, with the same
+            // password (`Hello.signin_reconnect`).
+            NetEvent::Disconnected { reason, .. }
+                if reason == t("agent.signin_left") && self.restarting.is_none() && !self.restarted =>
+            {
+                self.signing_in = true;
+                self.restarting = Some(Instant::now());
+                self.wait_for_restart(&reason, SIGNIN_FIRST_TRY);
+            }
             NetEvent::Disconnected { reason, retry }
-                if retry && self.restarting.is_some_and(|since| since.elapsed() < RESTART_WAIT) =>
+                if retry
+                    && self.restarting.is_some_and(|since| {
+                        since.elapsed() < if self.signing_in { SIGNIN_WAIT } else { RESTART_WAIT }
+                    }) =>
             {
                 // The first time the computer has only just started going down.
                 let first = self.input.is_some() && self.notice.is_none();
-                self.wait_for_restart(&reason, if first { RESTART_FIRST_TRY } else { RESTART_RETRY });
+                let pause = match (self.signing_in, first) {
+                    (true, _) => SIGNIN_RETRY,
+                    (false, true) => RESTART_FIRST_TRY,
+                    (false, false) => RESTART_RETRY,
+                };
+                self.wait_for_restart(&reason, pause);
             }
             NetEvent::Disconnected { reason, .. } if self.restarting.is_some() || self.restarted => {
-                info!("disconnected after the restart: {reason}");
-                self.exit_reason = Some(format!("disconnected after the restart: {reason}"));
-                let message = match self.restarting {
-                    Some(_) => tf("viewer.restart_not_back", &[("agent", &self.agent), ("reason", &reason)]),
-                    None => tf("viewer.restarted", &[("agent", &self.agent)]),
+                let after = if self.signing_in { "the sign-in" } else { "the restart" };
+                info!("disconnected after {after}: {reason}");
+                self.exit_reason = Some(format!("disconnected after {after}: {reason}"));
+                let message = match (self.restarting, self.signing_in) {
+                    (Some(_), true) => tf("viewer.signin_not_back", &[("agent", &self.agent), ("reason", &reason)]),
+                    (Some(_), false) => tf("viewer.restart_not_back", &[("agent", &self.agent), ("reason", &reason)]),
+                    (None, _) => tf("viewer.restarted", &[("agent", &self.agent)]),
                 };
                 self.close_saying(event_loop, message, false);
             }

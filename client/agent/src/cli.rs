@@ -356,6 +356,26 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
                 }
             }
         });
+        // At the sign-in screen its service stops it with SIGTERM when someone signs
+        // in: the viewers are told before it ends, and connect again to the
+        // desktop's agent (`Hello.signin_reconnect`).
+        #[cfg(unix)]
+        if args.signin_screen {
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(mut terminate) => {
+                    let commands = commands_tx.clone();
+                    tokio::spawn(async move {
+                        terminate.recv().await;
+                        info!("asked to end (SIGTERM): closing the sessions first");
+                        let _ = commands.send(crate::AgentCommand::Leave);
+                        // Not connected to the server: nobody reads the command.
+                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                        std::process::exit(0);
+                    });
+                }
+                Err(e) => tracing::warn!("SIGTERM not handled: {e}"),
+            }
+        }
         let _commands = commands_tx;
         crate::serve_via_server(config, opts, password, events_tx, commands_rx).await
     })
