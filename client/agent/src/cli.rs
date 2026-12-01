@@ -177,13 +177,38 @@ fn parse_display(text: &str) -> Result<usize, String> {
 
 /// The agent's command line: `args` as from `std::env::args_os()` (program name first).
 pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
-    let _ = tracing_subscriber::fmt()
-        .with_ansi(ansi_colors())
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,zbus=error".into()),
-        )
-        .try_init();
     let args = Args::parse_from(args);
+    let filter =
+        || tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,zbus=error".into());
+    #[cfg(windows)]
+    let helper = args.camera_helper || args.clipboard_files;
+    #[cfg(not(windows))]
+    let helper = args.camera_helper;
+    if helper {
+        // The helpers' standard output is their answer to the agent (framed
+        // camera data, the clipboard's file list): logs must never go there.
+        // The camera helper writes its own log in the person's data folder
+        // (camera-helper.log, one session's worth, debug level); the others
+        // log to standard error, which nobody reads.
+        let log = args
+            .camera_helper
+            .then(|| {
+                let dir = nuvira_transport::identity::data_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                std::fs::File::create(dir.join("camera-helper.log")).ok()
+            })
+            .flatten();
+        let builder = tracing_subscriber::fmt().with_ansi(false);
+        let _ = match log {
+            Some(file) => builder
+                .with_writer(std::sync::Mutex::new(file))
+                .with_env_filter(tracing_subscriber::EnvFilter::new("info,nuvira_agent::camera=debug"))
+                .try_init(),
+            None => builder.with_writer(std::io::stderr).with_env_filter(filter()).try_init(),
+        };
+    } else {
+        let _ = tracing_subscriber::fmt().with_ansi(ansi_colors()).with_env_filter(filter()).try_init();
+    }
     #[cfg(windows)]
     if args.clipboard_files {
         crate::clip_user::print();

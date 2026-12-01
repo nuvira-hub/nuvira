@@ -35,7 +35,7 @@ use nuvira_proto::v1::{CameraAnswer, CameraControl, CameraOpen, VideoFrame, came
 use nuvira_transport::{FramedRecv, FramedSend};
 use prost::Message;
 use tokio::sync::{mpsc, oneshot};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::AgentEvent;
 use crate::stats::Usage;
@@ -378,16 +378,29 @@ pub(crate) fn capture<C: Cameras>(
         info!(device, width = mode.0, height = mode.1, fps = mode.2, "camera: shown");
         // A keyframe first, whatever the encoder decides.
         let (mut keyframe, mut started, mut last_keyframe) = (true, false, Instant::now());
+        // Counts for the log every 5 s: pictures from the camera, waits with
+        // none, pictures the encoder skipped, frames sent.
+        let (mut got, mut waits, mut skipped, mut sent, mut counted) = (0u32, 0u32, 0u32, 0u32, Instant::now());
         let next = loop {
+            if counted.elapsed() >= Duration::from_secs(5) {
+                debug!(device, got, waits, skipped, sent, "camera: last 5 s");
+                (got, waits, skipped, sent, counted) = (0, 0, 0, 0, Instant::now());
+            }
             match controls_now(&controls, &mut keyframe) {
                 Next::Go => {}
                 Next::Switch(other) => break Some(other),
                 Next::Stop => break None,
             }
             let frame = match camera.next_frame(FRAME_WAIT) {
-                Ok(Some(frame)) => frame,
+                Ok(Some(frame)) => {
+                    got += 1;
+                    frame
+                }
                 // Nothing yet (a covered camera may send nothing): the controls again.
-                Ok(None) => continue,
+                Ok(None) => {
+                    waits += 1;
+                    continue;
+                }
                 Err(e) => {
                     warn!(device, "camera stopped: {e:?}");
                     out(answer(&devices, device, Some(e.to_string()), mode));
@@ -406,7 +419,10 @@ pub(crate) fn capture<C: Cameras>(
             };
             let encoded = match encoder.encode(&image, keyframe) {
                 Ok(Some(encoded)) => encoded,
-                Ok(None) => continue,
+                Ok(None) => {
+                    skipped += 1;
+                    continue;
+                }
                 Err(e) => {
                     warn!("camera: encoding failed: {e:#}");
                     out(answer(&devices, device, Some(format!("{FAILED}: encoding: {e}")), mode));
@@ -432,6 +448,7 @@ pub(crate) fn capture<C: Cameras>(
             if !out(Out::Frame(frame)) {
                 break None;
             }
+            sent += 1;
         };
         // The light goes off before another camera (or the same one again) opens.
         drop(camera);
