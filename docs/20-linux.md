@@ -76,6 +76,8 @@ Tested on Linux Mint 22.3 Cinnamon. `client/capture/src/x11.rs` reads the root w
 
 AltGr from a Windows viewer (review lot 16, after 0.28.0): Windows adds a left Ctrl to AltGr on Italian, German and similar layouts. winit drops it when the right Alt is already queued behind it, but a low-level keyboard hook on the viewer's PC (PowerToys, AutoHotkey, KVM tools) separates the two, and Linux then got Ctrl with AltGr: programs took AltGr+ò as Ctrl+@ and typed nothing. The viewer (and the web client in a Windows browser) now lets that Ctrl go towards Linux as it already did towards a Mac. Tried 2026-11-19 from PC-LABORATORIO (Italian layout, keys sent with SendInput) to the Mint VM (X11, Italian and German layouts, a GTK3 text window); not tried towards a Wayland agent from the Windows viewer (the agent receives the same keys).
 
+Tried on 2026-12-01 with a real keyboard: Windows viewer (Italian layout, typed by a person) to a Kubuntu 26.04 Plasma 6.6 Wayland agent (it_IT): `@ # [ ] { } €` and `ò è ù é à` all arrived right. The viewer sends the physical keys and the remote computer's layout makes the character: Windows' Italian layout also gives `€` with AltGr+5, the Linux one gives `½` there (`€` only with AltGr+E).
+
 ## Hardware encoder (VA-API)
 
 `client/codec/src/vaapi.rs`, branch `linux-privacy-vaapi`: H.264 on Intel (iHD, i965) and AMD (Mesa) graphics cards through VA-API, with libva loaded at run time (`libva.so.2`, `libva-drm.so.2`, present on every desktop distribution): no other package needed, and without it the agent uses OpenH264.

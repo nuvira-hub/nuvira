@@ -15,7 +15,10 @@ nothing is remembered, the next view (also in the same session) asks again.
   ends the view.
 - **Controlled computer**: the app comes to the front with "<technician> wants to
   see your camera", **Allow** / **Don't allow**, and a 30 s countdown (then it is
-  refused; Escape is Don't allow). While the camera is seen the strip at the top
+  refused; Escape is Don't allow). On GNOME (Wayland) a program cannot take the
+  front by itself: GNOME shows a notification "NuviraHub is ready" and the
+  question appears when the person clicks it, while the countdown already runs
+  (seen 2026-12-01, Ubuntu 26.04). While the camera is seen the strip at the top
   says "<technician> is seeing your camera" with a **Stop** button (the session's
   `camera` switch, see [32-session-permissions.md](32-session-permissions.md));
   the camera's own light and the system's indicators show it too (macOS: the
