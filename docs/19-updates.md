@@ -163,6 +163,17 @@ Fedora 44 VM, installation for the whole computer (`nuvira service deploy`), pub
 - 2026-11-12 09:02: "version 0.22.6 available on connect.nuvirahub.dev (this is 0.22.4)", "version 0.22.6 installed" 11 s later.
 - 2026-11-13 12:23, the VM just started: "version 0.24.0 available (this is 0.22.6)", installed 54 s later. The package's script ran the deployment again: the person's agent restarted with the new program at 12:23:37 (`/proc/<pid>/exe` the new `/usr/bin/nuvira`, "0.24.0" in it), registered again with the same ID (462 631 005), the system service restarted at 12:23:59 and found the person's agent keeping the computer's ID.
 
+## Test of 2026-12-01 (app left open across two updates)
+
+W11 VM (W11-NUVIRATEST), a nuvira-server on the VM itself (127.0.0.1:21196) serving the updates, the released programs and a test build of the fix (branch `fix/update-while-app-running`, version raised to 0.99.9 for the build only), all signed with the release key as below and deleted after the test. The scenario ran by itself from a task in the signed-in user's session; the service state was sampled every 5 s.
+- Released 0.99.7 installed with the service, the app opened from Program Files.
+- 0.99.8 (released) published: installed 2 minutes later with the app open, which then ran from `nuvira.old.exe`; the app showed "NuviraHub 0.99.8 has been installed" with "Restart".
+- The same program published as 0.99.8.1, so that the updater of 0.99.8 runs again with the app still open: at 15:02:37, 15:05:38 and 15:08:39 UTC "update failed: moving aside C:\Program Files\nuvira\nuvira.exe: Access is denied. (os error 5)", each time after stopping the service; the service was stopped for 60 s of every 180 s (the rescue task started it), and `update-blocked` was written from the second attempt. The loop of PC-LABORATORIO.
+- The fixed program published as 0.99.9: at the next check (15:11:44) installed with the app still open; the old copy in use went to `nuvira.old-1796137905.exe` (marked in `PendingFileRenameOperations` for deletion at restart), 0.99.8 became `nuvira.old.exe`, the service was down less than 5 s, and the open app showed "NuviraHub 0.99.9 has been installed" with "Restart".
+- With the fixed service: 0.99.9.1 published and `nuvira.exe` held open by another process without delete sharing. "update not started, the service keeps running: ... cannot be moved aside now: The process cannot access the file because it is being used by another process. (os error 32)": same service process before and after, no downtime, no rescue task. 2 minutes later "version 0.99.9.1 did not install at the last attempt: next attempt in 58 minutes"; after a restart of the service "next attempt in 56 minutes" (`update-attempts` "0.99.9.1 1 1796138100"). With the time in the file moved back an hour: the second attempt, again not started, and `update-blocked` written. The open app kept showing the "installed" bar, which comes before the blocked notice.
+- `service.json` made read-only, so that the installation fails after the stop: stopped at 15:24:18, "update failed: writing ...service.json: Access is denied", "service started again on the program in place" at 15:24:19, rescue task removed.
+Afterwards the VM was put back as it was (0.99.6, `nuvira.old.exe` 0.99.5, the service's configuration, policies and backup with the same SHA-256 as before, the same ID on its usual server) and the test files removed.
+
 ## To do
 
 - The server could fetch new versions from GitHub Releases by itself once the repository is public.
