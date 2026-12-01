@@ -70,6 +70,10 @@ pub struct Recorder {
     /// Events of the first part while it may still be dropped (see `on_keyframe`):
     /// they go into the part that replaces it.
     early: Vec<(u64, String, String)>,
+    /// Events seen before the first frame of the recording (a file sent as the
+    /// session starts, while the keyframe asked for is on its way): they go at the
+    /// start of the first part.
+    pending: Vec<(u64, String, String)>,
 }
 
 impl Recorder {
@@ -105,14 +109,21 @@ impl Recorder {
             files: Vec::new(),
             continued,
             early: Vec::new(),
+            pending: Vec::new(),
         }
     }
 
     /// Adds an event seen here at `viewer_us` (our clock, Unix µs): `json` for the
-    /// file, `text` for people. Dropped while no part is being written (before the
-    /// first keyframe); after [`MAX_EVENTS`] in a part, one `more` and then nothing.
+    /// file, `text` for people. Before the first keyframe it waits and goes at the
+    /// start of the first part; after [`MAX_EVENTS`] in a part, one `more` and then
+    /// nothing.
     pub fn event(&mut self, viewer_us: u64, json: &str, text: &str) -> Result<()> {
-        let (Some(offset), Some(part)) = (self.clock_offset, self.part.as_mut()) else { return Ok(()) };
+        let (Some(offset), Some(part)) = (self.clock_offset, self.part.as_mut()) else {
+            if self.pending.len() <= MAX_EVENTS as usize {
+                self.pending.push((viewer_us, json.to_string(), text.to_string()));
+            }
+            return Ok(());
+        };
         // `clock_offset` is our arrival time minus the agent's capture time of the
         // frames (the lowest seen): `viewer_us - offset` is the agent's capture time
         // of the picture shown here at that moment.
@@ -242,7 +253,7 @@ impl Recorder {
             part.event(0, &event.json, &event.text)?;
         }
         self.part = Some(part);
-        for (at, json, text) in early {
+        for (at, json, text) in early.into_iter().chain(std::mem::take(&mut self.pending)) {
             self.event(at, &json, &text)?;
         }
         Ok(())
@@ -707,6 +718,28 @@ mod tests {
         // The early one before the start of the file: at 0; no "screen" (first file).
         let kinds: Vec<(u64, &str)> = cues.iter().map(|c| (c.0, c.1.as_str())).collect();
         assert_eq!(kinds, [(0, r#"{"k":"early"}"#), (333, r#"{"k":"later"}"#)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn events_before_the_first_frame_wait_for_it() {
+        use crate::mp4::parse;
+        let dir = std::env::temp_dir().join(format!("nuvira-rec-test-before-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut rec = Recorder::new(dir.clone(), "test".into(), None, false);
+        // A file sent as the session starts, before the keyframe asked for arrives.
+        rec.event(1_000_000, r#"{"k":"file_out","n":"a.txt"}"#, "a").unwrap();
+        rec.tick().unwrap();
+        for (i, f) in frames(320, 240, 20, 1, 1_500_000).iter().enumerate() {
+            rec.push(f, f.capture_us + 20_000).unwrap();
+            if i == 10 {
+                rec.event(f.capture_us + 20_000, r#"{"k":"later"}"#, "later").unwrap();
+            }
+        }
+        let files = rec.finish().unwrap();
+        let cues = parse::cues(&std::fs::read(&files[0]).unwrap());
+        let kinds: Vec<(u64, &str)> = cues.iter().map(|c| (c.0, c.1.as_str())).collect();
+        assert_eq!(kinds, [(0, r#"{"k":"file_out","n":"a.txt"}"#), (333, r#"{"k":"later"}"#)]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
