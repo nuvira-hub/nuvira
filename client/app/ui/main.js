@@ -452,7 +452,11 @@ function render(state) {
   const camera = session?.camera;
   $("session-camera").classList.toggle("hidden", !camera);
   $("session-camera-stop").classList.toggle("hidden", !camera);
-  if (camera) $("session-camera").textContent = t("session.camera_on", { who: camera });
+  if (camera) {
+    // the badge can be cut on a narrow window: the whole sentence stays in its tooltip
+    $("session-camera").textContent = t("session.camera_on", { who: camera });
+    $("session-camera").title = $("session-camera").textContent;
+  }
   // The technician speaks through this computer's speakers: muted with one click.
   $("session-mic").classList.toggle("hidden", !session?.microphone);
   $("session-mic").textContent = t(session?.microphone_muted ? "session.mic_unmute" : "session.mic_mute");
