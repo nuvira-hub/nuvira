@@ -23,6 +23,7 @@ members = [
     "client/annotate",
     "client/systools",
     "client/diagnostics",
+    "client/camera",
 ]
 
 [workspace.package]
@@ -47,6 +48,7 @@ nuvira-discovery = { path = "client/discovery" }
 nuvira-annotate = { path = "client/annotate" }
 nuvira-systools = { path = "client/systools" }
 nuvira-diagnostics = { path = "client/diagnostics" }
+nuvira-camera = { path = "client/camera" }
 
 anyhow = "1"
 bytes = "1"

@@ -669,6 +669,10 @@ message Hello {
   // with all the tools (terminal, files, processes, services, logs); an older
   // agent sees only terminal_only and gives today's terminal session.
   bool system_tools = 35;
+  // Remote camera (S5, view only). From the agent: it has at least one camera
+  // and an app at the computer that can ask the person; from the viewer: it
+  // can show it. Used only when both set it.
+  bool camera = 36;
 }
 
 // From the agent, after AuthResult and whenever it changes: what the viewer may do
@@ -689,6 +693,9 @@ message Permissions {
   bool audio = 9;
   // System tools: processes, services, logs (StreamOpen.system).
   bool system = 10;
+  // The remote camera may be asked for (switch "camera"; the person is still
+  // asked every time). Switched off during a view: the camera stream is closed.
+  bool camera = 11;
   // What the person at the PC switched off themselves (the rest is by the rules).
   repeated string switched_off = 7;
 }
@@ -709,10 +716,55 @@ message StreamOpen {
     // viewer sends SystemRequest and the agent answers each with a SystemAnswer
     // of the same id, in order, all length-delimited on this stream.
     SystemOpen system = 4;
+    // Remote camera (agents with Hello.camera): the agent asks the person at
+    // the computer (every time, nothing remembered), then writes one
+    // CameraAnswer and, when ok, length-delimited VideoFrame (H.264, a
+    // keyframe first) on this stream until either side closes it; the viewer
+    // may write CameraControl messages. Refusals are CameraAnswer.ok false
+    // with an "@agent.camera_*" error, then the stream is closed.
+    CameraOpen camera = 5;
   }
 }
 
 message SystemOpen {}
+
+message CameraOpen {
+  // Index in CameraAnswer.devices (0 the system's default / first one).
+  uint32 device = 1;
+  // Largest picture wanted (0: the agent's default, 1280x720) and frame rate
+  // (0: 15). The agent picks the camera's nearest mode not above them.
+  uint32 max_width = 2;
+  uint32 max_height = 3;
+  uint32 fps = 4;
+}
+
+message CameraAnswer {
+  bool ok = 1;
+  // "@agent.camera_*" key when not ok: not_accepted, no_answer, no_app,
+  // disabled (setting at the computer), rules (Pro rule), switched_off,
+  // unavailable (no camera / guest / no confirmation step), busy (used by
+  // another program), blocked (OS privacy settings), failed (": detail").
+  string error = 2;
+  // Cameras of the computer, by name, in the agent's order.
+  repeated string devices = 3;
+  // The camera opened and the picture sent.
+  uint32 device = 4;
+  uint32 width = 5;
+  uint32 height = 6;
+  uint32 fps = 7;
+}
+
+// From the viewer on a camera stream.
+message CameraControl {
+  oneof kind {
+    // Switch to another camera (index in CameraAnswer.devices): no new
+    // question to the person; the agent sends a new CameraAnswer (ok, the new
+    // size) before the frames of the new camera.
+    uint32 device = 1;
+    // A keyframe now (after a decoding error).
+    bool keyframe = 2;
+  }
+}
 
 // A request of the system tools. Every change (ending a process, a service
 // action) is shown to the person at the PC as it happens.

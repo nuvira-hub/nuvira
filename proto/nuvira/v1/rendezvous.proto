@@ -104,6 +104,8 @@ message SessionReport {
   uint32 tunnels = 16; // TCP tunnels opened
   uint32 processes_ended = 17;
   uint32 services_changed = 18;
+  // The remote camera was shown in the session (S5).
+  bool camera = 19;
 }
 
 // First message of every device: its Ed25519 public key (32 bytes).
@@ -196,6 +198,8 @@ message Policy {
   bool no_lan_direct = 18;
   // No system tools (processes, services, logs) in sessions.
   bool no_system_tools = 19;
+  // No remote camera in sessions (S5).
+  bool no_camera = 20;
 }
 
 // ---------------------------------------------------------------------------

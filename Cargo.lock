@@ -3734,6 +3734,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuvira-camera"
+version = "0.99.8"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
 name = "nuvira-capture"
 version = "0.99.8"
 dependencies = [
