@@ -18,8 +18,9 @@
 //	               (loopback, always trusted): IP addresses and networks separated
 //	               by commas, e.g. "172.18.0.0/16" for a proxy in a Docker network
 //	               or "192.168.1.20" for one on another host. From any other peer
-//	               the headers are ignored (anybody can write them) and a warning
-//	               is logged (once per peer per hour). Unset: loopback only
+//	               the headers are ignored (anybody can write them); from a local
+//	               address a warning is logged (once per peer per hour). Unset:
+//	               loopback only
 //	NUVIRA_RELAY_FAKE_REFLEXIVE  tests only: announces unreachable public addresses
 //	                   (simulates two devices behind the same router)
 //	NUVIRA_RELAY_IMPAIR  tests only: simulates a worse network on the relay, e.g.

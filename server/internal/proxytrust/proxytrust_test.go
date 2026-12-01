@@ -180,6 +180,7 @@ func TestWarningOncePerPeerPerHour(t *testing.T) {
 	Client(req("127.0.0.1:1", true))
 	Client(req("172.18.0.3:1", true))
 	Client(req("192.168.1.50:1", false))
+	Client(req("203.0.113.5:1", true)) // public: a scanner, not advice to trust it
 	if buf.Len() != 0 {
 		t.Fatalf("logged without reason: %s", buf)
 	}

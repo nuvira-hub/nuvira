@@ -166,8 +166,22 @@ func ForwardedHTTPS(peer string, h http.Header) bool {
 
 // warn logs that a peer sent a forwarding header that is ignored, at most once
 // per peer per hour: a reverse proxy on another host or in a container must be
-// listed in NUVIRA_TRUSTED_PROXIES.
+// listed in NUVIRA_TRUSTED_PROXIES. A public peer is logged at debug level only.
 func warn(peer netip.Addr, header string) {
+	if !local(peer) {
+		// From the Internet it is mostly a scanner or a client trying its
+		// luck: advising to trust it would be wrong (and it must not use up
+		// the memory of the warnings). A proxy on another host or in a
+		// container has a local address.
+		logMu.Lock()
+		log := logger
+		logMu.Unlock()
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Debug("forwarding header from a public peer: ignored", "header", header, "peer", peer.String())
+		return
+	}
 	logMu.Lock()
 	t := now()
 	if last, ok := warned[peer]; ok && t.Sub(last) < warnEvery {
@@ -194,6 +208,15 @@ func warn(peer netip.Addr, header string) {
 	log.Warn("forwarding header from a peer that is not a trusted proxy: ignored, the peer's address is used; "+
 		"if this peer is your reverse proxy, set "+EnvVar+" to its address or network",
 		"header", header, "peer", peer.String(), "example", EnvVar+"="+peer.String())
+}
+
+// cgnat is the shared address space of RFC 6598 (carrier-grade NAT, Tailscale).
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// local tells whether a peer could be a proxy of the server's own network:
+// private, link-local or shared (CGNAT) address.
+func local(ip netip.Addr) bool {
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || cgnat.Contains(ip)
 }
 
 // hostOf is addr without port and brackets.
