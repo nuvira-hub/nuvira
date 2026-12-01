@@ -68,6 +68,11 @@ pub struct Tools {
     stream: u32,
     next_stream: u32,
     offer: Offer,
+    /// Actions asked on the current stream, by request id, for the recording's
+    /// events once the agent says they were done.
+    actions: std::collections::HashMap<u32, system_request::Req>,
+    /// Names of the processes of the last list, by PID.
+    process_names: std::collections::HashMap<u32, String>,
 }
 
 impl Tools {
@@ -123,6 +128,7 @@ impl Tools {
         let Some(link) = &self.link else { return };
         self.next_stream += 1;
         self.stream = self.next_stream;
+        self.actions.clear();
         let _ = link.send(SysCmd::Open { id: self.stream });
         self.push(true);
     }
@@ -199,6 +205,12 @@ impl Tools {
                     return None;
                 };
                 if let (Some(link), true) = (&self.link, self.stream != 0) {
+                    if let Some(
+                        action @ (system_request::Req::EndProcess(_) | system_request::Req::ServiceAction(_)),
+                    ) = &request.req
+                    {
+                        self.actions.insert(request.id, action.clone());
+                    }
                     let _ = link.send(SysCmd::Request { id: self.stream, request });
                 }
             }
@@ -213,11 +225,33 @@ impl Tools {
     }
 
     /// Answer of the agent on the stream `id` (an older stream's are dropped).
-    pub fn answer(&self, id: u32, answer: SystemAnswer) {
+    pub fn answer(&mut self, id: u32, answer: SystemAnswer) {
         if id != self.stream {
             return;
         }
+        self.record(&answer);
         self.script(&format!("tools.answer({})", answer_json(&answer)));
+    }
+
+    /// What the recording keeps of an answer: a process ended, a service changed
+    /// (only when the agent did it).
+    fn record(&mut self, answer: &SystemAnswer) {
+        use system_answer::Answer;
+        if let Some(Answer::Processes(list)) = &answer.answer {
+            self.process_names = list.processes.iter().map(|p| (p.pid, p.name.clone())).collect();
+        }
+        let Some(action) = self.actions.remove(&answer.id) else { return };
+        if !answer.error.is_empty() {
+            return;
+        }
+        match action {
+            system_request::Req::EndProcess(end) => {
+                let name = self.process_names.get(&end.pid).map_or("", String::as_str);
+                crate::events::process_ended(name, end.pid);
+            }
+            system_request::Req::ServiceAction(a) => crate::events::service(&a.name, &a.action, &a.start),
+            _ => {}
+        }
     }
 
     /// The stream `id` ended: the agent closed it, or the session broke.

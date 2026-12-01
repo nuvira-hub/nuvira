@@ -471,6 +471,7 @@ impl App {
                 }
             }
             NetEvent::FileProgress { name, sent, total } => {
+                crate::events::note_size(&name, total);
                 let percent = (sent * 100).checked_div(total).unwrap_or(100);
                 let text = if sent < total {
                     tf("viewer.file_sending", &[("name", &name), ("percent", &percent.to_string())])
@@ -480,6 +481,9 @@ impl App {
                 self.notice(&text, true);
             }
             NetEvent::FileDone { name, ok, message } => {
+                let size = crate::events::take_size(&name);
+                let error = (!ok).then_some(message.as_str());
+                crate::events::file(true, &name, size, crate::events::Via::Send, error);
                 let text = if ok {
                     tf("viewer.file_arrived", &[("name", &name), ("folder", &nuvira_i18n::message(&message))])
                 } else {
@@ -661,6 +665,12 @@ impl App {
                 // What went off stays on screen; what came back only for a while.
                 let sticky = !off.is_empty();
                 let mut said = Vec::new();
+                for name in &off {
+                    crate::events::permission(name, false);
+                }
+                for name in &on {
+                    crate::events::permission(name, true);
+                }
                 if !off.is_empty() {
                     let what = names(off);
                     info!("switched off at the remote computer: {what}");
@@ -686,6 +696,7 @@ impl App {
             }
             NetEvent::ScreenLocked { locked, input } => {
                 info!(locked, input, "remote screen lock state");
+                crate::events::lock(locked);
                 // Kept on screen while locked: on a Mac the lock screen is seen (or a dark
                 // placeholder when there is no picture); the password is typed there.
                 let text = match (locked, input) {
@@ -772,6 +783,7 @@ impl App {
                     let reason = nuvira_i18n::message(&error);
                     self.notice(&tf("viewer.privacy_failed", &[("reason", &reason)]), false);
                 } else if changed {
+                    crate::events::privacy(on);
                     self.notice(&t(if on { "viewer.privacy_on" } else { "viewer.privacy_off" }), false);
                 }
                 self.update_toolbar_state();
@@ -840,10 +852,12 @@ impl App {
                     let (now, before) = (count(&names, name), count(&self.guests, name));
                     for _ in before..now {
                         info!(name, "joined the session");
+                        crate::events::guest(true, name);
                         self.notice(&tf("viewer.guest_joined", &[("name", name)]), false);
                     }
                     for _ in now..before {
                         info!(name, "left the session");
+                        crate::events::guest(false, name);
                         self.notice(&tf("viewer.guest_left", &[("name", name)]), false);
                     }
                 }
@@ -851,6 +865,7 @@ impl App {
             }
             NetEvent::Chat(text) => {
                 info!("chat message received");
+                crate::events::chat(false, &text);
                 if !self.chat.as_ref().is_some_and(|c| c.visible()) {
                     self.show_chat(true);
                 }
@@ -877,9 +892,11 @@ impl App {
                     let reason = nuvira_i18n::message(&error);
                     self.notice(&tf("viewer.restart_failed", &[("reason", &reason)]), false);
                 } else if reconnect {
+                    crate::events::restart();
                     self.restarting = Some(Instant::now());
                     self.notice(&t("viewer.restarting"), true);
                 } else {
+                    crate::events::restart();
                     self.restarted = true;
                 }
             }

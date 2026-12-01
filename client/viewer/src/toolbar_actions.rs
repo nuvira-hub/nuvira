@@ -228,6 +228,7 @@ impl App {
                 }
             }
             Action::ChatSend(text) => {
+                crate::events::chat(true, &text);
                 if let Some(chat) = &self.chat {
                     chat.add(true, &text);
                 }

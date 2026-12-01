@@ -297,6 +297,10 @@ async fn run_session(
     let files_by_clipboard = agent_files && clipboard.is_some();
     let (sharing, mut paste_rx_files) = nuvira_clipboard::Sharing::new();
     let (listed_tx, mut listed_rx) = mpsc::unbounded_channel::<nuvira_proto::v1::ClipboardFiles>();
+    // Files of the agent pasted here, by request: name and size (the recording's events).
+    let pasting: Arc<std::sync::Mutex<std::collections::HashMap<u32, String>>> = Arc::default();
+    // The agent's last list of copied files: its number and the files' names.
+    let mut remote_list: Option<(u32, Vec<String>)> = None;
 
     // After the video one, the agent's unidirectional streams carry images copied to
     // its clipboard, the files downloaded with the file manager and printed documents.
@@ -305,16 +309,26 @@ async fn run_session(
         let sharing = sharing.clone();
         let conn = conn.clone();
         let proxy = proxy.clone();
+        let pasting = pasting.clone();
         async move {
             loop {
                 let mut rx = FramedRecv::new(conn.accept_uni().await?);
                 let (clipboard, proxy, downloads) = (clipboard.clone(), proxy.clone(), downloads.clone());
-                let sharing = sharing.clone();
+                let (sharing, pasting) = (sharing.clone(), pasting.clone());
                 tokio::spawn(async move {
                     let Ok(Some(first)) = rx.recv::<FileChunk>().await else { return };
                     // The answer to a paste here of files copied there.
                     if first.clipboard_file {
-                        sharing.receive(first, rx).await;
+                        let id = first.transfer_id;
+                        let outcome = sharing.receive(first, rx).await;
+                        let name = pasting.lock().expect("pasting").remove(&id);
+                        if let (Some(outcome), Some(name)) = (outcome, name) {
+                            let (bytes, error) = match &outcome {
+                                Ok(got) => (Some(*got), None),
+                                Err(e) => (None, Some(e.as_str())),
+                            };
+                            crate::events::file(false, &name, bytes, crate::events::Via::Clipboard, error);
+                        }
                         return;
                     }
                     if first.transfer_id != 0 {
@@ -350,6 +364,7 @@ async fn run_session(
                     .await
                     {
                         Ok(png) => {
+                            crate::events::clipboard(false, crate::events::Clip::Image(png.len() as u64));
                             if let Some(clipboard) = clipboard {
                                 let _ = clipboard.send(nuvira_clipboard::Content::Image(png).into());
                             }
@@ -454,6 +469,7 @@ async fn run_session(
                 Some(content) = clip_rx.recv(), if clipboard_allowed => match content {
                     nuvira_clipboard::Content::Text(text) => {
                         sharing.forget();
+                        crate::events::clipboard(true, crate::events::Clip::Text(text.len() as u64));
                         ctrl_tx.send(&control(Msg::Clipboard(nuvira_proto::v1::Clipboard { text, ..Default::default() }))).await?;
                     }
                     // Files: listed off the loop, offered to the agent.
@@ -480,18 +496,26 @@ async fn run_session(
                         let conn = conn.clone();
                         tokio::spawn(async move {
                             let header = FileChunk { clipboard_image: true, ..Default::default() };
-                            if let Err(e) = nuvira_transport::send_stream(&conn, header, &png).await {
-                                warn!("clipboard image not sent: {e:#}");
+                            match nuvira_transport::send_stream(&conn, header, &png).await {
+                                Ok(_) => crate::events::clipboard(true, crate::events::Clip::Image(png.len() as u64)),
+                                Err(e) => warn!("clipboard image not sent: {e:#}"),
                             }
                         });
                     }
                 },
                 Some(list) = listed_rx.recv() => {
+                    crate::events::clipboard(true, crate::events::Clip::Files(list.files.len() as u64));
                     ctrl_tx.send(&control(Msg::ClipboardFiles(list))).await?;
                 }
                 // Files of the agent pasted here: their contents asked for.
                 Some(request) = paste_rx_files.recv() => {
                     if files_by_clipboard && clipboard_allowed && files_allowed {
+                        if let Some((list, names)) = &remote_list
+                            && *list == request.list
+                            && let Some(name) = names.get(request.index as usize)
+                        {
+                            pasting.lock().expect("pasting").insert(request.id, name.clone());
+                        }
                         ctrl_tx.send(&control(Msg::ClipboardFileRequest(request))).await?;
                     } else {
                         sharing.refuse(request.id, "files switched off");
@@ -597,6 +621,7 @@ async fn run_session(
                         let _ = proxy.send_event(NetEvent::Restart { ok: r.ok, error: r.error, reconnect: r.reconnect });
                     }
                     Some(ControlMessage { msg: Some(Msg::Clipboard(clip)) }) => {
+                        crate::events::clipboard(false, crate::events::Clip::Text(clip.text.len() as u64));
                         if let Some(clipboard) = &clipboard {
                             let _ = clipboard.send(nuvira_clipboard::Content::Text(clip.text).into());
                         }
@@ -609,6 +634,8 @@ async fn run_session(
                             && let Some(clipboard) = &clipboard
                         {
                             info!(entries = list.files.len(), "files copied there: on the clipboard");
+                            crate::events::clipboard(false, crate::events::Clip::Files(list.files.len() as u64));
+                            remote_list = Some((list.list, list.files.iter().map(|f| f.path.clone()).collect()));
                             let _ = clipboard.send(nuvira_clipboard::Content::RemoteFiles(sharing.remote(list)).into());
                         }
                     }
@@ -617,14 +644,26 @@ async fn run_session(
                         let allowed = files_by_clipboard && clipboard_allowed && files_allowed;
                         let (sharing, conn) = (sharing.clone(), conn.clone());
                         tokio::spawn(async move {
+                            let mut sending = None;
                             let opened = match (allowed, sharing.requested(&request)) {
                                 (false, _) => Err(anyhow::anyhow!("files switched off")),
                                 (true, Err(e)) => Err(e),
                                 (true, Ok(path)) => std::fs::File::open(&path)
-                                    .with_context(|| format!("opening {}", path.display())),
+                                    .with_context(|| format!("opening {}", path.display()))
+                                    .inspect(|f| {
+                                        let size = f.metadata().map_or(0, |m| m.len());
+                                        sending = Some((file_name(&path), size.saturating_sub(request.offset)));
+                                    }),
                             };
-                            if let Err(e) = nuvira_clipboard::Sharing::answer(&conn, &request, opened).await {
+                            let sent = nuvira_clipboard::Sharing::answer(&conn, &request, opened).await;
+                            if let Err(e) = &sent {
                                 warn!("pasted file not sent: {e:#}");
+                            }
+                            // The recording's events: a file of this clipboard pasted there.
+                            if let Some((name, bytes)) = sending {
+                                let error = sent.as_ref().err().map(|e| format!("{e:#}"));
+                                let via = crate::events::Via::Clipboard;
+                                crate::events::file(true, &name, Some(bytes), via, error.as_deref());
                             }
                         });
                     }

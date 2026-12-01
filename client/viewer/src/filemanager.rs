@@ -449,6 +449,8 @@ impl FileManager {
                 t.done = t.total;
             }
             t.message = message;
+            let error = (!ok).then_some(t.message.as_str());
+            crate::events::file(t.upload, &t.name, Some(t.total), crate::events::Via::Manager, error);
             if ok {
                 info!("transfer {id} done: {}", t.message);
             } else {

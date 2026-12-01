@@ -188,15 +188,16 @@ impl Sharing {
 
     /// A stream answering one of this side's requests: its data to the paste
     /// waiting for it. Returns when the stream ends or the paste no longer waits
-    /// (dropping the stream stops the other side).
-    pub async fn receive(&self, first: FileChunk, mut rx: FramedRecv) {
+    /// (dropping the stream stops the other side), with the bytes received or why
+    /// it stopped (`None`: nobody waited for it).
+    pub async fn receive(&self, first: FileChunk, mut rx: FramedRecv) -> Option<Result<u64, String>> {
         let Some(tx) = self.pending.lock().expect("pending").remove(&first.transfer_id) else {
             debug!(id = first.transfer_id, "pasted file nobody waits for");
-            return;
+            return None;
         };
         if !first.error.is_empty() {
-            let _ = tx.send(Err(first.error)).await;
-            return;
+            let _ = tx.send(Err(first.error.clone())).await;
+            return Some(Err(first.error));
         }
         let expected = first.size.saturating_sub(first.offset);
         let mut got = 0u64;
@@ -206,23 +207,25 @@ impl Sharing {
                     got += chunk.data.len() as u64;
                     if got > expected {
                         let _ = tx.send(Err("more data than the file has".into())).await;
-                        return;
+                        return Some(Err("more data than the file has".into()));
                     }
                     if tx.send(Ok(chunk.data)).await.is_err() {
                         debug!(id = first.transfer_id, "paste cancelled");
-                        return;
+                        return Some(Err("paste cancelled".into()));
                     }
                 }
                 Ok(None) => break,
                 Err(e) => {
                     let _ = tx.send(Err(format!("{e:#}"))).await;
-                    return;
+                    return Some(Err(format!("{e:#}")));
                 }
             }
         }
         if got < expected {
             let _ = tx.send(Err("the transfer was interrupted".into())).await;
+            return Some(Err("the transfer was interrupted".into()));
         }
+        Some(Ok(got))
     }
 }
 

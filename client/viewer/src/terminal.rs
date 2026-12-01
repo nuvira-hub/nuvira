@@ -39,6 +39,8 @@ struct TermWindow {
     size: Option<(u16, u16)>,
     /// The stream is open (or has been, and the shell ended).
     started: bool,
+    /// The shell ended (for the recording's events).
+    ended: bool,
 }
 
 #[derive(Default)]
@@ -108,7 +110,7 @@ impl Terminals {
         window.focus_window();
         self.windows.insert(
             window_id,
-            TermWindow { id, window, webview, _context: context, size: None, started: false },
+            TermWindow { id, window, webview, _context: context, size: None, started: false, ended: false },
         );
         Ok(())
     }
@@ -121,6 +123,7 @@ impl Terminals {
             return;
         }
         term.started = true;
+        crate::events::terminal(true);
         let _ = link.send(TermCmd::Open { id: term.id, cols, rows });
     }
 
@@ -159,9 +162,12 @@ impl Terminals {
     }
 
     /// The shell ended (or did not start): the window stays open with the reason.
-    pub fn exited(&self, id: u32, code: i32, error: &str) {
-        if let Some(term) = self.by_id(id) {
+    pub fn exited(&mut self, id: u32, code: i32, error: &str) {
+        if let Some(term) = self.windows.values_mut().find(|t| t.id == id) {
             info!(id, code, error, "terminal ended");
+            if term.started && !std::mem::replace(&mut term.ended, true) {
+                crate::events::terminal(false);
+            }
             let text = match error.is_empty() {
                 true => nuvira_i18n::tf("term.ended", &[("code", &code.to_string())]),
                 false => nuvira_i18n::tf("term.failed", &[("reason", error)]),
@@ -190,6 +196,9 @@ impl Terminals {
         match event {
             WindowEvent::CloseRequested => {
                 if let Some(term) = self.windows.remove(&window) {
+                    if term.started && !term.ended {
+                        crate::events::terminal(false);
+                    }
                     if let Some(link) = &self.link {
                         let _ = link.send(TermCmd::Close { id: term.id });
                     }

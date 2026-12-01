@@ -102,9 +102,13 @@ impl Tunnels {
 
     pub fn listening(&mut self, id: u32, local_port: u16, error: String) {
         if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
+            let was = e.listening;
             e.listening = error.is_empty();
             if e.listening {
                 e.local_port = local_port;
+                if !was {
+                    crate::events::tunnel(true, local_port, &e.host, e.port);
+                }
                 // For scripts and tests reading the output.
                 println!("@tunnel\t{local_port}\t{}:{}", e.host, e.port);
             }
@@ -166,6 +170,9 @@ impl Tunnels {
                 }
             }
             Some("remove") => {
+                if let Some(e) = self.entries.iter().find(|e| e.id == id && e.listening) {
+                    crate::events::tunnel(false, e.local_port, &e.host, e.port);
+                }
                 self.entries.retain(|e| e.id != id);
                 if let Some(link) = &self.link {
                     let _ = link.send(TunnelCmd::Remove { id });
