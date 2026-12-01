@@ -146,6 +146,10 @@ struct Snapshot {
     access: Option<AgentEvent>,
     alias: Option<AgentEvent>,
     microphone: Option<AgentEvent>,
+    /// The question about the camera shown now (remote camera).
+    camera_request: Option<AgentEvent>,
+    /// The technician sees the camera.
+    camera: Option<AgentEvent>,
 }
 
 impl Snapshot {
@@ -166,6 +170,8 @@ impl Snapshot {
                 self.session = None;
                 self.recording = None;
                 self.microphone = None;
+                self.camera = None;
+                self.camera_request = None;
                 self.permissions = None;
                 self.guests = None;
                 return;
@@ -174,11 +180,20 @@ impl Snapshot {
                 self.incoming = None;
                 return;
             }
+            AgentEvent::CameraRequest { .. } => &mut self.camera_request,
+            AgentEvent::CameraRequestClosed { request_id } => {
+                if matches!(&self.camera_request, Some(AgentEvent::CameraRequest { request_id: shown, .. }) if shown == request_id)
+                {
+                    self.camera_request = None;
+                }
+                return;
+            }
             // Chat messages only matter to the app connected at that moment.
             AgentEvent::Chat { .. } | AgentEvent::FileReceived { .. } | AgentEvent::SystemAction { .. } => return,
             // Repeated with the session (an app opened during it still shows the notice).
             AgentEvent::Recording { .. } => &mut self.recording,
             AgentEvent::Microphone { .. } => &mut self.microphone,
+            AgentEvent::Camera { .. } => &mut self.camera,
             AgentEvent::Permissions { .. } => &mut self.permissions,
             AgentEvent::Guests { .. } => &mut self.guests,
             AgentEvent::Rules { .. } => &mut self.rules,
@@ -198,17 +213,24 @@ impl Snapshot {
             &self.session,
             &self.recording,
             &self.microphone,
+            &self.camera,
             &self.permissions,
             &self.guests,
             &self.incoming,
+            &self.camera_request,
             &self.support,
         ].into_iter().flatten()
     }
 
-    /// Nobody can confirm the pending request any more: it is rejected.
+    /// Nobody can confirm the pending requests any more: they are rejected (the
+    /// camera's as "no app").
     fn reject_pending(&self, commands: &mpsc::UnboundedSender<AgentCommand>) {
         if let Some(AgentEvent::Incoming { session_id, .. }) = &self.incoming {
             let _ = commands.send(AgentCommand::Respond { session_id: session_id.clone(), accept: false });
+        }
+        if let Some(AgentEvent::CameraRequest { request_id, .. }) = &self.camera_request {
+            let request_id = request_id.clone();
+            let _ = commands.send(AgentCommand::RespondCamera { request_id, accept: false, no_app: true });
         }
     }
 }
@@ -301,6 +323,10 @@ fn without_app(event: &AgentEvent, snapshot: &mut Snapshot, commands: &mpsc::Unb
     match event {
         AgentEvent::Incoming { .. } => {
             info!("no app open to confirm the request: rejected");
+            snapshot.reject_pending(commands);
+        }
+        AgentEvent::CameraRequest { .. } => {
+            info!("no app open to ask about the camera: refused");
             snapshot.reject_pending(commands);
         }
         // Not kept for an app that connects later (AGT-14): at least the log says so.
@@ -782,5 +808,97 @@ mod tests {
             serde_json::from_str(&json).unwrap(),
             AgentCommand::AllowSystemTools { allow: false }
         ));
+    }
+
+    /// Remote camera (S5): the question, its end and the view, both ways with
+    /// older apps and agents; repeated to an app that connects; refused with no app.
+    #[test]
+    fn camera_round_trip() {
+        let request = AgentEvent::CameraRequest {
+            request_id: "s.camera.1".into(),
+            session_id: "s".into(),
+            viewer_id: "123456789".into(),
+            viewer_name: "Tech".into(),
+        };
+        let json = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            json,
+            r#"{"event":"camera_request","request_id":"s.camera.1","session_id":"s","viewer_id":"123456789","viewer_name":"Tech"}"#
+        );
+        assert!(matches!(serde_json::from_str(&json).unwrap(),
+            AgentEvent::CameraRequest { request_id, .. } if request_id == "s.camera.1"));
+        let closed = AgentEvent::CameraRequestClosed { request_id: "s.camera.1".into() };
+        let json = serde_json::to_string(&closed).unwrap();
+        assert_eq!(json, r#"{"event":"camera_request_closed","request_id":"s.camera.1"}"#);
+        let on = AgentEvent::Camera { on: true, viewer_name: "Tech".into() };
+        let json = serde_json::to_string(&on).unwrap();
+        assert_eq!(json, r#"{"event":"camera","on":true,"viewer_name":"Tech"}"#);
+        // Without the name (#[serde(default)]).
+        assert!(matches!(serde_json::from_str(r#"{"event":"camera","on":false}"#).unwrap(),
+            AgentEvent::Camera { on: false, viewer_name } if viewer_name.is_empty()));
+        // An older app does not know them: that line only is not read (the
+        // channel logs it and goes on), as with every new event.
+        #[derive(serde::Deserialize, Debug)]
+        #[serde(tag = "event", rename_all = "snake_case")]
+        enum OldEvent {
+            Chat {
+                #[allow(dead_code)]
+                text: String,
+            },
+        }
+        assert!(serde_json::from_str::<OldEvent>(&json).is_err());
+        assert!(matches!(
+            serde_json::from_str::<OldEvent>(r#"{"event":"chat","text":"x"}"#),
+            Ok(OldEvent::Chat { .. })
+        ));
+
+        // The commands.
+        let json = serde_json::to_string(&AgentCommand::RespondCamera {
+            request_id: "s.camera.1".into(),
+            accept: true,
+            no_app: false,
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"command":"respond_camera","request_id":"s.camera.1","accept":true}"#);
+        assert!(matches!(
+            serde_json::from_str(&json).unwrap(),
+            AgentCommand::RespondCamera { accept: true, no_app: false, .. }
+        ));
+        let json = r#"{"command":"respond_camera","request_id":"r","accept":false,"no_app":true}"#;
+        assert!(matches!(
+            serde_json::from_str(json).unwrap(),
+            AgentCommand::RespondCamera { no_app: true, .. }
+        ));
+        let json = serde_json::to_string(&AgentCommand::AllowCamera { allow: false }).unwrap();
+        assert_eq!(json, r#"{"command":"allow_camera","allow":false}"#);
+        assert!(matches!(serde_json::from_str(&json).unwrap(), AgentCommand::AllowCamera { allow: false }));
+
+        // Repeated to an app that connects during the question and the view.
+        let mut snapshot = Snapshot::default();
+        snapshot.apply(&request);
+        snapshot.apply(&on);
+        let kinds: Vec<String> = snapshot.events().map(|e| format!("{e:?}")).collect();
+        assert!(kinds.iter().any(|e| e.starts_with("CameraRequest {")), "{kinds:?}");
+        assert!(kinds.iter().any(|e| e.starts_with("Camera {")), "{kinds:?}");
+        // Another question's end leaves this one; its own clears it.
+        snapshot.apply(&AgentEvent::CameraRequestClosed { request_id: "other".into() });
+        assert!(snapshot.camera_request.is_some());
+        snapshot.apply(&closed);
+        assert!(snapshot.camera_request.is_none());
+        // The app closes during a question: refused as "no app".
+        snapshot.apply(&request);
+        let (commands_tx, mut commands_rx) = mpsc::unbounded_channel();
+        snapshot.reject_pending(&commands_tx);
+        assert!(matches!(commands_rx.try_recv(),
+            Ok(AgentCommand::RespondCamera { request_id, accept: false, no_app: true }) if request_id == "s.camera.1"));
+        // No app at all: refused at once.
+        let mut snapshot = Snapshot::default();
+        without_app(&request, &mut snapshot, &commands_tx);
+        assert!(matches!(commands_rx.try_recv(), Ok(AgentCommand::RespondCamera { no_app: true, .. })));
+        // The session ends: nothing of the camera left.
+        snapshot.apply(&on);
+        snapshot.apply(&AgentEvent::SessionEnded { error: None });
+        assert!(snapshot.camera.is_none() && snapshot.camera_request.is_none());
+        assert_eq!(snapshot.events().count(), 0);
     }
 }

@@ -3666,6 +3666,7 @@ dependencies = [
  "nu-ansi-term",
  "nuvira-annotate",
  "nuvira-audio",
+ "nuvira-camera",
  "nuvira-capture",
  "nuvira-clipboard",
  "nuvira-codec",

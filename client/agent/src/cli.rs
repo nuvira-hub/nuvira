@@ -37,6 +37,12 @@ struct Args {
     #[arg(long, hide = true)]
     clipboard_files: bool,
 
+    /// Opens a camera as asked on standard input and writes its pictures on
+    /// standard output (Windows: started by the service's agent as the
+    /// signed-in person for the remote camera, see `camera_user`).
+    #[arg(long, hide = true)]
+    camera_helper: bool,
+
     /// Automated tests: writes the fingerprint (without --server) or "ID password" (with --server) to this file.
     #[arg(long, value_name = "FILE")]
     fingerprint_file: Option<std::path::PathBuf>,
@@ -183,6 +189,10 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         crate::clip_user::print();
         return Ok(());
     }
+    if args.camera_helper {
+        crate::camera::helper_main();
+        return Ok(());
+    }
     nuvira_input::set_dpi_awareness();
     // As the service's agent (SYSTEM): Explorer may read files pasted from the viewer.
     #[cfg(windows)]
@@ -247,6 +257,8 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
             .or_else(|| args.password.as_deref().map(nuvira_secret::hash)),
         info_file: args.fingerprint_file.clone(),
         unattended: args.ipc || args.signin_screen,
+        // Only through the local channel does an app see the agent's questions.
+        app: ipc,
     };
     let password = Arc::new(Mutex::new(crate::random_password()));
     let (events_tx, mut events_rx) = mpsc::unbounded_channel();

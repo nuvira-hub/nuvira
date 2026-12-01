@@ -5,7 +5,7 @@
 //! session (permissions of the technician's account) and the settings of this
 //! computer come first, and nothing they do not allow becomes available here.
 //! Switching something off stops it at once: keyboard and mouse are released, open
-//! terminals, tunnels, file transfers and system tools end.
+//! terminals, tunnels, file transfers, system tools and the camera's view end.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -23,9 +23,11 @@ pub const RESOLUTION: u16 = 64;
 pub const AUDIO: u16 = 128;
 /// System tools: processes, services, logs (`StreamOpen.system`).
 pub const SYSTEM: u16 = 256;
+/// Remote camera (`StreamOpen.camera`; the person is still asked at every view).
+pub const CAMERA: u16 = 512;
 
 /// The switches with their names (in the app's commands and in `Permissions`).
-pub const ALL: [(u16, &str); 9] = [
+pub const ALL: [(u16, &str); 10] = [
     (INPUT, "input"),
     (CLIPBOARD, "clipboard"),
     (FILES, "files"),
@@ -35,6 +37,7 @@ pub const ALL: [(u16, &str); 9] = [
     (RESOLUTION, "resolution"),
     (AUDIO, "audio"),
     (SYSTEM, "system"),
+    (CAMERA, "camera"),
 ];
 
 pub fn bit(name: &str) -> Option<u16> {
@@ -146,5 +149,13 @@ mod tests {
         assert!(switches.set(SYSTEM, false));
         assert_eq!(off.changed().await, SYSTEM);
         assert!(!off.is_on(SYSTEM) && off.is_on(INPUT));
+        // The tenth: the camera.
+        assert_eq!(bit("camera"), Some(CAMERA));
+        assert_eq!(names(CAMERA | SYSTEM), ["system", "camera"]);
+        switches.set_offered(INPUT | CAMERA);
+        assert!(!switches.set(SYSTEM, true), "not offered any more");
+        assert!(switches.set(CAMERA, false));
+        assert_eq!(off.changed().await & CAMERA, CAMERA);
+        assert!(!off.is_on(CAMERA));
     }
 }

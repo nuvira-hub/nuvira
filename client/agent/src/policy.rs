@@ -22,6 +22,7 @@ pub(crate) fn set_policy(ctx: &SessionContext, policy: nuvira_proto::v1::Policy)
         no_lan_discovery = policy.no_lan_discovery,
         no_lan_direct = policy.no_lan_direct,
         no_system_tools = policy.no_system_tools,
+        no_camera = policy.no_camera,
         "rules of the server"
     );
     // The app shows the setting of the recordings locked when the rules want them.
@@ -59,6 +60,7 @@ pub(crate) fn merge_limits(
         idle_minutes: shorter_idle(a.idle_minutes, b.idle_minutes),
         no_microphone: a.no_microphone || b.no_microphone,
         no_system_tools: a.no_system_tools || b.no_system_tools,
+        no_camera: a.no_camera || b.no_camera,
         // A rule of the computer, not of a session: the server's stays.
         no_lan_discovery: a.no_lan_discovery,
         no_lan_direct: a.no_lan_direct,
@@ -107,7 +109,7 @@ pub(crate) fn lock_after(ctx: &SessionContext, request: &Request, connected: boo
 
 /// What the person at the controlled computer can do on the technician's: see and
 /// use the screen; no files, clipboard, terminal, tunnels, printing, recording,
-/// privacy mode, restart, resolution, sound or system tools.
+/// privacy mode, restart, resolution, sound, system tools or camera.
 pub(crate) fn reverse_policy() -> nuvira_proto::v1::Policy {
     nuvira_proto::v1::Policy {
         no_files: true,
@@ -121,6 +123,7 @@ pub(crate) fn reverse_policy() -> nuvira_proto::v1::Policy {
         no_resolution: true,
         no_audio: true,
         no_system_tools: true,
+        no_camera: true,
         ..Default::default()
     }
 }
@@ -139,5 +142,15 @@ mod tests {
         assert!(merge_limits(Policy::default(), &rule).no_system_tools);
         assert!(!merge_limits(Policy::default(), &Policy::default()).no_system_tools);
         assert!(reverse_policy().no_system_tools);
+    }
+
+    /// No remote camera: the same, by the rules or the session's limits.
+    #[test]
+    fn no_camera_merged() {
+        let rule = Policy { no_camera: true, ..Default::default() };
+        assert!(merge_limits(rule, &Policy::default()).no_camera);
+        assert!(merge_limits(Policy::default(), &rule).no_camera);
+        assert!(!merge_limits(Policy::default(), &Policy::default()).no_camera);
+        assert!(reverse_policy().no_camera);
     }
 }

@@ -12,8 +12,8 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use crate::{
-    ChatLine, IncomingUi, NuviraApp, SessionUi, SupportUi, SystemActionUi, bring_to_front, invite,
-    load_settings, save_settings,
+    CameraRequestUi, ChatLine, IncomingUi, NuviraApp, SessionUi, SupportUi, SystemActionUi, bring_to_front,
+    invite, load_settings, save_settings,
 };
 
 fn now_ms() -> u64 {
@@ -72,6 +72,7 @@ pub(crate) fn start_service_link(app: &AppHandle) {
                         ui.status = "connecting".into();
                         ui.incoming = None;
                         ui.session = None;
+                        ui.camera_request = None;
                         ui.error = Some("@status.service_lost".into());
                     });
                 }
@@ -172,6 +173,7 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
                     recording: false,
                     microphone: false,
                     microphone_muted: false,
+                    camera: None,
                     offered: Vec::new(),
                     off: Vec::new(),
                     guests: Vec::new(),
@@ -199,6 +201,38 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
                     }
                 }
             });
+        }
+        AgentEvent::CameraRequest { request_id, session_id: _, viewer_id, viewer_name } => {
+            info!("a technician asks to see the camera");
+            state.update(app, |ui| {
+                ui.camera_request = Some(CameraRequestUi {
+                    request_id,
+                    viewer_id,
+                    viewer_name,
+                    deadline_ms: now_ms() + nuvira_agent::CONFIRM_TIMEOUT.as_millis() as u64,
+                })
+            });
+            bring_to_front(app);
+        }
+        AgentEvent::CameraRequestClosed { request_id } => state.update(app, |ui| {
+            if ui.camera_request.as_ref().is_some_and(|r| r.request_id == request_id) {
+                ui.camera_request = None;
+            }
+        }),
+        AgentEvent::Camera { on, viewer_name } => {
+            info!(on, "camera seen by the controlling side");
+            state.update(app, |ui| {
+                if let Some(session) = ui.session.as_mut() {
+                    session.camera = on.then(|| match viewer_name.is_empty() {
+                        true => session.viewer_name.clone(),
+                        false => viewer_name,
+                    });
+                }
+            });
+            // The person at the PC must see it.
+            if on {
+                bring_to_front(app);
+            }
         }
         AgentEvent::Recording { on } => {
             info!(on, "session recorded by the controlling side");
@@ -250,6 +284,7 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
         }),
         AgentEvent::SessionEnded { error } => state.update(app, |ui| {
             ui.session = None;
+            ui.camera_request = None;
             if let Some(e) = error {
                 info!("session ended: {e}");
             }
@@ -309,6 +344,7 @@ pub(crate) fn send_permissions(commands: &mpsc::UnboundedSender<AgentCommand>) {
     let _ = commands.send(AgentCommand::AllowPrivacy { allow: !settings.no_privacy });
     let _ = commands.send(AgentCommand::AllowTerminal { allow: !settings.no_terminal });
     let _ = commands.send(AgentCommand::AllowSystemTools { allow: !settings.no_system_tools });
+    let _ = commands.send(AgentCommand::AllowCamera { allow: !settings.no_camera });
     let _ = commands.send(AgentCommand::AllowTunnel { allow: !settings.no_tunnel });
     let _ = commands.send(AgentCommand::AllowPrint { allow: !settings.no_print });
     let _ = commands.send(AgentCommand::AllowRecording { allow: !settings.no_recording });

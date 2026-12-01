@@ -129,6 +129,15 @@ $("terminal-allowed").addEventListener("change", async (e) => {
   }
 });
 
+$("camera-allowed").addEventListener("change", async (e) => {
+  try {
+    await invoke("set_camera_allowed", { allowed: e.target.checked });
+  } catch (err) {
+    console.error(err);
+    e.target.checked = !e.target.checked;
+  }
+});
+
 $("system-tools-allowed").addEventListener("change", async (e) => {
   try {
     await invoke("set_system_tools_allowed", { allowed: e.target.checked });
@@ -335,6 +344,7 @@ function render(state) {
   $("privacy-allowed").checked = state.privacy_allowed;
   $("terminal-allowed").checked = state.terminal_allowed;
   $("system-tools-allowed").checked = state.system_tools_allowed;
+  $("camera-allowed").checked = state.camera_allowed;
   $("tunnel-allowed").checked = state.tunnel_allowed;
   $("lan-visible").checked = state.lan_visible && !state.lan_off;
   $("lan-visible").disabled = state.lan_off;
@@ -438,6 +448,11 @@ function render(state) {
     $("session-text").textContent = t(key, { who, path, others: guests.join(", ") });
   }
   $("session-rec").classList.toggle("hidden", !session?.recording);
+  // The technician sees the camera: said, with Stop (the camera's switch).
+  const camera = session?.camera;
+  $("session-camera").classList.toggle("hidden", !camera);
+  $("session-camera-stop").classList.toggle("hidden", !camera);
+  if (camera) $("session-camera").textContent = t("session.camera_on", { who: camera });
   // The technician speaks through this computer's speakers: muted with one click.
   $("session-mic").classList.toggle("hidden", !session?.microphone);
   $("session-mic").textContent = t(session?.microphone_muted ? "session.mic_unmute" : "session.mic_mute");
@@ -452,6 +467,7 @@ function render(state) {
 
   renderChat(state);
   renderIncoming(state.incoming);
+  renderCameraRequest(state.incoming ? null : state.camera_request);
   // Defined in address-book.js, loaded after this file.
   if (typeof renderAddressBook === "function") renderAddressBook(state);
   if (typeof renderSupport === "function") renderSupport(state);
@@ -562,6 +578,33 @@ function renderIncoming(incoming) {
   $("accept").focus();
 }
 
+// A technician asks to see the camera: asked every time, refused after 30 s.
+let cameraTimer = null;
+let cameraShown = null;
+function renderCameraRequest(request) {
+  $("camera-request").classList.toggle("hidden", !request);
+  if (request?.request_id === cameraShown) return;
+  cameraShown = request?.request_id ?? null;
+  clearInterval(cameraTimer);
+  if (!request) return;
+  const who = request.viewer_name || (request.viewer_id ? formatId(request.viewer_id) : t("incoming.unknown"));
+  $("camera-request-text").textContent = t("camera_request.text", { who });
+  const tick = () => {
+    const left = Math.max(0, Math.round((request.deadline_ms - Date.now()) / 1000));
+    $("camera-request-countdown").textContent = t("incoming.countdown", { s: left });
+  };
+  tick();
+  cameraTimer = setInterval(tick, 500);
+  $("camera-deny").focus();
+}
+
+async function respondCamera(accept) {
+  const request = current?.camera_request;
+  if (!request) return;
+  $("camera-request").classList.add("hidden");
+  await invoke("respond_camera", { requestId: request.request_id, accept });
+}
+
 async function respond(accept) {
   const incoming = current?.incoming;
   if (!incoming) return;
@@ -585,6 +628,9 @@ async function copy(text, button) {
 }
 
 $("accept").addEventListener("click", () => respond(true));
+$("camera-allow").addEventListener("click", () => respondCamera(true));
+$("camera-deny").addEventListener("click", () => respondCamera(false));
+$("session-camera-stop").addEventListener("click", () => invoke("switch_permission", { name: "camera", on: false }));
 $("reject").addEventListener("click", () => respond(false));
 $("end-session").addEventListener("click", () => invoke("end_session"));
 $("strip-chat").addEventListener("click", () => showSection("chat"));
@@ -803,6 +849,7 @@ $("chat-form").addEventListener("submit", async (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && current?.incoming) respond(false);
+  else if (e.key === "Escape" && current?.camera_request) respondCamera(false);
 });
 
 (async () => {

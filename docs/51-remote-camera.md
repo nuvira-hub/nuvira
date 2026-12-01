@@ -1,0 +1,123 @@
+# NuviraHub — Remote camera
+
+[← Index](README.md)
+
+The technician can see the controlled computer's camera, for example to look at
+a device in front of the person, a cable, a label. View only: no sound from the
+camera, nothing is sent back. **The person at the computer is asked every time**:
+nothing is remembered, the next view (also in the same session) asks again.
+
+## What each side sees
+
+- **Viewer**: a "Camera" button (only when the agent offers it) opens a window
+  that first says it is waiting for the person to allow it, then shows the
+  picture; a list chooses the camera when there are several; closing the window
+  ends the view.
+- **Controlled computer**: the app comes to the front with "<technician> wants to
+  see your camera", **Allow** / **Don't allow**, and a 30 s countdown (then it is
+  refused; Escape is Don't allow). While the camera is seen the strip at the top
+  says "<technician> is seeing your camera" with a **Stop** button (the session's
+  `camera` switch, see [32-session-permissions.md](32-session-permissions.md));
+  the camera's own light and the system's indicators show it too (macOS: the
+  green dot; Windows: Settings → Privacy → Camera lists it as in use, under the
+  person's name; Linux: only the camera's light, since a direct V4L2 opening is
+  not seen by GNOME or KDE).
+- **Settings → This computer → "Allow the camera"**: on by default (the
+  question at every view is the real consent). Off, technicians cannot ask
+  (`permissions.json` of the agent, `AgentCommand::AllowCamera`, also sent to the
+  service's agent).
+- **NuviraHub Pro**: the rule "No remote camera" (`Policy.no_camera`), for every
+  device or as a limit of a technician; the end-of-session report says when the
+  camera was seen (`SessionReport.camera`).
+
+## When it is refused
+
+The viewer shows the reason (keys `@agent.camera_*`):
+
+| Key | When |
+|---|---|
+| `unavailable` | no camera; no app at the computer able to ask (the agent from the command line without `--ipc`, the sign-in screen); a guest of a shared session; a session without the screen; switch sides; a LAN session without the confirmation step |
+| `no_app` | the app was closed (or not open) when the question had to be shown |
+| `disabled` | "Allow the camera" is off at the computer |
+| `rules` | the server's rule (or the technician's limits) |
+| `switched_off` | the person switched the camera off for this session (also during a view: the view ends) |
+| `not_accepted` / `no_answer` | the person said no, or did not answer within 30 s |
+| `busy` | the camera is used by another program, or a view of this session is already open (one at a time) |
+| `blocked` | the system's privacy settings refuse it (Windows: "Let desktop apps access your camera" off; macOS: NuviraHub not allowed in Privacy & Security → Camera) |
+| `failed` | anything else, with a short English detail after the key |
+
+The rules and the setting are checked again every 2 s during a view: a change
+closes it with the reason.
+
+## How it works
+
+- **Protocol** (`proto/nuvira/v1/session.proto`): `Hello.camera` (field 36) from
+  both sides; the viewer opens a bidirectional stream with `StreamOpen.camera`
+  (`CameraOpen { device, max_width, max_height, fps }`, 0 = 1280x720 at 15 fps;
+  the agent caps them at 1920x1080 and 30 fps). The agent asks the person, then
+  writes one `CameraAnswer { ok, error, devices, device, width, height, fps }`
+  and, when ok, length-delimited `VideoFrame`s (H.264, a keyframe first and then
+  every 4 s) until either side closes the stream. The viewer may write
+  `CameraControl`s: `device` (another camera: no new question, a new
+  `CameraAnswer`, then the new camera's frames from a keyframe) or `keyframe`.
+  A refusal during the view (switched off, the rules, the camera unplugged) is a
+  last `CameraAnswer` with `ok` false before the stream closes. All the messages
+  are plain length-delimited Protobuf: the viewer takes a message that decodes
+  as a `VideoFrame` with non-empty `data` as a frame, anything else as a
+  `CameraAnswer` (an ok answer always lists the cameras, so it never decodes as
+  a frame). Older agents close the unknown stream; older viewers never ask.
+- **Agent** (`client/agent/src/camera.rs`): the refusals, the question
+  (`AgentEvent::CameraRequest` / `CameraRequestClosed`, answer
+  `AgentCommand::RespondCamera`), one view per session, the capture and the
+  encoding on a thread of their own: pictures from `nuvira_camera` (BGRA),
+  encoded with OpenH264 in software at about 800 kbit/s, so it never competes
+  with the screen's hardware encoder. `AgentEvent::Camera { on, viewer_name }`
+  tells the app while the camera is seen (repeated to an app opened meanwhile).
+- **The local channel** (`ipc.rs`): with no app connected the question is
+  refused at once as `no_app`; an app that closes while it is shown refuses it
+  the same way.
+
+### Capture on each system (`client/camera`)
+
+- **Windows**: Media Foundation (`IMFSourceReader`, NV12, MJPEG and YUY2 decoded
+  by Windows). The service's agent runs as SYSTEM: it lists the cameras itself
+  (to announce `Hello.camera`), but the camera is opened by a short-lived helper,
+  the same program started **as the person signed in** with `--camera-helper`
+  (`client/agent/src/camera_user.rs`, like the clipboard helper:
+  `WTSQueryUserToken` and `CreateProcessAsUserW`), so that Windows' privacy
+  switch applies and the use is listed under the person's name. The helper
+  inherits only its two pipes: on its input the agent writes the `CameraOpen`
+  and then the viewer's `CameraControl`s; on its output it writes the
+  `CameraAnswer`s and the encoded `VideoFrame`s, each message as a kind byte, a
+  4-byte length and the Protobuf message. When the view ends the agent closes
+  the helper's input and the helper ends (stopped after 3 s otherwise); if the
+  agent dies its pipes close and the helper ends too. The app's own agent (no
+  service) runs as the person and captures in its own process.
+- **Linux**: V4L2 by the agent, which runs as the person (systemd user unit);
+  YUYV, or MJPEG decoded in software.
+- **macOS**: AVFoundation in the agent inside the app bundle; the first use shows
+  macOS's own question for NuviraHub as well.
+
+## Limits
+
+- A view needs the app at the computer: with the service and nobody signed in,
+  or at the sign-in screen, there is nobody to ask and it is refused.
+- One view per session at a time; the technician switches camera in the same
+  view.
+- No sound from the camera; no recording of the camera by the viewer.
+- Linux: GNOME and KDE do not show that the camera is in use (only its light).
+
+## Tests
+
+- Unit tests (`client/agent/src/camera.rs`, `ipc.rs`, `policy.rs`,
+  `switches.rs`, `stats.rs`) with a fake camera: each refusal before the
+  question, the question allowed, refused, unanswered and with the app gone, the
+  viewer giving up while asked, switched off during the question and during the
+  view, the rules changing during the view, one view at a time, switching
+  camera (new answer, keyframe first, the first camera closed), camera errors
+  as answers, the helper's pipe protocol, the report flag, the JSON of the new
+  events and commands with older apps and agents.
+- **Not tried yet** on real machines (a later step): Windows service with the
+  helper as the person, the privacy switch off, a camera busy in another
+  program; Linux with `v4l2loopback`; macOS (needs a rented Mac with a virtual
+  camera).
