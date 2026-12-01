@@ -106,6 +106,19 @@ closes it with the reason.
   view.
 - No sound from the camera; no recording of the camera by the viewer.
 - Linux: GNOME and KDE do not show that the camera is in use (only its light).
+- Antivirus webcam protection (seen with ESET Internet Security on Windows 10)
+  holds the camera until the person answers its own prompt, for every program
+  that opens it, our helper included (`C:\Program Files
+uvira
+uvira.exe`).
+  Answered "allow once", ESET let only one or two pictures through and then held
+  the camera again for the whole view (the technician sees a still picture);
+  with a rule that allows NuviraHub, or the protection paused, the view runs at
+  the camera's rate. To be said in the support pages.
+- Windows: the helper writes `camera-helper.log` in the person's data folder
+  (`%APPDATA%
+uvira`), with the pictures counted every 5 s (got / waits /
+  skipped by the encoder / sent): the place to look when the picture stands still.
 
 ## Tests
 
@@ -117,7 +130,18 @@ closes it with the reason.
   camera (new answer, keyframe first, the first camera closed), camera errors
   as answers, the helper's pipe protocol, the report flag, the JSON of the new
   events and commands with older apps and agents.
-- **Not tried yet** on real machines (a later step): Windows service with the
-  helper as the person, the privacy switch off, a camera busy in another
-  program; Linux with `v4l2loopback`; macOS (needs a rented Mac with a virtual
-  camera).
+- Live, 2026-12-01 (details in nuvira-pro docs/internal/50, S5):
+  - Linux agent (Ubuntu 26.04 VM, `v4l2loopback` test patterns) with a Windows
+    viewer: the question every time, allow / don't allow / no answer / app
+    closed, Stop from the strip, two cameras switched without a new question,
+    camera busy, the setting and the Pro rule, 1280x720 at 15 fps, about
+    950 kbit/s for screen and camera.
+  - Windows 10 service (PC-LABORATORIO, real Microsoft LifeCam HD-3000) with a
+    Windows viewer: the helper runs as the person signed in (not SYSTEM), the
+    question, the strip, 1280x720 at 15 fps (75 pictures every 5 s), the second
+    camera (a USB grabber, 800x600), Windows' privacy switch for desktop apps
+    off → "blocked by Windows privacy settings", "Ask again" asks the person
+    again. Two bugs found and fixed there: the helper's logs on its data pipe,
+    and no log of the helper at all.
+- **Not tried**: macOS (needs a rented Mac with a virtual camera); a Linux
+  viewer; a real camera on Linux.
