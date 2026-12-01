@@ -548,6 +548,97 @@ fn rebuild_kde_cache(uid: u32, gid: u32, kwin: u32) {
     }
 }
 
+/// The KDE service cache that KWin of the sign-in screen reads (the newest
+/// `ksycoca6_*` of its cache folder: the language's, just built), with the time
+/// it was written; none while one is being built (its `.lock` is there). The
+/// lock and the temporary files of a build have a `.` in their name, the caches
+/// none.
+fn kde_cache_file(uid: u32, kwin: u32) -> Option<(PathBuf, std::time::SystemTime)> {
+    let environ = std::fs::read(format!("/proc/{kwin}/environ")).unwrap_or_default();
+    let var = |name: &str| {
+        environ.split(|b| *b == 0).find_map(|pair| {
+            let pair = String::from_utf8_lossy(pair);
+            pair.split_once('=').filter(|(key, _)| *key == name).map(|(_, value)| value.to_string())
+        })
+    };
+    let dir = var("XDG_CACHE_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| var("HOME").or_else(|| home_of(uid)).map(|home| Path::new(&home).join(".cache")))?;
+    let entries: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("ksycoca6_"))
+        .collect();
+    if entries.iter().any(|entry| entry.file_name().to_string_lossy().ends_with(".lock")) {
+        return None;
+    }
+    entries
+        .iter()
+        .filter(|entry| !entry.file_name().to_string_lossy().contains('.'))
+        .filter_map(|entry| Some((entry.path(), entry.metadata().ok()?.modified().ok()?)))
+        .max_by_key(|(_, modified)| *modified)
+}
+
+/// The cache names our `.desktop` file. Strings are kept there as UTF-16, of
+/// either byte order: both are looked for.
+fn kde_cache_has_entry(cache: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(cache) else { return false };
+    let utf16 = |big: bool| -> Vec<u8> {
+        KWIN_DESKTOP
+            .encode_utf16()
+            .flat_map(|u| if big { u.to_be_bytes() } else { u.to_le_bytes() })
+            .collect()
+    };
+    [utf16(true), utf16(false)].iter().any(|needle| bytes.windows(needle.len()).any(|w| w == needle.as_slice()))
+}
+
+/// KWin of the sign-in screen builds the cache again by itself when it finds it
+/// out of date (after packages changed .desktop files, for example), with its own
+/// environment, without `XDG_MENU_PREFIX`: "applications.menu not found", and a
+/// cache without any application, ours included. When that run ends after ours,
+/// KWin no longer authorises the agent ("KWin's screen cast and fake input
+/// protocols not offered") until the next sign-in screen (seen 2026-12-01 on
+/// Kubuntu 26.04 after installing a new build: the cache written by the
+/// greeter's own rebuild, with no application). So while the agent runs, every
+/// new cache is looked at, and one without our entry is built again.
+struct KdeCacheWatch {
+    uid: u32,
+    gid: u32,
+    /// The last cache found with our entry, and when it was written (none yet:
+    /// the first look checks the one there).
+    seen: Option<(PathBuf, std::time::SystemTime)>,
+    /// Not built again before then, nor more than [`KDE_CACHE_REBUILDS`] times
+    /// for one agent (a cache that never gets our entry is not built forever).
+    next_rebuild: Instant,
+    rebuilds: u32,
+}
+
+const KDE_CACHE_REBUILDS: u32 = 5;
+
+impl KdeCacheWatch {
+    fn new(uid: u32, gid: u32) -> Self {
+        Self { uid, gid, seen: None, next_rebuild: Instant::now(), rebuilds: 0 }
+    }
+
+    fn check(&mut self) {
+        let Some(kwin) = kwin_greeter(self.uid) else { return };
+        let Some(current) = kde_cache_file(self.uid, kwin) else { return };
+        if self.seen.as_ref() == Some(&current) {
+            return;
+        }
+        if kde_cache_has_entry(&current.0) {
+            self.seen = Some(current);
+        } else if Instant::now() >= self.next_rebuild && self.rebuilds < KDE_CACHE_REBUILDS {
+            // Looked at again afterwards: another build may still end after ours.
+            warn!(cache = %current.0.display(), "KDE service cache of the sign-in screen without our entry (built again by KWin?): built again");
+            rebuild_kde_cache(self.uid, self.gid, kwin);
+            self.next_rebuild = Instant::now() + Duration::from_secs(10);
+            self.rebuilds += 1;
+        }
+    }
+}
+
 fn start_agent(exe: &Path, settings: &Settings, hash: &str, session: &SessionInfo) -> Result<Child> {
     // SDDM on Wayland: the agent runs as the authorised program (see KWIN_PROGRAM).
     let kwin_program = match (session.kind == "wayland").then(|| kwin_greeter(session.uid)).flatten() {
@@ -631,6 +722,8 @@ pub fn run() -> Result<()> {
     })?;
     // The greeter session the agent was started for.
     let mut agent: Option<(String, Child)> = None;
+    // The KDE service cache of KWin's sign-in screen, while its agent runs.
+    let mut kde_cache: Option<KdeCacheWatch> = None;
     let mut next_start = Instant::now();
     loop {
         let active = active_session();
@@ -665,6 +758,11 @@ pub fn run() -> Result<()> {
             }
             _ => {}
         }
+        if agent.is_none() {
+            kde_cache = None;
+        } else if let Some(watch) = &mut kde_cache {
+            watch.check();
+        }
         if let Some(session) = &greeter
             && agent.is_none()
             && Instant::now() >= next_start
@@ -677,6 +775,8 @@ pub fn run() -> Result<()> {
                 Ok(child) => {
                     info!(pid = child.id(), session = session.id, kind = session.kind, "sign-in screen's agent started");
                     agent = Some((session.id.clone(), child));
+                    kde_cache = (session.kind == "wayland" && kwin_greeter(session.uid).is_some())
+                        .then(|| KdeCacheWatch::new(session.uid, primary_gid(session.uid)));
                 }
                 Err(e) => {
                     warn!("{e:#}");
@@ -696,6 +796,25 @@ mod tests {
     fn session_from_loginctl() {
         let s = parse_session("c2".into(), "Class=greeter\nType=x11\nDisplay=:0\nUser=117\n");
         assert_eq!(s, SessionInfo { id: "c2".into(), class: "greeter".into(), kind: "x11".into(), display: ":0".into(), uid: 117 });
+    }
+
+    #[test]
+    fn our_entry_in_the_kde_cache() {
+        let dir = std::env::temp_dir().join(format!("nuvira-ksycoca-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ksycoca6_it_test");
+        for big in [true, false] {
+            let mut bytes = b"\x00\x00\x00\x6chead".to_vec();
+            bytes.extend(KWIN_DESKTOP.encode_utf16().flat_map(|u| if big { u.to_be_bytes() } else { u.to_le_bytes() }));
+            bytes.extend(b"tail");
+            std::fs::write(&file, &bytes).unwrap();
+            assert!(kde_cache_has_entry(&file), "big endian: {big}");
+        }
+        // A cache without applications (built without the Plasma menu), and UTF-8 alone.
+        std::fs::write(&file, format!("no applications here {KWIN_DESKTOP}")).unwrap();
+        assert!(!kde_cache_has_entry(&file));
+        assert!(!kde_cache_has_entry(&dir.join("missing")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
