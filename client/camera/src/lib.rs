@@ -22,6 +22,24 @@
 
 use std::time::Duration;
 
+mod convert;
+mod mode;
+#[cfg(any(windows, target_os = "macos", test))]
+mod slot;
+
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod imp;
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod imp;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod imp;
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[path = "other.rs"]
+mod imp;
+
 /// A camera of the computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CameraInfo {
@@ -89,31 +107,51 @@ pub struct Frame {
 /// The cameras of the computer, in a stable order (the default one first when
 /// the system says which). Empty when there is none or listing fails.
 pub fn list() -> Vec<CameraInfo> {
-    unimplemented!()
+    imp::list()
 }
 
 /// An open camera; closed (light off) when dropped.
 pub struct Camera {
-    _private: (),
+    inner: imp::Camera,
 }
 
 impl Camera {
     /// Opens `camera` (an entry of `list()`) with the nearest mode to `req`.
     pub fn open(camera: &CameraInfo, req: Request) -> Result<Camera, Error> {
-        let _ = (camera, req);
-        unimplemented!()
+        let inner = imp::Camera::open(camera, req)?;
+        let (width, height, fps) = inner.mode();
+        tracing::info!("camera \"{}\" open: {width}x{height} at {fps} fps", camera.name);
+        Ok(Camera { inner })
     }
 
     /// Size and rate of the mode opened.
     pub fn mode(&self) -> (u32, u32, u32) {
-        unimplemented!()
+        self.inner.mode()
     }
 
     /// Waits for the next picture, at most `timeout`: `Ok(None)` on timeout
     /// (the camera sends nothing, e.g. covered by a privacy shutter on some
     /// models); an error when the camera went away (unplugged, taken over).
     pub fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, Error> {
-        let _ = timeout;
-        unimplemented!()
+        self.inner.next_frame(timeout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The agent moves the camera to its own thread.
+    #[test]
+    fn camera_is_send() {
+        fn send<T: Send>() {}
+        send::<Camera>();
+        send::<Frame>();
+    }
+
+    #[test]
+    fn error_keys() {
+        assert_eq!(Error::Busy.to_string(), "@agent.camera_busy");
+        assert_eq!(Error::Failed("x".into()).to_string(), "@agent.camera_failed: x");
     }
 }
