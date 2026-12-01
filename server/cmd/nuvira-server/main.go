@@ -13,6 +13,13 @@
 //	               networks have none); "all" = local addresses too (behind a
 //	               userland UDP proxy, e.g. rootless Docker or Podman, every
 //	               client looks local); "off" = none
+//	NUVIRA_TRUSTED_PROXIES  reverse proxies whose X-Forwarded-For and
+//	               X-Forwarded-Proto headers are believed, besides this machine
+//	               (loopback, always trusted): IP addresses and networks separated
+//	               by commas, e.g. "172.18.0.0/16" for a proxy in a Docker network
+//	               or "192.168.1.20" for one on another host. From any other peer
+//	               the headers are ignored (anybody can write them) and a warning
+//	               is logged (once per peer per hour). Unset: loopback only
 //	NUVIRA_RELAY_FAKE_REFLEXIVE  tests only: announces unreachable public addresses
 //	                   (simulates two devices behind the same router)
 //	NUVIRA_RELAY_IMPAIR  tests only: simulates a worse network on the relay, e.g.
@@ -51,6 +58,7 @@ import (
 
 	"github.com/nuvira-hub/nuvira/server/internal/ext"
 	"github.com/nuvira-hub/nuvira/server/internal/limits"
+	"github.com/nuvira-hub/nuvira/server/internal/proxytrust"
 	"github.com/nuvira-hub/nuvira/server/internal/relay"
 	nuvirasignal "github.com/nuvira-hub/nuvira/server/internal/signal"
 	"github.com/nuvira-hub/nuvira/server/internal/statuspage"
@@ -100,6 +108,9 @@ func run() error {
 	_ = level.UnmarshalText([]byte(env("NUVIRA_LOG", "info")))
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	fmt.Println(copyright)
+	if err := proxytrust.Configure(os.Getenv(proxytrust.EnvVar), log); err != nil {
+		return err
+	}
 
 	dataDir := env("NUVIRA_DATA_DIR", "./data")
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {

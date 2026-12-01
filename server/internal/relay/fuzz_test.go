@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 )
@@ -220,8 +221,9 @@ func FuzzConnReadFrom(f *testing.F) {
 }
 
 // FuzzRemoteHost checks the WebSocket client address: never a panic; from a
-// public peer the header is ignored; from a loopback/private peer the result is
-// the peer itself or a valid IP taken from the last X-Forwarded-For entry.
+// peer that is not a trusted proxy (here: anything but loopback) the header is
+// ignored; from loopback the result is the peer itself or the address of the
+// last X-Forwarded-For entry.
 func FuzzRemoteHost(f *testing.F) {
 	f.Add("203.0.113.7:4000", "10.9.9.9", "")
 	f.Add("127.0.0.1:4000", "1.2.3.4, 198.51.100.4", "")
@@ -242,13 +244,20 @@ func FuzzRemoteHost(f *testing.F) {
 		got := remoteHost(req)
 		host, _, err := net.SplitHostPort(remote)
 		if err != nil {
-			host = remote
-		}
-		if got == host {
-			return
+			host = strings.Trim(remote, "[]")
 		}
 		peer, err := netip.ParseAddr(host)
-		if err != nil || !(peer.IsLoopback() || peer.IsPrivate()) {
+		if err != nil {
+			if got != host {
+				t.Fatalf("unreadable peer %q: %q", remote, got)
+			}
+			return
+		}
+		peer = peer.Unmap()
+		if got == peer.String() {
+			return
+		}
+		if !peer.IsLoopback() {
 			t.Fatalf("header used from peer %q: %q", remote, got)
 		}
 		ip, err := netip.ParseAddr(got)
@@ -258,9 +267,13 @@ func FuzzRemoteHost(f *testing.F) {
 		if last == "" {
 			t.Fatalf("%q without a header", got)
 		}
-		entries := bytes.Split([]byte(last), []byte(","))
-		lastEntry, _ := netip.ParseAddr(string(bytes.TrimSpace(entries[len(entries)-1])))
-		if lastEntry != ip {
+		entries := strings.Split(last, ",")
+		e := strings.TrimSpace(entries[len(entries)-1])
+		if h, _, err := net.SplitHostPort(e); err == nil {
+			e = h
+		}
+		want, err := netip.ParseAddr(strings.Trim(e, "[]"))
+		if err != nil || want.Unmap() != ip {
 			t.Fatalf("%q is not the last entry of %q", got, last)
 		}
 	})

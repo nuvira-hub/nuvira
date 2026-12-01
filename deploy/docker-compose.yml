@@ -10,6 +10,10 @@ services:
       - "21116:21116/tcp"
     environment:
       NUVIRA_LOG: info
+      # Behind a reverse proxy that is not on this machine's loopback (another
+      # container, another host): its address or network, e.g. 172.30.0.0/24.
+      # See README.md, "Behind a reverse proxy".
+      # NUVIRA_TRUSTED_PROXIES: ""
     volumes:
       - nuvira-data:/data
 
