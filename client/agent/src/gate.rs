@@ -472,7 +472,7 @@ mod gate_characterisation {
             claims: Mutex::new(()),
             waiting: Mutex::new(None),
             end_session: Notify::new(),
-            leaving: AtomicBool::new(false),
+            leaving: Mutex::new(None),
             ends: Default::default(),
             hosts: Default::default(),
             shared: Mutex::new(None),
@@ -1088,7 +1088,10 @@ mod gate_characterisation {
         let gate = gate(&f.ctx, &req, &access, "s1");
         gate.refuse_reopen(&Hello { signin_reconnect: true, ..Default::default() }).unwrap();
         assert!(gate.signin_reconnect.load(Ordering::Relaxed), "kept from the Hello");
-        assert_eq!(gate.close_reason(&Ok(()), EndedBy::Leaving), b"@agent.signin_left".to_vec());
+        let signin = EndedBy::Leaving(crate::ending::SIGNIN_LEFT);
+        assert_eq!(gate.close_reason(&Ok(()), signin), b"@agent.signin_left".to_vec());
+        let restart = EndedBy::Leaving(crate::ending::AGENT_RESTARTING);
+        assert_eq!(gate.close_reason(&Ok(()), restart), b"@agent.agent_restarting".to_vec());
         assert_eq!(gate.close_reason(&Ok(()), EndedBy::Session), b"end of session".to_vec());
         assert_eq!(
             gate.close_reason(&Ok(()), EndedBy::AtComputer),
@@ -1100,11 +1103,12 @@ mod gate_characterisation {
 
         gate.refuse_reopen(&Hello { end_reason: true, ..Default::default() }).unwrap();
         assert!(!gate.signin_reconnect.load(Ordering::Relaxed), "an older viewer's Hello");
-        assert_eq!(gate.close_reason(&Ok(()), EndedBy::Leaving), b"end of session".to_vec(), "older viewers");
+        assert_eq!(gate.close_reason(&Ok(()), signin), b"end of session".to_vec(), "older viewers");
+        assert_eq!(gate.close_reason(&Ok(()), restart), b"end of session".to_vec(), "older viewers");
         assert_eq!(gate.close_reason(&Ok(()), EndedBy::AtComputer), b"@agent.ended_at_computer".to_vec());
     }
 
-    /// `AgentCommand::Leave`: the sessions waiting on `end_session` wake up and
+    /// `LEAVE`: the sessions waiting on `end_session` wake up and
     /// read that the agent is leaving (not the person at the PC's end); the agent
     /// waits for them to close, at most `LEAVE_WAIT`.
     #[tokio::test]
@@ -1123,14 +1127,14 @@ mod gate_characterisation {
             by
         };
         let start = Instant::now();
-        let (by, ()) = tokio::join!(session, crate::leave(ctx));
-        assert_eq!(by, EndedBy::Leaving);
+        let (by, ()) = tokio::join!(session, crate::leave(ctx, crate::ending::SIGNIN_LEFT));
+        assert_eq!(by, EndedBy::Leaving(crate::ending::SIGNIN_LEFT));
         assert!(start.elapsed() >= Duration::from_millis(200), "waited for the session to close");
         assert!(start.elapsed() < crate::LEAVE_WAIT, "{:?}", start.elapsed());
         // A session that does not close is not waited for longer.
         f.ctx.attempts.fetch_add(1, Ordering::Relaxed);
         let start = Instant::now();
-        crate::leave(&f.ctx).await;
+        crate::leave(&f.ctx, crate::ending::SIGNIN_LEFT).await;
         assert!(start.elapsed() >= crate::LEAVE_WAIT && start.elapsed() < crate::LEAVE_WAIT * 2);
     }
 

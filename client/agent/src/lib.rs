@@ -368,11 +368,6 @@ pub enum AgentCommand {
         no_app: bool,
     },
     EndSession,
-    /// The agent at the sign-in screen is asked to end (its service sends SIGTERM
-    /// when someone signed in): its sessions are closed with the reason first
-    /// ([`leave`]). Never from the app.
-    #[serde(skip)]
-    Leave,
     /// Generates a new temporary password (answer: [`AgentEvent::Password`]).
     NewPassword,
     /// Chat message for the controlling side (session in progress).
@@ -589,23 +584,66 @@ pub async fn serve_direct(
 /// service kills it 5 s after asking).
 const LEAVE_WAIT: Duration = Duration::from_secs(2);
 
-/// Why `end_session` woke a session: the agent leaving, or the person at the PC.
-fn ended_by_notice(ctx: &SessionContext) -> ending::EndedBy {
-    if ctx.leaving.load(Ordering::Relaxed) {
-        info!("session ended: the agent at the sign-in screen ends");
-        ending::EndedBy::Leaving
-    } else {
-        info!("session ended by the person at the PC");
-        ending::EndedBy::AtComputer
+/// The agent is asked to end by its service (SIGTERM, see `cli`), with the close
+/// reason of its sessions ([`ending::SIGNIN_LEFT`] at the sign-in screen,
+/// [`ending::AGENT_RESTARTING`] in a person's session): [`serve_via_server`]
+/// closes the sessions with it ([`leave`]) and returns. Not through the
+/// signalling loop: the sessions go on without it (another agent registering with
+/// the same ID can cut it first).
+pub(crate) struct LeaveSignal {
+    asked: Notify,
+    key: std::sync::OnceLock<&'static str>,
+    /// The sessions are closed: the process can exit at once (the runtime's
+    /// shutdown would wait for blocking threads, delaying the next agent).
+    done: Notify,
+}
+
+impl LeaveSignal {
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn ask(&self, key: &'static str) {
+        let _ = self.key.set(key);
+        self.asked.notify_one();
+    }
+
+    async fn asked(&self) -> &'static str {
+        self.asked.notified().await;
+        self.key.get().copied().unwrap_or(ending::AGENT_RESTARTING)
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) async fn done(&self) {
+        self.done.notified().await;
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn was_asked(&self) -> bool {
+        self.key.get().is_some()
     }
 }
 
-/// The agent at the sign-in screen ends ([`AgentCommand::Leave`]): every session,
-/// connecting or in progress, is closed with its reason (viewers that know it
-/// connect again to the desktop's agent), and given a moment to close.
-async fn leave(ctx: &SessionContext) {
+pub(crate) static LEAVE: LeaveSignal =
+    LeaveSignal { asked: Notify::const_new(), key: std::sync::OnceLock::new(), done: Notify::const_new() };
+
+/// Why `end_session` woke a session: the agent leaving, or the person at the PC.
+fn ended_by_notice(ctx: &SessionContext) -> ending::EndedBy {
+    match *ctx.leaving.lock().expect("leaving") {
+        Some(key) => {
+            info!(key, "session ended: the agent ends");
+            ending::EndedBy::Leaving(key)
+        }
+        None => {
+            info!("session ended by the person at the PC");
+            ending::EndedBy::AtComputer
+        }
+    }
+}
+
+/// The agent ends ([`LEAVE`]): every session, connecting or in progress, is
+/// closed with `key` (viewers that know it connect again to the agent that takes
+/// the ID next), and given a moment to close.
+async fn leave(ctx: &SessionContext, key: &'static str) {
     info!(sessions = ctx.attempts.load(Ordering::Relaxed), "the agent ends: its sessions are closed first");
-    ctx.leaving.store(true, Ordering::Relaxed);
+    *ctx.leaving.lock().expect("leaving") = Some(key);
     ctx.end_session.notify_waiters();
     let deadline = Instant::now() + LEAVE_WAIT;
     while ctx.attempts.load(Ordering::Relaxed) > 0 && Instant::now() < deadline {
@@ -652,7 +690,7 @@ pub async fn serve_via_server(
         claims: Mutex::new(()),
         waiting: Mutex::new(None),
         end_session: Notify::new(),
-        leaving: AtomicBool::new(false),
+        leaving: Mutex::new(None),
         ends: Default::default(),
         hosts: Default::default(),
         shared: Mutex::new(None),
@@ -701,26 +739,36 @@ pub async fn serve_via_server(
     let _ = ctx.events.send(AgentEvent::Password { password: current });
     let _ = ctx.events.send(AgentEvent::Access { view: access::View::of(&ctx.access_dir) });
 
-    let mut back_to_udp = false;
-    loop {
-        // Back to UDP the app keeps showing the computer reachable meanwhile.
-        if !std::mem::take(&mut back_to_udp) {
-            let _ = ctx.events.send(AgentEvent::Connecting);
-        }
-        let expected =
-            opts.server_key.or_else(|| nuvira_transport::signal::known_server::get(&opts.server_name));
-        match signal_loop(&ctx, &opts, &identity, server, expected, &mut commands).await {
-            Ok(()) => return Ok(()),
-            Err(e) if e.is::<signalling::BackToUdp>() => {
-                back_to_udp = true;
-                continue;
+    let serve = async {
+        let mut back_to_udp = false;
+        loop {
+            // Back to UDP the app keeps showing the computer reachable meanwhile.
+            if !std::mem::take(&mut back_to_udp) {
+                let _ = ctx.events.send(AgentEvent::Connecting);
             }
-            Err(e) => {
-                warn!("connection with nuvira-server lost: {e:#}; retrying in 5 s");
-                let _ = ctx.events.send(AgentEvent::Offline { reason: format!("{e:#}") });
+            let expected =
+                opts.server_key.or_else(|| nuvira_transport::signal::known_server::get(&opts.server_name));
+            match signal_loop(&ctx, &opts, &identity, server, expected, &mut commands).await {
+                Ok(()) => return Ok(()),
+                Err(e) if e.is::<signalling::BackToUdp>() => {
+                    back_to_udp = true;
+                    continue;
+                }
+                Err(e) => {
+                    warn!("connection with nuvira-server lost: {e:#}; retrying in 5 s");
+                    let _ = ctx.events.send(AgentEvent::Offline { reason: format!("{e:#}") });
+                }
             }
+            tokio::time::sleep(Duration::from_secs(5)).await;
         }
-        tokio::time::sleep(Duration::from_secs(5)).await;
+    };
+    tokio::select! {
+        r = serve => r,
+        key = LEAVE.asked() => {
+            leave(&ctx, key).await;
+            LEAVE.done.notify_one();
+            Ok(())
+        }
     }
 }
 
@@ -753,9 +801,9 @@ struct SessionContext {
     /// then reopened) replaces the attempt instead of finding the PC busy.
     waiting: Mutex<Option<(String, Arc<Notify>)>>,
     end_session: Notify,
-    /// The agent is leaving ([`AgentCommand::Leave`]): `end_session` then ends the
-    /// sessions for that reason, not as the person at the PC's end.
-    leaving: AtomicBool,
+    /// The agent is leaving ([`LEAVE`]) with this close reason: `end_session`
+    /// then ends the sessions for it, not as the person at the PC's end.
+    leaving: Mutex<Option<&'static str>>,
     /// How each viewer's last session ended: an automatic reopen after a normal end
     /// is refused (`Hello.reopen`, see `reopen`).
     ends: reopen::Ends,

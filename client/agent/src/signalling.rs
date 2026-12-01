@@ -467,10 +467,6 @@ pub(crate) async fn signal_loop(
                     ctx.end_session.notify_waiters();
                     None
                 }
-                Some(AgentCommand::Leave) => {
-                    crate::leave(ctx).await;
-                    return Ok(());
-                }
                 Some(AgentCommand::RequestSupport { message, invite, user_name, user_email }) => {
                     let ticket = support_ticket();
                     *ctx.support_ticket.lock().expect("support") = Some(ticket.clone());

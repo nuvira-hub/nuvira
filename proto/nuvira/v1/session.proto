@@ -680,12 +680,14 @@ message Hello {
   // it has the menu. The credential itself never travels in the session: the
   // server sends it to the agent (rendezvous ServerMessage.credential).
   bool credentials = 37;
-  // From the viewer: it connects again by itself when the agent at the sign-in
-  // screen ends because someone signed in (the agent of the person's desktop
-  // takes the same ID a moment later). That agent closes the connection with code
-  // 0 and "@agent.signin_left" to viewers that set this, and with "end of
-  // session" to every other viewer. Older viewers never set it; older agents
-  // ignore it (they end without closing: the viewer notices only at its timeout).
+  // From the viewer: it connects again by itself when an agent ends and another
+  // takes the same ID a moment later. An agent stopped by its service closes
+  // its sessions with code 0 and "@agent.signin_left" (the sign-in screen's,
+  // someone signed in: the desktop's agent comes) or "@agent.agent_restarting"
+  // (a person's session's, started again or replaced) to viewers that set this,
+  // and with "end of session" to every other viewer. Older viewers never set it;
+  // older agents ignore it (they end without closing: the viewer notices only at
+  // its timeout).
   bool signin_reconnect = 38;
 }
 
