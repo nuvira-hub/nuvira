@@ -19,6 +19,38 @@ With a Pro server whose licence has the recordings (entitlement `SESSION_RECORDI
 - **Rule "Record every session"** (console → Rules, app → Administration, `Policy.record_always`). Every session of the server's devices is recorded and sent to the server: the agent announces `Hello.recording_required`, the viewer starts recording at once and its button is locked ("Recorded: required by the server's rules"). The person at the PC is always told; in the app the setting "Allow session recordings" is ticked and locked, with "Required by your organisation's rules" (`AgentEvent::Rules`). A viewer that does not record (versions before this one, the web client) is refused with `@agent.recording_required`; if the recording does not start within 15 s, or the viewer stops it, the agent ends the session. Terminal-only sessions are not concerned.
 - **Base server.** It takes no file: an upload gets `@server.pro_required`, and the viewer does not try again. The streams are served by modules through `ext.UploadDesk` (`server/internal/signal/uploads.go`).
 
+## Events in the recording (S4)
+
+THIS SECTION IS THE CONTRACT between the viewer (writer, `client/viewer/src/mp4.rs`, `recorder.rs`, `events.rs`) and the NuviraHub Pro server (reader, `recording/mp4events.go`). Change it only together with both.
+
+The viewer marks what happens in the session on a third track of each MP4 part, so a player can jump to each event and the Pro console can list and search them. Nothing changes in the protocol or the agent: the viewer sees all these events itself.
+
+- **Track.** Track ID 3, handler `text`, sample entry `wvtt` (ISO/IEC 14496-30) with a `vttC` box holding `WEBVTT`, timescale 1000, language `und`. Declared in `moov` of every part (also with no events) after video (1) and audio (2, absent when the session has no sound: the IDs stay 1 and 3). In `tkhd` the flags are `track_enabled | track_in_movie` and the track belongs to no alternate group, so players do not show it unless the user chooses it (owner's choice, 2026-12-01: off by default). `mvhd.next_track_ID` = 4.
+- **Samples.** Written in `moof`/`mdat` fragments with the other tracks (a `traf` for track 3 in the same `moof` when it has cues, durations in `trun`). Times are milliseconds from the part's start on the agent's clock (the clock of the video samples: an event seen by the viewer at viewer time `v` µs is put at `v + clock_offset_us - part.start_us`). Each event is a cue shown 4000 ms or until the next event, whichever is first; the time between cues is an empty sample (`vtte`). A sample with a cue is a `vttc` box with: `iden` (the event's JSON, below) and `payl` (the text for people, in the viewer's language, one line). Two events at the same millisecond: the second one goes 1 ms later.
+- **Start time.** `mvhd` and `tkhd` creation_time and modification_time = the part's first video frame time (agent clock), in seconds since 1904-01-01 (MP4 epoch). The server reads `mvhd.creation_time` as the part's start.
+- **Limits.** At most 10,000 events per part (more are dropped, one last event `{"k":"more"}`); strings cut at 260 characters (chat text at 500), on a character boundary; the JSON is compact UTF-8, at most 2 KiB.
+
+Events (`iden` JSON; `k` is always there, the other fields only when known; times are those of the moment it happened, or for files the moment the transfer ended):
+
+| k | When | Fields |
+|---|---|---|
+| `file_out` / `file_in` | a file sent to / received from the remote computer ended (send files, file manager, clipboard files) | `n` name, `b` bytes, `via` `send`/`manager`/`clipboard`, `ok` false + `e` error key when it failed or was stopped |
+| `chat_out` / `chat_in` | a chat message sent / received | `t` text |
+| `clip_out` / `clip_in` | the clipboard sent to / received from the remote computer | `c` `text`/`image`/`files`, `b` bytes (text, image), `n` files (files). **Never the content** |
+| `term_open` / `term_close` | a terminal opened / ended | — |
+| `tunnel_add` / `tunnel_remove` | a tunnel set up / removed | `p` local port, `to` target `host:port` |
+| `perm` | the person at the computer switched a permission | `s` switch name (`switches.rs` names), `on` |
+| `privacy` | privacy mode on/off | `on` |
+| `lock` | the remote screen locked / unlocked | `on` |
+| `screen` | first event of a part after the first: why a new part started (another screen, resolution, reconnection) | `w`, `h` |
+| `restart` | a restart of the remote computer asked | — |
+| `guest_join` / `guest_leave` | a guest joined / left the session | `n` name |
+| `proc_end` | a process ended from the system tools | `n` name, `pid` |
+| `service` | a service changed from the system tools | `n` name, `a` `start`/`stop`/`restart`/`start_type`, `v` new start type for `start_type` |
+| `more` | events dropped after the limit | — |
+
+Groups used by the console filter: files (`file_*`), chat (`chat_*`), clipboard (`clip_*`), terminal (`term_*`, `tunnel_*`), permissions (`perm`, `privacy`, `lock`), system (`proc_end`, `service`), session (`screen`, `restart`, `guest_*`, `more`).
+
 ## How it works
 
 - **No new encoding.** The agent's H.264 frames (Annex B) go into the file as they arrive: no extra CPU, and the quality of the video is the quality of the session. The decoding thread of the viewer writes them (`client/viewer/src/recorder.rs`), after the agent confirmed the recording, starting at a keyframe it asks for. Frames lost on the way (video as datagrams) break the stream until the next keyframe: they are skipped, the picture stays still.
