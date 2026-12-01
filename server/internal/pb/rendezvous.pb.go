@@ -94,6 +94,7 @@ type ClientMessage struct {
 	//	*ClientMessage_SetAlias
 	//	*ClientMessage_NetworkScan
 	//	*ClientMessage_Software
+	//	*ClientMessage_CredentialResult
 	Msg           isClientMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -244,6 +245,15 @@ func (x *ClientMessage) GetSoftware() *SoftwareInventory {
 	return nil
 }
 
+func (x *ClientMessage) GetCredentialResult() *CredentialResult {
+	if x != nil {
+		if x, ok := x.Msg.(*ClientMessage_CredentialResult); ok {
+			return x.CredentialResult
+		}
+	}
+	return nil
+}
+
 type isClientMessage_Msg interface {
 	isClientMessage_Msg()
 }
@@ -303,6 +313,11 @@ type ClientMessage_Software struct {
 	Software *SoftwareInventory `protobuf:"bytes,12,opt,name=software,proto3,oneof"`
 }
 
+type ClientMessage_CredentialResult struct {
+	// Saved credentials (S6, NuviraHub Pro): the outcome of a ServerMessage.credential.
+	CredentialResult *CredentialResult `protobuf:"bytes,13,opt,name=credential_result,json=credentialResult,proto3,oneof"`
+}
+
 func (*ClientMessage_Register) isClientMessage_Msg() {}
 
 func (*ClientMessage_Proof) isClientMessage_Msg() {}
@@ -327,6 +342,8 @@ func (*ClientMessage_NetworkScan) isClientMessage_Msg() {}
 
 func (*ClientMessage_Software) isClientMessage_Msg() {}
 
+func (*ClientMessage_CredentialResult) isClientMessage_Msg() {}
+
 type ServerMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Msg:
@@ -342,6 +359,7 @@ type ServerMessage struct {
 	//	*ServerMessage_Wake
 	//	*ServerMessage_AliasState
 	//	*ServerMessage_ScanNetwork
+	//	*ServerMessage_Credential
 	Msg           isServerMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -483,6 +501,15 @@ func (x *ServerMessage) GetScanNetwork() *ScanNetwork {
 	return nil
 }
 
+func (x *ServerMessage) GetCredential() *Credential {
+	if x != nil {
+		if x, ok := x.Msg.(*ServerMessage_Credential); ok {
+			return x.Credential
+		}
+	}
+	return nil
+}
+
 type isServerMessage_Msg interface {
 	isServerMessage_Msg()
 }
@@ -536,6 +563,14 @@ type ServerMessage_ScanNetwork struct {
 	ScanNetwork *ScanNetwork `protobuf:"bytes,11,opt,name=scan_network,json=scanNetwork,proto3,oneof"`
 }
 
+type ServerMessage_Credential struct {
+	// Saved credentials (S6, NuviraHub Pro): type this credential in the session
+	// named (agents with Hello.credentials). Sent only on the device's own
+	// signalling connection, never on an API-only one; answered with
+	// ClientMessage.credential_result.
+	Credential *Credential `protobuf:"bytes,12,opt,name=credential,proto3,oneof"`
+}
+
 func (*ServerMessage_Challenge) isServerMessage_Msg() {}
 
 func (*ServerMessage_Registered) isServerMessage_Msg() {}
@@ -557,6 +592,8 @@ func (*ServerMessage_Wake) isServerMessage_Msg() {}
 func (*ServerMessage_AliasState) isServerMessage_Msg() {}
 
 func (*ServerMessage_ScanNetwork) isServerMessage_Msg() {}
+
+func (*ServerMessage_Credential) isServerMessage_Msg() {}
 
 // A readable name for this device on its server, typed instead of its ID
 // (docs/46-aliases.md): 3 to 32 of a-z, 0-9 and "-", at least one letter, not at
@@ -694,7 +731,9 @@ type SessionReport struct {
 	ProcessesEnded  uint32 `protobuf:"varint,17,opt,name=processes_ended,json=processesEnded,proto3" json:"processes_ended,omitempty"`
 	ServicesChanged uint32 `protobuf:"varint,18,opt,name=services_changed,json=servicesChanged,proto3" json:"services_changed,omitempty"`
 	// The remote camera was shown in the session (S5).
-	Camera        bool `protobuf:"varint,19,opt,name=camera,proto3" json:"camera,omitempty"`
+	Camera bool `protobuf:"varint,19,opt,name=camera,proto3" json:"camera,omitempty"`
+	// Saved credentials typed in the session (S6).
+	Credentials   uint32 `protobuf:"varint,20,opt,name=credentials,proto3" json:"credentials,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -860,6 +899,13 @@ func (x *SessionReport) GetCamera() bool {
 		return x.Camera
 	}
 	return false
+}
+
+func (x *SessionReport) GetCredentials() uint32 {
+	if x != nil {
+		return x.Credentials
+	}
+	return 0
 }
 
 // First message of every device: its Ed25519 public key (32 bytes).
@@ -1191,7 +1237,9 @@ type Policy struct {
 	// No system tools (processes, services, logs) in sessions.
 	NoSystemTools bool `protobuf:"varint,19,opt,name=no_system_tools,json=noSystemTools,proto3" json:"no_system_tools,omitempty"`
 	// No remote camera in sessions (S5).
-	NoCamera      bool `protobuf:"varint,20,opt,name=no_camera,json=noCamera,proto3" json:"no_camera,omitempty"`
+	NoCamera bool `protobuf:"varint,20,opt,name=no_camera,json=noCamera,proto3" json:"no_camera,omitempty"`
+	// No saved credentials typed in sessions (S6).
+	NoCredentials bool `protobuf:"varint,21,opt,name=no_credentials,json=noCredentials,proto3" json:"no_credentials,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1362,6 +1410,13 @@ func (x *Policy) GetNoSystemTools() bool {
 func (x *Policy) GetNoCamera() bool {
 	if x != nil {
 		return x.NoCamera
+	}
+	return false
+}
+
+func (x *Policy) GetNoCredentials() bool {
+	if x != nil {
+		return x.NoCredentials
 	}
 	return false
 }
@@ -1947,6 +2002,8 @@ type ApiRequest struct {
 	//	*ApiRequest_CreateInvite
 	//	*ApiRequest_ListInvites
 	//	*ApiRequest_DeleteInvite
+	//	*ApiRequest_CredentialsFor
+	//	*ApiRequest_UseCredential
 	Call          isApiRequest_Call `protobuf_oneof:"call"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2293,6 +2350,24 @@ func (x *ApiRequest) GetDeleteInvite() *DeleteInvite {
 	return nil
 }
 
+func (x *ApiRequest) GetCredentialsFor() *CredentialsFor {
+	if x != nil {
+		if x, ok := x.Call.(*ApiRequest_CredentialsFor); ok {
+			return x.CredentialsFor
+		}
+	}
+	return nil
+}
+
+func (x *ApiRequest) GetUseCredential() *UseCredential {
+	if x != nil {
+		if x, ok := x.Call.(*ApiRequest_UseCredential); ok {
+			return x.UseCredential
+		}
+	}
+	return nil
+}
+
 type isApiRequest_Call interface {
 	isApiRequest_Call()
 }
@@ -2451,6 +2526,19 @@ type ApiRequest_DeleteInvite struct {
 	DeleteInvite *DeleteInvite `protobuf:"bytes,34,opt,name=delete_invite,json=deleteInvite,proto3,oneof"`
 }
 
+type ApiRequest_CredentialsFor struct {
+	// Saved credentials (S6, NuviraHub Pro, feature "pro.credentials"), signed-in
+	// accounts: the ones the account may use on a device (answered with
+	// Credentials: names and user names, never passwords), and the request to
+	// type one in a session of this viewer (answered with nothing when the server
+	// sent it to the agent; the outcome comes from the agent in the session).
+	CredentialsFor *CredentialsFor `protobuf:"bytes,35,opt,name=credentials_for,json=credentialsFor,proto3,oneof"`
+}
+
+type ApiRequest_UseCredential struct {
+	UseCredential *UseCredential `protobuf:"bytes,36,opt,name=use_credential,json=useCredential,proto3,oneof"`
+}
+
 func (*ApiRequest_Login) isApiRequest_Call() {}
 
 func (*ApiRequest_LoginToken) isApiRequest_Call() {}
@@ -2516,6 +2604,10 @@ func (*ApiRequest_CreateInvite) isApiRequest_Call() {}
 func (*ApiRequest_ListInvites) isApiRequest_Call() {}
 
 func (*ApiRequest_DeleteInvite) isApiRequest_Call() {}
+
+func (*ApiRequest_CredentialsFor) isApiRequest_Call() {}
+
+func (*ApiRequest_UseCredential) isApiRequest_Call() {}
 
 // A link a technician sends a customer: it opens (or downloads) NuviraHub, which
 // asks this technician for support (docs/47-invitations.md).
@@ -4930,6 +5022,7 @@ type ApiResponse struct {
 	//	*ApiResponse_Branding
 	//	*ApiResponse_Invite
 	//	*ApiResponse_Invites
+	//	*ApiResponse_Credentials
 	Result        isApiResponse_Result `protobuf_oneof:"result"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -5139,6 +5232,15 @@ func (x *ApiResponse) GetInvites() *Invites {
 	return nil
 }
 
+func (x *ApiResponse) GetCredentials() *Credentials {
+	if x != nil {
+		if x, ok := x.Result.(*ApiResponse_Credentials); ok {
+			return x.Credentials
+		}
+	}
+	return nil
+}
+
 type isApiResponse_Result interface {
 	isApiResponse_Result()
 }
@@ -5211,6 +5313,10 @@ type ApiResponse_Invites struct {
 	Invites *Invites `protobuf:"bytes,19,opt,name=invites,proto3,oneof"`
 }
 
+type ApiResponse_Credentials struct {
+	Credentials *Credentials `protobuf:"bytes,20,opt,name=credentials,proto3,oneof"`
+}
+
 func (*ApiResponse_Session) isApiResponse_Result() {}
 
 func (*ApiResponse_Books) isApiResponse_Result() {}
@@ -5244,6 +5350,8 @@ func (*ApiResponse_Branding) isApiResponse_Result() {}
 func (*ApiResponse_Invite) isApiResponse_Result() {}
 
 func (*ApiResponse_Invites) isApiResponse_Result() {}
+
+func (*ApiResponse_Credentials) isApiResponse_Result() {}
 
 type GetBranding struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -6872,11 +6980,408 @@ func (x *DeleteBook) GetId() int64 {
 	return 0
 }
 
+type CredentialsFor struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DeviceId      string                 `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CredentialsFor) Reset() {
+	*x = CredentialsFor{}
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[84]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CredentialsFor) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CredentialsFor) ProtoMessage() {}
+
+func (x *CredentialsFor) ProtoReflect() protoreflect.Message {
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[84]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CredentialsFor.ProtoReflect.Descriptor instead.
+func (*CredentialsFor) Descriptor() ([]byte, []int) {
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{84}
+}
+
+func (x *CredentialsFor) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+type CredentialInfo struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name  string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// May be empty (password only).
+	User          string `protobuf:"bytes,3,opt,name=user,proto3" json:"user,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CredentialInfo) Reset() {
+	*x = CredentialInfo{}
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[85]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CredentialInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CredentialInfo) ProtoMessage() {}
+
+func (x *CredentialInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[85]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CredentialInfo.ProtoReflect.Descriptor instead.
+func (*CredentialInfo) Descriptor() ([]byte, []int) {
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{85}
+}
+
+func (x *CredentialInfo) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *CredentialInfo) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CredentialInfo) GetUser() string {
+	if x != nil {
+		return x.User
+	}
+	return ""
+}
+
+type Credentials struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Credentials   []*CredentialInfo      `protobuf:"bytes,1,rep,name=credentials,proto3" json:"credentials,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Credentials) Reset() {
+	*x = Credentials{}
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[86]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Credentials) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Credentials) ProtoMessage() {}
+
+func (x *Credentials) ProtoReflect() protoreflect.Message {
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[86]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Credentials.ProtoReflect.Descriptor instead.
+func (*Credentials) Descriptor() ([]byte, []int) {
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{86}
+}
+
+func (x *Credentials) GetCredentials() []*CredentialInfo {
+	if x != nil {
+		return x.Credentials
+	}
+	return nil
+}
+
+type UseCredential struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The session (Route.session_id) of this viewer, accepted and not ended.
+	SessionId    string `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	CredentialId string `protobuf:"bytes,2,opt,name=credential_id,json=credentialId,proto3" json:"credential_id,omitempty"`
+	// Type the user name, Tab, then the password (else only the password).
+	WithUser bool `protobuf:"varint,3,opt,name=with_user,json=withUser,proto3" json:"with_user,omitempty"`
+	// Press Enter after the password (only when every check passed).
+	Enter         bool `protobuf:"varint,4,opt,name=enter,proto3" json:"enter,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UseCredential) Reset() {
+	*x = UseCredential{}
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[87]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UseCredential) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UseCredential) ProtoMessage() {}
+
+func (x *UseCredential) ProtoReflect() protoreflect.Message {
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[87]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UseCredential.ProtoReflect.Descriptor instead.
+func (*UseCredential) Descriptor() ([]byte, []int) {
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{87}
+}
+
+func (x *UseCredential) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *UseCredential) GetCredentialId() string {
+	if x != nil {
+		return x.CredentialId
+	}
+	return ""
+}
+
+func (x *UseCredential) GetWithUser() bool {
+	if x != nil {
+		return x.WithUser
+	}
+	return false
+}
+
+func (x *UseCredential) GetEnter() bool {
+	if x != nil {
+		return x.Enter
+	}
+	return false
+}
+
+// Server → agent. Never logged, never stored by the agent.
+type Credential struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	// Unique, single use; echoed in CredentialResult and CredentialState.
+	RequestId string `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Name      string `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	User      string `protobuf:"bytes,4,opt,name=user,proto3" json:"user,omitempty"`
+	Password  string `protobuf:"bytes,5,opt,name=password,proto3" json:"password,omitempty"`
+	WithUser  bool   `protobuf:"varint,6,opt,name=with_user,json=withUser,proto3" json:"with_user,omitempty"`
+	Enter     bool   `protobuf:"varint,7,opt,name=enter,proto3" json:"enter,omitempty"`
+	// Unix seconds (server clock) after which the agent must not type it (60 s).
+	Expires int64 `protobuf:"varint,8,opt,name=expires,proto3" json:"expires,omitempty"`
+	// Who asked (shown to the person at the computer): the account's name.
+	Account       string `protobuf:"bytes,9,opt,name=account,proto3" json:"account,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Credential) Reset() {
+	*x = Credential{}
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[88]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Credential) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Credential) ProtoMessage() {}
+
+func (x *Credential) ProtoReflect() protoreflect.Message {
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[88]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Credential.ProtoReflect.Descriptor instead.
+func (*Credential) Descriptor() ([]byte, []int) {
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{88}
+}
+
+func (x *Credential) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *Credential) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *Credential) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *Credential) GetUser() string {
+	if x != nil {
+		return x.User
+	}
+	return ""
+}
+
+func (x *Credential) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *Credential) GetWithUser() bool {
+	if x != nil {
+		return x.WithUser
+	}
+	return false
+}
+
+func (x *Credential) GetEnter() bool {
+	if x != nil {
+		return x.Enter
+	}
+	return false
+}
+
+func (x *Credential) GetExpires() int64 {
+	if x != nil {
+		return x.Expires
+	}
+	return 0
+}
+
+func (x *Credential) GetAccount() string {
+	if x != nil {
+		return x.Account
+	}
+	return ""
+}
+
+// Agent → server.
+type CredentialResult struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Ok        bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
+	// "@agent.credential_*" key when not ok: not_here (no such session / other
+	// viewer), expired, used (replay), switched_off, rules, unsupported (not
+	// Windows / no secure-desktop access), not_password_field, not_user_field,
+	// desktop_changed, failed (": detail").
+	Error         string `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CredentialResult) Reset() {
+	*x = CredentialResult{}
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[89]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CredentialResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CredentialResult) ProtoMessage() {}
+
+func (x *CredentialResult) ProtoReflect() protoreflect.Message {
+	mi := &file_nuvira_v1_rendezvous_proto_msgTypes[89]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CredentialResult.ProtoReflect.Descriptor instead.
+func (*CredentialResult) Descriptor() ([]byte, []int) {
+	return file_nuvira_v1_rendezvous_proto_rawDescGZIP(), []int{89}
+}
+
+func (x *CredentialResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *CredentialResult) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *CredentialResult) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
 var File_nuvira_v1_rendezvous_proto protoreflect.FileDescriptor
 
 const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\n" +
-	"\x1anuvira/v1/rendezvous.proto\x12\tnuvira.v1\"\x94\x05\n" +
+	"\x1anuvira/v1/rendezvous.proto\x12\tnuvira.v1\"\xe0\x05\n" +
 	"\rClientMessage\x121\n" +
 	"\bregister\x18\x01 \x01(\v2\x13.nuvira.v1.RegisterH\x00R\bregister\x12(\n" +
 	"\x05proof\x18\x02 \x01(\v2\x10.nuvira.v1.ProofH\x00R\x05proof\x12.\n" +
@@ -6890,8 +7395,9 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\tset_alias\x18\n" +
 	" \x01(\v2\x13.nuvira.v1.SetAliasH\x00R\bsetAlias\x12;\n" +
 	"\fnetwork_scan\x18\v \x01(\v2\x16.nuvira.v1.NetworkScanH\x00R\vnetworkScan\x12:\n" +
-	"\bsoftware\x18\f \x01(\v2\x1c.nuvira.v1.SoftwareInventoryH\x00R\bsoftwareB\x05\n" +
-	"\x03msg\"\xc6\x04\n" +
+	"\bsoftware\x18\f \x01(\v2\x1c.nuvira.v1.SoftwareInventoryH\x00R\bsoftware\x12J\n" +
+	"\x11credential_result\x18\r \x01(\v2\x1b.nuvira.v1.CredentialResultH\x00R\x10credentialResultB\x05\n" +
+	"\x03msg\"\xff\x04\n" +
 	"\rServerMessage\x124\n" +
 	"\tchallenge\x18\x01 \x01(\v2\x14.nuvira.v1.ChallengeH\x00R\tchallenge\x127\n" +
 	"\n" +
@@ -6907,14 +7413,17 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\valias_state\x18\n" +
 	" \x01(\v2\x15.nuvira.v1.AliasStateH\x00R\n" +
 	"aliasState\x12;\n" +
-	"\fscan_network\x18\v \x01(\v2\x16.nuvira.v1.ScanNetworkH\x00R\vscanNetworkB\x05\n" +
+	"\fscan_network\x18\v \x01(\v2\x16.nuvira.v1.ScanNetworkH\x00R\vscanNetwork\x127\n" +
+	"\n" +
+	"credential\x18\f \x01(\v2\x15.nuvira.v1.CredentialH\x00R\n" +
+	"credentialB\x05\n" +
 	"\x03msg\" \n" +
 	"\bSetAlias\x12\x14\n" +
 	"\x05alias\x18\x01 \x01(\tR\x05alias\"8\n" +
 	"\n" +
 	"AliasState\x12\x14\n" +
 	"\x05alias\x18\x01 \x01(\tR\x05alias\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\xb0\x04\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\xd2\x04\n" +
 	"\rSessionReport\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1d\n" +
@@ -6938,7 +7447,8 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\atunnels\x18\x10 \x01(\rR\atunnels\x12'\n" +
 	"\x0fprocesses_ended\x18\x11 \x01(\rR\x0eprocessesEnded\x12)\n" +
 	"\x10services_changed\x18\x12 \x01(\rR\x0fservicesChanged\x12\x16\n" +
-	"\x06camera\x18\x13 \x01(\bR\x06camera\"\x82\x02\n" +
+	"\x06camera\x18\x13 \x01(\bR\x06camera\x12 \n" +
+	"\vcredentials\x18\x14 \x01(\rR\vcredentials\"\x82\x02\n" +
 	"\bRegister\x12\x1d\n" +
 	"\n" +
 	"public_key\x18\x01 \x01(\fR\tpublicKey\x12\x1f\n" +
@@ -6963,7 +7473,7 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\bfeatures\x18\x03 \x03(\tR\bfeatures\x12\x14\n" +
 	"\x05alias\x18\x04 \x01(\tR\x05alias\x12\x1f\n" +
 	"\valias_error\x18\x05 \x01(\tR\n" +
-	"aliasError\"\x9c\x05\n" +
+	"aliasError\"\xc3\x05\n" +
 	"\x06Policy\x12%\n" +
 	"\x0econfirm_always\x18\x01 \x01(\bR\rconfirmAlways\x12\x19\n" +
 	"\bno_files\x18\x02 \x01(\bR\anoFiles\x12!\n" +
@@ -6988,7 +7498,8 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\x10no_lan_discovery\x18\x11 \x01(\bR\x0enoLanDiscovery\x12\"\n" +
 	"\rno_lan_direct\x18\x12 \x01(\bR\vnoLanDirect\x12&\n" +
 	"\x0fno_system_tools\x18\x13 \x01(\bR\rnoSystemTools\x12\x1b\n" +
-	"\tno_camera\x18\x14 \x01(\bR\bnoCamera\"c\n" +
+	"\tno_camera\x18\x14 \x01(\bR\bnoCamera\x12%\n" +
+	"\x0eno_credentials\x18\x15 \x01(\bR\rnoCredentials\"c\n" +
 	"\x06Upload\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1d\n" +
 	"\n" +
@@ -7030,7 +7541,7 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\x05Error\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x02 \x01(\tR\tsessionId\"\xe8\x0f\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\"\xf1\x10\n" +
 	"\n" +
 	"ApiRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12(\n" +
@@ -7074,7 +7585,9 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\x14put_anonymous_limits\x18\x1f \x01(\v2\x11.nuvira.v1.PolicyH\x00R\x12putAnonymousLimits\x12>\n" +
 	"\rcreate_invite\x18  \x01(\v2\x17.nuvira.v1.CreateInviteH\x00R\fcreateInvite\x12;\n" +
 	"\flist_invites\x18! \x01(\v2\x16.nuvira.v1.ListInvitesH\x00R\vlistInvites\x12>\n" +
-	"\rdelete_invite\x18\" \x01(\v2\x17.nuvira.v1.DeleteInviteH\x00R\fdeleteInviteB\x06\n" +
+	"\rdelete_invite\x18\" \x01(\v2\x17.nuvira.v1.DeleteInviteH\x00R\fdeleteInvite\x12D\n" +
+	"\x0fcredentials_for\x18# \x01(\v2\x19.nuvira.v1.CredentialsForH\x00R\x0ecredentialsFor\x12A\n" +
+	"\x0euse_credential\x18$ \x01(\v2\x18.nuvira.v1.UseCredentialH\x00R\ruseCredentialB\x06\n" +
 	"\x04call\"d\n" +
 	"\fCreateInvite\x12\x14\n" +
 	"\x05hours\x18\x01 \x01(\rR\x05hours\x12\x12\n" +
@@ -7267,7 +7780,7 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\x06online\x18\x02 \x01(\bR\x06online\x12\x1b\n" +
 	"\tlast_seen\x18\x03 \x01(\x03R\blastSeen\"=\n" +
 	"\fPresenceList\x12-\n" +
-	"\adevices\x18\x01 \x03(\v2\x13.nuvira.v1.PresenceR\adevices\"\x91\a\n" +
+	"\adevices\x18\x01 \x03(\v2\x13.nuvira.v1.PresenceR\adevices\"\xcd\a\n" +
 	"\vApiResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12.\n" +
@@ -7288,7 +7801,8 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\tinventory\x18\x10 \x01(\v2\x1a.nuvira.v1.DeviceInventoryH\x00R\tinventory\x121\n" +
 	"\bbranding\x18\x11 \x01(\v2\x13.nuvira.v1.BrandingH\x00R\bbranding\x12+\n" +
 	"\x06invite\x18\x12 \x01(\v2\x11.nuvira.v1.InviteH\x00R\x06invite\x12.\n" +
-	"\ainvites\x18\x13 \x01(\v2\x12.nuvira.v1.InvitesH\x00R\ainvitesB\b\n" +
+	"\ainvites\x18\x13 \x01(\v2\x12.nuvira.v1.InvitesH\x00R\ainvites\x12:\n" +
+	"\vcredentials\x18\x14 \x01(\v2\x16.nuvira.v1.CredentialsH\x00R\vcredentialsB\b\n" +
 	"\x06result\"'\n" +
 	"\vGetBranding\x12\x18\n" +
 	"\aprofile\x18\x01 \x01(\tR\aprofile\"\x1c\n" +
@@ -7397,7 +7911,39 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\amembers\x18\x04 \x03(\v2\x15.nuvira.v1.BookMemberR\amembers\"\x1c\n" +
 	"\n" +
 	"DeleteBook\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id*=\n" +
+	"\x02id\x18\x01 \x01(\x03R\x02id\"-\n" +
+	"\x0eCredentialsFor\x12\x1b\n" +
+	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\"H\n" +
+	"\x0eCredentialInfo\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
+	"\x04user\x18\x03 \x01(\tR\x04user\"J\n" +
+	"\vCredentials\x12;\n" +
+	"\vcredentials\x18\x01 \x03(\v2\x19.nuvira.v1.CredentialInfoR\vcredentials\"\x86\x01\n" +
+	"\rUseCredential\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12#\n" +
+	"\rcredential_id\x18\x02 \x01(\tR\fcredentialId\x12\x1b\n" +
+	"\twith_user\x18\x03 \x01(\bR\bwithUser\x12\x14\n" +
+	"\x05enter\x18\x04 \x01(\bR\x05enter\"\xf5\x01\n" +
+	"\n" +
+	"Credential\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x02 \x01(\tR\trequestId\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12\x12\n" +
+	"\x04user\x18\x04 \x01(\tR\x04user\x12\x1a\n" +
+	"\bpassword\x18\x05 \x01(\tR\bpassword\x12\x1b\n" +
+	"\twith_user\x18\x06 \x01(\bR\bwithUser\x12\x14\n" +
+	"\x05enter\x18\a \x01(\bR\x05enter\x12\x18\n" +
+	"\aexpires\x18\b \x01(\x03R\aexpires\x12\x18\n" +
+	"\aaccount\x18\t \x01(\tR\aaccount\"W\n" +
+	"\x10CredentialResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x0e\n" +
+	"\x02ok\x18\x02 \x01(\bR\x02ok\x12\x14\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error*=\n" +
 	"\x04Role\x12\x14\n" +
 	"\x10ROLE_UNSPECIFIED\x10\x00\x12\x0f\n" +
 	"\vROLE_VIEWER\x10\x01\x12\x0e\n" +
@@ -7417,7 +7963,7 @@ func file_nuvira_v1_rendezvous_proto_rawDescGZIP() []byte {
 }
 
 var file_nuvira_v1_rendezvous_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_nuvira_v1_rendezvous_proto_msgTypes = make([]protoimpl.MessageInfo, 84)
+var file_nuvira_v1_rendezvous_proto_msgTypes = make([]protoimpl.MessageInfo, 90)
 var file_nuvira_v1_rendezvous_proto_goTypes = []any{
 	(Role)(0),                  // 0: nuvira.v1.Role
 	(*ClientMessage)(nil),      // 1: nuvira.v1.ClientMessage
@@ -7504,110 +8050,122 @@ var file_nuvira_v1_rendezvous_proto_goTypes = []any{
 	(*DeleteAccount)(nil),      // 82: nuvira.v1.DeleteAccount
 	(*PutBook)(nil),            // 83: nuvira.v1.PutBook
 	(*DeleteBook)(nil),         // 84: nuvira.v1.DeleteBook
+	(*CredentialsFor)(nil),     // 85: nuvira.v1.CredentialsFor
+	(*CredentialInfo)(nil),     // 86: nuvira.v1.CredentialInfo
+	(*Credentials)(nil),        // 87: nuvira.v1.Credentials
+	(*UseCredential)(nil),      // 88: nuvira.v1.UseCredential
+	(*Credential)(nil),         // 89: nuvira.v1.Credential
+	(*CredentialResult)(nil),   // 90: nuvira.v1.CredentialResult
 }
 var file_nuvira_v1_rendezvous_proto_depIdxs = []int32{
-	6,  // 0: nuvira.v1.ClientMessage.register:type_name -> nuvira.v1.Register
-	8,  // 1: nuvira.v1.ClientMessage.proof:type_name -> nuvira.v1.Proof
-	14, // 2: nuvira.v1.ClientMessage.connect:type_name -> nuvira.v1.Connect
-	16, // 3: nuvira.v1.ClientMessage.accept:type_name -> nuvira.v1.Accept
-	17, // 4: nuvira.v1.ClientMessage.reject:type_name -> nuvira.v1.Reject
-	20, // 5: nuvira.v1.ClientMessage.api:type_name -> nuvira.v1.ApiRequest
-	5,  // 6: nuvira.v1.ClientMessage.session_report:type_name -> nuvira.v1.SessionReport
-	27, // 7: nuvira.v1.ClientMessage.support_request:type_name -> nuvira.v1.SupportRequest
-	29, // 8: nuvira.v1.ClientMessage.inventory:type_name -> nuvira.v1.Inventory
-	3,  // 9: nuvira.v1.ClientMessage.set_alias:type_name -> nuvira.v1.SetAlias
-	40, // 10: nuvira.v1.ClientMessage.network_scan:type_name -> nuvira.v1.NetworkScan
-	34, // 11: nuvira.v1.ClientMessage.software:type_name -> nuvira.v1.SoftwareInventory
-	7,  // 12: nuvira.v1.ServerMessage.challenge:type_name -> nuvira.v1.Challenge
-	9,  // 13: nuvira.v1.ServerMessage.registered:type_name -> nuvira.v1.Registered
-	15, // 14: nuvira.v1.ServerMessage.incoming:type_name -> nuvira.v1.Incoming
-	18, // 15: nuvira.v1.ServerMessage.route:type_name -> nuvira.v1.Route
-	19, // 16: nuvira.v1.ServerMessage.error:type_name -> nuvira.v1.Error
-	55, // 17: nuvira.v1.ServerMessage.api:type_name -> nuvira.v1.ApiResponse
-	10, // 18: nuvira.v1.ServerMessage.policy:type_name -> nuvira.v1.Policy
-	28, // 19: nuvira.v1.ServerMessage.support_status:type_name -> nuvira.v1.SupportStatus
-	38, // 20: nuvira.v1.ServerMessage.wake:type_name -> nuvira.v1.Wake
-	4,  // 21: nuvira.v1.ServerMessage.alias_state:type_name -> nuvira.v1.AliasState
-	39, // 22: nuvira.v1.ServerMessage.scan_network:type_name -> nuvira.v1.ScanNetwork
-	10, // 23: nuvira.v1.Registered.policy:type_name -> nuvira.v1.Policy
-	10, // 24: nuvira.v1.Incoming.limits:type_name -> nuvira.v1.Policy
-	0,  // 25: nuvira.v1.Route.role:type_name -> nuvira.v1.Role
-	58, // 26: nuvira.v1.ApiRequest.login:type_name -> nuvira.v1.Login
-	68, // 27: nuvira.v1.ApiRequest.login_token:type_name -> nuvira.v1.LoginToken
-	69, // 28: nuvira.v1.ApiRequest.logout:type_name -> nuvira.v1.Logout
-	73, // 29: nuvira.v1.ApiRequest.get_books:type_name -> nuvira.v1.GetBooks
-	77, // 30: nuvira.v1.ApiRequest.put_entry:type_name -> nuvira.v1.Entry
-	78, // 31: nuvira.v1.ApiRequest.delete_entry:type_name -> nuvira.v1.DeleteEntry
-	72, // 32: nuvira.v1.ApiRequest.change_password:type_name -> nuvira.v1.ChangePassword
-	79, // 33: nuvira.v1.ApiRequest.list_accounts:type_name -> nuvira.v1.ListAccounts
-	81, // 34: nuvira.v1.ApiRequest.put_account:type_name -> nuvira.v1.PutAccount
-	82, // 35: nuvira.v1.ApiRequest.delete_account:type_name -> nuvira.v1.DeleteAccount
-	83, // 36: nuvira.v1.ApiRequest.put_book:type_name -> nuvira.v1.PutBook
-	84, // 37: nuvira.v1.ApiRequest.delete_book:type_name -> nuvira.v1.DeleteBook
-	77, // 38: nuvira.v1.ApiRequest.auto_add:type_name -> nuvira.v1.Entry
-	51, // 39: nuvira.v1.ApiRequest.get_policy:type_name -> nuvira.v1.GetPolicy
-	10, // 40: nuvira.v1.ApiRequest.put_policy:type_name -> nuvira.v1.Policy
-	52, // 41: nuvira.v1.ApiRequest.get_presence:type_name -> nuvira.v1.GetPresence
-	62, // 42: nuvira.v1.ApiRequest.two_factor_setup:type_name -> nuvira.v1.TwoFactorSetup
-	64, // 43: nuvira.v1.ApiRequest.two_factor_enable:type_name -> nuvira.v1.TwoFactorEnable
-	66, // 44: nuvira.v1.ApiRequest.two_factor_disable:type_name -> nuvira.v1.TwoFactorDisable
-	67, // 45: nuvira.v1.ApiRequest.two_factor_reset:type_name -> nuvira.v1.TwoFactorReset
-	59, // 46: nuvira.v1.ApiRequest.sso_begin:type_name -> nuvira.v1.SsoBegin
-	61, // 47: nuvira.v1.ApiRequest.sso_finish:type_name -> nuvira.v1.SsoFinish
-	46, // 48: nuvira.v1.ApiRequest.get_queue:type_name -> nuvira.v1.GetQueue
-	49, // 49: nuvira.v1.ApiRequest.take_request:type_name -> nuvira.v1.TakeRequest
-	45, // 50: nuvira.v1.ApiRequest.session_note:type_name -> nuvira.v1.SessionNote
-	42, // 51: nuvira.v1.ApiRequest.get_inventory:type_name -> nuvira.v1.GetInventory
-	44, // 52: nuvira.v1.ApiRequest.wake_device:type_name -> nuvira.v1.WakeDevice
-	56, // 53: nuvira.v1.ApiRequest.get_branding:type_name -> nuvira.v1.GetBranding
-	26, // 54: nuvira.v1.ApiRequest.get_anonymous_limits:type_name -> nuvira.v1.GetAnonymousLimits
-	10, // 55: nuvira.v1.ApiRequest.put_anonymous_limits:type_name -> nuvira.v1.Policy
-	21, // 56: nuvira.v1.ApiRequest.create_invite:type_name -> nuvira.v1.CreateInvite
-	22, // 57: nuvira.v1.ApiRequest.list_invites:type_name -> nuvira.v1.ListInvites
-	23, // 58: nuvira.v1.ApiRequest.delete_invite:type_name -> nuvira.v1.DeleteInvite
-	24, // 59: nuvira.v1.Invites.invites:type_name -> nuvira.v1.Invite
-	36, // 60: nuvira.v1.Inventory.disks:type_name -> nuvira.v1.Disk
-	37, // 61: nuvira.v1.Inventory.interfaces:type_name -> nuvira.v1.NetworkInterface
-	30, // 62: nuvira.v1.Inventory.disk_health:type_name -> nuvira.v1.DiskHealth
-	31, // 63: nuvira.v1.Inventory.updates:type_name -> nuvira.v1.Updates
-	32, // 64: nuvira.v1.Inventory.recent_errors:type_name -> nuvira.v1.RecentErrors
-	33, // 65: nuvira.v1.RecentErrors.top_sources:type_name -> nuvira.v1.ErrorSource
-	35, // 66: nuvira.v1.SoftwareInventory.items:type_name -> nuvira.v1.SoftwareItem
-	41, // 67: nuvira.v1.NetworkScan.hosts:type_name -> nuvira.v1.ScannedHost
-	29, // 68: nuvira.v1.DeviceInventory.inventory:type_name -> nuvira.v1.Inventory
-	47, // 69: nuvira.v1.Queue.requests:type_name -> nuvira.v1.QueuedRequest
-	53, // 70: nuvira.v1.PresenceList.devices:type_name -> nuvira.v1.Presence
-	70, // 71: nuvira.v1.ApiResponse.session:type_name -> nuvira.v1.Session
-	74, // 72: nuvira.v1.ApiResponse.books:type_name -> nuvira.v1.Books
-	77, // 73: nuvira.v1.ApiResponse.entry:type_name -> nuvira.v1.Entry
-	80, // 74: nuvira.v1.ApiResponse.accounts:type_name -> nuvira.v1.Accounts
-	75, // 75: nuvira.v1.ApiResponse.book:type_name -> nuvira.v1.Book
-	71, // 76: nuvira.v1.ApiResponse.account:type_name -> nuvira.v1.Account
-	10, // 77: nuvira.v1.ApiResponse.policy:type_name -> nuvira.v1.Policy
-	54, // 78: nuvira.v1.ApiResponse.presence:type_name -> nuvira.v1.PresenceList
-	63, // 79: nuvira.v1.ApiResponse.two_factor_secret:type_name -> nuvira.v1.TwoFactorSecret
-	65, // 80: nuvira.v1.ApiResponse.recovery_codes:type_name -> nuvira.v1.RecoveryCodes
-	60, // 81: nuvira.v1.ApiResponse.sso_url:type_name -> nuvira.v1.SsoUrl
-	48, // 82: nuvira.v1.ApiResponse.queue:type_name -> nuvira.v1.Queue
-	50, // 83: nuvira.v1.ApiResponse.taken:type_name -> nuvira.v1.TakenRequest
-	43, // 84: nuvira.v1.ApiResponse.inventory:type_name -> nuvira.v1.DeviceInventory
-	57, // 85: nuvira.v1.ApiResponse.branding:type_name -> nuvira.v1.Branding
-	24, // 86: nuvira.v1.ApiResponse.invite:type_name -> nuvira.v1.Invite
-	25, // 87: nuvira.v1.ApiResponse.invites:type_name -> nuvira.v1.Invites
-	71, // 88: nuvira.v1.Session.account:type_name -> nuvira.v1.Account
-	10, // 89: nuvira.v1.Account.limits:type_name -> nuvira.v1.Policy
-	75, // 90: nuvira.v1.Books.books:type_name -> nuvira.v1.Book
-	77, // 91: nuvira.v1.Book.entries:type_name -> nuvira.v1.Entry
-	76, // 92: nuvira.v1.Book.members:type_name -> nuvira.v1.BookMember
-	10, // 93: nuvira.v1.BookMember.limits:type_name -> nuvira.v1.Policy
-	71, // 94: nuvira.v1.Accounts.accounts:type_name -> nuvira.v1.Account
-	10, // 95: nuvira.v1.PutAccount.limits:type_name -> nuvira.v1.Policy
-	76, // 96: nuvira.v1.PutBook.members:type_name -> nuvira.v1.BookMember
-	97, // [97:97] is the sub-list for method output_type
-	97, // [97:97] is the sub-list for method input_type
-	97, // [97:97] is the sub-list for extension type_name
-	97, // [97:97] is the sub-list for extension extendee
-	0,  // [0:97] is the sub-list for field type_name
+	6,   // 0: nuvira.v1.ClientMessage.register:type_name -> nuvira.v1.Register
+	8,   // 1: nuvira.v1.ClientMessage.proof:type_name -> nuvira.v1.Proof
+	14,  // 2: nuvira.v1.ClientMessage.connect:type_name -> nuvira.v1.Connect
+	16,  // 3: nuvira.v1.ClientMessage.accept:type_name -> nuvira.v1.Accept
+	17,  // 4: nuvira.v1.ClientMessage.reject:type_name -> nuvira.v1.Reject
+	20,  // 5: nuvira.v1.ClientMessage.api:type_name -> nuvira.v1.ApiRequest
+	5,   // 6: nuvira.v1.ClientMessage.session_report:type_name -> nuvira.v1.SessionReport
+	27,  // 7: nuvira.v1.ClientMessage.support_request:type_name -> nuvira.v1.SupportRequest
+	29,  // 8: nuvira.v1.ClientMessage.inventory:type_name -> nuvira.v1.Inventory
+	3,   // 9: nuvira.v1.ClientMessage.set_alias:type_name -> nuvira.v1.SetAlias
+	40,  // 10: nuvira.v1.ClientMessage.network_scan:type_name -> nuvira.v1.NetworkScan
+	34,  // 11: nuvira.v1.ClientMessage.software:type_name -> nuvira.v1.SoftwareInventory
+	90,  // 12: nuvira.v1.ClientMessage.credential_result:type_name -> nuvira.v1.CredentialResult
+	7,   // 13: nuvira.v1.ServerMessage.challenge:type_name -> nuvira.v1.Challenge
+	9,   // 14: nuvira.v1.ServerMessage.registered:type_name -> nuvira.v1.Registered
+	15,  // 15: nuvira.v1.ServerMessage.incoming:type_name -> nuvira.v1.Incoming
+	18,  // 16: nuvira.v1.ServerMessage.route:type_name -> nuvira.v1.Route
+	19,  // 17: nuvira.v1.ServerMessage.error:type_name -> nuvira.v1.Error
+	55,  // 18: nuvira.v1.ServerMessage.api:type_name -> nuvira.v1.ApiResponse
+	10,  // 19: nuvira.v1.ServerMessage.policy:type_name -> nuvira.v1.Policy
+	28,  // 20: nuvira.v1.ServerMessage.support_status:type_name -> nuvira.v1.SupportStatus
+	38,  // 21: nuvira.v1.ServerMessage.wake:type_name -> nuvira.v1.Wake
+	4,   // 22: nuvira.v1.ServerMessage.alias_state:type_name -> nuvira.v1.AliasState
+	39,  // 23: nuvira.v1.ServerMessage.scan_network:type_name -> nuvira.v1.ScanNetwork
+	89,  // 24: nuvira.v1.ServerMessage.credential:type_name -> nuvira.v1.Credential
+	10,  // 25: nuvira.v1.Registered.policy:type_name -> nuvira.v1.Policy
+	10,  // 26: nuvira.v1.Incoming.limits:type_name -> nuvira.v1.Policy
+	0,   // 27: nuvira.v1.Route.role:type_name -> nuvira.v1.Role
+	58,  // 28: nuvira.v1.ApiRequest.login:type_name -> nuvira.v1.Login
+	68,  // 29: nuvira.v1.ApiRequest.login_token:type_name -> nuvira.v1.LoginToken
+	69,  // 30: nuvira.v1.ApiRequest.logout:type_name -> nuvira.v1.Logout
+	73,  // 31: nuvira.v1.ApiRequest.get_books:type_name -> nuvira.v1.GetBooks
+	77,  // 32: nuvira.v1.ApiRequest.put_entry:type_name -> nuvira.v1.Entry
+	78,  // 33: nuvira.v1.ApiRequest.delete_entry:type_name -> nuvira.v1.DeleteEntry
+	72,  // 34: nuvira.v1.ApiRequest.change_password:type_name -> nuvira.v1.ChangePassword
+	79,  // 35: nuvira.v1.ApiRequest.list_accounts:type_name -> nuvira.v1.ListAccounts
+	81,  // 36: nuvira.v1.ApiRequest.put_account:type_name -> nuvira.v1.PutAccount
+	82,  // 37: nuvira.v1.ApiRequest.delete_account:type_name -> nuvira.v1.DeleteAccount
+	83,  // 38: nuvira.v1.ApiRequest.put_book:type_name -> nuvira.v1.PutBook
+	84,  // 39: nuvira.v1.ApiRequest.delete_book:type_name -> nuvira.v1.DeleteBook
+	77,  // 40: nuvira.v1.ApiRequest.auto_add:type_name -> nuvira.v1.Entry
+	51,  // 41: nuvira.v1.ApiRequest.get_policy:type_name -> nuvira.v1.GetPolicy
+	10,  // 42: nuvira.v1.ApiRequest.put_policy:type_name -> nuvira.v1.Policy
+	52,  // 43: nuvira.v1.ApiRequest.get_presence:type_name -> nuvira.v1.GetPresence
+	62,  // 44: nuvira.v1.ApiRequest.two_factor_setup:type_name -> nuvira.v1.TwoFactorSetup
+	64,  // 45: nuvira.v1.ApiRequest.two_factor_enable:type_name -> nuvira.v1.TwoFactorEnable
+	66,  // 46: nuvira.v1.ApiRequest.two_factor_disable:type_name -> nuvira.v1.TwoFactorDisable
+	67,  // 47: nuvira.v1.ApiRequest.two_factor_reset:type_name -> nuvira.v1.TwoFactorReset
+	59,  // 48: nuvira.v1.ApiRequest.sso_begin:type_name -> nuvira.v1.SsoBegin
+	61,  // 49: nuvira.v1.ApiRequest.sso_finish:type_name -> nuvira.v1.SsoFinish
+	46,  // 50: nuvira.v1.ApiRequest.get_queue:type_name -> nuvira.v1.GetQueue
+	49,  // 51: nuvira.v1.ApiRequest.take_request:type_name -> nuvira.v1.TakeRequest
+	45,  // 52: nuvira.v1.ApiRequest.session_note:type_name -> nuvira.v1.SessionNote
+	42,  // 53: nuvira.v1.ApiRequest.get_inventory:type_name -> nuvira.v1.GetInventory
+	44,  // 54: nuvira.v1.ApiRequest.wake_device:type_name -> nuvira.v1.WakeDevice
+	56,  // 55: nuvira.v1.ApiRequest.get_branding:type_name -> nuvira.v1.GetBranding
+	26,  // 56: nuvira.v1.ApiRequest.get_anonymous_limits:type_name -> nuvira.v1.GetAnonymousLimits
+	10,  // 57: nuvira.v1.ApiRequest.put_anonymous_limits:type_name -> nuvira.v1.Policy
+	21,  // 58: nuvira.v1.ApiRequest.create_invite:type_name -> nuvira.v1.CreateInvite
+	22,  // 59: nuvira.v1.ApiRequest.list_invites:type_name -> nuvira.v1.ListInvites
+	23,  // 60: nuvira.v1.ApiRequest.delete_invite:type_name -> nuvira.v1.DeleteInvite
+	85,  // 61: nuvira.v1.ApiRequest.credentials_for:type_name -> nuvira.v1.CredentialsFor
+	88,  // 62: nuvira.v1.ApiRequest.use_credential:type_name -> nuvira.v1.UseCredential
+	24,  // 63: nuvira.v1.Invites.invites:type_name -> nuvira.v1.Invite
+	36,  // 64: nuvira.v1.Inventory.disks:type_name -> nuvira.v1.Disk
+	37,  // 65: nuvira.v1.Inventory.interfaces:type_name -> nuvira.v1.NetworkInterface
+	30,  // 66: nuvira.v1.Inventory.disk_health:type_name -> nuvira.v1.DiskHealth
+	31,  // 67: nuvira.v1.Inventory.updates:type_name -> nuvira.v1.Updates
+	32,  // 68: nuvira.v1.Inventory.recent_errors:type_name -> nuvira.v1.RecentErrors
+	33,  // 69: nuvira.v1.RecentErrors.top_sources:type_name -> nuvira.v1.ErrorSource
+	35,  // 70: nuvira.v1.SoftwareInventory.items:type_name -> nuvira.v1.SoftwareItem
+	41,  // 71: nuvira.v1.NetworkScan.hosts:type_name -> nuvira.v1.ScannedHost
+	29,  // 72: nuvira.v1.DeviceInventory.inventory:type_name -> nuvira.v1.Inventory
+	47,  // 73: nuvira.v1.Queue.requests:type_name -> nuvira.v1.QueuedRequest
+	53,  // 74: nuvira.v1.PresenceList.devices:type_name -> nuvira.v1.Presence
+	70,  // 75: nuvira.v1.ApiResponse.session:type_name -> nuvira.v1.Session
+	74,  // 76: nuvira.v1.ApiResponse.books:type_name -> nuvira.v1.Books
+	77,  // 77: nuvira.v1.ApiResponse.entry:type_name -> nuvira.v1.Entry
+	80,  // 78: nuvira.v1.ApiResponse.accounts:type_name -> nuvira.v1.Accounts
+	75,  // 79: nuvira.v1.ApiResponse.book:type_name -> nuvira.v1.Book
+	71,  // 80: nuvira.v1.ApiResponse.account:type_name -> nuvira.v1.Account
+	10,  // 81: nuvira.v1.ApiResponse.policy:type_name -> nuvira.v1.Policy
+	54,  // 82: nuvira.v1.ApiResponse.presence:type_name -> nuvira.v1.PresenceList
+	63,  // 83: nuvira.v1.ApiResponse.two_factor_secret:type_name -> nuvira.v1.TwoFactorSecret
+	65,  // 84: nuvira.v1.ApiResponse.recovery_codes:type_name -> nuvira.v1.RecoveryCodes
+	60,  // 85: nuvira.v1.ApiResponse.sso_url:type_name -> nuvira.v1.SsoUrl
+	48,  // 86: nuvira.v1.ApiResponse.queue:type_name -> nuvira.v1.Queue
+	50,  // 87: nuvira.v1.ApiResponse.taken:type_name -> nuvira.v1.TakenRequest
+	43,  // 88: nuvira.v1.ApiResponse.inventory:type_name -> nuvira.v1.DeviceInventory
+	57,  // 89: nuvira.v1.ApiResponse.branding:type_name -> nuvira.v1.Branding
+	24,  // 90: nuvira.v1.ApiResponse.invite:type_name -> nuvira.v1.Invite
+	25,  // 91: nuvira.v1.ApiResponse.invites:type_name -> nuvira.v1.Invites
+	87,  // 92: nuvira.v1.ApiResponse.credentials:type_name -> nuvira.v1.Credentials
+	71,  // 93: nuvira.v1.Session.account:type_name -> nuvira.v1.Account
+	10,  // 94: nuvira.v1.Account.limits:type_name -> nuvira.v1.Policy
+	75,  // 95: nuvira.v1.Books.books:type_name -> nuvira.v1.Book
+	77,  // 96: nuvira.v1.Book.entries:type_name -> nuvira.v1.Entry
+	76,  // 97: nuvira.v1.Book.members:type_name -> nuvira.v1.BookMember
+	10,  // 98: nuvira.v1.BookMember.limits:type_name -> nuvira.v1.Policy
+	71,  // 99: nuvira.v1.Accounts.accounts:type_name -> nuvira.v1.Account
+	10,  // 100: nuvira.v1.PutAccount.limits:type_name -> nuvira.v1.Policy
+	76,  // 101: nuvira.v1.PutBook.members:type_name -> nuvira.v1.BookMember
+	86,  // 102: nuvira.v1.Credentials.credentials:type_name -> nuvira.v1.CredentialInfo
+	103, // [103:103] is the sub-list for method output_type
+	103, // [103:103] is the sub-list for method input_type
+	103, // [103:103] is the sub-list for extension type_name
+	103, // [103:103] is the sub-list for extension extendee
+	0,   // [0:103] is the sub-list for field type_name
 }
 
 func init() { file_nuvira_v1_rendezvous_proto_init() }
@@ -7628,6 +8186,7 @@ func file_nuvira_v1_rendezvous_proto_init() {
 		(*ClientMessage_SetAlias)(nil),
 		(*ClientMessage_NetworkScan)(nil),
 		(*ClientMessage_Software)(nil),
+		(*ClientMessage_CredentialResult)(nil),
 	}
 	file_nuvira_v1_rendezvous_proto_msgTypes[1].OneofWrappers = []any{
 		(*ServerMessage_Challenge)(nil),
@@ -7641,6 +8200,7 @@ func file_nuvira_v1_rendezvous_proto_init() {
 		(*ServerMessage_Wake)(nil),
 		(*ServerMessage_AliasState)(nil),
 		(*ServerMessage_ScanNetwork)(nil),
+		(*ServerMessage_Credential)(nil),
 	}
 	file_nuvira_v1_rendezvous_proto_msgTypes[5].OneofWrappers = []any{}
 	file_nuvira_v1_rendezvous_proto_msgTypes[19].OneofWrappers = []any{
@@ -7677,6 +8237,8 @@ func file_nuvira_v1_rendezvous_proto_init() {
 		(*ApiRequest_CreateInvite)(nil),
 		(*ApiRequest_ListInvites)(nil),
 		(*ApiRequest_DeleteInvite)(nil),
+		(*ApiRequest_CredentialsFor)(nil),
+		(*ApiRequest_UseCredential)(nil),
 	}
 	file_nuvira_v1_rendezvous_proto_msgTypes[54].OneofWrappers = []any{
 		(*ApiResponse_Session)(nil),
@@ -7696,6 +8258,7 @@ func file_nuvira_v1_rendezvous_proto_init() {
 		(*ApiResponse_Branding)(nil),
 		(*ApiResponse_Invite)(nil),
 		(*ApiResponse_Invites)(nil),
+		(*ApiResponse_Credentials)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -7703,7 +8266,7 @@ func file_nuvira_v1_rendezvous_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nuvira_v1_rendezvous_proto_rawDesc), len(file_nuvira_v1_rendezvous_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   84,
+			NumMessages:   90,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
