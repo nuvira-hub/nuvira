@@ -192,6 +192,12 @@ func TestRemoteHostMoreCases(t *testing.T) {
 		{"100.64.0.1:1", []string{"7.7.7.7"}, "100.64.0.1"}, // CGNAT is not private
 		{"127.0.0.1:1", []string{"::ffff:8.8.8.8"}, "::ffff:8.8.8.8"},
 		{"not-an-address", []string{"9.9.9.9"}, "not-an-address"},
+		// A loopback client only through a proxy on loopback (a LAN peer writing
+		// 127.0.0.1 passed the Pro allow-list, MSI-UBUNTU 2026-12-01).
+		{"192.168.178.185:1", []string{"127.0.0.1"}, "192.168.178.185"},
+		{"10.0.0.2:1", []string{"::1"}, "10.0.0.2"},
+		{"10.0.0.2:1", []string{"::ffff:127.0.0.1"}, "10.0.0.2"},
+		{"127.0.0.1:1", []string{"127.0.0.1"}, "127.0.0.1"},
 	} {
 		req := &http.Request{RemoteAddr: c.remote, Header: http.Header{"X-Forwarded-For": c.fwd}}
 		if got := remoteHost(req); got != c.want {

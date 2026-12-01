@@ -191,7 +191,10 @@ func remoteHost(req *http.Request) string {
 	}
 	if fwd := req.Header.Values("X-Forwarded-For"); len(fwd) > 0 {
 		list := strings.Split(fwd[len(fwd)-1], ",")
-		if last, err := netip.ParseAddr(strings.TrimSpace(list[len(list)-1])); err == nil {
+		// A loopback client is the server's own machine: only a proxy on that
+		// machine can forward one (from a LAN peer it is written by the peer).
+		if last, err := netip.ParseAddr(strings.TrimSpace(list[len(list)-1])); err == nil &&
+			(!last.Unmap().IsLoopback() || peer.IsLoopback()) {
 			return last.String()
 		}
 	}
