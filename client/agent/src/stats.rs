@@ -37,6 +37,8 @@ pub struct Usage {
     services_changed: AtomicU32,
     /// The remote camera was shown (S5).
     camera: AtomicBool,
+    /// Saved credentials typed (S6).
+    credentials: AtomicU32,
 }
 
 /// [`Usage`] at one moment.
@@ -48,6 +50,7 @@ pub struct UsageNow {
     pub processes_ended: u32,
     pub services_changed: u32,
     pub camera: bool,
+    pub credentials: u32,
 }
 
 impl Usage {
@@ -55,7 +58,7 @@ impl Usage {
         self.no_screen.store(false, Ordering::Relaxed);
         self.terminal.store(false, Ordering::Relaxed);
         self.camera.store(false, Ordering::Relaxed);
-        for c in [&self.tunnels, &self.processes_ended, &self.services_changed] {
+        for c in [&self.tunnels, &self.processes_ended, &self.services_changed, &self.credentials] {
             c.store(0, Ordering::Relaxed);
         }
     }
@@ -68,6 +71,7 @@ impl Usage {
             processes_ended: self.processes_ended.load(Ordering::Relaxed),
             services_changed: self.services_changed.load(Ordering::Relaxed),
             camera: self.camera.load(Ordering::Relaxed),
+            credentials: self.credentials.load(Ordering::Relaxed),
         }
     }
 
@@ -94,6 +98,10 @@ impl Usage {
     pub fn camera_shown(&self) {
         self.camera.store(true, Ordering::Relaxed);
     }
+
+    pub fn credential_typed(&self) {
+        self.credentials.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
@@ -114,6 +122,8 @@ mod tests {
         usage.service_changed();
         usage.service_changed();
         usage.camera_shown();
+        usage.credential_typed();
+        usage.credential_typed();
         let now = UsageNow {
             no_screen: true,
             terminal: true,
@@ -121,6 +131,7 @@ mod tests {
             processes_ended: 1,
             services_changed: 3,
             camera: true,
+            credentials: 2,
         };
         assert_eq!(usage.now(), now);
         usage.reset();

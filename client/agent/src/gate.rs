@@ -472,6 +472,7 @@ mod gate_characterisation {
             allow_system_tools: AtomicBool::new(true),
             allow_camera: AtomicBool::new(true),
             camera_pending: Default::default(),
+            credentials: Default::default(),
             app: true,
             allow_lan: AtomicBool::new(true),
             lock_on_end: AtomicBool::new(false),

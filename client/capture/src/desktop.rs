@@ -54,6 +54,23 @@ pub fn follow_input_desktop() -> Option<String> {
     Some(name)
 }
 
+/// Name of the desktop receiving input now (`Default`, `Winlogon`...), without
+/// moving the thread; `None` when it cannot be opened (not SYSTEM on the secure
+/// desktop). Saved credentials (S6) check it did not change while they type.
+pub fn input_desktop_name() -> Option<String> {
+    let input =
+        unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0)) }
+            .ok()?;
+    let name = desktop_name(input);
+    let _ = unsafe { CloseDesktop(input) };
+    Some(name)
+}
+
+/// Name of the calling thread's desktop.
+pub fn thread_desktop_name() -> Option<String> {
+    unsafe { GetThreadDesktop(GetCurrentThreadId()) }.ok().map(desktop_name)
+}
+
 fn desktop_name(desk: HDESK) -> String {
     let mut buf = [0u16; 128];
     let mut needed = 0u32;

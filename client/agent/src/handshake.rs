@@ -108,6 +108,7 @@ pub(crate) fn local_hello() -> Hello {
         resolution: false,
         system_tools: false,
         camera: false,
+        credentials: false,
     }
 }
 

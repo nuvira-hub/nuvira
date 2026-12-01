@@ -16,7 +16,8 @@ use crate::ending::{closed_normally, end_reason};
 use crate::policy::{lock_after, set_policy};
 use crate::{
     AgentCommand, AgentEvent, Gate, MAX_PENDING_SESSIONS, Request, ServerOptions, SessionContext, access,
-    camera, inventory, normal_end, random_password, reopen, session, shared, stats, switches, watched,
+    camera, credentials, inventory, normal_end, random_password, reopen, session, shared, stats, switches,
+    watched,
 };
 
 /// While signalling goes through the WebSocket fallback, how often the agent looks
@@ -167,6 +168,9 @@ pub(crate) async fn signal_loop(
     let mut accepted: HashMap<String, Request> = HashMap::new();
     // Reports of sessions that ended while the server was unreachable go first.
     let mut reports = ctx.reports.rx.lock().await;
+    // The answers of the sessions to saved credentials (S6), also those given
+    // while the server was unreachable.
+    let mut credential_results = ctx.credentials.results.lock().await;
     // Light RMM: the inventory goes only to a server that asks for it.
     let send_inventory = signal.features.iter().any(|f| f == "pro.inventory");
     *ctx.features.lock().expect("features") = signal.features.clone();
@@ -222,6 +226,7 @@ pub(crate) async fn signal_loop(
     loop {
         let reply = tokio::select! {
             Some(report) = reports.recv() => Some(client_message::Msg::SessionReport(report)),
+            Some(result) = credential_results.recv() => Some(client_message::Msg::CredentialResult(result)),
             Some(scan) = scan_rx.recv() => Some(client_message::Msg::NetworkScan(scan)),
             _ = udp_recheck.tick(), if recheck_udp => {
                 let busy = || !quiet(ctx, &accepted, scanning.as_ref().is_some_and(|s| !s.is_finished()));
@@ -403,6 +408,23 @@ pub(crate) async fn signal_loop(
                         invited_by: status.invited_by,
                     });
                     None
+                }
+                // Saved credentials (S6): to the session named, which answers;
+                // never logged but for the request, the session and the name.
+                Some(server_message::Msg::Credential(credential)) => {
+                    let request = credentials::Request::from(credential);
+                    info!(
+                        request_id = request.request_id,
+                        session_id = request.session_id,
+                        name = request.name,
+                        "saved credential to type"
+                    );
+                    let (request_id, session_id) = (request.request_id.clone(), request.session_id.clone());
+                    let refused = ctx.credentials.route(request, credentials::unix_now());
+                    if let Some(r) = &refused {
+                        info!(request_id, session_id, error = r.error, "saved credential refused");
+                    }
+                    refused.map(client_message::Msg::CredentialResult)
                 }
                 Some(server_message::Msg::Error(e)) => {
                     warn!("nuvira-server: {}", e.message);
@@ -645,6 +667,7 @@ pub(crate) fn after_session(
         processes_ended: usage.processes_ended,
         services_changed: usage.services_changed,
         camera: usage.camera,
+        credentials: usage.credentials,
     });
     if !join {
         let ended = AgentEvent::SessionEnded { error: result.err().map(|e| format!("{e:#}")) };

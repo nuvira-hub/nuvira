@@ -15,9 +15,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
     MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_NUMLOCK, VK_PAUSE,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, GetKeyboardLayout, HKL, MAPVK_VK_TO_VSC, MapVirtualKeyExW, VK_CAPITAL, VK_CONTROL, VK_MENU,
+    VK_SHIFT, VkKeyScanExW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, XBUTTON1,
-    XBUTTON2,
+    GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, XBUTTON1, XBUTTON2,
 };
 use windows::core::HSTRING;
 
@@ -203,6 +207,110 @@ pub fn wake_display() {
     if sent as usize != inputs.len() {
         debug!("display wake-up refused: {}", windows::core::Error::from_thread());
     }
+}
+
+/// Types a secret (a saved credential, S6) as UTF-16 units, one every `pace`,
+/// asking `keep_going` before each: it stops (with an error) as soon as that
+/// says no. `Unicode` sends each unit as a `VK_PACKET` (`KEYEVENTF_UNICODE`,
+/// any layout); `Keys` presses the key of each character in the keyboard layout
+/// of the foreground window, with Shift, Ctrl and Alt as that layout wants
+/// (for screens that ignore `VK_PACKET`), and falls back to `VK_PACKET` for
+/// characters the layout has no key for. Nothing is logged of the units, and no
+/// copy of them is kept.
+pub fn type_secret(
+    units: &[u16],
+    mode: crate::SecretTyping,
+    pace: std::time::Duration,
+    keep_going: &mut dyn FnMut() -> bool,
+) -> Result<(), String> {
+    let layout = foreground_layout();
+    for &unit in units {
+        if !keep_going() {
+            return Err("stopped".into());
+        }
+        let inputs = match mode {
+            crate::SecretTyping::Keys => layout_keys(unit, layout).unwrap_or_else(|| unicode_unit(unit)),
+            crate::SecretTyping::Unicode => unicode_unit(unit),
+        };
+        let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+        if sent as usize != inputs.len() {
+            return Err(format!("SendInput refused: {}", windows::core::Error::from_thread()));
+        }
+        std::thread::sleep(pace);
+    }
+    Ok(())
+}
+
+/// Presses and releases a key by its W3C code (`Tab`, `Enter`), by scan code.
+pub fn press_key(code: &str) -> Result<(), String> {
+    let sc = keys::scan_code(code).ok_or_else(|| format!("unknown key {code}"))?;
+    let ext = if sc.extended { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+    let inputs = [
+        keyboard(VIRTUAL_KEY(0), sc.code, KEYEVENTF_SCANCODE | ext),
+        keyboard(VIRTUAL_KEY(0), sc.code, KEYEVENTF_SCANCODE | ext | KEYEVENTF_KEYUP),
+    ];
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        return Err(format!("SendInput refused: {}", windows::core::Error::from_thread()));
+    }
+    Ok(())
+}
+
+/// One UTF-16 unit as a `VK_PACKET`, pressed and released.
+fn unicode_unit(unit: u16) -> Vec<INPUT> {
+    vec![
+        keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE),
+        keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+    ]
+}
+
+/// The keyboard layout of the foreground window's thread (the one that gets
+/// the keys), else this thread's.
+fn foreground_layout() -> HKL {
+    unsafe {
+        let window = GetForegroundWindow();
+        let thread = if window.0.is_null() { 0 } else { GetWindowThreadProcessId(window, None) };
+        GetKeyboardLayout(thread)
+    }
+}
+
+/// The keys that type `unit` in `layout`: the modifiers it needs, the key, then
+/// the modifiers released (by scan code, so that the screen sees real keys).
+/// `None` when the layout has no key for it.
+fn layout_keys(unit: u16, layout: HKL) -> Option<Vec<INPUT>> {
+    let found = unsafe { VkKeyScanExW(unit, layout) };
+    if found == -1 {
+        return None;
+    }
+    let vk = (found as u16) & 0xff;
+    let mut shift = ((found as u16) >> 8) & 0xff;
+    // Other states (Hankaku, the layout's own) are not pressed: Unicode instead.
+    if shift & !0x07 != 0 {
+        return None;
+    }
+    // Caps Lock on turns letters to capitals: Shift the other way round.
+    let caps = unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) } & 1 != 0;
+    if caps && (u16::from(b'A')..=u16::from(b'Z')).contains(&vk) {
+        shift ^= 1;
+    }
+    let scan = |vk: u16| unsafe { MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC, Some(layout)) } as u16;
+    let key = |vk: u16, up: bool| {
+        let up = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
+        match scan(vk) {
+            0 => keyboard(VIRTUAL_KEY(vk), 0, up),
+            code => keyboard(VIRTUAL_KEY(0), code, KEYEVENTF_SCANCODE | up),
+        }
+    };
+    let modifiers: Vec<u16> = [(1, VK_SHIFT), (2, VK_CONTROL), (4, VK_MENU)]
+        .into_iter()
+        .filter(|(bit, _)| shift & bit != 0)
+        .map(|(_, vk)| vk.0)
+        .collect();
+    let mut inputs: Vec<INPUT> = modifiers.iter().map(|&m| key(m, false)).collect();
+    inputs.push(key(vk, false));
+    inputs.push(key(vk, true));
+    inputs.extend(modifiers.iter().rev().map(|&m| key(m, true)));
+    Some(inputs)
 }
 
 impl InputInjector for SendInputInjector {

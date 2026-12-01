@@ -25,9 +25,9 @@ use crate::video::{
 };
 use crate::{
     AgentConfig, AgentEvent, FEC_MAX, FEC_MIN, FEC_START, HANDSHAKE_MESSAGE_LIMIT, MIN_BITRATE,
-    RECORDING_START, Reverse, SessionContext, WRONG_PASSWORD, abr, camera, control, files, fsops, lock,
-    pointer, printer, restart, reverse, same_secret, session_stats, shared, stats, switches, system,
-    terminal, tunnel,
+    RECORDING_START, Reverse, SessionContext, WRONG_PASSWORD, abr, camera, control, credentials, files,
+    fsops, lock, pointer, printer, restart, reverse, same_secret, session_stats, shared, stats, switches,
+    system, terminal, tunnel,
 };
 
 /// [`run_session`], ending its statistics log (if any) with the reason it ended.
@@ -160,6 +160,30 @@ pub(crate) async fn run_session(
             camera_off.is_on(switches::CAMERA),
         )
     };
+    // Saved credentials (S6): typed by the service's agent on Windows (SYSTEM
+    // reaches the sign-in and UAC desktop), to a viewer with the menu, in a
+    // session through the server (not a guest's, not on the local network
+    // without the server), with the screen and the keyboard. Checked again at
+    // every credential: the rules (also no keyboard and mouse), the switch of
+    // the person at the PC or of the access profile (and the keyboard's).
+    let credentials_possible = hello.credentials
+        && !terminal_only
+        && reverse.is_none()
+        && !config.view_only
+        && config.synthetic.is_none()
+        && gate.is_some_and(|g| !g.request.join && g.local.is_none())
+        && credentials::supported();
+    let credentials_off = off.clone();
+    let credentials_refused = move || -> Option<&'static str> {
+        credentials::refusal(
+            !credentials_possible,
+            gate.is_some_and(|g| {
+                let p = g.policy();
+                p.no_credentials || p.no_input
+            }),
+            credentials_off.is_on(switches::CREDENTIALS) && credentials_off.is_on(switches::INPUT),
+        )
+    };
     // Privacy mode allowed by the person at the PC (always without the app: LAN tests).
     let privacy_allowed = || gate.is_none_or(|g| g.ctx.allow_privacy.load(Ordering::Relaxed));
     // Restart of the computer: only where the agent comes back by itself afterwards.
@@ -243,6 +267,7 @@ pub(crate) async fn run_session(
         tunnel: tunnel_refused().is_none(),
         system_tools: system_refused().is_none(),
         camera: camera_refused().is_none(),
+        credentials: credentials_refused().is_none(),
         restart: restart_available && !terminal_only,
         restart_users: restart_available && !terminal_only && restart::knows_users(),
         print: printer.is_some(),
@@ -299,6 +324,7 @@ pub(crate) async fn run_session(
         (switches::AUDIO, hello.audio),
         (switches::SYSTEM, hello.system_tools),
         (switches::CAMERA, hello.camera),
+        (switches::CREDENTIALS, hello.credentials),
     ] {
         if has {
             offered |= bit;
@@ -777,6 +803,20 @@ pub(crate) async fn run_session(
         }
     };
 
+    // Saved credentials (S6): the server's for this session come here (sessions
+    // through the server, not a guest's); typed one at a time.
+    let (_credential_registration, mut credential_rx) =
+        match gate.filter(|g| !g.request.join && g.local.is_none()) {
+            Some(g) => {
+                let (registration, rx) = g.ctx.credentials.register(g.session_id);
+                (Some(registration), rx)
+            }
+            None => (None, mpsc::unbounded_channel().1),
+        };
+    let (credential_done_tx, mut credential_done_rx) =
+        mpsc::unbounded_channel::<(credentials::Outcome, bool)>();
+    let mut credential_typing = false;
+
     let control_loop = async {
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         // The idle limit: checked every 5 s, a warning one minute before.
@@ -973,6 +1013,45 @@ pub(crate) async fn run_session(
                 }
                 Some(done) = file_rx.recv() => {
                     ctrl_tx.send(&control(Msg::FileReceived(done))).await?;
+                    continue;
+                }
+                Some(request) = credential_rx.recv() => {
+                    let now = credentials::unix_now();
+                    let checked = match credentials::check(&request, now, credentials_refused()) {
+                        Err(error) => Err(error.to_string()),
+                        Ok(()) if credential_typing => {
+                            Err(format!("{}: another saved credential is being typed", credentials::FAILED))
+                        }
+                        Ok(()) => Ok(()),
+                    };
+                    let outcome = credentials::Outcome::of(&request, None);
+                    match checked {
+                        Err(error) => {
+                            drop(request);
+                            let refused = credentials::Outcome { error: Some(error), ..outcome };
+                            let _ = credential_done_tx.send((refused, false));
+                        }
+                        Ok(()) => {
+                            credential_typing = true;
+                            let (request_id, name) = (&outcome.request_id, &outcome.name);
+                            info!(request_id, name, "typing a saved credential");
+                            let (done_tx, off) = (credential_done_tx.clone(), off.clone());
+                            tokio::spawn(async move {
+                                let allowed =
+                                    move || off.is_on(switches::CREDENTIALS) && off.is_on(switches::INPUT);
+                                let error = credentials::type_on_input_desktop(request, allowed).await;
+                                let _ = done_tx.send((credentials::Outcome { error, ..outcome }, true));
+                            });
+                        }
+                    }
+                    continue;
+                }
+                Some((outcome, attempted)) = credential_done_rx.recv() => {
+                    if attempted {
+                        credential_typing = false;
+                    }
+                    credential_told(gate, &outcome, attempted);
+                    ctrl_tx.send(&control(Msg::CredentialState(outcome.state()))).await?;
                     continue;
                 }
                 _ = tick.tick() => {
@@ -2059,11 +2138,40 @@ pub(crate) fn permissions(offered: u16, off: u16) -> nuvira_proto::v1::Permissio
         audio: on(switches::AUDIO),
         system: on(switches::SYSTEM),
         camera: on(switches::CAMERA),
+        credentials: on(switches::CREDENTIALS),
         switched_off: switches::names(off & offered),
     }
 }
 
 /// At the end of a session its switches are gone: the app's commands find nothing.
+/// The outcome of a saved credential (S6) told to the server, the app (when it
+/// got as far as the field: `attempted`) and the session's report. Never the user
+/// name nor the password: they are gone with the request.
+fn credential_told(gate: Option<&Gate<'_>>, outcome: &credentials::Outcome, attempted: bool) {
+    let ok = outcome.error.is_none();
+    info!(
+        request_id = outcome.request_id,
+        session_id = gate.map_or("", |g| g.session_id),
+        name = outcome.name,
+        ok,
+        error = outcome.error.as_deref().unwrap_or(""),
+        "saved credential"
+    );
+    let Some(g) = gate else { return };
+    g.ctx.credentials.finish(outcome);
+    if ok {
+        g.ctx.usage.credential_typed();
+    }
+    if attempted {
+        let _ = g.ctx.events.send(AgentEvent::CredentialTyped {
+            viewer_name: g.request.viewer_name.clone(),
+            account: outcome.account.clone(),
+            name: outcome.name.clone(),
+            ok,
+        });
+    }
+}
+
 struct ClearSwitches<'a>(Option<&'a SessionContext>);
 
 impl Drop for ClearSwitches<'_> {

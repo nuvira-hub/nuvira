@@ -189,7 +189,10 @@ impl Snapshot {
                 return;
             }
             // Chat messages only matter to the app connected at that moment.
-            AgentEvent::Chat { .. } | AgentEvent::FileReceived { .. } | AgentEvent::SystemAction { .. } => return,
+            AgentEvent::Chat { .. }
+            | AgentEvent::FileReceived { .. }
+            | AgentEvent::SystemAction { .. }
+            | AgentEvent::CredentialTyped { .. } => return,
             // Repeated with the session (an app opened during it still shows the notice).
             AgentEvent::Recording { .. } => &mut self.recording,
             AgentEvent::Microphone { .. } => &mut self.microphone,
@@ -899,6 +902,29 @@ mod tests {
         snapshot.apply(&on);
         snapshot.apply(&AgentEvent::SessionEnded { error: None });
         assert!(snapshot.camera.is_none() && snapshot.camera_request.is_none());
+        assert_eq!(snapshot.events().count(), 0);
+    }
+
+    /// Saved credentials (S6): the notice for the strip, both ways, never kept
+    /// for an app that connects later (it was a moment).
+    #[test]
+    fn credential_typed_round_trip() {
+        let event = AgentEvent::CredentialTyped {
+            viewer_name: "Tech PC".into(),
+            account: "Anna".into(),
+            name: "Studio – local admin".into(),
+            ok: true,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        assert_eq!(
+            json,
+            r#"{"event":"credential_typed","viewer_name":"Tech PC","account":"Anna","name":"Studio – local admin","ok":true}"#
+        );
+        assert!(matches!(serde_json::from_str(&json).unwrap(),
+            AgentEvent::CredentialTyped { account, name, ok: true, .. }
+                if account == "Anna" && name.starts_with("Studio")));
+        let mut snapshot = Snapshot::default();
+        snapshot.apply(&event);
         assert_eq!(snapshot.events().count(), 0);
     }
 }

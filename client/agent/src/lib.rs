@@ -12,6 +12,9 @@ mod camera;
 mod camera_user;
 pub mod cli;
 mod connected;
+mod credentials;
+#[cfg(windows)]
+mod credentials_win;
 mod diagnostics;
 #[cfg(any(windows, test))]
 mod display_awake;
@@ -261,7 +264,8 @@ pub enum AgentEvent {
     },
     /// What the session in progress has (`offered`) and what the person at the PC
     /// switched off of it (`off`), by name: "input", "clipboard", "files",
-    /// "terminal", "tunnel", "print", "resolution", "audio", "system", "camera". At the
+    /// "terminal", "tunnel", "print", "resolution", "audio", "system", "camera",
+    /// "credentials". At the
     /// start and at every change.
     Permissions {
         offered: Vec<String>,
@@ -333,6 +337,16 @@ pub enum AgentEvent {
         on: bool,
         #[serde(default)]
         viewer_name: String,
+    },
+    /// A saved credential (S6) was typed here for the technician (`ok`), or the
+    /// attempt stopped (checked and refused at the field, the desktop changed):
+    /// for the strip, never with the user name nor the password. `account` is the
+    /// technician's account on the server, `name` the credential's.
+    CredentialTyped {
+        viewer_name: String,
+        account: String,
+        name: String,
+        ok: bool,
     },
 }
 
@@ -618,6 +632,7 @@ pub async fn serve_via_server(
         allow_system_tools: AtomicBool::new(permissions.system_tools),
         allow_camera: AtomicBool::new(permissions.camera),
         camera_pending: Default::default(),
+        credentials: Default::default(),
         app: opts.app,
         allow_lan: AtomicBool::new(permissions.lan),
         lock_on_end: AtomicBool::new(permissions.lock_on_end),
@@ -731,6 +746,8 @@ struct SessionContext {
     allow_camera: AtomicBool,
     /// Questions about the camera waiting for the person's answer ([`AgentCommand::RespondCamera`]).
     camera_pending: camera::Pending,
+    /// Saved credentials (S6): the sessions that take them, the answers to the server.
+    credentials: credentials::Hub,
     /// See [`ServerOptions::app`].
     app: bool,
     /// The person at the PC lets the computer be announced on the local network

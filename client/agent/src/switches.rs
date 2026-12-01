@@ -5,7 +5,8 @@
 //! session (permissions of the technician's account) and the settings of this
 //! computer come first, and nothing they do not allow becomes available here.
 //! Switching something off stops it at once: keyboard and mouse are released, open
-//! terminals, tunnels, file transfers, system tools and the camera's view end.
+//! terminals, tunnels, file transfers, system tools and the camera's view end,
+//! a saved credential being typed stops.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -25,9 +26,11 @@ pub const AUDIO: u16 = 128;
 pub const SYSTEM: u16 = 256;
 /// Remote camera (`StreamOpen.camera`; the person is still asked at every view).
 pub const CAMERA: u16 = 512;
+/// Saved credentials (S6, typed by the agent into the sign-in or UAC field).
+pub const CREDENTIALS: u16 = 1024;
 
 /// The switches with their names (in the app's commands and in `Permissions`).
-pub const ALL: [(u16, &str); 10] = [
+pub const ALL: [(u16, &str); 11] = [
     (INPUT, "input"),
     (CLIPBOARD, "clipboard"),
     (FILES, "files"),
@@ -38,6 +41,7 @@ pub const ALL: [(u16, &str); 10] = [
     (AUDIO, "audio"),
     (SYSTEM, "system"),
     (CAMERA, "camera"),
+    (CREDENTIALS, "credentials"),
 ];
 
 pub fn bit(name: &str) -> Option<u16> {
@@ -157,5 +161,12 @@ mod tests {
         assert!(switches.set(CAMERA, false));
         assert_eq!(off.changed().await & CAMERA, CAMERA);
         assert!(!off.is_on(CAMERA));
+        // The eleventh: saved credentials.
+        assert_eq!(bit("credentials"), Some(CREDENTIALS));
+        assert_eq!(names(CREDENTIALS | CAMERA), ["camera", "credentials"]);
+        switches.set_offered(INPUT | CREDENTIALS);
+        assert!(switches.set(CREDENTIALS, false));
+        assert_eq!(off.changed().await & CREDENTIALS, CREDENTIALS);
+        assert!(!off.is_on(CREDENTIALS) && off.is_on(INPUT));
     }
 }

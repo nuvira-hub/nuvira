@@ -766,6 +766,9 @@ pub struct PolicyUi {
     /// No remote camera.
     #[serde(default)]
     pub no_camera: bool,
+    /// No saved credentials typed in sessions (S6).
+    #[serde(default)]
+    pub no_credentials: bool,
 }
 
 impl From<pb::Policy> for PolicyUi {
@@ -791,6 +794,7 @@ impl From<pb::Policy> for PolicyUi {
             no_lan_direct: p.no_lan_direct,
             no_system_tools: p.no_system_tools,
             no_camera: p.no_camera,
+            no_credentials: p.no_credentials,
         }
     }
 }
@@ -818,6 +822,7 @@ impl From<PolicyUi> for pb::Policy {
             no_lan_direct: p.no_lan_direct,
             no_system_tools: p.no_system_tools,
             no_camera: p.no_camera,
+            no_credentials: p.no_credentials,
         }
     }
 }

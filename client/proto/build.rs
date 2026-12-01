@@ -11,5 +11,9 @@ fn main() -> std::io::Result<()> {
     for file in files {
         println!("cargo:rerun-if-changed={file}");
     }
-    prost_build::compile_protos(&files, &["../../proto"])
+    prost_build::Config::new()
+        // A saved credential (S6) carries a password: its Debug is written by hand
+        // in lib.rs and never shows the user name nor the password.
+        .skip_debug(["nuvira.v1.Credential"])
+        .compile_protos(&files, &["../../proto"])
 }

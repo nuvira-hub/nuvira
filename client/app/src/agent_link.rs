@@ -263,6 +263,18 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
                 }
             });
         }
+        AgentEvent::CredentialTyped { viewer_name, account, name, ok } => {
+            info!(name, ok, "saved credential typed by the controlling side");
+            let action =
+                SystemActionUi { text: credential_text(&viewer_name, &account, &name, ok), at_ms: now_ms() };
+            state.update(app, |ui| {
+                if let Some(session) = ui.session.as_mut() {
+                    session.actions.push(action);
+                    let extra = session.actions.len().saturating_sub(SYSTEM_ACTIONS_KEPT);
+                    session.actions.drain(..extra);
+                }
+            });
+        }
         AgentEvent::Guests { names } => {
             let joined = state.ui.lock().expect("state").session.as_ref().is_some_and(|s| names.len() > s.guests.len());
             state.update(app, |ui| {
@@ -306,6 +318,14 @@ fn system_action_text(what: &str, name: &str) -> String {
         _ => "session.action_other",
     };
     tf(key, &[("name", name)])
+}
+
+/// The strip's line for a saved credential (S6): who (the technician's account,
+/// else the viewer's name) and the credential's name, never what was typed.
+fn credential_text(viewer_name: &str, account: &str, name: &str, ok: bool) -> String {
+    let who = if account.trim().is_empty() { viewer_name } else { account };
+    let key = if ok { "session.action_credential" } else { "session.action_credential_stopped" };
+    tf(key, &[("account", who), ("name", name)])
 }
 
 #[cfg(any(windows, unix))]
@@ -354,4 +374,18 @@ pub(crate) fn send_permissions(commands: &mpsc::UnboundedSender<AgentCommand>) {
     // The rules of unattended access as they are now (the agent's first report may
     // be older than the last change).
     let _ = commands.send(AgentCommand::GetAccess);
+}
+
+#[cfg(test)]
+mod tests {
+    /// The strip's line for a saved credential: the account (else the viewer's
+    /// name) and the credential's name, typed or stopped.
+    #[test]
+    fn credential_line() {
+        nuvira_i18n::init(Some("en"));
+        let typed = super::credential_text("Tech PC", "Anna", "Studio admin", true);
+        assert_eq!(typed, "Anna typed a saved credential (Studio admin)");
+        let stopped = super::credential_text("Tech PC", " ", "Studio admin", false);
+        assert!(stopped.starts_with("Tech PC ") && stopped.contains("(Studio admin)"), "{stopped}");
+    }
 }

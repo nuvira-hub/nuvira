@@ -328,5 +328,17 @@ mod tests {
         ] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }
+        // Every switch can be taken away by a profile, the system tools, the
+        // camera and saved credentials too (the app lists them all).
+        let every = AccessRules {
+            profiles: vec![Profile {
+                name: "x".into(),
+                password_hash: nuvira_secret::hash("p"),
+                off: crate::switches::ALL.iter().map(|(_, n)| n.to_string()).collect(),
+            }],
+            ..Default::default()
+        };
+        assert!(every.validate().is_ok());
+        assert!(every.profiles[0].off.iter().any(|n| n == "credentials"));
     }
 }

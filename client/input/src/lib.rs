@@ -150,6 +150,35 @@ pub fn wake_display() {
     windows::wake_display();
 }
 
+/// How a saved credential (S6) is typed on Windows: each character as a
+/// `VK_PACKET` (`KEYEVENTF_UNICODE`, independent of the keyboard layout), or as
+/// the keys of the foreground window's layout (for a screen that ignores
+/// `VK_PACKET`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretTyping {
+    Unicode,
+    Keys,
+}
+
+/// Windows: types a secret (see [`SecretTyping`]), one UTF-16 unit every `pace`,
+/// stopping as soon as `keep_going` says no. Call it from a thread on the input
+/// desktop. Nothing of `units` is logged or kept.
+#[cfg(windows)]
+pub fn type_secret(
+    units: &[u16],
+    mode: SecretTyping,
+    pace: std::time::Duration,
+    keep_going: &mut dyn FnMut() -> bool,
+) -> Result<(), String> {
+    windows::type_secret(units, mode, pace, keep_going)
+}
+
+/// Windows: presses and releases one key by its W3C code (`Tab`, `Enter`).
+#[cfg(windows)]
+pub fn press_key(code: &str) -> Result<(), String> {
+    windows::press_key(code)
+}
+
 /// Makes the process per-monitor DPI aware: coordinates in physical pixels,
 /// consistent with the capture ones. Call it at start-up, before creating windows.
 pub fn set_dpi_awareness() {

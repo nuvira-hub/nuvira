@@ -41,6 +41,8 @@ serde_json = "1"
 tokio = { workspace = true, features = ["net", "fs", "process"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# Saved credentials (S6): the password wiped from memory once typed.
+zeroize = "1"
 
 sysinfo = { version = "=0.39.6", default-features = false, features = ["system", "disk", "network"] }
 # Names of the devices found by the network scan (getnameinfo).
@@ -79,6 +81,7 @@ features = [
     "Win32_System_SystemInformation",
     "Win32_System_Com",
     "Win32_System_Threading",
+    "Win32_UI_Accessibility",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]

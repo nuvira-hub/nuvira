@@ -4,7 +4,9 @@
 // from main.js; main.js calls renderAccess(state).
 
 // Permissions a profile can take away (the session's switches).
-const ACCESS_PERMS = ["input", "clipboard", "files", "terminal", "tunnel", "print", "resolution", "audio"];
+const ACCESS_PERMS = [
+  "input", "clipboard", "files", "terminal", "tunnel", "print", "resolution", "audio", "system", "camera", "credentials",
+];
 
 // The rules being edited: null until the agent tells them, then kept until saved.
 let accessDraft = null;
