@@ -62,6 +62,7 @@ cat > "$app/Contents/Info.plist" <<EOF
         <key>CFBundleURLSchemes</key><array><string>nuvirahub</string></array>
     </dict></array>
     <key>NSMicrophoneUsageDescription</key><string>NuviraHub sends your voice to the computer you control, while you turn on the microphone in the session.</string>
+    <key>NSCameraUsageDescription</key><string>NuviraHub shows this camera to the technician of a session, only after you allow it each time.</string>
     <key>NSLocalNetworkUsageDescription</key><string>NuviraHub lists the computers of your network that can be controlled ("On this network"), and shows this Mac to them.</string>
     <key>NSBonjourServices</key><array><string>_nuvira._udp</string></array>
 </dict>
@@ -78,6 +79,7 @@ cat > "$entitlements" <<EOF
 <plist version="1.0">
 <dict>
     <key>com.apple.security.device.audio-input</key><true/>
+    <key>com.apple.security.device.camera</key><true/>
 </dict>
 </plist>
 EOF
