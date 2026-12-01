@@ -120,6 +120,8 @@ struct UiState {
     password: String,
     error: Option<String>,
     incoming: Option<IncomingUi>,
+    /// A technician asks to see the camera: the person answers (remote camera).
+    camera_request: Option<CameraRequestUi>,
     session: Option<SessionUi>,
     /// Message of the last session towards another device.
     viewer_message: Option<String>,
@@ -164,6 +166,8 @@ struct UiState {
     terminal_allowed: bool,
     /// System tools (processes, services, logs) allowed on this PC (settings).
     system_tools_allowed: bool,
+    /// Technicians may ask to see the camera (settings; asked every time anyway).
+    camera_allowed: bool,
     /// TCP tunnels allowed on this PC (settings).
     tunnel_allowed: bool,
     /// Remote printing allowed on this PC (settings).
@@ -251,6 +255,16 @@ struct IncomingUi {
     deadline_ms: u64,
 }
 
+/// The question about the camera, shown like a connection request.
+#[derive(Debug, Clone, Serialize)]
+struct CameraRequestUi {
+    request_id: String,
+    viewer_id: String,
+    viewer_name: String,
+    /// Deadline (ms since 1970): the interface shows the countdown.
+    deadline_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct SessionUi {
     viewer_id: String,
@@ -271,6 +285,8 @@ struct SessionUi {
     /// The person here muted it.
     #[serde(default)]
     microphone_muted: bool,
+    /// The technician sees the camera (by this name): the strip says it, with Stop.
+    camera: Option<String>,
     /// What the session has ("input", "clipboard", "files", "terminal", "tunnel",
     /// "print") and what the person here switched off of it, from the strip.
     offered: Vec<String>,
@@ -312,6 +328,9 @@ struct Settings {
     /// The person at this PC does not allow the system tools (processes, services, logs).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_system_tools: bool,
+    /// The person at this PC does not let technicians ask for the camera.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_camera: bool,
     /// The person at this PC does not allow TCP tunnels to its network.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_tunnel: bool,
@@ -400,6 +419,7 @@ impl Settings {
             no_privacy: true,
             no_terminal: true,
             no_system_tools: true,
+            no_camera: true,
             no_tunnel: true,
             no_print: true,
             no_recording: true,
@@ -521,6 +541,8 @@ fn start_agent_with(app: &AppHandle, ask: bool) {
             permanent_password_hash: None,
             info_file: None,
             unattended: false,
+            // This app shows the agent's questions.
+            app: true,
         };
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
         let pump_app = app.clone();
@@ -704,6 +726,18 @@ fn mute_microphone(app: AppHandle, state: State<NuviraApp>, muted: bool) {
 #[tauri::command]
 fn respond(state: State<NuviraApp>, session_id: String, accept: bool) {
     state.send(AgentCommand::Respond { session_id, accept });
+}
+
+/// The person's answer to a technician asking to see the camera.
+#[tauri::command]
+fn respond_camera(app: AppHandle, state: State<NuviraApp>, request_id: String, accept: bool) {
+    info!(accept, "camera question answered");
+    state.send(AgentCommand::RespondCamera { request_id: request_id.clone(), accept, no_app: false });
+    state.update(&app, |ui| {
+        if ui.camera_request.as_ref().is_some_and(|r| r.request_id == request_id) {
+            ui.camera_request = None;
+        }
+    });
 }
 
 #[tauri::command]
@@ -937,6 +971,7 @@ fn main() {
             privacy_allowed: !settings.no_privacy,
             terminal_allowed: !settings.no_terminal,
             system_tools_allowed: !settings.no_system_tools,
+            camera_allowed: !settings.no_camera,
             tunnel_allowed: !settings.no_tunnel,
             print_allowed: !settings.no_print,
             recording_allowed: !settings.no_recording,
@@ -1011,12 +1046,14 @@ fn main() {
             settings_ui::open_record_dir,
             settings_ui::set_terminal_allowed,
             settings_ui::set_system_tools_allowed,
+            settings_ui::set_camera_allowed,
             settings_ui::set_tunnel_allowed,
             settings_ui::set_lan_visible,
             settings_ui::lan_computers,
             settings_ui::set_print_allowed,
             settings_ui::print_ask_again,
             respond,
+            respond_camera,
             send_chat,
             outgoing::connect_entry,
             install_service,

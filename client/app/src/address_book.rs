@@ -763,6 +763,9 @@ pub struct PolicyUi {
     /// No system tools (processes, services, logs).
     #[serde(default)]
     pub no_system_tools: bool,
+    /// No remote camera.
+    #[serde(default)]
+    pub no_camera: bool,
 }
 
 impl From<pb::Policy> for PolicyUi {
@@ -787,6 +790,7 @@ impl From<pb::Policy> for PolicyUi {
             no_lan_discovery: p.no_lan_discovery,
             no_lan_direct: p.no_lan_direct,
             no_system_tools: p.no_system_tools,
+            no_camera: p.no_camera,
         }
     }
 }
@@ -813,6 +817,7 @@ impl From<PolicyUi> for pb::Policy {
             no_lan_discovery: p.no_lan_discovery,
             no_lan_direct: p.no_lan_direct,
             no_system_tools: p.no_system_tools,
+            no_camera: p.no_camera,
         }
     }
 }

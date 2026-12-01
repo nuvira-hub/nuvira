@@ -19,6 +19,7 @@ const LIMITS = [
   ["no_privacy", "admin.policy_privacy"],
   ["no_terminal", "admin.policy_terminal"],
   ["no_system_tools", "admin.policy_system_tools"],
+  ["no_camera", "admin.policy_camera"],
   ["no_tunnel", "admin.policy_tunnel"],
   ["no_print", "admin.policy_print"],
   ["no_restart", "admin.policy_restart"],
@@ -570,6 +571,7 @@ function showPolicy(policy) {
   $("policy-privacy").checked = policy.no_privacy;
   $("policy-terminal").checked = policy.no_terminal;
   $("policy-system-tools").checked = policy.no_system_tools;
+  $("policy-camera").checked = policy.no_camera;
   $("policy-tunnel").checked = policy.no_tunnel;
   $("policy-print").checked = policy.no_print;
   $("policy-input").checked = policy.no_input;
@@ -594,6 +596,7 @@ $("policy-form").addEventListener("submit", async (e) => {
     no_privacy: $("policy-privacy").checked,
     no_terminal: $("policy-terminal").checked,
     no_system_tools: $("policy-system-tools").checked,
+    no_camera: $("policy-camera").checked,
     no_tunnel: $("policy-tunnel").checked,
     no_print: $("policy-print").checked,
     no_input: $("policy-input").checked,

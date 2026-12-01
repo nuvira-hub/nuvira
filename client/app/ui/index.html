@@ -41,6 +41,9 @@
       <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
       <span id="session-text"></span>
       <span id="session-rec" class="rec hidden" data-i18n="session.recording">Recorded</span>
+      <!-- The technician sees the camera (agent_link.rs Camera): Stop switches it off -->
+      <span id="session-camera" class="camera hidden"></span>
+      <button id="session-camera-stop" class="on-accent hidden" data-i18n="session.camera_stop" data-i18n-title="session.camera_stop_hint">Stop</button>
       <span id="session-action" class="action hidden" role="alert"></span>
       <button id="session-changes" class="on-accent hidden" aria-expanded="false" aria-controls="session-actions"></button>
       <button id="session-mic" class="on-accent hidden" data-i18n-title="session.mic_hint"></button>
@@ -252,6 +255,7 @@
           <label class="check"><input id="policy-privacy" type="checkbox"> <span data-i18n="admin.policy_privacy">No privacy mode</span></label>
           <label class="check"><input id="policy-terminal" type="checkbox"> <span data-i18n="admin.policy_terminal">No remote terminal</span></label>
           <label class="check"><input id="policy-system-tools" type="checkbox"> <span data-i18n="admin.policy_system_tools">No system tools (processes, services, logs)</span></label>
+          <label class="check"><input id="policy-camera" type="checkbox"> <span data-i18n="admin.policy_camera">No remote camera</span></label>
           <label class="check"><input id="policy-tunnel" type="checkbox"> <span data-i18n="admin.policy_tunnel">No TCP tunnels</span></label>
           <label class="check"><input id="policy-print" type="checkbox"> <span data-i18n="admin.policy_print">No remote printing</span></label>
           <label class="check"><input id="policy-input" type="checkbox"> <span data-i18n="admin.policy_input">No keyboard and mouse (view only)</span></label>
@@ -448,6 +452,8 @@
         <p class="hint" data-i18n="settings.terminal_hint">Whoever connects to this computer can open a command prompt with the rights of the user signed in, without seeing the desktop. The strip at the top says when a terminal is open.</p>
         <label class="check"><input id="system-tools-allowed" type="checkbox"> <span data-i18n="settings.system_tools_allowed">Allow the system tools</span></label>
         <p class="hint" data-i18n="settings.system_tools_hint">Whoever connects to this computer can see its processes, services and logs, end processes and start or stop services. The strip at the top says each change.</p>
+        <label class="check"><input id="camera-allowed" type="checkbox"> <span data-i18n="settings.camera_allowed">Allow the camera</span></label>
+        <p class="hint" data-i18n="settings.camera_hint">Whoever connects to this computer can ask to see its camera. You are asked every time, and the strip at the top says while it is seen.</p>
         <label class="check"><input id="tunnel-allowed" type="checkbox"> <span data-i18n="settings.tunnel_allowed">Allow tunnels to the local network</span></label>
         <p class="hint" data-i18n="settings.tunnel_hint">With a NuviraHub Pro server, whoever controls this computer can reach through it the addresses of its local network, e.g. the router's web panel or another PC's Remote Desktop. Never internet addresses.</p>
         <label class="check"><input id="lan-visible" type="checkbox"> <span data-i18n="settings.lan_visible">Visible on this network</span></label>
@@ -586,6 +592,19 @@
       <div class="actions">
         <button id="reject" class="danger" data-i18n="incoming.reject">Reject</button>
         <button id="accept" class="primary" data-i18n="incoming.accept">Accept</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="camera-request" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="camera-request-title">
+    <div class="dialog">
+      <h2 id="camera-request-title" data-i18n="camera_request.title">Camera</h2>
+      <p id="camera-request-text"></p>
+      <p class="hint" data-i18n="camera_request.hint">Only the picture, no sound. You can stop it at any moment from the strip at the top.</p>
+      <p id="camera-request-countdown" class="hint"></p>
+      <div class="actions">
+        <button id="camera-deny" class="danger" data-i18n="camera_request.deny">Don't allow</button>
+        <button id="camera-allow" class="primary" data-i18n="camera_request.allow">Allow</button>
       </div>
     </div>
   </div>

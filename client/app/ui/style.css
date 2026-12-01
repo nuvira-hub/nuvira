@@ -146,6 +146,12 @@ p { margin: 0 0 8px; }
 .strip span.rec::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: #e53935; box-shadow: 0 0 0 2px var(--accent-text); animation: rec-blink 1.6s ease-in-out infinite; }
 @keyframes rec-blink { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .strip span.rec::before { animation: none; } }
+/* the technician sees the camera: a badge like the recording's, never clipped at its edges */
+.strip span.camera { flex: 0 1 auto; display: inline-block; font-weight: 600;
+  padding: 2px 10px; border-radius: 999px; background: var(--accent-text); color: var(--accent);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.strip span.camera::before { content: ""; display: inline-block; vertical-align: middle; margin: -2px 6px 0 0;
+  width: 8px; height: 8px; border-radius: 50%; background: #e53935; }
 button.on-accent { background: transparent; color: var(--accent-text); border-color: var(--accent-text); padding: 4px 12px; }
 button.on-accent.strong { background: var(--accent-text); color: var(--accent); }
 /* what the session may do: the person here switches it off and on */
