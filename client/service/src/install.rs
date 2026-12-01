@@ -467,21 +467,23 @@ fn allow_software_sas() -> Result<()> {
 /// renamed; and the previous program stays on disk: if this process is stopped
 /// halfway, [`RESCUE_TASK`] puts it back. Overwritten, it was lost: an antivirus that
 /// stopped the update deleted the new program and the PC stayed unreachable (2026-11-01).
+/// An old copy still running (the app not restarted after the last update) is moved
+/// to a name of its own first ([`crate::swap::put_aside`]).
 fn replace_program(src: &Path, program: &Path) -> Result<()> {
-    let aside = aside_path(program);
-    let _ = std::fs::remove_file(&aside);
-    if program.exists() {
-        std::fs::rename(program, &aside).with_context(|| format!("moving aside {}", program.display()))?;
-    }
+    let aside = if program.exists() { Some(crate::swap::put_aside(program)?) } else { None };
     if let Err(e) = std::fs::copy(src, program) {
-        let _ = std::fs::rename(&aside, program);
+        if let Some(aside) = &aside {
+            let _ = std::fs::remove_file(program);
+            let _ = crate::swap::move_file(aside, program);
+        }
         return Err(e).with_context(|| format!("copying {} to {}", src.display(), program.display()));
     }
+    crate::swap::clean_aside(program);
     Ok(())
 }
 
 fn aside_path(program: &Path) -> std::path::PathBuf {
-    program.with_extension("old.exe")
+    crate::swap::aside_path(program)
 }
 
 /// Brings [`config::backup_program`] up to date with the running program (called by
@@ -608,32 +610,111 @@ fn start_service(service: &Sc) -> Result<()> {
 }
 
 /// Automatic update: installs this program with the settings already in place.
-/// Before the service is stopped a system task is registered that starts it again if
-/// this process dies halfway; it is removed once the service runs.
+/// First it checks that the installed program can be moved aside: if not, the service
+/// is not stopped at all (2026-11-29, PC-LABORATORIO: an update that could not go
+/// through stopped it every 3 minutes for 22 hours). Before the service is stopped a
+/// system task is registered that starts it again if this process dies halfway; if
+/// the installation fails, the service is started again at once and the task removed.
 pub fn update() -> Result<()> {
     let current = ServiceConfig::load()?;
     step(&format!("updating to {}", env!("CARGO_PKG_VERSION")));
-    // Short (past the 20 s the stop may take): when an antivirus stops this process the
-    // task is what starts the service.
-    if let Err(e) = schedule_rescue(Duration::from_secs(60)) {
-        step(&format!("rescue task not registered: {e:#}"));
+    run_update(&mut SystemUpdate(Some(current)))
+}
+
+/// The steps of [`update`], apart so that their order can be tested.
+trait UpdateSteps {
+    /// The installed program can be replaced now.
+    fn check(&mut self) -> Result<()>;
+    fn schedule_rescue(&mut self);
+    /// Stops the service, replaces the program, starts the service.
+    fn install(&mut self) -> Result<()>;
+    /// After a failed installation: the program in place and the service running.
+    fn start_again(&mut self) -> Result<()>;
+    fn remove_rescue(&mut self);
+}
+
+fn run_update(steps: &mut impl UpdateSteps) -> Result<()> {
+    if let Err(e) = steps.check() {
+        step(&format!("update not started, the service keeps running: {e:#}"));
+        return Err(e);
     }
-    let result = install(InstallOptions {
-        server: current.server,
-        server_key: current.server_key,
-        // Kept by install().
-        password: None,
-        transport: current.transport,
-        server_ws: current.server_ws,
-        msi_product: current.msi_product,
-        profile: None,
-    });
+    steps.schedule_rescue();
+    let result = steps.install();
     match &result {
-        Ok(_) => remove_rescue(),
-        // The task stays: it keeps trying to start the service.
-        Err(e) => step(&format!("update failed: {e:#}")),
+        Ok(()) => steps.remove_rescue(),
+        Err(e) => {
+            step(&format!("update failed: {e:#}"));
+            match steps.start_again() {
+                Ok(()) => {
+                    step("service started again on the program in place");
+                    steps.remove_rescue();
+                }
+                // The task stays: it keeps trying to start the service.
+                Err(e) => step(&format!("service not started again: {e:#}; the rescue task will try")),
+            }
+        }
     }
-    result.map(|_| ())
+    result
+}
+
+struct SystemUpdate(Option<ServiceConfig>);
+
+impl UpdateSteps for SystemUpdate {
+    fn check(&mut self) -> Result<()> {
+        crate::swap::check_movable(&config::program_dir().join(config::PROGRAM_EXE))
+    }
+
+    fn schedule_rescue(&mut self) {
+        // Short (past the 20 s the stop may take): when an antivirus stops this process
+        // the task is what starts the service.
+        if let Err(e) = schedule_rescue(Duration::from_secs(60)) {
+            step(&format!("rescue task not registered: {e:#}"));
+        }
+    }
+
+    fn install(&mut self) -> Result<()> {
+        let current = self.0.take().context("configuration")?;
+        install(InstallOptions {
+            server: current.server,
+            server_key: current.server_key,
+            // Kept by install().
+            password: None,
+            transport: current.transport,
+            server_ws: current.server_ws,
+            msi_product: current.msi_product,
+            profile: None,
+        })
+        .map(|_| ())
+    }
+
+    fn start_again(&mut self) -> Result<()> {
+        start_again()
+    }
+
+    fn remove_rescue(&mut self) {
+        remove_rescue();
+    }
+}
+
+/// Puts a program back in Program Files if the failed installation left none (the
+/// copy moved aside, else the service's backup) and starts the service if it is not
+/// running.
+fn start_again() -> Result<()> {
+    let program = config::program_dir().join(config::PROGRAM_EXE);
+    if !program.exists() {
+        let aside = aside_path(&program);
+        if aside.exists() {
+            crate::swap::move_file(&aside, &program).context("putting the previous program back")?;
+        } else {
+            std::fs::copy(config::backup_program(), &program).context("putting the backup program back")?;
+        }
+    }
+    let scm = manager(SC_MANAGER_ALL_ACCESS)?;
+    let service = open_service(&scm, SERVICE_ALL_ACCESS)?.context("the service is not installed")?;
+    if state(&service)? != SERVICE_RUNNING {
+        start_service(&service)?;
+    }
+    Ok(())
 }
 
 pub fn uninstall(remove_program: bool, from_msi: bool) -> Result<()> {
@@ -922,5 +1003,64 @@ mod tests {
         let text = String::from_utf8_lossy(&output.expect("reg").stdout).to_string();
         assert!(!text.contains("running 0 tests"), "the copy next to the program ran: {text}");
         assert!(text.contains("REG"), "{text}");
+    }
+
+    /// Records the steps of [`run_update`]; `fail` names those that fail.
+    #[derive(Default)]
+    struct Recorder {
+        done: Vec<&'static str>,
+        fail: Vec<&'static str>,
+    }
+
+    impl Recorder {
+        fn step(&mut self, name: &'static str) -> Result<()> {
+            self.done.push(name);
+            if self.fail.contains(&name) { bail!("{name} failed") } else { Ok(()) }
+        }
+    }
+
+    impl UpdateSteps for Recorder {
+        fn check(&mut self) -> Result<()> {
+            self.step("check")
+        }
+        fn schedule_rescue(&mut self) {
+            let _ = self.step("rescue");
+        }
+        fn install(&mut self) -> Result<()> {
+            self.step("install")
+        }
+        fn start_again(&mut self) -> Result<()> {
+            self.step("start again")
+        }
+        fn remove_rescue(&mut self) {
+            let _ = self.step("remove rescue");
+        }
+    }
+
+    fn steps(fail: &[&'static str]) -> (bool, Vec<&'static str>) {
+        let mut recorder = Recorder { fail: fail.to_vec(), ..Default::default() };
+        let ok = run_update(&mut recorder).is_ok();
+        (ok, recorder.done)
+    }
+
+    // The program cannot be moved aside: nothing is stopped, no task is left.
+    #[test]
+    fn update_that_cannot_go_through_does_not_stop_the_service() {
+        assert_eq!(steps(&["check"]), (false, vec!["check"]));
+    }
+
+    #[test]
+    fn update_steps() {
+        assert_eq!(steps(&[]), (true, vec!["check", "rescue", "install", "remove rescue"]));
+        // Failed after the stop: the service starts again at once, not 60 s later.
+        assert_eq!(
+            steps(&["install"]),
+            (false, vec!["check", "rescue", "install", "start again", "remove rescue"])
+        );
+        // Not even that: the rescue task stays to keep trying.
+        assert_eq!(
+            steps(&["install", "start again"]),
+            (false, vec!["check", "rescue", "install", "start again"])
+        );
     }
 }

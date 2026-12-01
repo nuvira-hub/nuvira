@@ -71,6 +71,7 @@ pub(crate) fn start_update_checks(app: &AppHandle) {
     #[cfg(not(unix))]
     if let Some(old) = previous_copy() {
         let _ = std::fs::remove_file(old);
+        nuvira_service::clean_aside(&started_as());
     }
     #[cfg(unix)]
     if let Some(install) = app_updates() {
@@ -114,7 +115,8 @@ pub(crate) fn start_update_checks(app: &AppHandle) {
 /// Downloads the newer version, checks it (signature, size, SHA-256) and replaces
 /// this program, keeping its file name (which may carry the server), then starts it.
 /// A running program cannot be overwritten but can be renamed: the old copy is
-/// moved aside and deleted at the next start.
+/// moved aside and deleted at the next start (an older copy still running there is
+/// first given a name of its own, see `nuvira_service::put_aside`).
 #[tauri::command]
 pub(crate) async fn apply_update(app: AppHandle) -> Result<(), String> {
     let settings = load_settings();
@@ -160,11 +162,10 @@ pub(crate) async fn apply_update(app: AppHandle) -> Result<(), String> {
     #[cfg(not(unix))]
     {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let aside = previous_copy().ok_or("program path")?;
-        let _ = std::fs::remove_file(&aside);
-        std::fs::rename(&exe, &aside).map_err(|e| error(e.into()))?;
+        let aside = nuvira_service::put_aside(&exe).map_err(error)?;
         if let Err(e) = std::fs::copy(&download, &exe) {
-            let _ = std::fs::rename(&aside, &exe);
+            let _ = std::fs::remove_file(&exe);
+            let _ = nuvira_service::move_file(&aside, &exe);
             return Err(error(e.into()));
         }
         let _ = std::fs::remove_file(&download);
