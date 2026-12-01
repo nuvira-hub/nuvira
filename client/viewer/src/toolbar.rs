@@ -68,6 +68,8 @@ pub enum Action {
     SystemTools,
     /// Opens the remote camera's window (the person there is asked).
     Camera,
+    /// Opens the saved credentials' window (S6).
+    Credentials,
     /// Restart of the remote computer: asks for confirmation first.
     Restart,
     /// Restart confirmed in the dialog.
@@ -170,6 +172,7 @@ impl Action {
             "tunnels" => Self::Tunnels,
             "systools" => Self::SystemTools,
             "camera" => Self::Camera,
+            "credentials" => Self::Credentials,
             "restart" => Self::Restart,
             "actual" => Self::ActualSize,
             "resolution" => Self::AdaptResolution,
@@ -630,6 +633,7 @@ mod tests {
         assert_eq!(Action::parse("terminal"), Some(Action::Terminal));
         assert_eq!(Action::parse("systools"), Some(Action::SystemTools));
         assert_eq!(Action::parse("camera"), Some(Action::Camera));
+        assert_eq!(Action::parse("credentials"), Some(Action::Credentials));
         assert_eq!(Action::parse("altro"), None);
         assert_eq!(Action::parse("display:1"), Some(Action::Display(1)));
         assert_eq!(Action::parse("quality:sharp"), Some(Action::Quality(Quality::Sharp)));

@@ -77,6 +77,13 @@ impl App {
                 }
                 return;
             }
+            Action::Credentials => {
+                if let Err(e) = self.credentials.open(event_loop, self.proxy.clone(), self.window.as_deref())
+                {
+                    error!("saved credentials window not available: {e:#}");
+                }
+                return;
+            }
             Action::Restart => self.ask_restart(),
             Action::RestartConfirmed => {
                 info!("restart of the remote computer requested");

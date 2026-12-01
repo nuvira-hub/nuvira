@@ -8,6 +8,7 @@
 mod camera;
 mod cli;
 mod cpu;
+mod credentials;
 mod drawing;
 mod events;
 mod filemanager;
@@ -355,6 +356,8 @@ struct App {
     camera: camera::Camera,
     /// Towards the network for the camera window.
     cam_link: Option<UnboundedSender<net::CamCmd>>,
+    /// Saved credentials (S6): their window and the API connection for them.
+    credentials: credentials::Credentials,
     /// The agent has the system tools (Hello), and the session allows them now (Permissions).
     system_tools: (bool, bool),
     /// The agent answers the file manager (Hello; in a session without the screen
@@ -689,6 +692,7 @@ impl App {
         self.tools.disconnect();
         self.cam_link = None;
         self.camera.disconnect();
+        self.credentials.disconnect();
         self.net_thread = None;
     }
 

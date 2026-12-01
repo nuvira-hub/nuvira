@@ -375,6 +375,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         sys_link: None,
         camera: Default::default(),
         cam_link: None,
+        credentials: Default::default(),
         system_tools: (false, false),
         fm_offered: false,
         terminals: Default::default(),

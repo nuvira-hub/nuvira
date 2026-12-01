@@ -92,6 +92,21 @@ pub enum NetEvent {
         system_tools: bool,
         /// Its camera may be asked for (StreamOpen.camera, S5).
         camera: bool,
+        /// It can type saved credentials here (Hello.credentials, S6).
+        credentials: bool,
+    },
+    /// The session's server has saved credentials (S6), and how to ask it for them
+    /// with the technician's account; `None` otherwise. Sent before `Connected`.
+    CredentialAccess(Option<crate::credentials::Access>),
+    /// Message of the saved credentials window's page.
+    CredentialsPage(String),
+    /// Answer of the server to the saved credentials window.
+    CredentialsAnswer(crate::credentials::Answer),
+    /// A saved credential was typed by the agent, or why not ("@agent.credential_*").
+    CredentialState {
+        name: String,
+        ok: bool,
+        error: String,
     },
     /// Whether the microphone is played there, or why not ("@key").
     Microphone {
@@ -193,6 +208,8 @@ pub enum NetEvent {
         system: bool,
         /// The remote camera may be asked for (the person is still asked every time).
         camera: bool,
+        /// Saved credentials may be typed (S6).
+        credentials: bool,
         /// Switched off by the person there ("input", "clipboard", "files", …).
         switched_off: Vec<String>,
     },

@@ -1,7 +1,7 @@
 //! What happens in the session, for the recording's events track (`mp4.rs`, see
 //! docs/31-session-recording.md, "Events in the recording"): files, chat, clipboard,
 //! terminals, tunnels, permissions, privacy, lock, restart, guests, system tools,
-//! the remote camera.
+//! the remote camera, saved credentials.
 //!
 //! The places where the viewer sees these call the functions below from any thread;
 //! each event gets its time (our clock) and goes into a queue that the decoding
@@ -397,6 +397,24 @@ pub fn camera_off(by: Option<&str>) {
     push(event("camera_off", fields, t(&key)));
 }
 
+/// A saved credential typed by the agent (S6), or refused with `error`: only its
+/// name, never the user name nor the password.
+pub fn credential(name: &str, ok: bool, error: &str) {
+    if !on() {
+        return;
+    }
+    let name = cut(name, MAX_STRING);
+    let mut fields = vec![("n", Value::from(name.clone())), ("ok", Value::from(ok))];
+    let text = match ok {
+        true => tf("recev.credential_ok", &[("name", &name)]),
+        false => {
+            fields.push(("e", Value::from(error_key(error))));
+            tf("recev.credential_failed", &[("name", &name), ("reason", &crate::credentials::reason(error))])
+        }
+    };
+    push(event("credential", fields, text));
+}
+
 /// The first event of a part after the first: the picture of `width` x `height`
 /// starts a new file (written by the recorder itself, not queued).
 pub fn screen(width: u32, height: u32) -> Event {
@@ -496,6 +514,8 @@ mod tests {
         camera_off(Some("viewer"));
         camera_off(Some("person"));
         camera_off(None);
+        credential("Local admin", true, "");
+        credential("Local admin", false, "@agent.credential_not_password_field");
         let events = take();
         set_on(false);
         let jsons: Vec<&str> = events.iter().map(|e| e.json.as_str()).collect();
@@ -527,6 +547,8 @@ mod tests {
                 r#"{"k":"camera_off","by":"viewer"}"#,
                 r#"{"k":"camera_off","by":"person"}"#,
                 r#"{"k":"camera_off"}"#,
+                r#"{"k":"credential","n":"Local admin","ok":true}"#,
+                r#"{"k":"credential","n":"Local admin","ok":false,"e":"agent.credential_not_password_field"}"#,
             ]
         );
         // Every text is translated (no key left as it is).
