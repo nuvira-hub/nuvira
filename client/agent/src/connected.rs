@@ -25,8 +25,9 @@ use crate::video::{
 };
 use crate::{
     AgentConfig, AgentEvent, FEC_MAX, FEC_MIN, FEC_START, HANDSHAKE_MESSAGE_LIMIT, MIN_BITRATE,
-    RECORDING_START, Reverse, SessionContext, WRONG_PASSWORD, abr, control, files, fsops, lock, pointer,
-    printer, restart, reverse, same_secret, session_stats, shared, stats, switches, system, terminal, tunnel,
+    RECORDING_START, Reverse, SessionContext, WRONG_PASSWORD, abr, camera, control, files, fsops, lock,
+    pointer, printer, restart, reverse, same_secret, session_stats, shared, stats, switches, system,
+    terminal, tunnel,
 };
 
 /// [`run_session`], ending its statistics log (if any) with the reason it ended.
@@ -141,6 +142,24 @@ pub(crate) async fn run_session(
             system_off.is_on(switches::SYSTEM),
         )
     };
+    // Remote camera: to a viewer that shows it, in a session through the server
+    // with an app at the computer to ask the person (every time); not to a
+    // guest, nor without the screen, nor when the sides are switched. The
+    // cameras are listed only for such a viewer.
+    let camera_possible = hello.camera
+        && !terminal_only
+        && reverse.is_none()
+        && gate.is_some_and(|g| !g.request.join && g.ctx.app);
+    let has_camera = camera_possible && camera::any_camera().await;
+    let camera_off = off.clone();
+    let camera_refused = move || -> Option<&'static str> {
+        camera::refusal(
+            !has_camera,
+            gate.is_some_and(|g| g.policy().no_camera),
+            gate.is_none_or(|g| g.ctx.allow_camera.load(Ordering::Relaxed)),
+            camera_off.is_on(switches::CAMERA),
+        )
+    };
     // Privacy mode allowed by the person at the PC (always without the app: LAN tests).
     let privacy_allowed = || gate.is_none_or(|g| g.ctx.allow_privacy.load(Ordering::Relaxed));
     // Restart of the computer: only where the agent comes back by itself afterwards.
@@ -223,6 +242,7 @@ pub(crate) async fn run_session(
         terminal: terminal_refused().is_none(),
         tunnel: tunnel_refused().is_none(),
         system_tools: system_refused().is_none(),
+        camera: camera_refused().is_none(),
         restart: restart_available && !terminal_only,
         restart_users: restart_available && !terminal_only && restart::knows_users(),
         print: printer.is_some(),
@@ -278,6 +298,7 @@ pub(crate) async fn run_session(
         (switches::RESOLUTION, hello.resolution),
         (switches::AUDIO, hello.audio),
         (switches::SYSTEM, hello.system_tools),
+        (switches::CAMERA, hello.camera),
     ] {
         if has {
             offered |= bit;
@@ -362,6 +383,21 @@ pub(crate) async fn run_session(
     let notices = system::Notices {
         events: gate.map(|g| g.ctx.events.clone()),
         usage: gate.map(|g| g.ctx.usage.clone()),
+    };
+    // The camera's views (one at a time), each asked to the person at the PC.
+    let camera_ctx = camera::Ctx {
+        consent: gate.map(|g| camera::Consent {
+            events: g.ctx.events.clone(),
+            pending: g.ctx.camera_pending.clone(),
+            session_id: g.session_id.to_string(),
+            viewer_id: g.request.viewer_id.clone(),
+            viewer_name: g.request.viewer_name.clone(),
+            timeout: camera::ASK_TIMEOUT,
+        }),
+        busy: Default::default(),
+        events: notices.events.clone(),
+        usage: notices.usage.clone(),
+        source: camera::real_source(),
     };
 
     // Terminal only: no capture, no video, nothing on the screen.
@@ -1660,6 +1696,7 @@ pub(crate) async fn run_session(
             &off,
             switch_offered.then_some(&switch_tx),
             &notices,
+            Some((&camera_refused, &camera_ctx)),
         ) => r,
         r = printing => r,
         r = audio => r.context("sound"),
@@ -1788,7 +1825,8 @@ async fn terminal_session(
     };
     let result = tokio::select! {
         r = control => r.context("control channel"),
-        r = accept_streams(conn, refused, &off, None, &notices) => r,
+        // No camera without the screen.
+        r = accept_streams(conn, refused, &off, None, &notices, None) => r,
         r = uploads => r,
     };
     if let Some(gate) = gate {
@@ -1894,12 +1932,16 @@ async fn accept_streams(
     off: &switches::Off,
     switch_sides: Option<&mpsc::UnboundedSender<nuvira_proto::v1::SwitchSides>>,
     notices: &system::Notices,
+    cam: Option<(&(dyn Fn() -> Option<&'static str> + Sync), &camera::Ctx)>,
 ) -> Result<()> {
     use nuvira_proto::v1::{StreamOpen, stream_open::Kind};
     // The system tools' streams ask here at every request whether they are still
-    // allowed (the check reads the session's state, which their tasks cannot hold).
+    // allowed, the camera's every few seconds (the check reads the session's
+    // state, which their tasks cannot hold).
     type Check = tokio::sync::oneshot::Sender<Option<&'static str>>;
     let (check_tx, mut check_rx) = mpsc::unbounded_channel::<Check>();
+    let (camera_check_tx, mut camera_check_rx) = mpsc::unbounded_channel::<Check>();
+    let camera_refused = || cam.map_or(Some(camera::UNAVAILABLE), |(refused, _)| refused());
     loop {
         let (send, mut recv) = tokio::select! {
             accepted = conn.accept_bi() => match accepted {
@@ -1910,11 +1952,16 @@ async fn accept_streams(
                 let _ = reply.send(system_refused());
                 continue;
             }
+            Some(reply) = camera_check_rx.recv() => {
+                let _ = reply.send(camera_refused());
+                continue;
+            }
         };
         let (terminal, tunnel) = (terminal_refused(), tunnel_refused());
         let off = off.clone();
         let switch_sides = switch_sides.cloned();
         let (notices, check_tx) = (notices.clone(), check_tx.clone());
+        let (camera_ctx, camera_check_tx) = (cam.map(|(_, ctx)| ctx.clone()), camera_check_tx.clone());
         tokio::spawn(async move {
             let limit = nuvira_transport::STREAM_HEADER_LIMIT;
             let open = match nuvira_transport::recv_one_with_limit::<StreamOpen>(&mut recv, limit).await {
@@ -1962,6 +2009,33 @@ async fn accept_streams(
                     let channel = (FramedSend::new(send), FramedRecv::with_limit(recv, system::REQUEST_LIMIT));
                     system::serve(channel, system::Real::default(), refused, stop, notices).await
                 }
+                // Remote camera: refused with the reason, or asked to the person at
+                // the PC, then the pictures until either side closes it.
+                Some(Kind::Camera(open)) => {
+                    let (mut send, recv) =
+                        (FramedSend::new(send), FramedRecv::with_limit(recv, camera::CONTROL_LIMIT));
+                    match camera_ctx {
+                        Some(ctx) => {
+                            let refused = move || {
+                                let camera_check_tx = camera_check_tx.clone();
+                                async move {
+                                    let (tx, rx) = tokio::sync::oneshot::channel();
+                                    let ended = Some(camera::UNAVAILABLE);
+                                    match camera_check_tx.send(tx) {
+                                        Ok(()) => rx.await.unwrap_or(ended),
+                                        Err(_) => ended,
+                                    }
+                                }
+                            };
+                            let stop = off.switched_off(switches::CAMERA);
+                            camera::serve((send, recv), open, ctx, refused, stop, camera::CHECK_EVERY).await
+                        }
+                        None => {
+                            let error = camera::UNAVAILABLE.to_string();
+                            send.send(&nuvira_proto::v1::CameraAnswer { error, ..Default::default() }).await
+                        }
+                    }
+                }
                 None => Ok(()),
             };
             if let Err(e) = result {
@@ -1984,6 +2058,7 @@ pub(crate) fn permissions(offered: u16, off: u16) -> nuvira_proto::v1::Permissio
         resolution: on(switches::RESOLUTION),
         audio: on(switches::AUDIO),
         system: on(switches::SYSTEM),
+        camera: on(switches::CAMERA),
         switched_off: switches::names(off & offered),
     }
 }

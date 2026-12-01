@@ -107,6 +107,7 @@ pub(crate) fn local_hello() -> Hello {
         recording_required: false,
         resolution: false,
         system_tools: false,
+        camera: false,
     }
 }
 

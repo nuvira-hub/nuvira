@@ -16,7 +16,7 @@ use crate::ending::{closed_normally, end_reason};
 use crate::policy::{lock_after, set_policy};
 use crate::{
     AgentCommand, AgentEvent, Gate, MAX_PENDING_SESSIONS, Request, ServerOptions, SessionContext, access,
-    inventory, normal_end, random_password, reopen, session, shared, stats, switches, watched,
+    camera, inventory, normal_end, random_password, reopen, session, shared, stats, switches, watched,
 };
 
 /// While signalling goes through the WebSocket fallback, how often the agent looks
@@ -53,6 +53,7 @@ fn quiet(ctx: &SessionContext, accepted: &HashMap<String, Request>, scanning: bo
         && !scanning
         && ctx.waiting.lock().expect("waiting").is_none()
         && ctx.pending.lock().expect("requests").is_empty()
+        && ctx.camera_pending.lock().expect("camera requests").is_empty()
         && ctx.support_ticket.lock().expect("support").is_none()
 }
 
@@ -417,6 +418,17 @@ pub(crate) async fn signal_loop(
                     }
                     None
                 }
+                Some(AgentCommand::RespondCamera { request_id, accept, no_app }) => {
+                    let reply = match (accept, no_app) {
+                        (_, true) => camera::Reply::NoApp,
+                        (true, false) => camera::Reply::Allow,
+                        (false, false) => camera::Reply::Refuse,
+                    };
+                    if !camera::respond(&ctx.camera_pending, &request_id, reply) {
+                        info!(request_id, "answer to a camera question no longer pending");
+                    }
+                    None
+                }
                 Some(AgentCommand::Chat { text }) => {
                     if let Some(chat) = ctx.chat.lock().expect("chat").as_ref() {
                         let _ = chat.send(text);
@@ -515,6 +527,13 @@ pub(crate) async fn signal_loop(
                 Some(AgentCommand::AllowSystemTools { allow }) => {
                     if ctx.allow_system_tools.swap(allow, Ordering::Relaxed) != allow {
                         info!(allow, "system tools allowed by the person at the PC");
+                        ctx.save_permissions();
+                    }
+                    None
+                }
+                Some(AgentCommand::AllowCamera { allow }) => {
+                    if ctx.allow_camera.swap(allow, Ordering::Relaxed) != allow {
+                        info!(allow, "remote camera allowed by the person at the PC");
                         ctx.save_permissions();
                     }
                     None
@@ -625,6 +644,7 @@ pub(crate) fn after_session(
         tunnels: usage.tunnels,
         processes_ended: usage.processes_ended,
         services_changed: usage.services_changed,
+        camera: usage.camera,
     });
     if !join {
         let ended = AgentEvent::SessionEnded { error: result.err().map(|e| format!("{e:#}")) };

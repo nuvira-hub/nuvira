@@ -35,6 +35,8 @@ pub struct Usage {
     tunnels: AtomicU32,
     processes_ended: AtomicU32,
     services_changed: AtomicU32,
+    /// The remote camera was shown (S5).
+    camera: AtomicBool,
 }
 
 /// [`Usage`] at one moment.
@@ -45,12 +47,14 @@ pub struct UsageNow {
     pub tunnels: u32,
     pub processes_ended: u32,
     pub services_changed: u32,
+    pub camera: bool,
 }
 
 impl Usage {
     pub fn reset(&self) {
         self.no_screen.store(false, Ordering::Relaxed);
         self.terminal.store(false, Ordering::Relaxed);
+        self.camera.store(false, Ordering::Relaxed);
         for c in [&self.tunnels, &self.processes_ended, &self.services_changed] {
             c.store(0, Ordering::Relaxed);
         }
@@ -63,6 +67,7 @@ impl Usage {
             tunnels: self.tunnels.load(Ordering::Relaxed),
             processes_ended: self.processes_ended.load(Ordering::Relaxed),
             services_changed: self.services_changed.load(Ordering::Relaxed),
+            camera: self.camera.load(Ordering::Relaxed),
         }
     }
 
@@ -85,6 +90,10 @@ impl Usage {
     pub fn service_changed(&self) {
         self.services_changed.fetch_add(1, Ordering::Relaxed);
     }
+
+    pub fn camera_shown(&self) {
+        self.camera.store(true, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
@@ -104,8 +113,15 @@ mod tests {
         usage.service_changed();
         usage.service_changed();
         usage.service_changed();
-        let now =
-            UsageNow { no_screen: true, terminal: true, tunnels: 2, processes_ended: 1, services_changed: 3 };
+        usage.camera_shown();
+        let now = UsageNow {
+            no_screen: true,
+            terminal: true,
+            tunnels: 2,
+            processes_ended: 1,
+            services_changed: 3,
+            camera: true,
+        };
         assert_eq!(usage.now(), now);
         usage.reset();
         assert_eq!(usage.now(), UsageNow::default());

@@ -7,6 +7,9 @@
 
 mod abr;
 pub mod access;
+mod camera;
+#[cfg(windows)]
+mod camera_user;
 pub mod cli;
 mod connected;
 mod diagnostics;
@@ -178,6 +181,10 @@ pub struct ServerOptions {
     /// Started for unattended access (by the service): it comes back by itself after
     /// a restart of the computer, which the viewer may then ask for.
     pub unattended: bool,
+    /// An app at this computer shows the agent's events and answers its questions
+    /// (the app's own agent, or `--ipc`): without it the remote camera, which asks
+    /// the person every time, is not offered.
+    pub app: bool,
 }
 
 /// What happens, for whoever shows the state to the user (also through the local
@@ -254,7 +261,7 @@ pub enum AgentEvent {
     },
     /// What the session in progress has (`offered`) and what the person at the PC
     /// switched off of it (`off`), by name: "input", "clipboard", "files",
-    /// "terminal", "tunnel", "print", "resolution", "audio", "system". At the
+    /// "terminal", "tunnel", "print", "resolution", "audio", "system", "camera". At the
     /// start and at every change.
     Permissions {
         offered: Vec<String>,
@@ -308,6 +315,25 @@ pub enum AgentEvent {
         what: String,
         name: String,
     },
+    /// The technician wants to see this computer's camera (remote camera): ask
+    /// the person, every time, and answer with [`AgentCommand::RespondCamera`]
+    /// within [`CONFIRM_TIMEOUT`].
+    CameraRequest {
+        request_id: String,
+        session_id: String,
+        viewer_id: String,
+        viewer_name: String,
+    },
+    /// The question is no longer pending (answered, expired, the technician gave up).
+    CameraRequestClosed {
+        request_id: String,
+    },
+    /// The technician sees the camera (`on`), or not any more.
+    Camera {
+        on: bool,
+        #[serde(default)]
+        viewer_name: String,
+    },
 }
 
 /// What the person at the PC asks for.
@@ -317,6 +343,15 @@ pub enum AgentCommand {
     Respond {
         session_id: String,
         accept: bool,
+    },
+    /// The answer of the person at the PC to [`AgentEvent::CameraRequest`].
+    /// `no_app` is set by the agent's side of the local channel when no app is
+    /// there to ask (never by the app).
+    RespondCamera {
+        request_id: String,
+        accept: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_app: bool,
     },
     EndSession,
     /// Generates a new temporary password (answer: [`AgentEvent::Password`]).
@@ -355,6 +390,12 @@ pub enum AgentCommand {
     /// The person at the PC allows the system tools (processes, services, logs)
     /// or not (kept like `AllowPrivacy`; allowed until the app says otherwise).
     AllowSystemTools {
+        allow: bool,
+    },
+    /// The person at the PC lets technicians ask to see the camera, or not (kept
+    /// like `AllowPrivacy`; allowed until the app says otherwise: the person is
+    /// asked at every view anyway).
+    AllowCamera {
         allow: bool,
     },
     /// The person at the PC allows remote printing or not (the NuviraHub printer
@@ -417,6 +458,9 @@ struct Permissions {
     /// The system tools (processes, services, logs).
     #[serde(default = "yes")]
     system_tools: bool,
+    /// Technicians may ask to see the camera (remote camera).
+    #[serde(default = "yes")]
+    camera: bool,
     /// Lock the computer when a session ends.
     #[serde(default)]
     lock_on_end: bool,
@@ -448,6 +492,7 @@ impl Permissions {
                 print: true,
                 recording: true,
                 system_tools: true,
+                camera: true,
                 lock_on_end: false,
                 idle_minutes: 0,
                 lan: true,
@@ -571,6 +616,9 @@ pub async fn serve_via_server(
         allow_print: AtomicBool::new(permissions.print),
         allow_recording: AtomicBool::new(permissions.recording),
         allow_system_tools: AtomicBool::new(permissions.system_tools),
+        allow_camera: AtomicBool::new(permissions.camera),
+        camera_pending: Default::default(),
+        app: opts.app,
         allow_lan: AtomicBool::new(permissions.lan),
         lock_on_end: AtomicBool::new(permissions.lock_on_end),
         lock_asked: AtomicBool::new(false),
@@ -679,6 +727,12 @@ struct SessionContext {
     allow_recording: AtomicBool,
     /// The person at the PC allows the system tools ([`AgentCommand::AllowSystemTools`]).
     allow_system_tools: AtomicBool,
+    /// The person at the PC lets technicians ask for the camera ([`AgentCommand::AllowCamera`]).
+    allow_camera: AtomicBool,
+    /// Questions about the camera waiting for the person's answer ([`AgentCommand::RespondCamera`]).
+    camera_pending: camera::Pending,
+    /// See [`ServerOptions::app`].
+    app: bool,
     /// The person at the PC lets the computer be announced on the local network
     /// ([`AgentCommand::LanVisible`]).
     allow_lan: AtomicBool,
@@ -750,6 +804,7 @@ impl SessionContext {
             print: self.allow_print.load(Ordering::Relaxed),
             recording: self.allow_recording.load(Ordering::Relaxed),
             system_tools: self.allow_system_tools.load(Ordering::Relaxed),
+            camera: self.allow_camera.load(Ordering::Relaxed),
             lock_on_end: self.lock_on_end.load(Ordering::Relaxed),
             idle_minutes: self.idle_minutes.load(Ordering::Relaxed),
             lan: self.allow_lan.load(Ordering::Relaxed),
@@ -837,6 +892,16 @@ mod tests {
     fn privacy_allowed_unless_said_otherwise() {
         assert!(serde_json::from_str::<Permissions>("{}").unwrap().privacy);
         assert!(!serde_json::from_str::<Permissions>(r#"{"privacy":false}"#).unwrap().privacy);
+    }
+
+    /// The remote camera: allowed until the person says otherwise (they are
+    /// asked at every view anyway); an older permissions.json has no field.
+    #[test]
+    fn camera_allowed_unless_said_otherwise() {
+        assert!(serde_json::from_str::<Permissions>(r#"{"privacy":true}"#).unwrap().camera);
+        assert!(!serde_json::from_str::<Permissions>(r#"{"camera":false}"#).unwrap().camera);
+        let saved = serde_json::to_string(&Permissions::load()).unwrap_or_default();
+        assert!(saved.contains(r#""camera":"#), "{saved}");
     }
 
     #[test]
