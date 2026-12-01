@@ -70,7 +70,7 @@ func TestMergeLimitsAndAnyLimitCoverPolicy(t *testing.T) {
 		"confirm_always": true, "no_files": true, "no_clipboard": true, "no_privacy": true, "no_terminal": true,
 		"no_tunnel": true, "no_print": true, "record_always": true, "no_input": true, "no_restart": true,
 		"no_record": true, "no_resolution": true, "no_audio": true, "lock_on_end": true, "idle_minutes": true,
-		"no_microphone": true, "no_system_tools": true,
+		"no_microphone": true, "no_system_tools": true, "no_camera": true,
 	}
 	// Fields of Policy that are deliberately not session limits: rules of the
 	// computer itself (no_lan_discovery: its announcement on the local network;

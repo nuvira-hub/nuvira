@@ -693,8 +693,10 @@ type SessionReport struct {
 	Tunnels         uint32 `protobuf:"varint,16,opt,name=tunnels,proto3" json:"tunnels,omitempty"`                   // TCP tunnels opened
 	ProcessesEnded  uint32 `protobuf:"varint,17,opt,name=processes_ended,json=processesEnded,proto3" json:"processes_ended,omitempty"`
 	ServicesChanged uint32 `protobuf:"varint,18,opt,name=services_changed,json=servicesChanged,proto3" json:"services_changed,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// The remote camera was shown in the session (S5).
+	Camera        bool `protobuf:"varint,19,opt,name=camera,proto3" json:"camera,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SessionReport) Reset() {
@@ -851,6 +853,13 @@ func (x *SessionReport) GetServicesChanged() uint32 {
 		return x.ServicesChanged
 	}
 	return 0
+}
+
+func (x *SessionReport) GetCamera() bool {
+	if x != nil {
+		return x.Camera
+	}
+	return false
 }
 
 // First message of every device: its Ed25519 public key (32 bytes).
@@ -1181,6 +1190,8 @@ type Policy struct {
 	NoLanDirect bool `protobuf:"varint,18,opt,name=no_lan_direct,json=noLanDirect,proto3" json:"no_lan_direct,omitempty"`
 	// No system tools (processes, services, logs) in sessions.
 	NoSystemTools bool `protobuf:"varint,19,opt,name=no_system_tools,json=noSystemTools,proto3" json:"no_system_tools,omitempty"`
+	// No remote camera in sessions (S5).
+	NoCamera      bool `protobuf:"varint,20,opt,name=no_camera,json=noCamera,proto3" json:"no_camera,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1344,6 +1355,13 @@ func (x *Policy) GetNoLanDirect() bool {
 func (x *Policy) GetNoSystemTools() bool {
 	if x != nil {
 		return x.NoSystemTools
+	}
+	return false
+}
+
+func (x *Policy) GetNoCamera() bool {
+	if x != nil {
+		return x.NoCamera
 	}
 	return false
 }
@@ -6896,7 +6914,7 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\n" +
 	"AliasState\x12\x14\n" +
 	"\x05alias\x18\x01 \x01(\tR\x05alias\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\x98\x04\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\xb0\x04\n" +
 	"\rSessionReport\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1d\n" +
@@ -6919,7 +6937,8 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\bterminal\x18\x0f \x01(\bR\bterminal\x12\x18\n" +
 	"\atunnels\x18\x10 \x01(\rR\atunnels\x12'\n" +
 	"\x0fprocesses_ended\x18\x11 \x01(\rR\x0eprocessesEnded\x12)\n" +
-	"\x10services_changed\x18\x12 \x01(\rR\x0fservicesChanged\"\x82\x02\n" +
+	"\x10services_changed\x18\x12 \x01(\rR\x0fservicesChanged\x12\x16\n" +
+	"\x06camera\x18\x13 \x01(\bR\x06camera\"\x82\x02\n" +
 	"\bRegister\x12\x1d\n" +
 	"\n" +
 	"public_key\x18\x01 \x01(\fR\tpublicKey\x12\x1f\n" +
@@ -6944,7 +6963,7 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\bfeatures\x18\x03 \x03(\tR\bfeatures\x12\x14\n" +
 	"\x05alias\x18\x04 \x01(\tR\x05alias\x12\x1f\n" +
 	"\valias_error\x18\x05 \x01(\tR\n" +
-	"aliasError\"\xff\x04\n" +
+	"aliasError\"\x9c\x05\n" +
 	"\x06Policy\x12%\n" +
 	"\x0econfirm_always\x18\x01 \x01(\bR\rconfirmAlways\x12\x19\n" +
 	"\bno_files\x18\x02 \x01(\bR\anoFiles\x12!\n" +
@@ -6968,7 +6987,8 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\rno_microphone\x18\x10 \x01(\bR\fnoMicrophone\x12(\n" +
 	"\x10no_lan_discovery\x18\x11 \x01(\bR\x0enoLanDiscovery\x12\"\n" +
 	"\rno_lan_direct\x18\x12 \x01(\bR\vnoLanDirect\x12&\n" +
-	"\x0fno_system_tools\x18\x13 \x01(\bR\rnoSystemTools\"c\n" +
+	"\x0fno_system_tools\x18\x13 \x01(\bR\rnoSystemTools\x12\x1b\n" +
+	"\tno_camera\x18\x14 \x01(\bR\bnoCamera\"c\n" +
 	"\x06Upload\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1d\n" +
 	"\n" +
