@@ -109,14 +109,20 @@ pub struct Viewport {
 }
 
 impl Viewport {
-    /// Normalised 0..1 position in the image, if the point falls inside it.
+    /// Normalised 0..1 position in the image, if the point falls inside it: 0 is
+    /// the first pixel, 1 the last, as every agent reads it (`x * (width - 1)`).
+    /// Divided by the width, the last pixel was out of reach and, at real size,
+    /// half of the screen got the pixel before the one under the mouse (seen at
+    /// KDE's sign-in screen: 641 → 640, 1279 → 1278).
     pub fn normalize(&self, px: f64, py: f64) -> Option<(f32, f32)> {
         if self.width <= 0.0 || self.height <= 0.0 {
             return None;
         }
-        let x = (px as f32 - self.x) / self.width;
-        let y = (py as f32 - self.y) / self.height;
-        ((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)).then_some((x, y))
+        let (x, y) = (px as f32 - self.x, py as f32 - self.y);
+        if !(0.0..=self.width).contains(&x) || !(0.0..=self.height).contains(&y) {
+            return None;
+        }
+        Some(((x / (self.width - 1.0).max(1.0)).min(1.0), (y / (self.height - 1.0).max(1.0)).min(1.0)))
     }
 
     /// Part inside a `sw`x`sh` window: the visible rectangle and the matching
@@ -951,6 +957,21 @@ mod tests {
         let (vis, uv0, uv1) = bottom.visible(1366, 768).expect("visible");
         assert_eq!((vis.x, vis.y, vis.width, vis.height), (43.0, 0.0, 1280.0, 768.0));
         assert_eq!((uv0, uv1), ([0.0, 0.25], [1.0, 1.0]));
+    }
+
+    #[test]
+    fn every_pixel_at_real_size_reaches_its_own() {
+        // 1280x800 in a window of the same size: each pixel of the window is the
+        // same pixel on the remote screen, as the agents compute it.
+        let view = place(1280, 800, 1280, 800, View::default());
+        for px in 0..1280 {
+            let (x, y) = view.normalize(f64::from(px), f64::from(px % 800)).expect("inside");
+            assert_eq!((x * 1279.0).round() as u32, px);
+            assert_eq!((y * 799.0).round() as u32, px % 800);
+        }
+        assert_eq!(view.normalize(1279.0, 799.0), Some((1.0, 1.0)));
+        assert_eq!(view.normalize(-1.0, 0.0), None);
+        assert_eq!(view.normalize(1281.0, 0.0), None);
     }
 
     #[test]
