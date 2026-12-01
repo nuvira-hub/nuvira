@@ -8,6 +8,7 @@
 mod cli;
 mod cpu;
 mod drawing;
+mod events;
 mod filemanager;
 mod keys;
 mod net;

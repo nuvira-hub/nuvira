@@ -11,6 +11,11 @@
 //! Its packets carry no time of their own (and silence is not sent): each is placed
 //! by when it arrived here, moved to the agent's clock with the difference measured
 //! on the video frames, and packets that follow one another stay 20 ms apart.
+//!
+//! What happens in the session (files, chat, clipboard...: `events.rs`) goes into a
+//! third track, placed the same way: an event seen here at our time `v` is put at
+//! `v - clock_offset` on the agent's clock, the picture that was on the screen here
+//! at that moment.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -24,8 +29,13 @@ use tracing::{info, warn};
 
 use crate::mp4::{Mp4Writer, NAL_PPS, NAL_SPS, nal_type, nal_units, parse_sps};
 
+/// Events in a part at most; one more says that the next ones were dropped.
+pub const MAX_EVENTS: u32 = 10_000;
+
 struct Part {
     writer: Mp4Writer<BufWriter<File>>,
+    /// Events written in it (`more` included).
+    events: u32,
     path: PathBuf,
     size: (u32, u32),
     /// Agent clock (µs) of the first frame.
@@ -54,12 +64,30 @@ pub struct Recorder {
     waiting_key: bool,
     /// Files written, closed ones included.
     files: Vec<PathBuf>,
+    /// The recording goes on from another connection (after a restart): its first
+    /// part is not the first one either (it starts with a `screen` event).
+    continued: bool,
+    /// Events of the first part while it may still be dropped (see `on_keyframe`):
+    /// they go into the part that replaces it.
+    early: Vec<(u64, String, String)>,
 }
 
 impl Recorder {
     /// Files go in `dir` (created if missing), named after `stem`; with `audio` they
     /// have a sound track.
+    #[cfg(test)]
     pub fn new(dir: PathBuf, stem: String, upload: Option<crate::upload::Target>, audio: bool) -> Self {
+        Self::with_events(dir, stem, upload, audio, false)
+    }
+
+    /// As [`new`](Self::new); `continued`: the recording goes on after a reconnection.
+    pub fn with_events(
+        dir: PathBuf,
+        stem: String,
+        upload: Option<crate::upload::Target>,
+        audio: bool,
+        continued: bool,
+    ) -> Self {
         let silence = audio
             .then(|| silence_packet().inspect_err(|e| warn!("recording without sound: {e:#}")).ok())
             .flatten();
@@ -75,7 +103,36 @@ impl Recorder {
             last_seq: None,
             waiting_key: true,
             files: Vec::new(),
+            continued,
+            early: Vec::new(),
         }
+    }
+
+    /// Adds an event seen here at `viewer_us` (our clock, Unix µs): `json` for the
+    /// file, `text` for people. Dropped while no part is being written (before the
+    /// first keyframe); after [`MAX_EVENTS`] in a part, one `more` and then nothing.
+    pub fn event(&mut self, viewer_us: u64, json: &str, text: &str) -> Result<()> {
+        let (Some(offset), Some(part)) = (self.clock_offset, self.part.as_mut()) else { return Ok(()) };
+        // `clock_offset` is our arrival time minus the agent's capture time of the
+        // frames (the lowest seen): `viewer_us - offset` is the agent's capture time
+        // of the picture shown here at that moment.
+        let agent_us = viewer_us as i64 - offset;
+        let ms = (agent_us - part.start_us as i64).max(0) as u64 / 1000;
+        if self.parts == 1 && part.writer.duration() < FIRST_MOMENT {
+            self.early.push((viewer_us, json.to_string(), text.to_string()));
+        }
+        part.event(ms, json, text)
+    }
+
+    /// Lets the events track go on with the time (a cue ends after 4 s, what is
+    /// decided is written within a second), also while the picture is still.
+    pub fn tick(&mut self) -> Result<()> {
+        let Some(part) = self.part.as_mut() else { return Ok(()) };
+        if !self.early.is_empty() && (self.parts != 1 || part.writer.duration() >= FIRST_MOMENT) {
+            self.early.clear();
+        }
+        let now_us = part.last_us + part.last_at.elapsed().as_micros() as u64;
+        part.writer.text_tick(now_us.saturating_sub(part.start_us) / 1000)
     }
 
     /// Adds a frame, received here at `received_us`. Errors (disk full, folder not
@@ -145,11 +202,9 @@ impl Recorder {
         // A recording started during the session begins with the keyframe asked for,
         // still at the reduced size of the window, and the full-size one follows a
         // moment later: that first bit is dropped instead of becoming a file of its own.
-        let first_moment = self.parts == 1
-            && self
-                .part
-                .as_ref()
-                .is_some_and(|p| p.writer.duration() < u64::from(crate::mp4::TIMESCALE) * 3 / 2);
+        let first_moment =
+            self.parts == 1 && self.part.as_ref().is_some_and(|p| p.writer.duration() < FIRST_MOMENT);
+        let early = if first_moment { std::mem::take(&mut self.early) } else { Vec::new() };
         if first_moment && let Some(part) = self.part.take() {
             drop(part.writer);
             let _ = std::fs::remove_file(&part.path);
@@ -162,19 +217,34 @@ impl Recorder {
         self.parts += 1;
         let path = free_path(&self.dir, &self.stem, self.parts);
         let file = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-        let writer =
-            Mp4Writer::create(BufWriter::with_capacity(1 << 20, file), sps, pps, self.silence.clone())?;
+        let writer = Mp4Writer::create(
+            BufWriter::with_capacity(1 << 20, file),
+            sps,
+            pps,
+            self.silence.clone(),
+            frame.capture_us,
+        )?;
         self.audio_seq = None;
         info!(w = size.0, h = size.1, "recording to {}", path.display());
         self.files.push(path.clone());
-        self.part = Some(Part {
+        let mut part = Part {
             writer,
+            events: 0,
             path,
             size,
             start_us: frame.capture_us,
             last_us: frame.capture_us,
             last_at: std::time::Instant::now(),
-        });
+        };
+        // Why this file starts: another screen, a resolution change, a reconnection.
+        if self.parts > 1 || self.continued {
+            let event = crate::events::screen(size.0, size.1);
+            part.event(0, &event.json, &event.text)?;
+        }
+        self.part = Some(part);
+        for (at, json, text) in early {
+            self.event(at, &json, &text)?;
+        }
         Ok(())
     }
 
@@ -195,10 +265,37 @@ impl Recorder {
         Ok(())
     }
 
+    /// A file was written (closed ones included).
+    pub fn has_files(&self) -> bool {
+        !self.files.is_empty()
+    }
+
     /// Closes the file being written; returns all the files of the recording.
     pub fn finish(mut self) -> Result<Vec<PathBuf>> {
         self.close_part()?;
         Ok(self.files)
+    }
+}
+
+/// A part shorter than this when the next keyframe has another size is the first
+/// moment of a recording started during the session (90 kHz ticks).
+const FIRST_MOMENT: u64 = crate::mp4::TIMESCALE as u64 * 3 / 2;
+
+impl Part {
+    /// An event at `ms` from the start of the part, within the limit.
+    fn event(&mut self, ms: u64, json: &str, text: &str) -> Result<()> {
+        match self.events {
+            n if n < MAX_EVENTS => {
+                self.writer.push_cue(ms, json, text)?;
+            }
+            MAX_EVENTS => {
+                let more = crate::events::more();
+                self.writer.push_cue(ms, &more.json, &more.text)?;
+            }
+            _ => return Ok(()),
+        }
+        self.events += 1;
+        Ok(())
     }
 }
 
@@ -249,9 +346,24 @@ impl AudioTap {
 /// files): a recording to the folder with the name, or none. Every start has its own
 /// number, so that a stop and a new start between two frames are not missed.
 #[derive(Default)]
-pub struct Switch(Mutex<(u64, Option<(PathBuf, String)>)>, Mutex<Option<crate::upload::Target>>);
+pub struct Switch(
+    Mutex<(u64, Option<(PathBuf, String)>)>,
+    Mutex<Option<crate::upload::Target>>,
+    /// The number of the last recording that wrote a file (see [`Switch::written`]).
+    std::sync::atomic::AtomicU64,
+);
 
 impl Switch {
+    /// Recording `number` wrote a file: after a reconnection it goes on in a new
+    /// part that says why (a `screen` event).
+    pub fn set_written(&self, number: u64) {
+        self.2.store(number, Ordering::Relaxed);
+    }
+
+    pub fn written(&self, number: u64) -> bool {
+        number != 0 && self.2.load(Ordering::Relaxed) == number
+    }
+
     /// Where the files of the current session go besides the folder (NuviraHub Pro).
     pub fn set_upload(&self, target: Option<crate::upload::Target>) {
         *self.1.lock().expect("recording switch") = target;
@@ -503,7 +615,7 @@ mod tests {
         assert_eq!(files.len(), 1);
         let data = std::fs::read(&files[0]).unwrap();
         let count = |kind: &[u8]| data.windows(4).filter(|x| *x == kind).count();
-        assert_eq!(count(b"trak"), 2);
+        assert_eq!(count(b"trak"), 3);
         assert_eq!(count(b"dOps"), 1);
         // The audio fragments: 1 s each.
         assert!(count(b"moof") >= 5, "{} fragments", count(b"moof"));
@@ -518,5 +630,319 @@ mod tests {
         let stem = file_stem("PC: \"Ufficio\"/2.");
         assert!(stem.starts_with("NuviraHub 20"));
         assert!(stem.ends_with("PC_ _Ufficio__2"), "{stem}");
+    }
+
+    #[test]
+    fn events_go_into_their_track() {
+        use crate::mp4::parse;
+        let dir = std::env::temp_dir().join(format!("nuvira-rec-test-events-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut rec = Recorder::new(dir.clone(), "test".into(), None, false);
+        // The agent's clock 1 s after ours, 20 ms on the way.
+        let start = 5_000_000;
+        let first = frames(320, 240, 60, 1, start);
+        let ours = |agent_us: u64| agent_us - 1_000_000 + 20_000;
+        for (i, f) in first.iter().enumerate() {
+            rec.push(f, ours(f.capture_us)).unwrap();
+            if i == 10 {
+                // Seen here 5 ms after the frame of 333 ms arrived: at 338 ms.
+                rec.event(ours(f.capture_us) + 5_000, r#"{"k":"a"}"#, "a").unwrap();
+            }
+            if i == 30 {
+                // Many at once: 10,000 in the part, then one "more", then nothing.
+                for n in 0..MAX_EVENTS + 5 {
+                    rec.event(ours(f.capture_us), &format!(r#"{{"k":"n","i":{n}}}"#), "n").unwrap();
+                }
+            }
+            rec.tick().unwrap();
+        }
+        // Another size: a new part, which says why.
+        for f in &frames(640, 360, 20, 61, start + 2_100_000) {
+            rec.push(f, ours(f.capture_us)).unwrap();
+            rec.tick().unwrap();
+        }
+        let files = rec.finish().unwrap();
+        assert_eq!(files.len(), 2);
+        let one = std::fs::read(&files[0]).unwrap();
+        parse::check_continuous(&one);
+        let cues = parse::cues(&one);
+        assert_eq!(cues[0].0, 338);
+        assert_eq!(cues[0].1, r#"{"k":"a"}"#);
+        assert_eq!(cues.len(), MAX_EVENTS as usize + 1);
+        // At the same millisecond: one after the other.
+        assert_eq!(cues[1].0, 30 * 33_333 / 1000);
+        assert_eq!(cues[2].0, cues[1].0 + 1);
+        assert_eq!(cues[MAX_EVENTS as usize - 1].1, format!(r#"{{"k":"n","i":{}}}"#, MAX_EVENTS - 2));
+        assert_eq!(cues[MAX_EVENTS as usize].1, r#"{"k":"more"}"#);
+        let two = std::fs::read(&files[1]).unwrap();
+        let cues = parse::cues(&two);
+        assert_eq!(cues.len(), 1);
+        assert_eq!((cues[0].0, cues[0].1.as_str()), (0, r#"{"k":"screen","w":640,"h":360}"#));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn events_of_a_dropped_first_moment_go_on() {
+        use crate::mp4::parse;
+        let dir = std::env::temp_dir().join(format!("nuvira-rec-test-early-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut rec = Recorder::new(dir.clone(), "test".into(), None, false);
+        let small = frames(320, 240, 10, 1, 0);
+        for (i, f) in small.iter().enumerate() {
+            rec.push(f, f.capture_us + 20_000).unwrap();
+            if i == 5 {
+                rec.event(f.capture_us + 20_000, r#"{"k":"early"}"#, "early").unwrap();
+            }
+        }
+        let full = frames(640, 480, 20, 11, 333_330);
+        for (i, f) in full.iter().enumerate() {
+            rec.push(f, f.capture_us + 20_000).unwrap();
+            if i == 10 {
+                rec.event(f.capture_us + 20_000, r#"{"k":"later"}"#, "later").unwrap();
+            }
+        }
+        let files = rec.finish().unwrap();
+        assert_eq!(files, [dir.join("test.mp4")]);
+        let cues = parse::cues(&std::fs::read(&files[0]).unwrap());
+        // The early one before the start of the file: at 0; no "screen" (first file).
+        let kinds: Vec<(u64, &str)> = cues.iter().map(|c| (c.0, c.1.as_str())).collect();
+        assert_eq!(kinds, [(0, r#"{"k":"early"}"#), (333, r#"{"k":"later"}"#)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_reconnection_starts_with_screen() {
+        use crate::mp4::parse;
+        let dir = std::env::temp_dir().join(format!("nuvira-rec-test-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut rec = Recorder::with_events(dir.clone(), "test".into(), None, false, true);
+        for f in &frames(320, 240, 20, 1, 0) {
+            rec.push(f, f.capture_us + 20_000).unwrap();
+        }
+        let files = rec.finish().unwrap();
+        let cues = parse::cues(&std::fs::read(&files[0]).unwrap());
+        assert_eq!(cues[0].1, r#"{"k":"screen","w":320,"h":240}"#);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A picture that changes: a bar going across, on a gradient.
+    fn moving_frames(w: u32, h: u32, n: usize, first_seq: u64, start_us: u64, fps: u64) -> Vec<VideoFrame> {
+        let mut encoder = nuvira_codec::OpenH264Encoder::new(Default::default()).unwrap();
+        (0..n)
+            .filter_map(|i| {
+                let mut bgra = vec![0u8; (w * h * 4) as usize];
+                let bar = (i as u32 * 7) % w;
+                for y in 0..h {
+                    for x in 0..w {
+                        let p = ((y * w + x) * 4) as usize;
+                        let on = x.abs_diff(bar) < 12;
+                        bgra[p] = if on { 255 } else { (x * 255 / w) as u8 };
+                        bgra[p + 1] = if on { 255 } else { (y * 255 / h) as u8 };
+                        bgra[p + 2] = if on { 255 } else { 90 };
+                        bgra[p + 3] = 255;
+                    }
+                }
+                let image =
+                    nuvira_codec::BgraImage { width: w, height: h, stride: (w * 4) as usize, data: &bgra };
+                let key = (i as u64).is_multiple_of(2 * fps);
+                nuvira_codec::VideoEncoder::encode(&mut encoder, &image, key).unwrap()
+            })
+            .enumerate()
+            .map(|(i, f)| VideoFrame {
+                seq: first_seq + i as u64,
+                capture_us: start_us + i as u64 * 1_000_000 / fps,
+                keyframe: f.keyframe,
+                data: f.data,
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    /// Sample files for playback checks and for the reader of the NuviraHub Pro
+    /// server: written into the folder in `NUVIRA_EVENTS_SAMPLES` (nothing without it).
+    #[test]
+    fn sample_files() {
+        use crate::events::{self, Clip, Via};
+        use crate::mp4::parse;
+        let Some(out) = std::env::var_os("NUVIRA_EVENTS_SAMPLES").map(PathBuf::from) else { return };
+        std::fs::create_dir_all(&out).unwrap();
+        // The files of an earlier run (the recorder never writes over a file).
+        for entry in std::fs::read_dir(&out).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("events-") && (name.ends_with(".mp4") || name.ends_with(".json")) {
+                std::fs::remove_file(entry.path()).unwrap();
+            }
+        }
+        // 2026-12-01 10:00:00 UTC on the agent's clock; ours 30 ms later.
+        const START: u64 = 1_796_119_200_000_000;
+        const OFFSET: u64 = 30_000;
+        let fps = 10;
+
+        // Without events, without sound.
+        let mut rec = Recorder::new(out.clone(), "events-none".into(), None, false);
+        for f in &moving_frames(640, 360, 50, 1, START, fps) {
+            rec.push(f, f.capture_us + OFFSET).unwrap();
+            rec.tick().unwrap();
+        }
+        rec.finish().unwrap();
+
+        // Every kind, with sound; then another size (a second file starting with
+        // "screen").
+        let schedule: Vec<(u64, Box<dyn Fn()>)> = vec![
+            (1000, Box::new(|| events::file(true, "Relazione 2026.pdf", Some(1_234_567), Via::Send, None))),
+            (2000, Box::new(|| events::file(false, "log.txt", Some(5_000), Via::Manager, None))),
+            (
+                2500,
+                Box::new(|| {
+                    events::file(
+                        true,
+                        "big.iso",
+                        Some(4_000_000_000),
+                        Via::Manager,
+                        Some("@agent.no_space: D:"),
+                    )
+                }),
+            ),
+            (3000, Box::new(|| events::file(false, "foto.png", Some(250_000), Via::Clipboard, None))),
+            (4000, Box::new(|| events::chat(true, "Ciao, ora controllo la stampante <HP> & co"))),
+            (4000, Box::new(|| events::chat(false, "Grazie! 😀"))),
+            (5000, Box::new(|| events::clipboard(true, Clip::Text(42)))),
+            (5500, Box::new(|| events::clipboard(false, Clip::Image(150_000)))),
+            (6000, Box::new(|| events::clipboard(true, Clip::Files(3)))),
+            (7000, Box::new(|| events::terminal(true))),
+            (8000, Box::new(|| events::tunnel(true, 13389, "192.168.1.20", 3389))),
+            (9000, Box::new(|| events::terminal(false))),
+            (10000, Box::new(|| events::tunnel(false, 13389, "192.168.1.20", 3389))),
+            (11000, Box::new(|| events::permission("clipboard", false))),
+            (11500, Box::new(|| events::permission("clipboard", true))),
+            (12000, Box::new(|| events::privacy(true))),
+            (13000, Box::new(|| events::privacy(false))),
+            (14000, Box::new(|| events::lock(true))),
+            (15000, Box::new(|| events::lock(false))),
+            (16000, Box::new(|| events::guest(true, "Marco"))),
+            (17000, Box::new(|| events::guest(false, "Marco"))),
+            (17500, Box::new(|| events::process_ended("notepad.exe", 4242))),
+            (18000, Box::new(|| events::service("Spooler", "stop", ""))),
+            (18500, Box::new(|| events::service("Spooler", "set_start", "disabled"))),
+            (19000, Box::new(events::restart)),
+        ];
+        let _lock = events::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        events::set_on(true);
+        let mut expected = Vec::new();
+        for (ms, emit) in &schedule {
+            emit();
+            let mut list = events::take();
+            assert_eq!(list.len(), 1, "one event at {ms}");
+            let mut e = list.remove(0);
+            e.at_us = START + OFFSET + ms * 1000;
+            expected.push((*ms, e));
+        }
+        events::chat(false, "Fatto, la stampante funziona");
+        let mut later = events::take().remove(0);
+        events::set_on(false);
+        drop(_lock);
+
+        let mut rec = Recorder::new(out.clone(), "events-all-kinds".into(), None, true);
+        let video = moving_frames(640, 360, 200, 1, START, fps);
+        let mut encoder = nuvira_audio::opus::Encoder::new().unwrap();
+        let mut seq = 0u32;
+        let mut next_event = 0;
+        let mut audio_slot = 0u64;
+        for f in &video {
+            rec.push(f, f.capture_us + OFFSET).unwrap();
+            // The sound up to this frame: a tone that changes every second.
+            while START + audio_slot * 20_000 <= f.capture_us {
+                let hz = 300.0 + (audio_slot / 50) as f32 * 50.0;
+                let pcm: Vec<f32> = (0..nuvira_audio::FRAME)
+                    .flat_map(|n| {
+                        let t = (audio_slot as usize * nuvira_audio::FRAME + n) as f32 / 48_000.0;
+                        let v = (t * hz * std::f32::consts::TAU).sin() * 0.2;
+                        [v, v]
+                    })
+                    .collect();
+                let packet = encoder.encode(&pcm).unwrap();
+                rec.push_audio(seq, &packet, START + audio_slot * 20_000 + OFFSET).unwrap();
+                seq += 1;
+                audio_slot += 1;
+            }
+            while let Some((ms, e)) = expected.get(next_event)
+                && START + ms * 1000 <= f.capture_us
+            {
+                rec.event(e.at_us, &e.json, &e.text).unwrap();
+                next_event += 1;
+            }
+            rec.tick().unwrap();
+        }
+        assert_eq!(next_event, expected.len());
+        let start2 = START + 20_000_000;
+        later.at_us = start2 + OFFSET + 1_000_000;
+        for f in &moving_frames(1280, 720, 40, 201, start2, fps) {
+            rec.push(f, f.capture_us + OFFSET).unwrap();
+            if f.capture_us == start2 + 1_000_000 {
+                rec.event(later.at_us, &later.json, &later.text).unwrap();
+            }
+            rec.tick().unwrap();
+        }
+        let files = rec.finish().unwrap();
+        assert_eq!(files.len(), 2);
+
+        // What a reader must find, next to each file.
+        let one = std::fs::read(&files[0]).unwrap();
+        parse::check_continuous(&one);
+        let cues = parse::cues(&one);
+        let times: Vec<u64> = cues.iter().map(|c| c.0).collect();
+        let mut wanted: Vec<u64> = expected.iter().map(|(ms, _)| *ms).collect();
+        wanted[5] += 1; // the second at 4000 ms
+        assert_eq!(times, wanted);
+        let texts: Vec<&str> = expected.iter().map(|(_, e)| e.text.as_str()).collect();
+        write_expected(&files[0], START, &cues, &texts);
+        let two = std::fs::read(&files[1]).unwrap();
+        parse::check_continuous(&two);
+        let cues = parse::cues(&two);
+        assert_eq!(cues.iter().map(|c| c.0).collect::<Vec<_>>(), [0, 1000]);
+        let screen = events::screen(1280, 720).text;
+        write_expected(&files[1], start2, &cues, &[&screen, &later.text]);
+
+        // The limit: 10,000 events and "more".
+        let mut rec = Recorder::new(out.clone(), "events-limit".into(), None, false);
+        for (i, f) in moving_frames(640, 360, 30, 1, START, fps).iter().enumerate() {
+            rec.push(f, f.capture_us + OFFSET).unwrap();
+            if i == 5 {
+                for n in 0..MAX_EVENTS + 10 {
+                    let json = format!(r#"{{"k":"chat_in","t":"{n}"}}"#);
+                    rec.event(f.capture_us + OFFSET, &json, &n.to_string()).unwrap();
+                }
+            }
+            rec.tick().unwrap();
+        }
+        let files = rec.finish().unwrap();
+        let cues = parse::cues(&std::fs::read(&files[0]).unwrap());
+        assert_eq!(cues.len(), MAX_EVENTS as usize + 1);
+        assert_eq!(cues[cues.len() - 1].1, r#"{"k":"more"}"#);
+    }
+
+    /// `name.json` next to `name.mp4`: the events a reader must find in it.
+    fn write_expected(mp4: &Path, start_us: u64, cues: &[(u64, String, String)], texts: &[&str]) {
+        assert_eq!(cues.len(), texts.len());
+        let list: Vec<serde_json::Value> = cues
+            .iter()
+            .zip(texts)
+            .map(|((at, json, payl), text)| {
+                serde_json::json!({
+                    "at": at,
+                    "json": json,
+                    "event": serde_json::from_str::<serde_json::Value>(json).unwrap(),
+                    "text": text,
+                    "payl": payl,
+                })
+            })
+            .collect();
+        let doc = serde_json::json!({
+            "file": mp4.file_name().unwrap().to_string_lossy(),
+            "creation_time_unix": start_us / 1_000_000,
+            "events": list,
+        });
+        let text = serde_json::to_string_pretty(&doc).unwrap();
+        std::fs::write(mp4.with_extension("json"), text + "\n").unwrap();
     }
 }

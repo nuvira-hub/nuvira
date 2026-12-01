@@ -156,7 +156,14 @@ pub(super) fn decode_loop(
     // The recording being written, with its number (see recorder::Switch).
     let mut recorder: Option<(u64, crate::recorder::Recorder)> = None;
     let close = |recorder: Option<(u64, crate::recorder::Recorder)>, error: Option<String>| {
-        if let Some((_, r)) = recorder {
+        if let Some((n, mut r)) = recorder {
+            // The events of the last moment.
+            for event in crate::events::take() {
+                let _ = r.event(event.at_us, &event.json, &event.text);
+            }
+            if r.has_files() {
+                recording.set_written(n);
+            }
             let (files, error) = match r.finish() {
                 Ok(files) => (files, error),
                 Err(e) => (Vec::new(), Some(error.unwrap_or_else(|| format!("{e:#}")))),
@@ -171,7 +178,15 @@ pub(super) fn decode_loop(
         if recorder.as_ref().map(|r| r.0) != wanted.as_ref().map(|w| w.0) {
             close(recorder.take(), None);
             if let Some((n, dir, stem)) = wanted {
-                let r = crate::recorder::Recorder::new(dir, stem, recording.upload(), audio.is_some());
+                // The same recording after a reconnection: its next file says why.
+                let continued = recording.written(n);
+                let r = crate::recorder::Recorder::with_events(
+                    dir,
+                    stem,
+                    recording.upload(),
+                    audio.is_some(),
+                    continued,
+                );
                 recorder = Some((n, r));
                 // It starts at a keyframe.
                 let _ = request_keyframe.send(());
@@ -179,6 +194,7 @@ pub(super) fn decode_loop(
             if let Some(tap) = &audio {
                 tap.set_on(recorder.is_some());
             }
+            crate::events::set_on(recorder.is_some());
         }
         let frame = match next {
             Ok(f) => Some(f),
@@ -194,6 +210,14 @@ pub(super) fn decode_loop(
                     }
                 }
             }
+            for event in crate::events::take() {
+                if result.is_ok() {
+                    result = r.event(event.at_us, &event.json, &event.text);
+                }
+            }
+            if result.is_ok() {
+                result = r.tick();
+            }
             if let Err(e) = result {
                 warn!("recording stopped: {e:#}");
                 recording.stop();
@@ -201,6 +225,7 @@ pub(super) fn decode_loop(
                 if let Some(tap) = &audio {
                     tap.set_on(false);
                 }
+                crate::events::set_on(false);
             }
         }
         let Some((frame, received_us)) = frame else { continue };
@@ -255,6 +280,7 @@ pub(super) fn decode_loop(
     }
     // End of the session: the recording is closed as it is.
     close(recorder.take(), None);
+    crate::events::set_on(false);
 }
 
 /// A pointer shape sent as PNG (`CursorShape.png`): RGBA pixels of the size

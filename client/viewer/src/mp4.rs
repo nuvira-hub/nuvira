@@ -11,6 +11,12 @@
 //! arrived (48 kHz, 20 ms each), in fragments of their own of about a second. The
 //! track has no holes: missing packets (silence not sent, losses) are filled with a
 //! silent packet.
+//!
+//! A third track (`wvtt`, ISO/IEC 14496-30) marks what happened in the session
+//! (files, chat, clipboard...): one cue per event, with its JSON in `iden` and a text
+//! for people in `payl`, empty samples (`vtte`) in between (see
+//! docs/31-session-recording.md, "Events in the recording"). It is declared in every
+//! file, also without events, and players do not show it unless asked to.
 
 use std::io::{Seek, SeekFrom, Write};
 
@@ -31,6 +37,26 @@ pub const AUDIO_PACKET_TICKS: u32 = 960;
 const AUDIO_FRAGMENT: usize = 50;
 const VIDEO_TRACK: u32 = 1;
 const AUDIO_TRACK: u32 = 2;
+const TEXT_TRACK: u32 = 3;
+/// Ticks per second of the events track (milliseconds).
+const TEXT_TIMESCALE: u32 = 1_000;
+/// How long an event is shown, unless the next one comes first (ms).
+pub const CUE_MS: u64 = 4_000;
+/// Samples of the events track decided are written at most this late (ms)...
+const TEXT_FLUSH_MS: u64 = 1_000;
+/// ...or when there are this many.
+const TEXT_FRAGMENT: usize = 200;
+/// Seconds from 1904-01-01 (the MP4 epoch) to 1970-01-01.
+const MP4_EPOCH: u64 = 2_082_844_800;
+/// `tkhd` flags of the events track: `track_in_movie` only, not `track_enabled`.
+/// An enabled track is a default one for FFmpeg (`disposition:default`, which mpv
+/// follows) and is presented by QuickTime/AVFoundation (Safari) unless an alternate
+/// group says otherwise; subtitles not shown by default are disabled tracks in an
+/// alternate group of their own (as FFmpeg and Apple write them).
+const TEXT_TKHD_FLAGS: u32 = 2;
+/// Alternate group of the events track (FFmpeg's number for subtitles; the video
+/// has 0, the sound 1).
+const TEXT_GROUP: u16 = 3;
 
 /// What the writer needs to know from a sequence parameter set.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,6 +267,21 @@ struct AudioTrack {
     next_slot: u64,
 }
 
+/// The events track being written: the samples decided (a cue ends at the next
+/// event or after [`CUE_MS`]) wait at most [`TEXT_FLUSH_MS`] in `ready`.
+#[derive(Default)]
+struct TextTrack {
+    /// End of the samples decided so far (ms from the start of the file).
+    end: u64,
+    /// The last cue: its time and its `vttc` box, until its end is known.
+    open: Option<(u64, Vec<u8>)>,
+    /// Samples decided and not written yet: duration, data.
+    ready: Vec<(u32, Vec<u8>)>,
+    /// Time of the first of them, and end of the first (when they are due).
+    ready_base: u64,
+    ready_due: u64,
+}
+
 /// One MP4 file being written.
 pub struct Mp4Writer<W: Write + Seek> {
     out: W,
@@ -256,14 +297,24 @@ pub struct Mp4Writer<W: Write + Seek> {
     keyframes: Vec<(u64, u64)>,
     end_time: u64,
     audio: Option<AudioTrack>,
+    text: TextTrack,
 }
 
 impl<W: Write + Seek> Mp4Writer<W> {
     /// Writes the header for a stream described by `sps` and `pps` (NAL units with
     /// their header byte, no start code). With `audio_silence` (an Opus packet of
-    /// silence) the file has a sound track too.
-    pub fn create(mut out: W, sps: &[u8], pps: &[u8], audio_silence: Option<Vec<u8>>) -> Result<Self> {
+    /// silence) the file has a sound track too. `start_us` (Unix time, µs, agent's
+    /// clock) is the time of the first frame: the creation time of the file.
+    pub fn create(
+        mut out: W,
+        sps: &[u8],
+        pps: &[u8],
+        audio_silence: Option<Vec<u8>>,
+        start_us: u64,
+    ) -> Result<Self> {
         let info = parse_sps(sps)?;
+        // Seconds since 1904 in 32 bits: until 2040.
+        let created = (start_us / 1_000_000 + MP4_EPOCH).min(u64::from(u32::MAX)) as u32;
         let start = out.stream_position()?;
         let ftyp = boxed(b"ftyp", |b| {
             b.extend_from_slice(b"isom");
@@ -272,7 +323,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
                 b.extend_from_slice(brand);
             }
         });
-        let moov = moov(&info, sps, pps, audio_silence.is_some());
+        let moov = moov(&info, sps, pps, audio_silence.is_some(), created);
         // The mehd duration is the last 8 bytes of the mehd box, found by its name.
         let mehd = find(&moov, b"mehd").context("mehd")?;
         out.write_all(&ftyp)?;
@@ -288,7 +339,89 @@ impl<W: Write + Seek> Mp4Writer<W> {
             keyframes: Vec::new(),
             end_time: 0,
             audio: audio_silence.map(|silence| AudioTrack { silence, pending: Vec::new(), next_slot: 0 }),
+            text: TextTrack::default(),
         })
+    }
+
+    /// Adds an event at `time` ms from the start of the file: `iden` is its JSON,
+    /// `payl` the text for people (one line). Times only go forward: an event at
+    /// the time of the previous one (or before) goes 1 ms after it. Returns the
+    /// time used.
+    pub fn push_cue(&mut self, time: u64, iden: &str, payl: &str) -> Result<u64> {
+        let time = match &self.text.open {
+            Some((start, _)) => time.max(start + 1),
+            None => time.max(self.text.end),
+        };
+        self.close_cue(time)?;
+        if time > self.text.end {
+            self.push_text_sample(time - self.text.end, boxed(b"vtte", |_| {}))?;
+        }
+        let cue = boxed(b"vttc", |b| {
+            b.extend(boxed(b"iden", |b| b.extend_from_slice(iden.as_bytes())));
+            b.extend(boxed(b"payl", |b| b.extend_from_slice(vtt_escape(payl).as_bytes())));
+        });
+        self.text.open = Some((time, cue));
+        Ok(time)
+    }
+
+    /// The time is now `now` ms from the start of the file: the last cue ends after
+    /// [`CUE_MS`], and what is decided is written after [`TEXT_FLUSH_MS`].
+    pub fn text_tick(&mut self, now: u64) -> Result<()> {
+        if let Some((start, _)) = self.text.open
+            && now >= start + CUE_MS
+        {
+            self.close_cue(start + CUE_MS)?;
+        }
+        if !self.text.ready.is_empty() && now >= self.text.ready_due + TEXT_FLUSH_MS {
+            self.flush_text()?;
+        }
+        Ok(())
+    }
+
+    /// The last cue ends at `at` (at least 1 ms, at most [`CUE_MS`] after its start).
+    fn close_cue(&mut self, at: u64) -> Result<()> {
+        if let Some((start, cue)) = self.text.open.take() {
+            let end = at.clamp(start + 1, start + CUE_MS);
+            self.push_text_sample(end - start, cue)?;
+        }
+        Ok(())
+    }
+
+    fn push_text_sample(&mut self, duration: u64, data: Vec<u8>) -> Result<()> {
+        let text = &mut self.text;
+        if text.ready.is_empty() {
+            text.ready_base = text.end;
+            text.ready_due = text.end + duration;
+        }
+        text.ready.push((duration.min(u64::from(u32::MAX)) as u32, data));
+        text.end += duration;
+        if text.ready.len() >= TEXT_FRAGMENT {
+            self.flush_text()?;
+        }
+        Ok(())
+    }
+
+    /// Writes the samples of the events track decided so far as one fragment.
+    fn flush_text(&mut self) -> Result<()> {
+        if self.text.ready.is_empty() {
+            return Ok(());
+        }
+        let samples = std::mem::take(&mut self.text.ready);
+        self.sequence += 1;
+        let entries: Vec<(u32, u32, Option<u32>)> =
+            samples.iter().map(|(d, s)| (*d, s.len() as u32, None)).collect();
+        let moof = traf_moof(self.sequence, TEXT_TRACK, self.text.ready_base, &entries, 0);
+        let offset = moof.len() as u32 + 8;
+        let moof = moof_with_offset(moof, offset);
+        self.out.write_all(&moof)?;
+        let size: usize = samples.iter().map(|(_, s)| s.len()).sum();
+        put32_to(&mut self.out, (size + 8) as u32)?;
+        self.out.write_all(b"mdat")?;
+        for (_, s) in &samples {
+            self.out.write_all(s)?;
+        }
+        self.out.flush()?;
+        Ok(())
     }
 
     /// Adds an Opus packet in its 20 ms `slot` from the start of the file. The slots
@@ -438,15 +571,19 @@ impl<W: Write + Seek> Mp4Writer<W> {
             self.flush(next)?;
         }
         self.flush_audio()?;
-        let mfra = mfra(&self.keyframes);
-        self.out.write_all(&mfra)?;
-        let end = self.out.stream_position()?;
-        self.out.seek(SeekFrom::Start(self.mehd_at))?;
         let audio_ms = self.audio.as_ref().map_or(0, |a| {
             a.next_slot * u64::from(AUDIO_PACKET_TICKS) * u64::from(MOVIE_TIMESCALE)
                 / u64::from(AUDIO_TIMESCALE)
         });
         let ms = (self.end_time * u64::from(MOVIE_TIMESCALE) / u64::from(TIMESCALE)).max(audio_ms);
+        // The last event is shown until the end of the file (at most CUE_MS).
+        self.close_cue(ms)?;
+        self.flush_text()?;
+        let ms = ms.max(self.text.end * u64::from(MOVIE_TIMESCALE) / u64::from(TEXT_TIMESCALE));
+        let mfra = mfra(&self.keyframes);
+        self.out.write_all(&mfra)?;
+        let end = self.out.stream_position()?;
+        self.out.seek(SeekFrom::Start(self.mehd_at))?;
         self.out.write_all(&ms.to_be_bytes())?;
         self.out.seek(SeekFrom::Start(end))?;
         self.out.flush()?;
@@ -495,10 +632,10 @@ fn find(data: &[u8], kind: &[u8; 4]) -> Option<usize> {
 
 const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
 
-fn moov(info: &SpsInfo, sps: &[u8], pps: &[u8], audio: bool) -> Vec<u8> {
+fn moov(info: &SpsInfo, sps: &[u8], pps: &[u8], audio: bool, created: u32) -> Vec<u8> {
     let mvhd = full(b"mvhd", 0, 0, |b| {
-        put32(b, 0);
-        put32(b, 0);
+        put32(b, created);
+        put32(b, created);
         put32(b, MOVIE_TIMESCALE);
         put32(b, 0);
         put32(b, 0x0001_0000);
@@ -506,11 +643,11 @@ fn moov(info: &SpsInfo, sps: &[u8], pps: &[u8], audio: bool) -> Vec<u8> {
         b.extend_from_slice(&[0; 10]);
         MATRIX.iter().for_each(|&m| put32(b, m));
         b.extend_from_slice(&[0; 24]);
-        put32(b, if audio { AUDIO_TRACK + 1 } else { VIDEO_TRACK + 1 });
+        put32(b, TEXT_TRACK + 1);
     });
     let tkhd = full(b"tkhd", 0, 3, |b| {
-        put32(b, 0);
-        put32(b, 0);
+        put32(b, created);
+        put32(b, created);
         put32(b, VIDEO_TRACK);
         put32(b, 0);
         put32(b, 0);
@@ -524,8 +661,8 @@ fn moov(info: &SpsInfo, sps: &[u8], pps: &[u8], audio: bool) -> Vec<u8> {
         put32(b, info.height << 16);
     });
     let mdhd = full(b"mdhd", 0, 0, |b| {
-        put32(b, 0);
-        put32(b, 0);
+        put32(b, created);
+        put32(b, created);
         put32(b, TIMESCALE);
         put32(b, 0);
         put16(b, 0x55c4); // "und"
@@ -620,23 +757,118 @@ fn moov(info: &SpsInfo, sps: &[u8], pps: &[u8], audio: bool) -> Vec<u8> {
                 put32(b, sample_flags(true));
             }));
         }
+        // Every cue (and empty sample) is a sync sample.
+        b.extend(full(b"trex", 0, 0, |b| {
+            put32(b, TEXT_TRACK);
+            put32(b, 1);
+            put32(b, 0);
+            put32(b, 0);
+            put32(b, sample_flags(true));
+        }));
     });
     boxed(b"moov", |b| {
         b.extend(mvhd);
         b.extend(trak);
         if audio {
-            b.extend(audio_trak());
+            b.extend(audio_trak(created));
         }
+        b.extend(text_trak(created));
         b.extend(mvex);
     })
 }
 
+/// The events track: WebVTT in ISO BMFF (`wvtt` with `vttC`, ISO/IEC 14496-30),
+/// milliseconds, not shown unless the user chooses it.
+fn text_trak(created: u32) -> Vec<u8> {
+    let tkhd = full(b"tkhd", 0, TEXT_TKHD_FLAGS, |b| {
+        put32(b, created);
+        put32(b, created);
+        put32(b, TEXT_TRACK);
+        put32(b, 0);
+        put32(b, 0);
+        b.extend_from_slice(&[0; 8]);
+        put16(b, 0); // layer
+        put16(b, TEXT_GROUP); // alternate group
+        put16(b, 0); // volume
+        put16(b, 0);
+        MATRIX.iter().for_each(|&m| put32(b, m));
+        put32(b, 0);
+        put32(b, 0);
+    });
+    let mdhd = full(b"mdhd", 0, 0, |b| {
+        put32(b, created);
+        put32(b, created);
+        put32(b, TEXT_TIMESCALE);
+        put32(b, 0);
+        put16(b, 0x55c4); // "und"
+        put16(b, 0);
+    });
+    let hdlr = full(b"hdlr", 0, 0, |b| {
+        put32(b, 0);
+        b.extend_from_slice(b"text");
+        b.extend_from_slice(&[0; 12]);
+        b.extend_from_slice(b"NuviraHub events\0");
+    });
+    let wvtt = boxed(b"wvtt", |b| {
+        b.extend_from_slice(&[0; 6]);
+        put16(b, 1); // data reference
+        b.extend(boxed(b"vttC", |b| b.extend_from_slice(b"WEBVTT")));
+    });
+    let stbl = boxed(b"stbl", |b| {
+        b.extend(full(b"stsd", 0, 0, |b| {
+            put32(b, 1);
+            b.extend_from_slice(&wvtt);
+        }));
+        b.extend(full(b"stts", 0, 0, |b| put32(b, 0)));
+        b.extend(full(b"stsc", 0, 0, |b| put32(b, 0)));
+        b.extend(full(b"stsz", 0, 0, |b| {
+            put32(b, 0);
+            put32(b, 0);
+        }));
+        b.extend(full(b"stco", 0, 0, |b| put32(b, 0)));
+    });
+    let minf = boxed(b"minf", |b| {
+        b.extend(full(b"nmhd", 0, 0, |_| {}));
+        b.extend(boxed(b"dinf", |b| {
+            b.extend(full(b"dref", 0, 0, |b| {
+                put32(b, 1);
+                b.extend(full(b"url ", 0, 1, |_| {}));
+            }));
+        }));
+        b.extend(stbl);
+    });
+    boxed(b"trak", |b| {
+        b.extend(tkhd);
+        b.extend(boxed(b"mdia", |b| {
+            b.extend(mdhd);
+            b.extend(hdlr);
+            b.extend(minf);
+        }));
+    })
+}
+
+/// Cue text of WebVTT: `&`, `<` and `>` are written as character references, and
+/// the line breaks of the text become spaces (one line).
+fn vtt_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// The sound track: Opus, 48 kHz stereo (`Opus` sample entry with `dOps`, as in
 /// "Encapsulation of Opus in ISO Base Media File Format").
-fn audio_trak() -> Vec<u8> {
+fn audio_trak(created: u32) -> Vec<u8> {
     let tkhd = full(b"tkhd", 0, 3, |b| {
-        put32(b, 0);
-        put32(b, 0);
+        put32(b, created);
+        put32(b, created);
         put32(b, AUDIO_TRACK);
         put32(b, 0);
         put32(b, 0);
@@ -650,8 +882,8 @@ fn audio_trak() -> Vec<u8> {
         put32(b, 0);
     });
     let mdhd = full(b"mdhd", 0, 0, |b| {
-        put32(b, 0);
-        put32(b, 0);
+        put32(b, created);
+        put32(b, created);
         put32(b, AUDIO_TIMESCALE);
         put32(b, 0);
         put16(b, 0x55c4); // "und"
@@ -787,6 +1019,163 @@ fn mfra(keyframes: &[(u64, u64)]) -> Vec<u8> {
     })
 }
 
+/// Reading back what the writer wrote, for the tests (here and in `recorder.rs`).
+#[cfg(test)]
+pub(crate) mod parse {
+    /// The boxes in `data`: type, content (after the 8-byte header), offset of the box.
+    pub fn children(data: &[u8]) -> Vec<([u8; 4], &[u8], usize)> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at + 8 <= data.len() {
+            let size = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+            assert!(size >= 8 && at + size <= data.len(), "bad box at {at}");
+            out.push((data[at + 4..at + 8].try_into().unwrap(), &data[at + 8..at + size], at));
+            at += size;
+        }
+        assert_eq!(at, data.len(), "trailing bytes");
+        out
+    }
+
+    pub fn child<'a>(data: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
+        children(data).into_iter().find(|(k, _, _)| k == kind).map(|(_, b, _)| b)
+    }
+
+    /// The box at `path` (each step the first child of that type).
+    pub fn at<'a>(data: &'a [u8], path: &[&[u8; 4]]) -> &'a [u8] {
+        path.iter()
+            .fold(data, |d, k| child(d, k).unwrap_or_else(|| panic!("no {}", String::from_utf8_lossy(*k))))
+    }
+
+    pub fn u32_at(b: &[u8], i: usize) -> u32 {
+        u32::from_be_bytes(b[i..i + 4].try_into().unwrap())
+    }
+
+    pub fn u64_at(b: &[u8], i: usize) -> u64 {
+        u64::from_be_bytes(b[i..i + 8].try_into().unwrap())
+    }
+
+    /// The `trak` boxes of the `moov`, with their track ID (from `tkhd`).
+    pub fn tracks(file: &[u8]) -> Vec<(u32, &[u8])> {
+        let moov = at(file, &[b"moov"]);
+        children(moov)
+            .into_iter()
+            .filter(|(k, _, _)| k == b"trak")
+            .map(|(_, trak, _)| (u32_at(child(trak, b"tkhd").unwrap(), 12), trak))
+            .collect()
+    }
+
+    /// A sample of the events track: start and duration (ms), and for a cue its
+    /// `iden` and `payl` (none for an empty sample).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Sample {
+        pub start: u64,
+        pub duration: u64,
+        pub cue: Option<(String, String)>,
+    }
+
+    /// The samples of `track` in the fragments (`tfdt` and `trun`): start,
+    /// duration and data, read where `trun` says.
+    pub fn samples(file: &[u8], track: u32) -> Vec<(u64, u64, Vec<u8>)> {
+        let mut out = Vec::new();
+        for (kind, moof, moof_at) in children(file) {
+            if &kind != b"moof" {
+                continue;
+            }
+            for (k, traf, _) in children(moof) {
+                if &k != b"traf" || u32_at(child(traf, b"tfhd").unwrap(), 4) != track {
+                    continue;
+                }
+                let tfdt = child(traf, b"tfdt").unwrap();
+                let mut time = if tfdt[0] == 1 { u64_at(tfdt, 4) } else { u64::from(u32_at(tfdt, 4)) };
+                let trun = child(traf, b"trun").unwrap();
+                let flags = u32_at(trun, 0) & 0xff_ffff;
+                let count = u32_at(trun, 4) as usize;
+                assert!(flags & 1 != 0 && flags & 0x300 == 0x300, "trun flags {flags:x}");
+                let mut data = moof_at + u32_at(trun, 8) as usize;
+                let mut i = if flags & 4 != 0 { 16 } else { 12 };
+                for _ in 0..count {
+                    let duration = u64::from(u32_at(trun, i));
+                    let size = u32_at(trun, i + 4) as usize;
+                    i += 8;
+                    if flags & 0x400 != 0 {
+                        i += 4;
+                    }
+                    if flags & 0x800 != 0 {
+                        i += 4;
+                    }
+                    out.push((time, duration, file[data..data + size].to_vec()));
+                    data += size;
+                    time += duration;
+                }
+            }
+        }
+        out
+    }
+
+    /// The samples of the events track (3).
+    pub fn events(file: &[u8]) -> Vec<Sample> {
+        samples(file, 3)
+            .into_iter()
+            .map(|(start, duration, data)| {
+                let boxes = children(&data);
+                assert_eq!(boxes.len(), 1, "one box per sample");
+                let (kind, body, _) = boxes[0];
+                let cue = match &kind {
+                    b"vtte" => {
+                        assert!(body.is_empty());
+                        None
+                    }
+                    b"vttc" => {
+                        let text = |k| String::from_utf8(child(body, k).unwrap().to_vec()).unwrap();
+                        Some((text(b"iden"), text(b"payl")))
+                    }
+                    k => panic!("sample {}", String::from_utf8_lossy(k)),
+                };
+                Sample { start, duration, cue }
+            })
+            .collect()
+    }
+
+    /// The cues only: start, JSON, text.
+    pub fn cues(file: &[u8]) -> Vec<(u64, String, String)> {
+        events(file).into_iter().filter_map(|s| s.cue.map(|(j, t)| (s.start, j, t))).collect()
+    }
+
+    /// The samples cover the track from 0 with no hole, cues at most 4 s.
+    pub fn check_continuous(file: &[u8]) {
+        let mut end = 0;
+        for s in events(file) {
+            assert_eq!(s.start, end, "hole or overlap before {s:?}");
+            assert!(s.duration > 0, "{s:?}");
+            if s.cue.is_some() {
+                assert!(s.duration <= super::CUE_MS, "{s:?}");
+            }
+            end = s.start + s.duration;
+        }
+    }
+
+    /// The offsets of the complete `moof` boxes of `track` (the file may still be
+    /// being written).
+    pub fn moofs_of_track(data: &[u8], track: u32) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at + 8 <= data.len() {
+            let size = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+            if size < 8 || at + size > data.len() {
+                break;
+            }
+            if &data[at + 4..at + 8] == b"moof" {
+                let traf = child(&data[at + 8..at + size], b"traf").unwrap();
+                if u32_at(child(traf, b"tfhd").unwrap(), 4) == track {
+                    out.push(at);
+                }
+            }
+            at += size;
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -834,7 +1223,7 @@ mod tests {
         let keys: Vec<bool> = (0..10).map(|i| i == 0).collect();
         let frames = encode(320, 240, &keys);
         let (sps, pps) = param_sets(&frames[0]);
-        let mut w = Mp4Writer::create(std::io::Cursor::new(Vec::new()), &sps, &pps, None).unwrap();
+        let mut w = Mp4Writer::create(std::io::Cursor::new(Vec::new()), &sps, &pps, None, 0).unwrap();
         for (i, frame) in frames.iter().enumerate() {
             w.push(frame, i as u64 * 9000, keys[i]).unwrap();
         }
@@ -850,7 +1239,7 @@ mod tests {
         let frames = encode(320, 240, &keys);
         assert_eq!(frames.len(), 30);
         let (sps, pps) = param_sets(&frames[0]);
-        let mut w = Mp4Writer::create(std::io::Cursor::new(Vec::new()), &sps, &pps, None).unwrap();
+        let mut w = Mp4Writer::create(std::io::Cursor::new(Vec::new()), &sps, &pps, None, 0).unwrap();
         for (i, frame) in frames.iter().enumerate() {
             w.push(frame, i as u64 * 9000, keys[i]).unwrap();
         }
@@ -871,5 +1260,155 @@ mod tests {
         // mfra size in mfro.
         let size = u32::from_be_bytes(file[file.len() - 4..].try_into().unwrap()) as usize;
         assert_eq!(&file[file.len() - size + 4..file.len() - size + 8], b"mfra");
+    }
+
+    type TestWriter = Mp4Writer<std::io::Cursor<Vec<u8>>>;
+
+    /// A writer, and `seconds` of frames at 10 fps with a keyframe every 2 s.
+    fn writer_with_video(seconds: u64, start_us: u64) -> (TestWriter, Vec<Vec<u8>>, Vec<bool>) {
+        let keys: Vec<bool> = (0..seconds * 10).map(|i| i % 20 == 0).collect();
+        let frames = encode(320, 240, &keys);
+        let (sps, pps) = param_sets(&frames[0]);
+        let w = Mp4Writer::create(std::io::Cursor::new(Vec::new()), &sps, &pps, None, start_us).unwrap();
+        (w, frames, keys)
+    }
+
+    #[test]
+    fn events_track_in_the_header() {
+        // 2026-12-01 10:00:00 UTC.
+        let start_us = 1_796_119_200_000_000;
+        let (mut w, frames, keys) = writer_with_video(1, start_us);
+        for (i, frame) in frames.iter().enumerate() {
+            w.push(frame, i as u64 * 9000, keys[i]).unwrap();
+        }
+        let file = w.finish().unwrap().into_inner();
+        let created = (1_796_119_200 + MP4_EPOCH) as u32;
+        let mvhd = parse::at(&file, &[b"moov", b"mvhd"]);
+        assert_eq!((parse::u32_at(mvhd, 4), parse::u32_at(mvhd, 8)), (created, created));
+        assert_eq!(parse::u32_at(mvhd, mvhd.len() - 4), 4, "next_track_ID");
+        // No sound: tracks 1 and 3.
+        let tracks = parse::tracks(&file);
+        assert_eq!(tracks.iter().map(|t| t.0).collect::<Vec<_>>(), [1, 3]);
+        for (_, trak) in &tracks {
+            let tkhd = parse::child(trak, b"tkhd").unwrap();
+            assert_eq!((parse::u32_at(tkhd, 4), parse::u32_at(tkhd, 8)), (created, created));
+        }
+        let text = tracks[1].1;
+        let tkhd = parse::child(text, b"tkhd").unwrap();
+        assert_eq!(parse::u32_at(tkhd, 0), TEXT_TKHD_FLAGS);
+        // Layer and alternate group.
+        assert_eq!(&tkhd[32..36], &[0, 0, 0, 3]);
+        let mdhd = parse::at(text, &[b"mdia", b"mdhd"]);
+        assert_eq!(parse::u32_at(mdhd, 12), 1000);
+        assert_eq!(&parse::at(text, &[b"mdia", b"hdlr"])[8..12], b"text");
+        let minf = parse::at(text, &[b"mdia", b"minf"]);
+        assert!(parse::child(minf, b"nmhd").is_some());
+        let stsd = parse::at(minf, &[b"stbl", b"stsd"]);
+        let wvtt = parse::child(&stsd[8..], b"wvtt").unwrap();
+        assert_eq!(parse::child(&wvtt[8..], b"vttC").unwrap(), b"WEBVTT");
+        let mvex = parse::at(&file, &[b"moov", b"mvex"]);
+        let trex: Vec<u32> = parse::children(mvex)
+            .into_iter()
+            .filter(|(k, _, _)| k == b"trex")
+            .map(|(_, b, _)| parse::u32_at(b, 4))
+            .collect();
+        assert_eq!(trex, [1, 3]);
+        // No events: no sample.
+        assert!(parse::events(&file).is_empty());
+    }
+
+    #[test]
+    fn cues_and_empty_samples() {
+        let (mut w, frames, keys) = writer_with_video(3, 0);
+        let mut times = Vec::new();
+        for (i, frame) in frames.iter().enumerate() {
+            let ms = i as u64 * 100;
+            w.push(frame, ms * 90, keys[i]).unwrap();
+            w.text_tick(ms).unwrap();
+            match ms {
+                500 => {
+                    times.push(w.push_cue(500, r#"{"k":"a"}"#, "A & <b>").unwrap());
+                    // Same millisecond: 1 ms later.
+                    times.push(w.push_cue(500, r#"{"k":"b"}"#, "B\nline").unwrap());
+                }
+                // Earlier than the last one: after it as well.
+                600 => times.push(w.push_cue(400, r#"{"k":"c"}"#, "C").unwrap()),
+                2000 => times.push(w.push_cue(2000, r#"{"k":"d"}"#, "D").unwrap()),
+                _ => {}
+            }
+        }
+        assert_eq!(times, [500, 501, 502, 2000]);
+        let file = w.finish().unwrap().into_inner();
+        parse::check_continuous(&file);
+        let samples = parse::events(&file);
+        let plain: Vec<(u64, u64, Option<&str>)> =
+            samples.iter().map(|s| (s.start, s.duration, s.cue.as_ref().map(|c| c.0.as_str()))).collect();
+        assert_eq!(
+            plain,
+            [
+                (0, 500, None),
+                (500, 1, Some(r#"{"k":"a"}"#)),
+                (501, 1, Some(r#"{"k":"b"}"#)),
+                // Until the next event: less than 4 s.
+                (502, 1498, Some(r#"{"k":"c"}"#)),
+                // The last one until the end of the file (3 s).
+                (2000, 1000, Some(r#"{"k":"d"}"#)),
+            ]
+        );
+        // The cue text: WebVTT, one line.
+        assert_eq!(samples[1].cue.as_ref().unwrap().1, "A &amp; &lt;b&gt;");
+        assert_eq!(samples[2].cue.as_ref().unwrap().1, "B line");
+        let mehd = find(&file, b"mehd").unwrap();
+        assert_eq!(u64::from_be_bytes(file[mehd + 12..mehd + 20].try_into().unwrap()), 3000);
+    }
+
+    #[test]
+    fn a_cue_lasts_four_seconds_and_is_written_soon() {
+        let (mut w, frames, keys) = writer_with_video(10, 0);
+        // When the fragments of the events track were written.
+        let mut written_at = Vec::new();
+        for (i, frame) in frames.iter().enumerate() {
+            let ms = i as u64 * 100;
+            w.push(frame, ms * 90, keys[i]).unwrap();
+            w.text_tick(ms).unwrap();
+            if ms == 100 {
+                w.push_cue(100, r#"{"k":"x"}"#, "x").unwrap();
+            }
+            if parse::moofs_of_track(w.out.get_ref(), 3).len() > written_at.len() {
+                written_at.push(ms);
+            }
+            if ms == 6000 {
+                w.push_cue(6000, r#"{"k":"y"}"#, "y").unwrap();
+            }
+        }
+        // The empty sample until 0.1 s is written a second later; the cue ends at
+        // 4.1 s and is written within a second of that; the empty one after it when
+        // the next event came (6 s), a second later.
+        assert_eq!(written_at.len(), 3, "{written_at:?}");
+        assert_eq!(written_at[0], 1100);
+        assert!((4100..=5100).contains(&written_at[1]), "{written_at:?}");
+        assert_eq!(written_at[2], 7000);
+        let file = w.finish().unwrap().into_inner();
+        parse::check_continuous(&file);
+        let plain: Vec<(u64, u64, bool)> =
+            parse::events(&file).iter().map(|s| (s.start, s.duration, s.cue.is_some())).collect();
+        // The last one: 4 s, the file is 10 s long.
+        assert_eq!(plain, [(0, 100, false), (100, 4000, true), (4100, 1900, false), (6000, 4000, true)]);
+    }
+
+    #[test]
+    fn many_events_in_fragments() {
+        let (mut w, frames, keys) = writer_with_video(2, 0);
+        for (i, frame) in frames.iter().enumerate() {
+            w.push(frame, i as u64 * 9000, keys[i]).unwrap();
+        }
+        for n in 0..1000u64 {
+            w.push_cue(n, &format!(r#"{{"k":"n{n}"}}"#), "n").unwrap();
+        }
+        let file = w.finish().unwrap().into_inner();
+        parse::check_continuous(&file);
+        assert_eq!(parse::cues(&file).len(), 1000);
+        // 200 samples per fragment at most.
+        assert!(parse::moofs_of_track(&file, 3).len() >= 5);
     }
 }
