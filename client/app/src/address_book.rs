@@ -632,7 +632,12 @@ pub async fn address_book_import(app: AppHandle, book_id: i64) -> Result<Option<
         match saved {
             Ok(()) if old.is_some() => result.updated += 1,
             Ok(()) => result.added += 1,
-            Err(reason) => result.skipped.push(tf("book_csv.line", &[("line", &line.to_string()), ("reason", &reason)])),
+            // The server's reasons are message keys ("@err.alias_unknown"): in the person's
+            // language, as the page translates only a whole message, not one inside a line.
+            Err(reason) => result.skipped.push(tf(
+                "book_csv.line",
+                &[("line", &line.to_string()), ("reason", &nuvira_i18n::message(&reason))],
+            )),
         }
     }
     info!(added = result.added, updated = result.updated, skipped = result.skipped.len(), "address book imported");
