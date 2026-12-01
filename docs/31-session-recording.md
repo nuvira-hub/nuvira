@@ -63,6 +63,7 @@ Groups used by the console filter: files (`file_*`), chat (`chat_*`), clipboard 
 
 ## Limits
 
+- Events (S4): the remote screen's lock is an event only with agents that report it (GNOME through the portal, macOS); Windows and GNOME's direct capture show the lock screen in the picture instead. Events in the first moment of a session, before the agent confirms the recording (about 0.1 s), are not kept: a tunnel given with `--tunnel` is not in the file; events after that and before the first picture (a file sent at once with `--send-file`) go at 0 s. Players: VLC and Safari read the events track; FFmpeg-based players (mpv, ffplay) and Chromium ignore it and play the file as before.
 - The sound is in the file when the session has it (an Opus track, see [38](38-remote-audio.md#in-recordings)): not with an agent older than 0.23.0, a viewer without an output device, or the sound switched off at the remote computer. Chat, file transfers, clipboard, terminals and the other events are not in the picture but in the events track of the file (see above): only their kind, names and sizes, never the clipboard's contents or what was typed in a terminal; players based on FFmpeg (mpv, Chrome, Edge) do not show them.
 - The notice relies on the viewer being honest: a modified viewer, or any screen recorder on the technician's computer, can record without telling. The setting is a statement of the person's wishes that NuviraHub's own viewer respects, not a protection.
 - Without the app running at the controlled computer (service, nobody signed in) nobody sees the notice.
