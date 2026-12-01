@@ -71,6 +71,7 @@ impl App {
                 microphone,
                 annotations,
                 system_tools,
+                camera,
             } => {
                 self.restart_safe_mode = restart_safe_mode;
                 self.annotations_offered = annotations;
@@ -162,8 +163,15 @@ impl App {
                     (true, Some(link)) => self.tools.connect(link),
                     _ => self.tools.disconnect(),
                 }
+                // The remote camera: a window open from before a reconnection stays
+                // with its message, and asks again only with its button.
+                if !agent.is_empty() {
+                    self.camera.set_agent(&agent);
+                }
+                self.camera.connect(self.cam_link.clone(), camera);
                 if let Some(toolbar) = &self.toolbar {
-                    toolbar.update(&format!("{{systools:{system_tools}}}"));
+                    let camera = self.camera.available();
+                    toolbar.update(&format!("{{systools:{system_tools},camera:{camera}}}"));
                 }
                 if self.terminal_only {
                     // For the NuviraHub app, which reads the output: the session started (address book).
@@ -504,6 +512,10 @@ impl App {
             NetEvent::SystemAnswer { id, answer } => self.tools.answer(id, answer),
             NetEvent::SystemClosed { id, error } => self.tools.closed(id, &error),
             NetEvent::ToolsSaved(result) => self.tools.saved(result),
+            NetEvent::CameraPage(body) => self.camera.message(&body),
+            NetEvent::CameraAnswer { id, answer } => self.camera.answer(id, answer),
+            NetEvent::CameraFrame { id } => self.camera.frame(id),
+            NetEvent::CameraClosed { id, error } => self.camera.closed(id, &error),
             NetEvent::TunnelPage(body) => self.tunnels.message(&body),
             NetEvent::PrintJob { name, data } => {
                 if let Some(text) = self.printing.arrived(name, data, event_loop, &self.proxy) {
@@ -637,9 +649,12 @@ impl App {
                 resolution,
                 audio,
                 system,
+                camera,
                 switched_off,
             } => {
                 self.system_tools.1 = system;
+                self.camera.set_allowed(camera);
+                let camera = self.camera.available();
                 let tools = self.system_tools.0 && system;
                 self.tools.set_offer(self.remote_windows, terminal, files && self.fm_offered, tools);
                 // Switched off there: the agent put the screen back; on again: asked again.
@@ -689,7 +704,7 @@ impl App {
                     // The sound button only while the person there lets the sound through.
                     let sound = self.sound.is_some() && audio;
                     toolbar.update(&format!(
-                        "{{fileManager:{files},terminal:{terminal},tunnel:{tunnel},soundAvailable:{sound},systools:{tools}}}"
+                        "{{fileManager:{files},terminal:{terminal},tunnel:{tunnel},soundAvailable:{sound},systools:{tools},camera:{camera}}}"
                     ));
                 }
                 self.update_toolbar_state();
@@ -944,6 +959,7 @@ impl App {
             }
             NetEvent::Disconnected { reason, .. } => {
                 info!("disconnected: {reason}");
+                self.camera.disconnect();
                 self.exit_reason = Some(format!("disconnected: {reason}"));
                 let by_the_computer = reason == t("agent.ended_at_computer");
                 self.close_saying(event_loop, closed_text(&reason), by_the_computer);

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --bar: #1f252b;
+    --hover: #323a42;
+    --text: #e6eaee;
+    --muted: #9aa5af;
+    --accent: #3aa7cc;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: var(--bar); color: var(--text);
+    font: 14px/1.4 "Segoe UI", system-ui, sans-serif;
+    cursor: default; user-select: none; -webkit-user-select: none;
+  }
+  body { border: 1px solid var(--hover); }
+  .box { display: none; height: 100%; }
+  body.waiting #waiting, body.message #message, body.showing #picker { display: flex; }
+  #waiting { align-items: center; gap: 16px; padding: 0 22px; }
+  .spinner {
+    flex: none; width: 26px; height: 26px; border-radius: 50%;
+    border: 3px solid var(--hover); border-top-color: var(--accent);
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  p { margin: 0; }
+  #message { flex-direction: column; justify-content: center; gap: 14px; padding: 0 22px; }
+  .buttons { display: flex; gap: 8px; justify-content: flex-end; }
+  button, select {
+    height: 32px; padding: 0 14px; border: 0; border-radius: 6px;
+    background: var(--hover); color: var(--text); font: inherit; cursor: pointer;
+  }
+  button.primary { background: var(--accent); color: #0b1a20; font-weight: 600; }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #picker { align-items: center; gap: 8px; padding: 0 8px; }
+  #picker label { color: var(--muted); flex: none; }
+  select { flex: 1; min-width: 0; padding: 0 8px; }
+</style>
+</head>
+<body>
+  <div class="box" id="waiting">
+    <div class="spinner"></div>
+    <p id="waiting-text"></p>
+  </div>
+  <div class="box" id="message">
+    <p id="message-text"></p>
+    <div class="buttons">
+      <button class="primary" id="retry" type="button"></button>
+      <button id="close" type="button"></button>
+    </div>
+  </div>
+  <div class="box" id="picker">
+    <label for="devices" id="devices-label"></label>
+    <select id="devices"></select>
+  </div>
+<script>
+  // The camera window's box over the picture: "waiting" (the person is being
+  // asked), "message" (refused or stopped, with Try again / Close), "showing"
+  // (a choice of the camera, only when there are several). The viewer calls
+  // `cam.state({...})`; the page sends "ready", "retry", "close", "device:<n>".
+  const STRINGS = window.I18N || {};
+  const t = (key) => STRINGS[key] || key;
+  const $ = (id) => document.getElementById(id);
+  const send = (m) => window.ipc.postMessage(m);
+  $("retry").textContent = t("camera.retry");
+  $("close").textContent = t("camera.close");
+  $("devices-label").textContent = t("camera.device");
+  $("retry").addEventListener("click", () => send("retry"));
+  $("close").addEventListener("click", () => send("close"));
+  $("devices").addEventListener("change", (e) => send("device:" + e.target.value));
+  let count = 0;
+  document.addEventListener("keydown", (e) => {
+    // 1-9 switch the camera, as in the window itself.
+    if (document.body.classList.contains("showing") && /^[1-9]$/.test(e.key) && Number(e.key) <= count) {
+      send("device:" + (Number(e.key) - 1));
+    } else if (e.key === "Escape") {
+      send("close");
+    }
+  });
+  window.cam = {
+    state(s) {
+      document.body.className = s.phase;
+      if (s.phase === "waiting") $("waiting-text").textContent = s.text;
+      if (s.phase === "message") {
+        $("message-text").textContent = s.text;
+        $("retry").hidden = !s.retry;
+      }
+      if (s.phase === "showing") {
+        const select = $("devices");
+        select.textContent = "";
+        count = s.devices.length;
+        s.devices.forEach((name, i) => {
+          const o = document.createElement("option");
+          o.value = String(i);
+          o.textContent = `${i + 1}. ${name}`;
+          select.appendChild(o);
+        });
+        select.value = String(s.device);
+      }
+    },
+  };
+  send("ready");
+</script>
+</body>
+</html>

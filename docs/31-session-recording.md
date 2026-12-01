@@ -49,9 +49,11 @@ Events (`iden` JSON; `k` is always there, the other fields only when known; time
 | `guest_join` / `guest_leave` | a guest joined / left the session | `n` name |
 | `proc_end` | a process ended from the system tools | `n` name, `pid` |
 | `service` | a service changed from the system tools | `n` name, `a` `start`/`stop`/`restart`/`start_type`, `v` new start type for `start_type` |
+| `camera_on` | the remote camera's first picture arrived in the camera window (S5); again after a switch to another camera | `n` camera name, `w`, `h` the picture's size |
+| `camera_off` | the remote camera is no longer shown (window closed, stopped at the computer, refused during the view, the stream broke, the session ended) | `by` `viewer` (the technician closed the window or switched camera) or `person` (stopped or switched off at the computer), absent when not known |
 | `more` | events dropped after the limit | — |
 
-Groups used by the console filter: files (`file_*`), chat (`chat_*`), clipboard (`clip_*`), terminal (`term_*`, `tunnel_*`), permissions (`perm`, `privacy`, `lock`), system (`proc_end`, `service`), session (`screen`, `restart`, `guest_*`, `more`).
+Groups used by the console filter: files (`file_*`), chat (`chat_*`), clipboard (`clip_*`), terminal (`term_*`, `tunnel_*`), permissions (`perm`, `privacy`, `lock`), system (`proc_end`, `service`), session (`screen`, `restart`, `guest_*`, `camera_*`, `more`). The camera's events stay in the session group (not a group of their own), so the Pro console's map of groups does not change: a reader that does not know `camera_on` / `camera_off` shows them with their text like any other session event.
 
 ## How it works
 

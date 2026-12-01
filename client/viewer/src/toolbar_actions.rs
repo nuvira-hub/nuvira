@@ -1,6 +1,6 @@
 //! What the toolbar buttons do (`toolbar::Action`).
 
-use nuvira_i18n::t;
+use nuvira_i18n::{t, tf};
 use nuvira_proto::v1::{SecureAttention, input_event::Event};
 use tracing::{error, info};
 use winit::event_loop::ActiveEventLoop;
@@ -67,6 +67,13 @@ impl App {
             Action::SystemTools => {
                 if let Err(e) = self.tools.open(event_loop, self.proxy.clone(), self.window.as_deref()) {
                     error!("tools not available: {e:#}");
+                }
+                return;
+            }
+            Action::Camera => {
+                if let Err(e) = self.camera.open(event_loop, self.proxy.clone(), self.window.as_deref()) {
+                    error!("camera window not available: {e:#}");
+                    self.notice(&tf("camera.failed", &[("reason", &format!("{e:#}"))]), false);
                 }
                 return;
             }

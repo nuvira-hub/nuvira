@@ -327,6 +327,9 @@ pub(super) async fn handshake(
             // It can use the system tools; with terminal_only, a session without the
             // screen with all the tools (`--terminal` alone keeps the terminal session).
             system_tools: !terminal_only || no_screen,
+            // It can show the remote camera (S5) in a window of its own: not in the
+            // sessions without the screen.
+            camera: !terminal_only,
             ..Default::default()
         })))
         .await?;
@@ -408,6 +411,7 @@ pub(super) async fn handshake(
             microphone: false,
             annotations: false,
             system_tools: tools,
+            camera: false,
         });
         return Ok((ctrl_tx, ctrl_rx, None, None, false, false));
     }
@@ -449,6 +453,7 @@ pub(super) async fn handshake(
         microphone: agent.microphone && !terminal_only && nuvira_audio::microphone::available(),
         annotations: agent.annotations && !terminal_only,
         system_tools: agent.system_tools,
+        camera: agent.camera && !terminal_only,
     });
 
     let input_tx = FramedSend::new(conn.open_uni().await?);

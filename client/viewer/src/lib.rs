@@ -5,6 +5,7 @@
 //! The window title shows frames per second, capture→display latency, RTT and
 //! bandwidth; the toolbar is at the top (`toolbar.rs`).
 
+mod camera;
 mod cli;
 mod cpu;
 mod drawing;
@@ -350,6 +351,10 @@ struct App {
     tools: tools::Tools,
     /// Towards the network for the Tools window.
     sys_link: Option<UnboundedSender<net::SysCmd>>,
+    /// The remote camera's window (S5).
+    camera: camera::Camera,
+    /// Towards the network for the camera window.
+    cam_link: Option<UnboundedSender<net::CamCmd>>,
     /// The agent has the system tools (Hello), and the session allows them now (Permissions).
     system_tools: (bool, bool),
     /// The agent answers the file manager (Hello; in a session without the screen
@@ -546,6 +551,7 @@ impl App {
         self.term_link = Some(session.terminals);
         self.tunnel_link = Some(session.tunnels);
         self.sys_link = Some(session.systools);
+        self.cam_link = Some(session.camera);
         self.fm.connect(filemanager::Link {
             control: session.control,
             files: session.files.clone(),
@@ -681,6 +687,8 @@ impl App {
         self.tunnel_link = None;
         self.sys_link = None;
         self.tools.disconnect();
+        self.cam_link = None;
+        self.camera.disconnect();
         self.net_thread = None;
     }
 
