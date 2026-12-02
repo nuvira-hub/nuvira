@@ -93,6 +93,8 @@ pub(crate) struct Outcome {
     /// The viewer authenticated and this was the session in progress ([`Gate::claim`]):
     /// the computer stays busy until the end is handled.
     pub(crate) claimed: bool,
+    /// A guest joined the session in progress ([`Gate::joined`]).
+    pub(crate) joined: bool,
     pub(crate) connected: Option<std::time::Instant>,
     pub(crate) direct: bool,
     pub(crate) access: std::sync::Mutex<&'static str>,
@@ -617,8 +619,12 @@ pub(crate) fn after_session(
     }
     // How it ended, for an automatic reopen by the same viewer: only
     // sessions that got in (the first viewer's, once claimed; a
-    // guest's, once connected).
-    if outcome.claimed || (join && outcome.connected.is_some()) {
+    // guest's, once joined). A guest refused before that (the session in
+    // progress closing, busy, a wrong password) did not end a session: its
+    // "@agent..." refusal recorded as a normal end made the next automatic
+    // reopen of the same viewer (the web page back from the background asking
+    // again after "@agent.previous_closing") refused as ended at the computer.
+    if outcome.claimed || (join && outcome.joined) {
         ctx.ends.record(&request.viewer_id, reopen::Ended::of(&result));
     }
     // The counters are reset when the session is claimed: a guest's
@@ -755,6 +761,7 @@ async fn relayed_session(
         no_screen: AtomicBool::new(false),
         profile_off: AtomicU16::new(0),
         claimed: AtomicBool::new(false),
+        joined: AtomicBool::new(false),
         throttled: AtomicBool::new(false),
         end_reason: AtomicBool::new(false),
         signin_reconnect: AtomicBool::new(false),
@@ -795,6 +802,7 @@ async fn relayed_session(
     }
     // The caller frees the computer, after locking it if wanted.
     outcome.claimed = gate.claimed.swap(false, Ordering::Relaxed);
+    outcome.joined = gate.joined.load(Ordering::Relaxed);
     result
 }
 
