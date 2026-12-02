@@ -62,9 +62,17 @@ define_class!(
 
         /// "Quit" (the 'quit' Apple event NSApplication turns into `terminate:`):
         /// the agent ends so that launchd starts it again (see the module notes).
+        /// A sign-out sends it too: the sessions are closed with their reason first,
+        /// as on the service's SIGTERM, so that the viewers wait for the sign-in
+        /// screen's agent instead of freezing until their timeout. The main thread
+        /// waits here (the logout waits for the answer); the agent's thread exits.
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &AnyObject) -> usize {
-            tracing::info!("asked to quit (macOS after a permission change, or a quit event): the agent starts again");
+            tracing::info!("asked to quit (macOS after a permission change, a sign-out, or a quit event): the agent starts again");
+            nuvira_agent::leave_and_restart(nuvira_update::unix::RESTART_EXIT);
+            // The agent closes its sessions in at most 3 s, then exits; this is the
+            // fallback if it does not.
+            std::thread::sleep(std::time::Duration::from_secs(4));
             std::process::exit(nuvira_update::unix::RESTART_EXIT)
         }
     }
