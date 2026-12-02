@@ -165,12 +165,8 @@ impl App {
                 }));
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                // Windows units: 120 per notch. Touchpads give pixels: ~40 px per notch.
-                let (dx, dy) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => (x * 120.0, y * 120.0),
-                    MouseScrollDelta::PixelDelta(p) => (p.x as f32 * 3.0, p.y as f32 * 3.0),
-                };
-                self.send(Event::MouseWheel(MouseWheel { dx: dx as i32, dy: dy as i32 }));
+                let (dx, dy) = wheel_units(delta);
+                self.send(Event::MouseWheel(MouseWheel { dx, dy }));
             }
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
@@ -209,5 +205,36 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+/// winit's wheel in NuviraHub's units, Windows' ones: 120 per notch, positive up and
+/// right (WM_MOUSEWHEEL / WM_MOUSEHWHEEL, as every agent injects them). Touchpads
+/// give pixels: ~40 px per notch. winit's sign says where the content moves: up is
+/// positive as in Windows, but right is negative (the content moves left), so x
+/// changes sign: before 2026-12-02 a notch to the right scrolled the remote
+/// computer to the left (seen at KDE's sign-in screen: a right notch arrived as a
+/// left `wl_pointer.axis`, a wheel of the VM itself as a right one).
+fn wheel_units(delta: MouseScrollDelta) -> (i32, i32) {
+    let (x, y) = match delta {
+        MouseScrollDelta::LineDelta(x, y) => (x * 120.0, y * 120.0),
+        MouseScrollDelta::PixelDelta(p) => (p.x as f32 * 3.0, p.y as f32 * 3.0),
+    };
+    (-x as i32, y as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wheel_in_windows_units() {
+        // winit on X11: button 4 up, 5 down, 6 left, 7 right (LineDelta of ±1).
+        assert_eq!(wheel_units(MouseScrollDelta::LineDelta(0.0, 1.0)), (0, 120));
+        assert_eq!(wheel_units(MouseScrollDelta::LineDelta(0.0, -1.0)), (0, -120));
+        assert_eq!(wheel_units(MouseScrollDelta::LineDelta(1.0, 0.0)), (-120, 0));
+        assert_eq!(wheel_units(MouseScrollDelta::LineDelta(-1.0, 0.0)), (120, 0));
+        // A touchpad moving the content left by 40 px: one notch to the right.
+        assert_eq!(wheel_units(MouseScrollDelta::PixelDelta((-40.0, 0.0).into())), (120, 0));
     }
 }
