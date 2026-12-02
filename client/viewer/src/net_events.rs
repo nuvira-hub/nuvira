@@ -593,6 +593,10 @@ impl App {
                 if on && !self.recording.on {
                     let stem = recorder::file_stem(&self.printing.agent);
                     self.recording.switch.start(self.recording.dir.clone(), stem);
+                    // Events are kept from now on: the decoding thread opens the file
+                    // only when it wakes (a frame, or 200 ms with a still screen), and a
+                    // file sent as the session starts arrived before that and was lost.
+                    crate::events::set_on(true);
                     let dir = self.recording.dir.display().to_string();
                     self.notice(&tf("viewer.recording_on", &[("dir", &dir)]), false);
                 } else if !on && self.recording.on {
