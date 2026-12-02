@@ -133,7 +133,7 @@ function renderAddressBook(state) {
   // Single sign-on: "pro.sso=<provider name>".
   const sso = (state.features ?? []).find((f) => f.startsWith("pro.sso="))?.slice(8);
   $("login-sso").classList.toggle("hidden", !sso || Boolean(account));
-  if (sso && !$("login-sso").disabled) $("login-sso").textContent = t("address_book.sso", { name: sso });
+  if (sso && !$("login-sso").dataset.waiting) $("login-sso").textContent = t("address_book.sso", { name: sso });
   // While it waits: the ID the browser's confirmation page names (the address book
   // connection's own, not this computer's ID for remote access; F-SSO-APP-ID).
   const ssoId = state.sso_device_id;
@@ -463,18 +463,28 @@ $("login-form").addEventListener("submit", async (e) => {
 $("address-book-logout").addEventListener("click", () => invoke("address_book_logout"));
 $("address-book-signout").addEventListener("click", () => invoke("address_book_logout"));
 
+// A sign-in through the browser waits up to 10 minutes. The button stays
+// clickable meanwhile: a click begins a new sign-in, which replaces the one
+// waiting (the provider may never send the browser back: "Not you?" at
+// Authentik's consent, Cancel at Dex, a closed tab). Only the latest one's end
+// puts the label back; a replaced one ends without a message (address_book.rs).
+let ssoRun = 0;
+let ssoLabel = "";
 $("login-sso").addEventListener("click", async () => {
   const button = $("login-sso");
-  const label = button.textContent;
-  button.disabled = true;
+  const run = ++ssoRun;
+  if (!button.dataset.waiting) ssoLabel = button.textContent;
+  button.dataset.waiting = "1";
   button.textContent = t("address_book.sso_waiting");
   try {
     await call("address_book_sso_login", {}, "address-book-message");
   } catch {
     // Message already shown.
   } finally {
-    button.disabled = false;
-    button.textContent = label;
+    if (run === ssoRun) {
+      delete button.dataset.waiting;
+      button.textContent = ssoLabel;
+    }
   }
 });
 $("goto-login").addEventListener("click", () => {
