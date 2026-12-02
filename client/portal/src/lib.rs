@@ -17,6 +17,7 @@
 
 pub use nuvira_pointer as cursor;
 pub mod display_config;
+mod kde_permission;
 mod kwin;
 mod mutter;
 pub mod plasma;
@@ -340,8 +341,12 @@ fn run(
 
 /// Adds the "@" message the viewer shows, translated (see `nuvira_i18n::message`):
 /// the person said no in the dialog, or the system did not share the screen
-/// (GNOME refuses so while the screen is locked).
+/// (GNOME refuses so while the screen is locked). An error that has its own
+/// message already keeps it.
 fn for_viewer(e: anyhow::Error) -> anyhow::Error {
+    if e.chain().any(|c| c.to_string().starts_with('@')) {
+        return e;
+    }
     let cancelled = e.chain().any(|c| {
         matches!(c.downcast_ref(), Some(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)))
     });
@@ -357,6 +362,23 @@ type Opened = (RemoteDesktop, Screencast, ashpd::desktop::Session<RemoteDesktop>
 /// How long a session with the saved permission may take to start.
 const RESTORE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// On KDE, how long the dialog asking again (the saved permission lost, or not
+/// working) waits for the person at the computer before it is closed and the
+/// technician told why.
+const ASK_AGAIN_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The portal did not answer within the time given (see [`open_with`]).
+#[derive(Debug)]
+struct NoAnswer;
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("no answer from the remote desktop portal")
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
 /// Opens the session with the saved permission; if the system no longer accepts
 /// it (revoked, or the token is stale), asks again.
 async fn open(token_file: &std::path::Path, ask: bool) -> Result<Opened> {
@@ -365,35 +387,194 @@ async fn open(token_file: &std::path::Path, ask: bool) -> Result<Opened> {
         if !ask {
             bail!("no saved remote desktop permission");
         }
-        return open_with(token_file, None).await;
+        return open_with(token_file, None, None).await;
     };
+    if kde_permission::is_kde() {
+        return open_kde(token_file, token, ask).await;
+    }
     // With a saved permission there is no dialog: the answer comes at once, or
     // never (seen right after the screen locked): then it is given up, and the
     // capture asks again later.
-    match tokio::time::timeout(RESTORE_TIMEOUT, open_with(token_file, Some(token))).await {
+    match tokio::time::timeout(RESTORE_TIMEOUT, open_with(token_file, Some(token), None)).await {
         Err(_) => Err(anyhow!("no answer from the remote desktop portal")),
         Ok(Err(e)) if !ask => Err(e),
         // Not deleted: GNOME refuses it also while the screen is locked. A new
         // permission replaces it.
         Ok(Err(e)) => {
             info!("saved remote desktop permission not accepted ({e:#}): asking again");
-            open_with(token_file, None).await
+            open_with(token_file, None, None).await
         }
         Ok(opened) => opened,
     }
 }
 
-async fn open_with(token_file: &std::path::Path, token: Option<&str>) -> Result<Opened> {
-    // A connection of its own: ashpd's shared one belongs to the runtime that
-    // made it, the thread of the first session, and once that ended every later
-    // request went unanswered.
+/// [`open`] on KDE Plasma, where a start with the token that does not finish
+/// loses the saved permission (see [`kde_permission`]): it is written back and
+/// the start tried again. A permission that is gone (revoked, or lost before) is
+/// not tried at all, so that no dialog nobody answers holds the session up: the
+/// token is dropped and the person asked again, or the technician told why.
+/// Every wait is bounded, and a start given up is closed (with its dialog).
+async fn open_kde(token_file: &std::path::Path, token: &str, ask: bool) -> Result<Opened> {
+    use kde_permission::Before;
     let bus = ashpd::zbus::Connection::session().await.context("D-Bus session bus")?;
-    let remote = RemoteDesktop::with_connection(bus.clone()).await.context("remote desktop portal not available")?;
-    let screencast = Screencast::with_connection(bus).await.context("screen cast portal not available")?;
-    let session = remote.create_session(CreateSessionOptions::default()).await?;
+    let found = match tokio::time::timeout(Duration::from_secs(5), kde_permission::lookup(&bus, token)).await
+    {
+        Ok(found) => found,
+        Err(_) => Err(anyhow!("no answer from the permission store")),
+    };
+    let entry = match found {
+        Ok(found) => match kde_permission::before(found, kde_permission::pending(token_file, token)) {
+            Before::Restore(entry) => Some(entry),
+            Before::Repair(entry) => {
+                info!("putting back the saved remote desktop permission that an interrupted start left out");
+                if let Err(e) = kde_permission::put_back(&bus, token, &entry).await {
+                    warn!("cannot put the remote desktop permission back: {e:#}");
+                }
+                Some(entry)
+            }
+            Before::Lost => {
+                info!(
+                    ask,
+                    "the saved remote desktop permission is no longer in KDE's permission store \
+                     (revoked, or lost): forgotten"
+                );
+                let _ = std::fs::remove_file(token_file);
+                kde_permission::forget_pending(token_file);
+                if !ask {
+                    bail!("@agent.screen_permission_lost");
+                }
+                return ask_again(token_file, "@agent.screen_permission_lost").await;
+            }
+        },
+        // As before this check: the token is tried.
+        Err(e) => {
+            warn!(
+                "KDE's permission store not read ({e:#}): the saved remote desktop permission tried as it is"
+            );
+            None
+        }
+    };
+    let mut last = anyhow!("no start");
+    for attempt in 1..=2 {
+        if let Some(entry) = &entry
+            && let Err(e) = kde_permission::keep_pending(token_file, token, entry)
+        {
+            warn!("cannot keep a copy of the remote desktop permission: {e:#}");
+        }
+        let e = match open_with(token_file, Some(token), Some(RESTORE_TIMEOUT)).await {
+            Ok(opened) => {
+                kde_permission::forget_pending(token_file);
+                return Ok(opened);
+            }
+            Err(e) => e,
+        };
+        let Some(entry) = &entry else {
+            last = e;
+            break;
+        };
+        let repaired = kde_permission::after_failure(&bus, token, entry).await;
+        kde_permission::forget_pending(token_file);
+        match &repaired {
+            Ok(true) if attempt == 1 => {
+                info!(
+                    "start with the saved remote desktop permission cut short ({e:#}): permission put back, trying again"
+                )
+            }
+            Ok(true) => info!(
+                "start with the saved remote desktop permission cut short again ({e:#}): permission put back"
+            ),
+            Ok(false) => info!("saved remote desktop permission not accepted ({e:#})"),
+            Err(r) => warn!(
+                "start with the saved remote desktop permission failed ({e:#}), permission not checked: {r:#}"
+            ),
+        }
+        last = e;
+        if !matches!(repaired, Ok(true)) {
+            break;
+        }
+    }
+    if !ask {
+        return Err(last);
+    }
+    // Not deleted: a new permission replaces it.
+    info!("saved remote desktop permission not working ({last:#}): asking again");
+    ask_again(token_file, "@agent.screen_unavailable").await
+}
+
+/// The dialog on screen for a new permission, closed after [`ASK_AGAIN_TIMEOUT`]
+/// without an answer, with `reason` for the technician.
+async fn ask_again(token_file: &std::path::Path, reason: &'static str) -> Result<Opened> {
+    open_with(token_file, None, Some(ASK_AGAIN_TIMEOUT)).await.map_err(|e| {
+        if e.chain().any(|c| c.is::<NoAnswer>()) {
+            info!(
+                "nobody answered the remote desktop dialog within {} s: closed",
+                ASK_AGAIN_TIMEOUT.as_secs()
+            );
+            e.context(reason)
+        } else {
+            e
+        }
+    })
+}
+
+/// Opens a session, with the saved permission `token` or asking for one. With a
+/// `limit` the whole start has that long ([`NoAnswer`] past it), and a start that
+/// fails is closed, so that a dialog it showed does not stay on screen.
+async fn open_with(
+    token_file: &std::path::Path,
+    token: Option<&str>,
+    limit: Option<Duration>,
+) -> Result<Opened> {
+    let deadline = limit.map(|limit| tokio::time::Instant::now() + limit);
+    let (remote, screencast, session) = within(deadline, async {
+        // A connection of its own: ashpd's shared one belongs to the runtime that
+        // made it, the thread of the first session, and once that ended every
+        // later request went unanswered.
+        let bus = ashpd::zbus::Connection::session().await.context("D-Bus session bus")?;
+        let remote = RemoteDesktop::with_connection(bus.clone())
+            .await
+            .context("remote desktop portal not available")?;
+        let screencast =
+            Screencast::with_connection(bus).await.context("screen cast portal not available")?;
+        let session = remote.create_session(CreateSessionOptions::default()).await?;
+        Ok((remote, screencast, session))
+    })
+    .await?;
+    match within(deadline, start(&remote, &screencast, &session, token_file, token)).await {
+        Ok(screens) => Ok((remote, screencast, session, screens)),
+        Err(e) => {
+            if deadline.is_some() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
+            }
+            Err(e)
+        }
+    }
+}
+
+/// `fut`, given up at `deadline` (none: no limit).
+async fn within<T>(
+    deadline: Option<tokio::time::Instant>,
+    fut: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    match deadline {
+        None => fut.await,
+        Some(deadline) => {
+            tokio::time::timeout_at(deadline, fut).await.map_err(|_| anyhow::Error::new(NoAnswer))?
+        }
+    }
+}
+
+/// The requests of a session up to its start; the shared screens.
+async fn start(
+    remote: &RemoteDesktop,
+    screencast: &Screencast,
+    session: &ashpd::desktop::Session<RemoteDesktop>,
+    token_file: &std::path::Path,
+    token: Option<&str>,
+) -> Result<Vec<Screen>> {
     remote
         .select_devices(
-            &session,
+            session,
             SelectDevicesOptions::default()
                 .set_devices(DeviceType::Keyboard | DeviceType::Pointer)
                 .set_persist_mode(PersistMode::ExplicitlyRevoked)
@@ -408,7 +589,7 @@ async fn open_with(token_file: &std::path::Path, token: Option<&str>) -> Result<
     info!(wanted = cursor::wanted(), metadata, "pointer of the screen cast");
     screencast
         .select_sources(
-            &session,
+            session,
             SelectSourcesOptions::default()
                 .set_cursor_mode(if metadata { CursorMode::Metadata } else { CursorMode::Embedded })
                 .set_sources(ashpd::enumflags2::BitFlags::from(SourceType::Monitor))
@@ -419,7 +600,7 @@ async fn open_with(token_file: &std::path::Path, token: Option<&str>) -> Result<
         .await?
         .response()?;
     info!(restored = token.is_some(), "waiting for the remote desktop permission");
-    let started = remote.start(&session, None, StartOptions::default()).await?.response()?;
+    let started = remote.start(session, None, StartOptions::default()).await?.response()?;
     if let Some(token) = started.restore_token()
         && let Err(e) = write_private(token_file, token)
     {
@@ -444,15 +625,20 @@ async fn open_with(token_file: &std::path::Path, token: Option<&str>) -> Result<
         bail!("no screen shared");
     }
     info!(?screens, "remote desktop session started");
-    Ok((remote, screencast, session, screens))
+    Ok(screens)
 }
 
 fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    write_private_bytes(path, text.as_bytes())
+}
+
+fn write_private_bytes(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-    file.write_all(text.as_bytes())
+    let mut file =
+        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    file.write_all(bytes)
 }

@@ -442,6 +442,7 @@
   "agent.privacy_screen": "Fernwartung läuft\n\nDer Techniker hat diesen Bildschirm während der Arbeit abgedunkelt. Maus und Tastatur sind bis zum Ende der Sitzung gesperrt.\n\nStrg+Alt+Entf, um den PC zu sperren.",
   "agent.screen_denied": "die Person am entfernten Computer hat die Fernsteuerung nicht erlaubt",
   "agent.screen_unavailable": "der entfernte Computer kann seinen Bildschirm gerade nicht freigeben: Er ist vielleicht gesperrt (entsperren und erneut verbinden)",
+  "agent.screen_permission_lost": "der entfernte Computer hat seine gespeicherte Erlaubnis zur Bildschirmfreigabe nicht mehr (sie wurde widerrufen oder ging verloren): Jemand an diesem Computer muss die Fernsteuerung im Systemdialog erneut erlauben",
   "agent.screen_permission_mac": "der Mac hat die Bildschirmfreigabe noch nicht erlaubt: Öffne am Mac Systemeinstellungen → Datenschutz & Sicherheit → Bildschirmaufnahme (und Bedienungshilfen, für Maus und Tastatur), aktiviere NuviraHub und verbinde dich erneut",
 
   "server.denied": "Zugriff verweigert",
