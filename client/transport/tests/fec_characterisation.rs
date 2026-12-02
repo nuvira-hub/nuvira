@@ -45,15 +45,18 @@ fn push_all<'a>(rx: &mut Receiver, packets: impl IntoIterator<Item = &'a Vec<u8>
 #[test]
 fn header_layout() {
     let packets = encode(0x0102_0304_0506_0708, &[9; 10], 1200, 0.0).unwrap();
-    // 10 bytes: one data shard of 10 bytes and one parity (the minimum without losses).
+    // 10 bytes: one data shard and one parity (the minimum without losses). Since
+    // 2026-12-02 a shard is longer than half a datagram, so that QUIC never puts two
+    // of them in one packet: (1200 - HEADER) / 2 + 1 = 591 bytes, the frame padded.
     assert_eq!(packets.len(), 2);
     let p = &packets[0];
-    assert_eq!(p.len(), HEADER + 10);
+    let shard_len = (1200 - HEADER) / 2 + 1;
+    assert_eq!(p.len(), HEADER + shard_len);
     assert_eq!(p[0], 1, "version");
     assert_eq!(u64::from_le_bytes(p[1..9].try_into().unwrap()), 0x0102_0304_0506_0708);
     assert_eq!(fields(p), (0, 1, 0, 1, 1));
     assert_eq!(u32::from_le_bytes(p[14..18].try_into().unwrap()), 10);
-    assert_eq!(u16::from_le_bytes(p[18..20].try_into().unwrap()), 10);
+    assert_eq!(u16::from_le_bytes(p[18..20].try_into().unwrap()) as usize, shard_len);
 }
 
 #[test]
@@ -78,10 +81,10 @@ fn encode_limits() {
     let max = 255 * 32 * 17;
     assert!(encode(1, &vec![0; max], HEADER + 17, 0.0).is_ok());
     assert!(encode(1, &vec![0; max + 1], HEADER + 17, 0.0).is_err());
-    // An empty frame is one shard of one (padding) byte.
+    // An empty frame is one shard of padding, longer than half a datagram.
     let empty = encode(1, &[], 1200, 0.0).unwrap();
     assert_eq!(empty.len(), 2);
-    assert_eq!(empty[0].len(), HEADER + 1);
+    assert_eq!(empty[0].len(), HEADER + (1200 - HEADER) / 2 + 1);
     let mut rx = Receiver::default();
     assert_eq!(push_all(&mut rx, &empty), vec![(1, vec![])]);
 }
