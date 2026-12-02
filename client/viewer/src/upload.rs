@@ -129,7 +129,9 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// Errors of the server that do not depend on the moment.
+/// Errors of the server that do not depend on the moment. A disk short of space
+/// (`@server.recording_no_space`, from Pro servers after 0.99.8) and any error not
+/// listed here are tried again.
 fn permanent(error: &str) -> bool {
     matches!(
         error,
@@ -211,4 +213,17 @@ async fn send(args: &Args) -> Result<()> {
     );
     sig.conn.close(0u32.into(), b"");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::permanent;
+
+    #[test]
+    fn a_full_disk_is_tried_again() {
+        assert!(permanent("@server.recording_too_large"));
+        assert!(!permanent("@server.recording_no_space"));
+        assert!(!permanent("@server.upload_failed"));
+        assert!(!permanent("@server.recording_busy"));
+    }
 }

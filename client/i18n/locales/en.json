@@ -650,6 +650,7 @@
   "server.recording_name": "invalid name for a recording",
   "server.recording_too_large": "the recording is larger than the server accepts",
   "server.recording_busy": "this recording is already being received",
+  "server.recording_no_space": "the server has no room for the recording right now: it will be sent again later",
   "server.upload_failed": "the server could not store the file",
 
   "perm.input": "Keyboard and mouse",
