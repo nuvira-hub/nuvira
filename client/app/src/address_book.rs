@@ -456,6 +456,9 @@ pub async fn address_book_sso_login(app: AppHandle) -> Result<(), String> {
     if sso_name(client.features()).is_none() {
         return Err(t("server.pro_required"));
     }
+    // Numbered before the server is asked: a newer click's request replaces this
+    // sign-in on the server, and from then on this one must know it is not the latest.
+    let run = SSO_WAITING.begin();
     let mut secret = [0u8; 32];
     ring::rand::SystemRandom::new().fill(&mut secret).map_err(|_| t("err.unexpected"))?;
     let verifier = base64url(&secret);
@@ -470,14 +473,14 @@ pub async fn address_book_sso_login(app: AppHandle) -> Result<(), String> {
     // `device.key`): shown in the app while it waits, so that the person can check
     // the page against it (F-SSO-APP-ID, PRO-1). Only with servers that have that
     // page (0.28.0 sends the browser straight to the provider: nothing to compare).
-    let run = SSO_WAITING.begin();
     let id = sso_confirms(client.features()).then(|| client.device_id().to_string());
     app.state::<NuviraApp>().update(&app, |ui| ui.sso_device_id = id);
     let session = sso_wait(&app, &client, &page.url, &verifier).await;
-    if SSO_WAITING.end(run) {
+    let latest = SSO_WAITING.end(run);
+    if latest {
         app.state::<NuviraApp>().update(&app, |ui| ui.sso_device_id = None);
     }
-    let session = session?;
+    let Some(session) = sso_outcome(latest, session)? else { return Ok(()) };
     let mut settings = load_settings();
     settings.token = Some(session.token.clone());
     save_settings(&settings).map_err(|e| e.to_string())?;
@@ -507,6 +510,20 @@ impl SsoRuns {
     /// Sign-in `run` ended: true if it was the latest (its ID is to be hidden).
     fn end(&self, run: u64) -> bool {
         self.0.load(std::sync::atomic::Ordering::SeqCst) == run
+    }
+}
+
+/// What a sign-in through the browser that ended gives: its session, its error,
+/// or nothing when it failed after a newer click of the button began another one
+/// (the server dropped this one for it: "the sign-in expired" is not to be shown
+/// while the newer one waits). The provider may never send the browser back
+/// ("Not you?" at Authentik's consent, Cancel at Dex, a closed tab): a new click
+/// is the way out before the 10 minutes.
+fn sso_outcome(latest: bool, result: Result<pb::Session, String>) -> Result<Option<pb::Session>, String> {
+    match result {
+        Ok(session) => Ok(Some(session)),
+        Err(_) if !latest => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -971,6 +988,18 @@ mod tests {
         let newer = runs.begin();
         assert!(!runs.end(older), "the replaced sign-in must not hide the newer one's ID");
         assert!(runs.end(newer));
+    }
+
+    /// A sign-in replaced by a newer click ends without its error; the latest one's
+    /// error is shown, and a session is taken whichever sign-in it comes from.
+    #[test]
+    fn sso_replaced_sign_in_ends_without_its_error() {
+        let expired = || Err::<pb::Session, String>("@server.sso_expired".into());
+        assert_eq!(sso_outcome(false, expired()), Ok(None));
+        assert_eq!(sso_outcome(true, expired()), Err("@server.sso_expired".into()));
+        let session = pb::Session { token: "t".into(), ..Default::default() };
+        assert_eq!(sso_outcome(false, Ok(session.clone())), Ok(Some(session.clone())));
+        assert_eq!(sso_outcome(true, Ok(session.clone())), Ok(Some(session)));
     }
 
     /// Servers before the confirmation page (0.28.0) only name the provider: no ID shown.
