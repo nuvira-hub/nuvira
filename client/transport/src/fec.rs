@@ -83,9 +83,13 @@ impl Encoder {
         if blocks > 255 {
             bail!("frame of {} bytes too large for the datagrams", frame.len());
         }
-        // Shards of equal size, as small as the frame allows (a small frame is not padded
-        // to a full datagram).
-        let shard_len = frame.len().div_ceil(shards).max(1);
+        // Shards of equal size, as small as the frame allows, but more than half a
+        // datagram: QUIC puts as many DATAGRAM frames in one packet as fit (quinn fills
+        // the packet), so the shards of a small frame (one data shard and its parity,
+        // a few hundred bytes each) travelled in ONE UDP packet and a single lost packet
+        // lost the whole frame, parity included. Longer than half, no two share a packet.
+        // The receiver truncates the frame to its length: the padding is never seen.
+        let shard_len = frame.len().div_ceil(shards).max(max_payload / 2 + 1).min(max_payload);
         let mut out = Vec::new();
         let mut offset = 0;
         for block in 0..blocks {
@@ -394,6 +398,27 @@ mod tests {
             rx.push(&p).unwrap();
         }
         assert_eq!(rx.take_rebuilt(), 0, "frame 8 closed, only parity lost");
+    }
+
+    #[test]
+    fn no_two_shards_fit_in_one_datagram() {
+        // A small frame (one data shard): its shards must not share a QUIC packet, or
+        // one lost packet loses the frame and its parity together.
+        let max = 1200;
+        for len in [1, 40, 300, 599, 1179, 1181, 5000] {
+            let packets = encode(7, &frame(len), max, 0.2).unwrap();
+            assert!(packets.len() >= 2, "{len}: parity");
+            for p in &packets {
+                assert!(p.len() <= max, "{len}: {} bytes", p.len());
+                assert!(2 * p.len() > max, "{len}: two shards of {} bytes fit in {max}", p.len());
+            }
+            if packets[0][12] == 1 {
+                // One data shard: the last parity shard alone rebuilds it, padding cut off.
+                let mut rx = Receiver::default();
+                let got = rx.push(packets.last().unwrap()).unwrap();
+                assert_eq!(got, Some((7, frame(len))), "{len}");
+            }
+        }
     }
 
     #[test]
