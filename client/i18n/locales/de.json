@@ -634,6 +634,7 @@
   "viewer.screenshot_saved": "Bildschirmfoto in {dir} gespeichert",
   "viewer.screenshot_failed": "Bildschirmfoto nicht gespeichert: {reason}",
   "viewer.screenshot_none": "Noch kein Bild zum Speichern",
+  "viewer.sas_unavailable": "Strg+Alt+Entf ist auf diesem Computer nicht verfügbar: Der NuviraHub-Dienst ist dort nicht installiert",
   "viewer.recording_failed": "Aufzeichnung beendet: {reason}",
   "viewer.recording_not_allowed": "Nicht aufgezeichnet: die Person am entfernten Computer erlaubt keine Aufzeichnungen",
   "agent.recording_not_allowed": "die Person am entfernten Computer erlaubt keine Aufzeichnungen",

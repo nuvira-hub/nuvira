@@ -634,6 +634,7 @@
   "viewer.screenshot_saved": "Screenshot saved in {dir}",
   "viewer.screenshot_failed": "Screenshot not saved: {reason}",
   "viewer.screenshot_none": "No picture yet to save",
+  "viewer.sas_unavailable": "Ctrl+Alt+Del is not available on this computer: NuviraHub's service is not installed there",
   "viewer.recording_failed": "Recording stopped: {reason}",
   "viewer.recording_not_allowed": "Not recorded: the person at the remote computer does not allow recordings",
   "agent.recording_not_allowed": "the person at the remote computer does not allow recordings",

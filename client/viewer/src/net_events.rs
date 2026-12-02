@@ -97,6 +97,7 @@ impl App {
                 }
                 self.remote_mac = remote_mac;
                 self.remote_windows = remote_windows;
+                self.secure_attention = secure_attention;
                 self.lock.available = lock_on_end;
                 self.lock.on = false;
                 self.lock.forced = false;

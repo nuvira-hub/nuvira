@@ -173,8 +173,15 @@ impl App {
                 // device: the real Ctrl+Alt+Del is caught by the local system.
                 if code == "End" && self.ctrl_alt_held() {
                     if down && !event.repeat {
-                        info!("Ctrl+Alt+End: sending Ctrl+Alt+Del");
-                        self.send(Event::SecureAttention(SecureAttention {}));
+                        if self.secure_attention {
+                            info!("Ctrl+Alt+End: sending Ctrl+Alt+Del");
+                            self.send(Event::SecureAttention(SecureAttention {}));
+                        } else {
+                            // Only an agent started by the service can do it: say so
+                            // instead of nothing happening.
+                            info!("Ctrl+Alt+End: Ctrl+Alt+Del not available on this computer");
+                            self.notice(&nuvira_i18n::t("viewer.sas_unavailable"), false);
+                        }
                     }
                     return;
                 }
