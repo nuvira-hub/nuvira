@@ -71,6 +71,9 @@ pub(crate) struct Gate<'a> {
     pub(crate) profile_off: AtomicU16,
     /// This viewer's session is the one in progress ([`Gate::claim`]).
     pub(crate) claimed: AtomicBool,
+    /// This viewer joined the session in progress as a guest (past its password
+    /// and the confirmation; `shared::guest_session`).
+    pub(crate) joined: AtomicBool,
     /// Refused as a wrong password without checking it ([`guesses`]): the
     /// connection is closed without the longer pause of a wrong password.
     pub(crate) throttled: AtomicBool,
@@ -543,6 +546,7 @@ mod gate_characterisation {
             no_screen: AtomicBool::new(false),
             profile_off: AtomicU16::new(0),
             claimed: AtomicBool::new(false),
+            joined: AtomicBool::new(false),
             throttled: AtomicBool::new(false),
             end_reason: AtomicBool::new(false),
             signin_reconnect: AtomicBool::new(false),
@@ -1048,6 +1052,45 @@ mod gate_characterisation {
         assert!(gate.refuse_reopen(&reopen).is_err(), "another viewer's record changes nothing");
         f.ctx.ends.record(VIEWER, reopen::Ended::Lost);
         assert!(gate.refuse_reopen(&reopen).is_ok(), "after a loss: reopened");
+    }
+
+    /// A guest refused before it joined (the session in progress closing, busy)
+    /// ended no session: its refusal is not recorded as a normal end, so the same
+    /// viewer's next automatic reopen (the web page asking again after
+    /// "@agent.previous_closing") is not refused as ended at the computer. A guest
+    /// that joined and left normally is recorded as before.
+    #[tokio::test]
+    async fn a_guest_refused_before_joining_is_no_normal_end() {
+        let f = fixture("closing", false, false, None);
+        let guest = request(VIEWER, true);
+        let access = std::sync::Mutex::new("");
+        let gate = gate(&f.ctx, &guest, &access, "s1");
+        let reopen = Hello { reopen: true, ..Default::default() };
+        for refusal in [crate::reopen::PREVIOUS_CLOSING, "@agent.busy"] {
+            let outcome = crate::signalling::Outcome {
+                connected: Some(std::time::Instant::now()),
+                ..Default::default()
+            };
+            crate::signalling::after_session(
+                &f.ctx,
+                &guest,
+                "s1".into(),
+                &outcome,
+                Err(anyhow::anyhow!(refusal)),
+                None,
+            );
+            assert!(
+                gate.refuse_reopen(&reopen).is_ok(),
+                "refused with {refusal} before joining: no end recorded"
+            );
+        }
+        let outcome = crate::signalling::Outcome {
+            connected: Some(std::time::Instant::now()),
+            joined: true,
+            ..Default::default()
+        };
+        crate::signalling::after_session(&f.ctx, &guest, "s2".into(), &outcome, Ok(()), None);
+        assert!(gate.refuse_reopen(&reopen).is_err(), "a guest that joined and left normally: recorded");
     }
 
     /// The person at the PC ends the session (Phase 7 F-END-MSG): a viewer that

@@ -367,6 +367,7 @@ pub async fn guest_session(
     };
     let takes_over = hello.handover && !hello.terminal_only;
     let Joined { id, mut frames, lost, handover } = shared.join(name, gate.request.viewer_id.clone(), takes_over);
+    gate.joined.store(true, Ordering::Relaxed);
     let mut handover = Some(handover);
     struct Leave<'a>(&'a Shared, u64);
     impl Drop for Leave<'_> {

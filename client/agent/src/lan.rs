@@ -331,6 +331,7 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
             no_screen: AtomicBool::new(false),
             profile_off: AtomicU16::new(0),
             claimed: AtomicBool::new(false),
+            joined: AtomicBool::new(false),
             throttled: AtomicBool::new(false),
             end_reason: AtomicBool::new(false),
             signin_reconnect: AtomicBool::new(false),
@@ -352,6 +353,7 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
         let result = normal_end(result);
         conn.close(0u32.into(), &gate.close_reason(&result, ended_by));
         outcome.claimed = gate.claimed.swap(false, Ordering::Relaxed);
+        outcome.joined = gate.joined.load(Ordering::Relaxed);
         result
     }
     .await;
