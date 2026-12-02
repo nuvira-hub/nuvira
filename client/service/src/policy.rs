@@ -57,6 +57,75 @@ impl Policy {
     }
 }
 
+/// A setting the policies can set, by the name the administrator writes: the key of
+/// `policy.json` on Linux, the value under `HKLM\SOFTWARE\Policies\nuvira` on Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Server,
+    ServerKey,
+    PasswordHash,
+    Profile,
+}
+
+impl Key {
+    const ALL: [Key; 4] = [Key::Server, Key::ServerKey, Key::PasswordHash, Key::Profile];
+
+    pub fn name(self) -> &'static str {
+        match (self, cfg!(windows)) {
+            (Key::Server, false) => "server",
+            (Key::ServerKey, false) => "server_key",
+            (Key::PasswordHash, false) => "password_hash",
+            (Key::Profile, false) => "profile",
+            (Key::Server, true) => "Server",
+            (Key::ServerKey, true) => "ServerKey",
+            (Key::PasswordHash, true) => "PasswordHash",
+            (Key::Profile, true) => "Profile",
+        }
+    }
+}
+
+impl Policy {
+    /// The names ([`Key::name`]) of the keys set, remembered with the settings to
+    /// tell when one is taken away.
+    pub fn set_keys(&self) -> Vec<String> {
+        Key::ALL
+            .into_iter()
+            .filter(|k| match k {
+                Key::Server => self.server.is_some(),
+                Key::ServerKey => self.server_key.is_some(),
+                Key::PasswordHash => self.password_hash.is_some(),
+                Key::Profile => self.profile.is_some(),
+            })
+            .map(|k| k.name().to_string())
+            .collect()
+    }
+}
+
+/// The log's lines for the keys `previous` (the [`Policy::set_keys`] of the last
+/// application) has and the policies set no longer: a key taken away leaves its
+/// value in place (documented in `docs/34-linux-deployment.md`; not undone as a
+/// Group Policy would), so the log says which one stays, e.g. "no longer set by the
+/// policies: keeping server=nuvira.example.com". `kept` is the value kept for a key;
+/// the password's hash is never written.
+pub fn no_longer_set(
+    previous: &[String],
+    policy: &Policy,
+    kept: impl Fn(Key) -> Option<String>,
+) -> Vec<String> {
+    let now = policy.set_keys();
+    Key::ALL
+        .into_iter()
+        .filter(|k| previous.iter().any(|p| p == k.name()) && !now.iter().any(|n| n == k.name()))
+        .map(|k| {
+            let value = match k {
+                Key::PasswordHash => "(the hash in place, not shown)".to_string(),
+                _ => kept(k).unwrap_or_else(|| "(none)".to_string()),
+            };
+            format!("no longer set by the policies: keeping {}={value}", k.name())
+        })
+        .collect()
+}
+
 /// A policy's password hash [`nuvira_secret::verify`] can match. Not one: a
 /// warning, once per program run (the policies are read often).
 fn usable_hash(hash: &str) -> bool {
@@ -256,6 +325,48 @@ mod tests {
         assert!(p.cleaned().is_empty());
         let p = Policy { server: Some(" nuvira.example.com ".into()), ..Default::default() };
         assert_eq!(p.cleaned().server.as_deref(), Some("nuvira.example.com"));
+    }
+
+    #[test]
+    fn a_key_taken_away_is_said() {
+        let hash = nuvira_secret::hash("long enough");
+        let all = Policy {
+            server: Some("a.example.com".into()),
+            server_key: Some("aa".into()),
+            password_hash: Some(hash.clone()),
+            profile: Some("p1".into()),
+            keyboard: None,
+        };
+        let name = |k: Key| k.name().to_string();
+        assert_eq!(all.set_keys(), Key::ALL.map(name).to_vec());
+        let kept = |k: Key| match k {
+            Key::Server => Some("a.example.com".to_string()),
+            Key::Profile => Some("p1".to_string()),
+            _ => None,
+        };
+        // Nothing remembered yet (the first start of a version that remembers): silent.
+        assert!(no_longer_set(&[], &Policy::default(), kept).is_empty());
+        // The same keys: silent.
+        assert!(no_longer_set(&all.set_keys(), &all, kept).is_empty());
+        // Two taken away.
+        let fewer = Policy { server: None, password_hash: None, ..all.clone() };
+        let lines = no_longer_set(&all.set_keys(), &fewer, kept);
+        let (server, hash_key) = (Key::Server.name(), Key::PasswordHash.name());
+        assert_eq!(
+            lines,
+            [
+                format!("no longer set by the policies: keeping {server}=a.example.com"),
+                format!("no longer set by the policies: keeping {hash_key}=(the hash in place, not shown)"),
+            ]
+        );
+        assert!(!lines.concat().contains(&hash));
+        // All taken away (the file deleted); a value not there is said so.
+        let lines = no_longer_set(&all.set_keys(), &Policy::default(), kept);
+        assert_eq!(lines.len(), 4);
+        assert!(lines[1].ends_with(&format!("{}=(none)", Key::ServerKey.name())), "{lines:?}");
+        assert!(lines[3].ends_with(&format!("{}=p1", Key::Profile.name())), "{lines:?}");
+        // A key added is not "taken away".
+        assert!(no_longer_set(&fewer.set_keys(), &all, kept).is_empty());
     }
 
     /// APP-7: only a hash `verify` can match is taken from the policies.

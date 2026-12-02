@@ -43,6 +43,10 @@ pub struct ServiceConfig {
     /// Profile of a customised installer of the Pro server (see `profile`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The values the organisation's policies set at their last application
+    /// ([`crate::policy::Policy::set_keys`]), to say in the log when one is taken away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy_keys: Vec<String>,
 }
 
 fn default_transport() -> String {
@@ -80,7 +84,20 @@ impl ServiceConfig {
         if let Some(hash) = &policy.password_hash {
             self.password_hash = hash.clone();
         }
-        before != (self.server.clone(), self.server_key.clone(), self.password_hash.clone())
+        use crate::policy::Key;
+        let kept = |key: Key| match key {
+            Key::Server => Some(self.server.clone()),
+            Key::ServerKey => self.server_key.clone(),
+            Key::Profile => self.profile.clone(),
+            Key::PasswordHash => None,
+        };
+        for line in crate::policy::no_longer_set(&self.policy_keys, policy, kept) {
+            tracing::info!("{line}");
+        }
+        let keys = policy.set_keys();
+        let keys_changed = keys != self.policy_keys;
+        self.policy_keys = keys;
+        keys_changed || before != (self.server.clone(), self.server_key.clone(), self.password_hash.clone())
     }
 
     pub fn save(&self) -> Result<()> {
@@ -151,3 +168,35 @@ pub fn rotate_log(path: &Path, max_bytes: u64) {
 }
 
 pub use crate::random_password;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::Policy;
+
+    #[test]
+    fn a_policy_taken_away_keeps_its_value_and_is_remembered() {
+        let mut c: ServiceConfig =
+            serde_json::from_str(r#"{"server":"a.example.com","password_hash":"h"}"#).unwrap();
+        assert!(c.policy_keys.is_empty());
+        let policy = Policy {
+            server: Some("b.example.com".into()),
+            server_key: Some("bb".into()),
+            ..Default::default()
+        };
+        assert!(c.apply_policy(&policy));
+        assert_eq!(c.policy_keys, ["Server", "ServerKey"]);
+        // The same policies again: nothing to save.
+        assert!(!c.apply_policy(&policy));
+        // ServerKey taken away: the value stays, the change of the keys is saved.
+        assert!(c.apply_policy(&Policy { server_key: None, ..policy.clone() }));
+        assert_eq!((c.server.as_str(), c.server_key.as_deref()), ("b.example.com", Some("bb")));
+        assert_eq!(c.policy_keys, ["Server"]);
+        let text = serde_json::to_string(&c).unwrap();
+        assert!(text.contains(r#""policy_keys":["Server"]"#), "{text}");
+        // All taken away: nothing remembered, nothing written.
+        assert!(c.apply_policy(&Policy::default()));
+        assert_eq!(c.server, "b.example.com");
+        assert!(!serde_json::to_string(&c).unwrap().contains("policy_keys"));
+    }
+}

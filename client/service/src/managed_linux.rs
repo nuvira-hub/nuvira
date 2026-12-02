@@ -40,7 +40,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use crate::policy::Policy;
+use crate::policy::{Key, Policy};
 use crate::signin::{self, SYSTEM_DIR, SessionInfo, Settings};
 use crate::unix_shared::write_private;
 
@@ -163,6 +163,7 @@ pub fn deploy(opts: DeployOptions) -> Result<Deployed> {
         user: None,
         managed: true,
         profile: given(opts.profile).or(previous.as_ref().and_then(|p| p.profile.clone())),
+        policy_keys: previous.as_ref().map(|p| p.policy_keys.clone()).unwrap_or_default(),
     };
     apply_policy(&mut settings, &policy)?;
     // Whoever installed unattended access for themselves: their agent has the same
@@ -271,6 +272,16 @@ pub(crate) fn apply_policy(settings: &mut Settings, policy: &Policy) -> Result<(
     if policy.profile.is_some() {
         settings.profile = policy.profile.clone();
     }
+    let kept = |key: Key| match key {
+        Key::Server => Some(settings.server.clone()),
+        Key::ServerKey => settings.server_key.clone(),
+        Key::Profile => settings.profile.clone(),
+        Key::PasswordHash => None,
+    };
+    for line in crate::policy::no_longer_set(&settings.policy_keys, policy, kept) {
+        info!("{line}");
+    }
+    settings.policy_keys = policy.set_keys();
     if *settings != before {
         info!(server = settings.server, "settings from the organisation's policies applied");
         signin::save_settings(settings)?;
@@ -471,7 +482,25 @@ mod tests {
         let mut s = before.clone();
         let policy = Policy { server: Some("A.example.com".into()), ..Default::default() };
         let _ = apply_policy(&mut s, &policy);
-        assert_eq!(s, before);
+        assert_eq!(s, Settings { policy_keys: vec!["server".into()], ..before });
+    }
+
+    #[test]
+    fn the_keys_set_are_remembered() {
+        let mut s = settings();
+        let policy =
+            Policy { server: Some("a.example.com".into()), profile: Some("p".into()), ..Default::default() };
+        let _ = apply_policy(&mut s, &policy);
+        assert_eq!(s.policy_keys, ["server", "profile"]);
+        // The profile taken away: it stays, and the key is no longer remembered.
+        let _ = apply_policy(&mut s, &Policy { profile: None, ..policy });
+        assert_eq!(s.profile.as_deref(), Some("p"));
+        assert_eq!(s.policy_keys, ["server"]);
+        // signin.json of an earlier version (no keys) still reads; none written when empty.
+        let old: Settings =
+            serde_json::from_str(r#"{"server":"a","server_key":null,"managed":true}"#).unwrap();
+        assert!(old.policy_keys.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("policy_keys"));
     }
 
     #[test]
