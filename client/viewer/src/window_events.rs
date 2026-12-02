@@ -15,6 +15,13 @@ use crate::keys::{altgr_fix_needed, w3c_code};
 
 impl App {
     pub(super) fn window_input(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        #[cfg(target_os = "linux")]
+        if let WindowEvent::MouseWheel { delta, .. } = &event
+            && self.button_wheel.drops(delta, Instant::now())
+        {
+            tracing::debug!(?delta, "wheel event of a button release left out (counted at the press)");
+            return;
+        }
         // The person is there: the agent's idle warning is answered.
         if self.idle_warned
             && matches!(

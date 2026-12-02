@@ -328,6 +328,8 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         drawing: Default::default(),
         lock: LockOnEnd { wanted: args.lock_on_end, ..LockOnEnd::default() },
         idle_warned: false,
+        #[cfg(target_os = "linux")]
+        button_wheel: Default::default(),
         hide_wallpaper: args.hide_wallpaper,
         restart_safe_mode: false,
         microphone: (false, false),
