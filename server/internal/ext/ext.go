@@ -22,6 +22,21 @@ var ErrDenied = errors.New("@server.denied")
 // ErrNotAvailable is the answer to requests that need a module this server lacks.
 var ErrNotAvailable = errors.New("@server.pro_required")
 
+// Quiet marks an answer that is not a failure, such as "still waiting" for an
+// app that asks again every few seconds: the app gets the same text, the server
+// does not log it as a failed request.
+func Quiet(err error) error { return quiet{err} }
+
+// IsQuiet tells whether err was marked with Quiet.
+func IsQuiet(err error) bool {
+	var q quiet
+	return errors.As(err, &q)
+}
+
+type quiet struct{ error }
+
+func (q quiet) Unwrap() error { return q.error }
+
 // Env is what a module gets when the server starts.
 type Env struct {
 	DB      *sql.DB
