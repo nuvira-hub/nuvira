@@ -319,7 +319,7 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     let result = async {
         let streams = control_channel(conn).await?;
         outcome.connected = Some(std::time::Instant::now());
-        let _host = ctx.hosts.add(&request.viewer_id, conn);
+        let _host = ctx.hosts.add(conn);
         let gate = Gate {
             ctx,
             session_id: &session_id,

@@ -289,8 +289,24 @@ pub async fn guest_session(
     let mut ctrl_rx = FramedRecv::with_limit(recv, crate::HANDSHAKE_MESSAGE_LIMIT);
     let hello = crate::read_hello(&mut ctrl_rx, "viewer joining the session in progress").await?;
     gate.refuse_reopen(&hello)?;
+    let closing = crate::reopen::closing_refusal(hello.waits_while_closing);
+    // The session in progress is closing (its first viewer vanished): not joined
+    // to it, before the password; a viewer that waits asks again and then gets a
+    // session of its own (docs/39-shared-sessions.md).
+    if crate::reopen::previous_closing(&gate.ctx.hosts).await {
+        info!(
+            viewer = gate.request.viewer_id,
+            "the session in progress is closing (its viewer is silent): refused, {closing}"
+        );
+        bail!(closing);
+    }
     let policy = gate.policy();
     let Some(shared) = gate.ctx.shared.lock().expect("shared").clone() else {
+        // Ended meanwhile: one that waits asks again and gets a session of its own.
+        if gate.ctx.busy.load(Ordering::Relaxed) == 0 {
+            info!("the session in progress ended meanwhile: refused, {closing}");
+            bail!(closing);
+        }
         bail!("@agent.busy");
     };
     let input = shared.input_offered && !policy.no_input;

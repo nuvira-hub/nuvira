@@ -310,20 +310,15 @@ pub(crate) async fn signal_loop(
                         accepted.insert(inc.session_id.clone(), request);
                         Some(client_message::Msg::Accept(Accept { session_id: inc.session_id }))
                     } else if ctx.busy.load(Ordering::Relaxed) > 0
-                        && ctx.hosts.silent(&request.viewer_id, reopen::HOST_SILENT)
+                        && (shared::can_join(ctx)
+                            || ctx.hosts.longest_silence().is_some_and(|s| s >= reopen::HOST_QUIET))
                     {
-                        // The viewer of the session in progress comes back before the
-                        // loss of its connection was noticed (the web page back from
-                        // the background): busy until then, not a guest of its own
-                        // dead session (MT-P2-12 F1). The page tries again.
-                        info!("the viewer of the session in progress, silent, asks again: refused as busy");
-                        Some(client_message::Msg::Reject(Reject {
-                            session_id: inc.session_id,
-                            reason: "@agent.busy".into(),
-                        }))
-                    } else if ctx.busy.load(Ordering::Relaxed) > 0 && shared::can_join(ctx) {
                         // Another viewer joins the session in progress, after the same
-                        // access control.
+                        // access control. Unless that session is closing (its first
+                        // viewer silent, also when it is this same viewer back before
+                        // the loss was noticed, MT-P2-12 F1): then, once its Hello says
+                        // whether it waits, it is refused before its password
+                        // (`shared::guest_session`, reopen::previous_closing).
                         info!("a session is in progress: this viewer would join it");
                         request.join = true;
                         accepted.insert(inc.session_id.clone(), request);
@@ -732,7 +727,7 @@ async fn relayed_session(
     acceptor.abort();
     let (conn, streams) = connected??;
     // Known as a host while it runs (a guest is not one).
-    let _host = (!request.join).then(|| ctx.hosts.add(&request.viewer_id, &conn));
+    let _host = (!request.join).then(|| ctx.hosts.add(&conn));
     let remote = nuvira_transport::p2p::canonical(conn.remote_address());
     let direct = remote != route.relay;
     outcome.connected = Some(std::time::Instant::now());
