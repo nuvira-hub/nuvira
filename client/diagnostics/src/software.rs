@@ -265,13 +265,10 @@ mod tests {
         if cfg!(any(windows, target_os = "linux")) {
             assert!(items.len() > 10, "{}", items.len());
         }
-        // A Linux system with no menu entries (the CI's ubuntu:22.04 container, a
-        // server) has nothing user-facing; with a desktop there is.
-        let desktop = cfg!(windows)
-            || std::fs::read_dir("/usr/share/applications")
-                .map(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "desktop")))
-                .unwrap_or(false);
-        if cfg!(any(windows, target_os = "linux")) && desktop {
+        // Only on a real desktop: the Linux CI runs in a bare ubuntu:22.04 container
+        // whose few .desktop files belong to no package with a menu entry (CI is set
+        // there by GitHub Actions).
+        if cfg!(windows) || (cfg!(target_os = "linux") && std::env::var_os("CI").is_none()) {
             assert!(facing > 0);
         }
         for i in &items {
