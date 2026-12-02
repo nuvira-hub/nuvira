@@ -442,6 +442,7 @@
   "agent.privacy_screen": "Remote support in progress\n\nThe technician has darkened this screen while working. Mouse and keyboard are paused until the end of the session.\n\nCtrl+Alt+Del to lock the PC.",
   "agent.screen_denied": "the person at the remote computer did not allow remote control",
   "agent.screen_unavailable": "the remote computer cannot share its screen right now: it may be locked (unlock it and connect again)",
+  "agent.screen_permission_lost": "the remote computer no longer has its saved permission to share the screen (it was revoked or lost): someone at that computer has to allow remote control again in the system dialog",
   "agent.screen_permission_mac": "the Mac has not allowed screen sharing yet: at the Mac, open System Settings → Privacy & Security → Screen Recording (and Accessibility, for mouse and keyboard), turn on NuviraHub, then connect again",
 
   "server.denied": "access denied",
