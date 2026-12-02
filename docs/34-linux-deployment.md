@@ -54,7 +54,7 @@ The settings can come from a file instead, also for computers already installed:
 }
 ```
 
-All keys optional. They win over the command's options and the settings in place. The system service reads them when it starts and checks them every minute: when they change it starts again (systemd, within 5 seconds) with the new settings, and the person's agent with it. Removing a key does not bring the earlier value back (as on Windows). The app reads the same file: the server field is fixed, with "set by your organisation's policies".
+All keys optional. They win over the command's options and the settings in place. The system service reads them when it starts and checks them every minute: when they change it starts again (systemd, within 5 seconds) with the new settings, and the person's agent with it. Removing a key does not bring the earlier value back (as on Windows): the value set by the policy is saved in `/var/lib/nuvira/signin.json` and `/etc/nuvira/managed.json` and stays after the key is removed or the file deleted. To change it put the new value in `policy.json` (e.g. another `server` and `server_key`), or remove the keys and run `sudo nuvira service deploy --server HOST --server-key FINGERPRINT`; `sudo nuvira service deploy --remove` ends the managed install. The app reads the same file: the server field is fixed, with "set by your organisation's policies".
 
 **With the package.** If `/etc/nuvira/policy.json` is there when the package is installed, the package's script runs `nuvira service deploy` by itself: with Ansible, copy the file, then install the package. Every update of the package runs it again (the installation follows the new program).
 
