@@ -634,7 +634,7 @@
   "viewer.screenshot_saved": "Capture d'écran enregistrée dans {dir}",
   "viewer.screenshot_failed": "Capture d'écran non enregistrée : {reason}",
   "viewer.screenshot_none": "Pas encore d'image à enregistrer",
-  "viewer.sas_unavailable": "Ctrl+Alt+Suppr n'est pas disponible sur cet ordinateur : le service NuviraHub n'y est pas installé",
+  "viewer.sas_unavailable": "Ctrl+Alt+Suppr n'est pas disponible sur cet ordinateur : il faut que NuviraHub y tourne en tant que service",
   "viewer.recording_failed": "Enregistrement arrêté : {reason}",
   "viewer.recording_not_allowed": "Non enregistrée : la personne devant l'ordinateur distant n'autorise pas les enregistrements",
   "agent.recording_not_allowed": "la personne devant l'ordinateur distant n'autorise pas les enregistrements",

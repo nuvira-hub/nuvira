@@ -634,7 +634,7 @@
   "viewer.screenshot_saved": "Captura guardada en {dir}",
   "viewer.screenshot_failed": "Captura no guardada: {reason}",
   "viewer.screenshot_none": "Todavía no hay imagen que guardar",
-  "viewer.sas_unavailable": "Ctrl+Alt+Supr no está disponible en este equipo: el servicio de NuviraHub no está instalado allí",
+  "viewer.sas_unavailable": "Ctrl+Alt+Supr no está disponible en este equipo: para ello NuviraHub tiene que funcionar allí como servicio",
   "viewer.recording_failed": "Grabación detenida: {reason}",
   "viewer.recording_not_allowed": "No se graba: la persona del equipo remoto no permite grabaciones",
   "agent.recording_not_allowed": "la persona del equipo remoto no permite grabaciones",
