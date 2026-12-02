@@ -97,6 +97,17 @@ impl Report {
         Some(gap)
     }
 
+    /// The pause from the last frame shown to the end of the session when longer
+    /// than [`FREEZE`] (0 otherwise). Not in `freeze_ms`: a freeze still going on when
+    /// the session ends (e.g. a lost capture) was not counted there, but with a still
+    /// screen this pause is no freeze, so it is reported on its own.
+    pub fn freeze_at_end(&self, ended: Instant) -> u64 {
+        self.last_shown
+            .map(|t| ended.saturating_duration_since(t))
+            .filter(|gap| *gap > FREEZE)
+            .map_or(0, |gap| gap.as_millis() as u64)
+    }
+
     /// `ended`: when the session ended (the event loop returned), not when the
     /// report is written after the network thread's exit wait.
     pub fn to_json(&self, started: Instant, ended: Instant) -> String {
@@ -130,6 +141,7 @@ impl Report {
             ("dropped", self.dropped.to_string()),
             ("freezes", self.freezes.to_string()),
             ("freeze_ms", self.freeze_ms.to_string()),
+            ("freeze_at_end_ms", self.freeze_at_end(ended).to_string()),
         ];
         let body: Vec<String> = fields.iter().map(|(k, v)| format!("  \"{k}\": {v}")).collect();
         format!("{{\n{}\n}}\n", body.join(",\n"))
@@ -180,5 +192,10 @@ mod tests {
             r.shown(t0 + ms(at));
         }
         assert_eq!((r.freezes, r.freeze_ms), (2, 340 + 580));
+        // A pause still going on at the end is reported apart, not as a freeze.
+        assert_eq!(r.freeze_at_end(t0 + ms(1150)), 0);
+        assert_eq!(r.freeze_at_end(t0 + ms(3000)), 2000);
+        assert_eq!(Report::default().freeze_at_end(t0), 0);
+        assert!(r.to_json(t0, t0 + ms(3000)).contains("\"freeze_at_end_ms\": 2000"));
     }
 }
