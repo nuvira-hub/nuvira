@@ -3566,8 +3566,12 @@ type RecentErrors struct {
 	TopSources     []*ErrorSource         `protobuf:"bytes,2,rep,name=top_sources,json=topSources,proto3" json:"top_sources,omitempty"`             // up to 5, most errors first
 	FailedServices []string               `protobuf:"bytes,3,rep,name=failed_services,json=failedServices,proto3" json:"failed_services,omitempty"` // display names, up to 20
 	Error          string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`                                         // why the log could not be read ("" fine)
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// At least one log had more errors than the agent reads (1000 per log):
+	// errors_24h and the sources' counts are a lower bound ("1000+"). Older
+	// agents leave it false (the count was then shown as exact).
+	ErrorsCapped  bool `protobuf:"varint,5,opt,name=errors_capped,json=errorsCapped,proto3" json:"errors_capped,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RecentErrors) Reset() {
@@ -3626,6 +3630,13 @@ func (x *RecentErrors) GetError() string {
 		return x.Error
 	}
 	return ""
+}
+
+func (x *RecentErrors) GetErrorsCapped() bool {
+	if x != nil {
+		return x.ErrorsCapped
+	}
+	return false
 }
 
 type ErrorSource struct {
@@ -7675,14 +7686,15 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\freboot_since\x18\t \x01(\x03R\vrebootSince\x12\x14\n" +
 	"\x05error\x18\n" +
 	" \x01(\tR\x05error\x12\x16\n" +
-	"\x06titles\x18\v \x03(\tR\x06titles\"\xa5\x01\n" +
+	"\x06titles\x18\v \x03(\tR\x06titles\"\xca\x01\n" +
 	"\fRecentErrors\x12\x1d\n" +
 	"\n" +
 	"errors_24h\x18\x01 \x01(\rR\terrors24h\x127\n" +
 	"\vtop_sources\x18\x02 \x03(\v2\x16.nuvira.v1.ErrorSourceR\n" +
 	"topSources\x12'\n" +
 	"\x0ffailed_services\x18\x03 \x03(\tR\x0efailedServices\x12\x14\n" +
-	"\x05error\x18\x04 \x01(\tR\x05error\"{\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\x12#\n" +
+	"\rerrors_capped\x18\x05 \x01(\bR\ferrorsCapped\"{\n" +
 	"\vErrorSource\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x14\n" +
 	"\x05count\x18\x02 \x01(\rR\x05count\x12!\n" +

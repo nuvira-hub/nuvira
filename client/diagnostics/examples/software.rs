@@ -3,13 +3,22 @@
 //! Names are never printed.
 //!
 //! `cargo run --release -p nuvira-diagnostics --example software`
+//! (`-- errors`: only the recent errors, read twice to see the time)
 
 use prost::Message;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
 fn main() {
-    for round in 1..=2 {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    let only_errors = std::env::args().any(|a| a == "errors");
+    for round in 1..=if only_errors { 0 } else { 2 } {
         let started = Instant::now();
         let (items, truncated) = nuvira_diagnostics::software();
         let listed = started.elapsed();
@@ -45,12 +54,19 @@ fn main() {
             &hash[..12]
         );
     }
+    for _ in 0..if only_errors { 2 } else { 1 } {
+        recent_errors();
+    }
+}
+
+fn recent_errors() {
     let started = Instant::now();
     let errors = nuvira_diagnostics::recent_errors();
     println!(
-        "recent errors in {} ms: {} in 24 h, {} sources (counts {:?}), {} failed services, error {:?}",
+        "recent errors in {} ms: {}{} in 24 h, {} sources (counts {:?}), {} failed services, error {:?}",
         started.elapsed().as_millis(),
         errors.errors_24h,
+        if errors.errors_capped { "+" } else { "" },
         errors.top_sources.len(),
         errors.top_sources.iter().map(|s| s.count).collect::<Vec<_>>(),
         errors.failed_services.len(),

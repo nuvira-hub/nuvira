@@ -514,6 +514,10 @@ message RecentErrors {
   repeated ErrorSource top_sources = 2; // up to 5, most errors first
   repeated string failed_services = 3; // display names, up to 20
   string error = 4; // why the log could not be read ("" fine)
+  // At least one log had more errors than the agent reads (1000 per log):
+  // errors_24h and the sources' counts are a lower bound ("1000+"). Older
+  // agents leave it false (the count was then shown as exact).
+  bool errors_capped = 5;
 }
 
 message ErrorSource {
