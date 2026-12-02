@@ -244,8 +244,13 @@ pub(crate) fn remove(keep_identity: bool) -> Result<()> {
             _ => {}
         }
     }
+    // The rules `label_as_program` added: root's copy and the KWin greeter's program
+    // (before 2026-12-02 only the first was removed, so the second stayed in the
+    // local SELinux policy of Fedora KDE after an uninstall).
     if Path::new("/sys/fs/selinux/enforce").exists() {
-        let _ = Command::new("semanage").args(["fcontext", "-d", PROGRAM_COPY]).output();
+        for program in [PROGRAM_COPY, KWIN_PROGRAM] {
+            let _ = Command::new("semanage").args(["fcontext", "-d", program]).output();
+        }
     }
     let _ = std::fs::remove_file(KWIN_DESKTOP);
     info!("sign-in screen agent removed");
