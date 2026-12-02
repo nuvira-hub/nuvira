@@ -6,9 +6,11 @@
 // therefore never waits for an fsync, so a busy disk (a build, a package
 // install, a backup on the same machine) does not hold registrations up for
 // seconds. The price: on a power cut or a crash of the operating system the
-// last commits before it (the last seconds: device registrations, last-seen
-// times, aliases, blocks, and the Pro modules' rows, which share this
-// database) can be lost; the database is never corrupted, and a crash of the
+// last commits before it (device registrations, last-seen times, aliases,
+// blocks, and the Pro modules' rows, which share this database) can be lost:
+// on Linux up to about 30 s of them when few are written (the kernel's
+// write-back delay), about a second under heavy load (checkpoints sync the
+// log; measured with kernel crashes, deploy/README.md); the database is never corrupted, and a crash of the
 // server process alone loses nothing. See the SQLite documentation of
 // PRAGMA synchronous ("WAL mode is always consistent with synchronous=NORMAL").
 package store
