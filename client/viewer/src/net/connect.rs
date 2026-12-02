@@ -364,6 +364,9 @@ pub(super) async fn handshake(
             // When the agent at the sign-in screen ends (someone signed in) it says
             // so, and the window connects again to the desktop's agent by itself.
             signin_reconnect: !terminal_only,
+            // When the session in progress there is closing (its viewer vanished)
+            // the window waits and asks again for a session of its own.
+            waits_while_closing: !terminal_only,
             ..Default::default()
         })))
         .await?;

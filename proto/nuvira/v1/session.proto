@@ -689,6 +689,15 @@ message Hello {
   // older agents ignore it (they end without closing: the viewer notices only at
   // its timeout).
   bool signin_reconnect = 38;
+  // From the viewer: it waits and asks again by itself when the agent says that
+  // the session in progress is closing ("@agent.previous_closing", before the
+  // password): nothing has arrived for 3 s from that session's first viewer,
+  // which vanished without closing (killed, its network cut, a page stopped);
+  // the agent ends that session after 10 s without packets, then the viewer
+  // gets a session of its own instead of joining the dead one as a guest
+  // (docs/39-shared-sessions.md). Older viewers get "@agent.busy" there; older
+  // agents ignore it (they join the viewer as a guest of the dead session).
+  bool waits_while_closing = 39;
 }
 
 // From the agent, after AuthResult and whenever it changes: what the viewer may do

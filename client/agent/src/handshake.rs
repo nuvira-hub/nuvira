@@ -110,6 +110,7 @@ pub(crate) fn local_hello() -> Hello {
         camera: false,
         credentials: false,
         signin_reconnect: false,
+        waits_while_closing: false,
     }
 }
 

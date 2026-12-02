@@ -98,6 +98,9 @@ const TAKEOVER_WAIT: Duration = Duration::from_secs(30);
 const RESTART_FIRST_TRY: Duration = Duration::from_secs(20);
 const RESTART_RETRY: Duration = Duration::from_secs(5);
 const RESTART_WAIT: Duration = Duration::from_secs(10 * 60);
+/// How long to keep asking while the session in progress there is closing
+/// (`Rejoin::Closing`).
+const CLOSING_WAIT: Duration = Duration::from_secs(20);
 
 /// What the viewer waits for before connecting again by itself (`App::restarting`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -112,6 +115,11 @@ enum Rejoin {
     /// ("@agent.agent_restarting"): started again, or replaced by the sign-in
     /// screen's after a sign-out.
     Agent,
+    /// The session in progress there is closing ("@agent.previous_closing"): its
+    /// first viewer vanished without closing, and the agent ends that session
+    /// within 10 s; then this viewer gets a session of its own instead of joining
+    /// the dead one (`Hello.waits_while_closing`).
+    Closing,
 }
 
 impl Rejoin {
@@ -122,6 +130,8 @@ impl Rejoin {
             Some(Rejoin::SignIn)
         } else if reason == t("agent.agent_restarting") {
             Some(Rejoin::Agent)
+        } else if reason == t("agent.previous_closing") {
+            Some(Rejoin::Closing)
         } else {
             None
         }
@@ -136,6 +146,9 @@ impl Rejoin {
             Rejoin::Restart => (RESTART_FIRST_TRY, RESTART_RETRY, RESTART_WAIT),
             Rejoin::SignIn => (Duration::from_secs(2), Duration::from_secs(2), Duration::from_secs(3 * 60)),
             Rejoin::Agent => (Duration::from_secs(2), Duration::from_secs(2), Duration::from_secs(60)),
+            // The agent refuses only while that session's viewer has been silent
+            // for 3 s and ends it at 10 s: the 10 s and a margin.
+            Rejoin::Closing => (Duration::from_secs(1), Duration::from_secs(1), CLOSING_WAIT),
         }
     }
 
@@ -152,6 +165,9 @@ impl Rejoin {
             Rejoin::Agent => {
                 ["viewer.waiting_agent", "viewer.title_agent_restarting", "viewer.agent_back", "viewer.agent_not_back"]
             }
+            Rejoin::Closing => {
+                ["viewer.waiting_closing", "viewer.title_closing", "viewer.closing_back", "viewer.closing_not_back"]
+            }
         }
     }
 
@@ -161,6 +177,7 @@ impl Rejoin {
             Rejoin::Restart => "the restart",
             Rejoin::SignIn => "the sign-in",
             Rejoin::Agent => "the agent's restart",
+            Rejoin::Closing => "the end of the previous session",
         }
     }
 }
@@ -1208,5 +1225,24 @@ mod tests {
         let other = nuvira_i18n::message("@agent.busy");
         assert_eq!(closed_text(&other), tf("viewer.session_closed", &[("reason", &other)]));
         assert_eq!(closed_text("session ended"), tf("viewer.session_closed", &[("reason", "session ended")]));
+    }
+
+    /// The session in progress there is closing ("@agent.previous_closing", as
+    /// `NetEvent::Disconnected` has it, translated): the window waits and asks
+    /// again, a little longer than the agent's 10 s to end the dead session, with
+    /// texts of its own; busy stays an end.
+    #[test]
+    fn a_closing_session_is_waited_for() {
+        let closing = nuvira_i18n::message("@agent.previous_closing");
+        assert_ne!(closing, "@agent.previous_closing", "the key is translated");
+        assert_eq!(Rejoin::of_reason(&closing), Some(Rejoin::Closing));
+        assert_eq!(Rejoin::of_reason(&nuvira_i18n::message("@agent.busy")), None);
+        let (first, retry, wait) = Rejoin::Closing.timing();
+        assert!(first <= Duration::from_secs(2) && retry <= Duration::from_secs(2));
+        assert!(wait > Duration::from_secs(10) && wait <= Duration::from_secs(30), "{wait:?}");
+        for key in Rejoin::Closing.texts() {
+            assert_ne!(t(key), key, "{key} exists");
+        }
+        assert!(tf(Rejoin::Closing.texts()[0], &[("agent", "pc-1")]).contains("pc-1"));
     }
 }

@@ -10,11 +10,17 @@
 //!   while it was not running, and the person at the PC must not see the session
 //!   come back by itself. After a lost connection, or with no record (the agent
 //!   restarted since: a known limit), it opens as before.
-//! - [`Hosts`]: the viewers whose session is in progress here, and since when
-//!   nothing has arrived from them. A new request from a viewer whose own session
-//!   is still in progress but silent is that viewer coming back before the agent
-//!   noticed the loss (10 s, `liveness`): it is refused as busy (the page tries
-//!   again every 2 s) instead of joining its own dead session as a guest.
+//! - [`Hosts`]: the first viewers whose session is in progress here, and since
+//!   when nothing has arrived from them. While one has been silent for
+//!   [`HOST_SILENT`] it is gone without closing (the agent ends its session at
+//!   10 s without packets, `liveness`): a newcomer is not joined as a guest of
+//!   that dead session ([`previous_closing`], checked after its `Hello`, before
+//!   its password). The same viewer back before the loss was noticed (the web
+//!   page back from the background, MT-P2-12 F1) or any other (the owner's choice
+//!   of 2026-12-02, docs/39-shared-sessions.md): one that waits
+//!   (`Hello.waits_while_closing`) is told "@agent.previous_closing" and asks
+//!   again until it gets a session of its own; an older one is told busy (the
+//!   web page's reconnection asks again on busy every 2 s).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -31,6 +37,15 @@ const SAMPLE: Duration = Duration::from_millis(250);
 /// A host silent this long is gone: a live viewer sends a ping every second and
 /// QUIC keep-alives every 2 s (and acknowledges the video).
 pub const HOST_SILENT: Duration = Duration::from_secs(3);
+/// A host silent this long may be gone: a newcomer's answer waits until it is
+/// heard again or silent for [`HOST_SILENT`] ([`previous_closing`]).
+pub const HOST_QUIET: Duration = Duration::from_secs(1);
+/// The close reason of a newcomer refused because the session in progress is
+/// closing, for viewers that wait and ask again (`Hello.waits_while_closing`).
+pub const PREVIOUS_CLOSING: &str = "@agent.previous_closing";
+/// The same refusal for older viewers: busy, which they show translated (the
+/// web page's reconnection after the background asks again on busy too).
+pub const BUSY: &str = "@agent.busy";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ended {
@@ -88,7 +103,6 @@ impl Ends {
 
 struct Host {
     id: u64,
-    viewer: String,
     heard: Arc<Mutex<Instant>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -117,9 +131,9 @@ impl Drop for HostGuard {
 }
 
 impl Hosts {
-    /// `viewer`'s session on `conn` runs from now until the guard is dropped.
+    /// A first viewer's session on `conn` runs from now until the guard is dropped.
     /// Must be called inside a Tokio runtime.
-    pub fn add(&self, viewer: &str, conn: &Connection) -> HostGuard {
+    pub fn add(&self, conn: &Connection) -> HostGuard {
         let heard = Arc::new(Mutex::new(Instant::now()));
         let task = tokio::spawn({
             let (conn, heard) = (conn.clone(), heard.clone());
@@ -144,19 +158,37 @@ impl Hosts {
             *next += 1;
             *next
         };
-        self.list.lock().expect("hosts").push(Host { id, viewer: viewer.to_string(), heard, task });
+        self.list.lock().expect("hosts").push(Host { id, heard, task });
         HostGuard { list: self.list.clone(), id }
     }
 
-    /// Whether `viewer` has a session here from which nothing has arrived for
-    /// `silent` or more.
-    pub fn silent(&self, viewer: &str, silent: Duration) -> bool {
-        self.list
-            .lock()
-            .expect("hosts")
-            .iter()
-            .any(|h| h.viewer == viewer && h.heard.lock().expect("heard").elapsed() >= silent)
+    /// How long nothing has arrived from the most silent host; `None` without one.
+    pub fn longest_silence(&self) -> Option<Duration> {
+        self.list.lock().expect("hosts").iter().map(|h| h.heard.lock().expect("heard").elapsed()).max()
     }
+}
+
+/// Whether a newcomer (any viewer, before its password) is refused because the
+/// session in progress is closing: its host has been silent for [`HOST_SILENT`]
+/// (gone without closing; the agent ends that session at 10 s without packets).
+/// A host silent for [`HOST_QUIET`] only may be a live viewer between two pings:
+/// the answer waits until it is heard again or silent long enough (at most about
+/// 2 s more), so that a newcomer a moment after the host vanished is not joined
+/// to the dead session either.
+pub async fn previous_closing(hosts: &Hosts) -> bool {
+    loop {
+        match hosts.longest_silence() {
+            Some(s) if s >= HOST_SILENT => return true,
+            Some(s) if s >= HOST_QUIET => tokio::time::sleep(SAMPLE).await,
+            _ => return false,
+        }
+    }
+}
+
+/// What a newcomer refused by [`previous_closing`] reads: [`PREVIOUS_CLOSING`]
+/// when it waits and asks again (`Hello.waits_while_closing`), [`BUSY`] otherwise.
+pub fn closing_refusal(waits: bool) -> &'static str {
+    if waits { PREVIOUS_CLOSING } else { BUSY }
 }
 
 #[cfg(test)]
@@ -240,8 +272,8 @@ mod tests {
     }
 
     /// A host connection with keep-alives only is not silent; once every packet is
-    /// dropped it is, after HOST_SILENT; only for its own viewer, and not once its
-    /// session ended (guard dropped).
+    /// dropped it is, after HOST_SILENT, for any newcomer (previous_closing); not
+    /// once its session ended (guard dropped).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_host_is_silent_only_when_nothing_arrives() {
         let (server, fp) = nuvira_transport::server_endpoint("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -251,14 +283,61 @@ mod tests {
         let _client = nuvira_transport::connect(front, Some(fp)).await.unwrap();
         let conn = accepted.await.unwrap();
         let hosts = Hosts::default();
-        let guard = hosts.add("v", &conn);
+        let guard = hosts.add(&conn);
         tokio::time::sleep(HOST_SILENT + Duration::from_secs(2)).await;
-        assert!(!hosts.silent("v", HOST_SILENT), "keep-alives arrive: not silent");
+        assert!(hosts.longest_silence().unwrap() < HOST_SILENT, "keep-alives arrive: not silent");
+        assert!(!previous_closing(&hosts).await, "a live host: a newcomer joins");
         cut.store(true, std::sync::atomic::Ordering::Relaxed);
         tokio::time::sleep(HOST_SILENT + Duration::from_millis(800)).await;
-        assert!(hosts.silent("v", HOST_SILENT), "nothing for HOST_SILENT: silent");
-        assert!(!hosts.silent("other", HOST_SILENT), "only its own viewer");
+        assert!(hosts.longest_silence().unwrap() >= HOST_SILENT, "nothing for HOST_SILENT: silent");
+        assert!(previous_closing(&hosts).await, "a silent host: the session is closing");
         drop(guard);
-        assert!(!hosts.silent("v", HOST_SILENT), "its session ended");
+        assert_eq!(hosts.longest_silence(), None, "its session ended");
+        assert!(!previous_closing(&hosts).await);
+    }
+
+    /// A newcomer a moment after the host went silent (HOST_QUIET, not yet
+    /// HOST_SILENT) is answered once the host has been silent for HOST_SILENT:
+    /// not joined to a session about to end, and without waiting longer than that.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_newcomer_waits_for_a_quiet_host_to_be_silent_or_heard() {
+        let (server, fp) = nuvira_transport::server_endpoint("127.0.0.1:0".parse().unwrap()).unwrap();
+        let cut = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let front = forwarder(server.local_addr().unwrap(), cut.clone());
+        let accepted = tokio::spawn(async move { server.accept().await.unwrap().await.unwrap() });
+        let _client = nuvira_transport::connect(front, Some(fp)).await.unwrap();
+        let conn = accepted.await.unwrap();
+        let hosts = Hosts::default();
+        let _guard = hosts.add(&conn);
+        cut.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Quiet, not yet silent: the answer waits.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while hosts.longest_silence().unwrap() < HOST_QUIET + Duration::from_millis(300) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let asked = Instant::now();
+        assert!(previous_closing(&hosts).await, "silent by the time of the answer");
+        let waited = asked.elapsed();
+        assert!(waited >= Duration::from_millis(900) && waited < HOST_SILENT, "waited {waited:?}");
+        // Heard again while quiet: joined as before.
+        cut.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _ = _client.open_uni().await.unwrap().write_all(b"x").await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while hosts.longest_silence().unwrap() >= HOST_QUIET {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!previous_closing(&hosts).await, "heard again: a newcomer joins");
+    }
+
+    #[test]
+    fn older_viewers_read_busy() {
+        assert_eq!(closing_refusal(true), "@agent.previous_closing");
+        assert_eq!(closing_refusal(false), "@agent.busy");
     }
 }
