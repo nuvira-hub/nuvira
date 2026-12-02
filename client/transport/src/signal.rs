@@ -84,7 +84,8 @@ pub enum TransportMode {
     WebSocket,
 }
 
-/// Time given to UDP before trying the WebSocket.
+/// Time given to the QUIC handshake over UDP before trying the WebSocket (the
+/// registration that follows a handshake done is waited for over UDP).
 const UDP_ATTEMPT: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// Time a UDP handshake with the server gets before it is started again, once,
@@ -95,6 +96,11 @@ const UDP_ATTEMPT: std::time::Duration = std::time::Duration::from_secs(4);
 /// keeps, on Linux and macOS) has its Initials forwarded to the old peer. With
 /// [`TransportMode::Auto`] the second try has what is left of [`UDP_ATTEMPT`].
 const UDP_HANDSHAKE_RETRY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// With [`TransportMode::Auto`], how long the registration is waited for over UDP
+/// once the handshake is done, before the WebSocket is tried after all (a path
+/// that lets the handshake through and then loses the rest).
+const UDP_REGISTER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Like [`connect`], choosing the transport: with `Auto` it tries UDP and, if the
 /// server does not answer (network blocking UDP), moves to the WebSocket `ws_url`.
@@ -111,26 +117,35 @@ pub async fn connect_auto(
         TransportMode::Udp => connect(server, &ServerTransport::Udp, expected, identity, device).await,
         TransportMode::WebSocket => connect(server, &ws, expected, identity, device).await,
         TransportMode::Auto => {
-            let udp = tokio::time::timeout(
-                UDP_ATTEMPT,
-                connect(server, &ServerTransport::Udp, expected, identity, device),
-            )
-            .await;
-            match udp {
-                Ok(Ok(signal)) => Ok(signal),
-                // The server answered but refuses (fingerprint, registration): the WebSocket would not change anything.
-                Ok(Err(e)) if !is_unreachable(&e) => Err(e),
-                other => {
-                    let why = match other {
+            // UDP_ATTEMPT is for the QUIC handshake only: once it is done the
+            // server answers over UDP, and a registration slow to come back (the
+            // server's database waiting on a busy disk) would be just as slow
+            // through the WebSocket, after a second registration of the device.
+            let udp =
+                tokio::time::timeout(UDP_ATTEMPT, handshake(server, &ServerTransport::Udp, expected)).await;
+            let why = match udp {
+                Ok(Ok(open)) => {
+                    let registered = tokio::time::timeout(
+                        UDP_REGISTER_WAIT,
+                        register(open, server, ServerTransport::Udp, identity, device),
+                    )
+                    .await;
+                    match registered {
+                        Ok(Ok(signal)) => return Ok(signal),
+                        Ok(Err(e)) if !is_unreachable(&e) => return Err(e),
                         Ok(Err(e)) => format!("{e:#}"),
-                        _ => "no answer".into(),
-                    };
-                    tracing::info!(
-                        "nuvira-server not reachable over UDP ({why}): trying the WebSocket {ws_url}"
-                    );
-                    connect(server, &ws, expected, identity, device).await
+                        Err(_) => {
+                            format!("no answer to the registration in {} s", UDP_REGISTER_WAIT.as_secs())
+                        }
+                    }
                 }
-            }
+                // The server answered but refuses (fingerprint): the WebSocket would not change anything.
+                Ok(Err(e)) if !is_unreachable(&e) => return Err(e),
+                Ok(Err(e)) => format!("{e:#}"),
+                Err(_) => "no answer".into(),
+            };
+            tracing::info!("nuvira-server not reachable over UDP ({why}): trying the WebSocket {ws_url}");
+            connect(server, &ws, expected, identity, device).await
         }
     }
 }
@@ -242,6 +257,24 @@ pub async fn connect(
     identity: &Identity,
     device: &DeviceInfo<'_>,
 ) -> Result<Signal> {
+    let open = handshake(server, transport, expected).await?;
+    register(open, server, transport.clone(), identity, device).await
+}
+
+/// A QUIC connection to the server whose handshake is done, with the
+/// fingerprint of the certificate it showed.
+struct Open {
+    conn: quinn::Connection,
+    server_fingerprint: Fingerprint,
+}
+
+/// The QUIC handshake with the server (over UDP tried again once from a new
+/// socket, see [`UDP_HANDSHAKE_RETRY`]).
+async fn handshake(
+    server: SocketAddr,
+    transport: &ServerTransport,
+    expected: Option<Fingerprint>,
+) -> Result<Open> {
     let seen = Arc::new(Mutex::new(None));
     let verifier = PinnedCert { expected, provider: provider(), seen: Some(seen.clone()) };
     let mut tls = rustls::ClientConfig::builder_with_provider(provider())
@@ -253,7 +286,7 @@ pub async fn connect(
     let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
     config.transport_config(signal_transport_config());
 
-    let handshake = async || -> Result<quinn::Connection> {
+    let attempt = async || -> Result<quinn::Connection> {
         let mut endpoint = crate::endpoint_for(transport, server, None, None).await?;
         endpoint.set_default_client_config(config.clone());
         endpoint
@@ -262,21 +295,32 @@ pub async fn connect(
             .with_context(|| format!("connecting to nuvira-server {server}"))
     };
     let conn = match transport {
-        ServerTransport::Udp => match tokio::time::timeout(UDP_HANDSHAKE_RETRY, handshake()).await {
+        ServerTransport::Udp => match tokio::time::timeout(UDP_HANDSHAKE_RETRY, attempt()).await {
             Ok(conn) => conn?,
             Err(_) => {
                 tracing::info!(
                     "no answer from nuvira-server {server} over UDP in {} s: trying again from a new socket",
                     UDP_HANDSHAKE_RETRY.as_secs()
                 );
-                handshake().await?
+                attempt().await?
             }
         },
-        ServerTransport::WebSocket(_) => handshake().await?,
+        ServerTransport::WebSocket(_) => attempt().await?,
     };
     let server_fingerprint =
         seen.lock().expect("fingerprint").expect("fingerprint stored during the handshake");
+    Ok(Open { conn, server_fingerprint })
+}
 
+/// Registers the device on a connection whose handshake is done.
+async fn register(
+    open: Open,
+    server: SocketAddr,
+    transport: ServerTransport,
+    identity: &Identity,
+    device: &DeviceInfo<'_>,
+) -> Result<Signal> {
+    let Open { conn, server_fingerprint } = open;
     let (send, recv) = conn.open_bi().await?;
     let (mut tx, mut rx) = (SignalSender(FramedSend::new(send)), SignalReceiver(FramedRecv::new(recv)));
     tx.send(client_message::Msg::Register(Register {
@@ -313,7 +357,7 @@ pub async fn connect(
         alias_error,
         server,
         server_fingerprint,
-        transport: transport.clone(),
+        transport,
         tx,
         rx,
         conn,
@@ -542,16 +586,9 @@ mod tests {
         assert!(!udp_answers(silent.local_addr().unwrap()).await);
     }
 
-    /// Review NET-13 (b): the first socket's packets go nowhere (as when the relay
-    /// forwards them to a stale link); the handshake is started again from a new
-    /// socket after 3 s and reaches the server, which here answers the
-    /// registration with an error.
-    #[tokio::test]
-    async fn handshake_tried_again_from_a_new_socket() {
-        use std::net::UdpSocket;
-        use std::time::{Duration, Instant};
-
-        // A signalling server that refuses every registration.
+    /// A signalling server that completes the QUIC handshake and refuses every
+    /// registration, `delay` after the Register.
+    fn refusing_server(delay: std::time::Duration) -> SocketAddr {
         let cert = rcgen::generate_simple_self_signed(vec!["nuvira-server".to_string()]).unwrap();
         let cert_der = rustls::pki_types::CertificateDer::from(cert.cert.der().to_vec());
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
@@ -576,6 +613,7 @@ mod tests {
                     let (send, recv) = conn.accept_bi().await?;
                     let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
                     rx.recv::<ClientMessage>().await?;
+                    tokio::time::sleep(delay).await;
                     let error =
                         nuvira_proto::v1::Error { message: "test refusal".into(), ..Default::default() };
                     tx.send(&ServerMessage { msg: Some(server_message::Msg::Error(error)) }).await?;
@@ -584,6 +622,19 @@ mod tests {
                 });
             }
         });
+        server_addr
+    }
+
+    /// Review NET-13 (b): the first socket's packets go nowhere (as when the relay
+    /// forwards them to a stale link); the handshake is started again from a new
+    /// socket after 3 s and reaches the server, which here answers the
+    /// registration with an error.
+    #[tokio::test]
+    async fn handshake_tried_again_from_a_new_socket() {
+        use std::net::UdpSocket;
+        use std::time::{Duration, Instant};
+
+        let server_addr = refusing_server(Duration::ZERO);
 
         // In front of it: drops everything from the first client address.
         let front = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -636,6 +687,34 @@ mod tests {
             took >= UDP_HANDSHAKE_RETRY && took < UDP_HANDSHAKE_RETRY + Duration::from_secs(15),
             "{took:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A server that answers the handshake over UDP but takes longer than
+    /// UDP_ATTEMPT to answer the registration (its database waiting on a busy
+    /// disk) is waited for over UDP: the WebSocket would bring a second
+    /// registration of the same device, no faster. Here the WebSocket goes
+    /// nowhere, so only the answer over UDP gives the refusal.
+    #[tokio::test]
+    async fn slow_registration_waited_over_udp() {
+        use std::time::{Duration, Instant};
+
+        let delay = UDP_ATTEMPT + Duration::from_secs(1);
+        let server = refusing_server(delay);
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ws_url = format!("ws://{}/nuvira", closed.local_addr().unwrap());
+        drop(closed);
+        let dir = std::env::temp_dir().join(format!("nuvira-signal-slow-{}", std::process::id()));
+        let identity = Identity::load_or_create(&dir.join("device.key")).unwrap();
+        let device = DeviceInfo { name: "test", reachable: false, alias: None };
+        let start = Instant::now();
+        let err = connect_auto(server, &ws_url, TransportMode::Auto, None, &identity, &device)
+            .await
+            .err()
+            .expect("refused")
+            .to_string();
+        assert_eq!(err, "the server refuses the registration: test refusal");
+        assert!(start.elapsed() >= delay, "{:?}", start.elapsed());
         let _ = std::fs::remove_dir_all(dir);
     }
 
