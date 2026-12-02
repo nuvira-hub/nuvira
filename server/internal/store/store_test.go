@@ -318,3 +318,32 @@ func TestLastSeen(t *testing.T) {
 		t.Fatalf("none: %v %v", got, err)
 	}
 }
+
+// The connection runs in WAL mode with synchronous=NORMAL (1), also after the
+// pool opened it again.
+func TestJournalAndSynchronous(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "nuvira.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check := func() {
+		t.Helper()
+		var mode string
+		var sync int
+		if err := s.DB().QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DB().QueryRow(`PRAGMA synchronous`).Scan(&sync); err != nil {
+			t.Fatal(err)
+		}
+		if mode != "wal" || sync != 1 {
+			t.Fatalf("journal_mode=%s synchronous=%d, want wal and 1 (NORMAL)", mode, sync)
+		}
+	}
+	check()
+	// A new connection gets the same settings.
+	s.DB().SetMaxIdleConns(0)
+	s.DB().SetMaxIdleConns(2)
+	check()
+}

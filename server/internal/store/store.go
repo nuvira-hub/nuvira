@@ -1,4 +1,16 @@
 // Package store keeps the registered devices in SQLite.
+//
+// The database (nuvira.db in the data folder) is in WAL mode with
+// synchronous=NORMAL: a commit is appended to the write-ahead log without
+// waiting for the disk, which is flushed at each checkpoint instead. A commit
+// therefore never waits for an fsync, so a busy disk (a build, a package
+// install, a backup on the same machine) does not hold registrations up for
+// seconds. The price: on a power cut or a crash of the operating system the
+// last commits before it (the last seconds: device registrations, last-seen
+// times, aliases, blocks, and the Pro modules' rows, which share this
+// database) can be lost; the database is never corrupted, and a crash of the
+// server process alone loses nothing. See the SQLite documentation of
+// PRAGMA synchronous ("WAL mode is always consistent with synchronous=NORMAL").
 package store
 
 import (
@@ -44,9 +56,13 @@ CREATE TABLE IF NOT EXISTS blocked (
 	created_at  INTEGER NOT NULL
 );`
 
+// pragmas are applied to every connection the driver opens (see the package
+// doc for synchronous=NORMAL).
+const pragmas = "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+
 // Open opens (or creates) the database in the given file.
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	db, err := sql.Open("sqlite", "file:"+path+pragmas)
 	if err != nil {
 		return nil, err
 	}

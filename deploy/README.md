@@ -25,6 +25,8 @@ The image runs as user 65532. With a bind mount owned by another user, run the c
 
 **Back up the whole `/data` folder.** Losing `cert.pem`/`key.pem` makes every client refuse the server (they pin its certificate at the first connection). If only one of the two files is missing, the server does not start and names it: put it back from the backup (removing both makes a new certificate, which every client then has to trust again).
 
+`nuvira.db` (SQLite, WAL mode with `synchronous=NORMAL`) writes a change to its log without waiting for the disk, so a busy disk on the same machine does not slow the registrations down. On a power cut or a crash of the operating system the changes of the last seconds before it can be lost (a device registered just then registers again by itself, with a new ID if it was new; a last-seen time or an alias set just then may be the earlier one); the database is never left damaged, and a crash or restart of the server alone loses nothing. Copy the folder with the server stopped, or keep `nuvira.db-wal` and `nuvira.db-shm` together with `nuvira.db`.
+
 This is the open server: signalling, relay and updates; each app keeps its own address book. Server address books, accounts and central rules are NuviraHub Pro modules, with their own image.
 
 No public address has to be configured: clients reach the relay at the same address and port they use for the server.
