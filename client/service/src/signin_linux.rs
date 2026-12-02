@@ -235,6 +235,8 @@ pub(crate) fn remove(keep_identity: bool) -> Result<()> {
         let _ = systemctl(&["daemon-reload"]);
     }
     remove_greeter_data();
+    // Served by the service just stopped (privacy mode's input blocking).
+    nuvira_input::local_input::remove_socket();
     let system_dir = (!keep_identity).then_some(Path::new(SYSTEM_DIR));
     let program_dir = Path::new(PROGRAM_COPY).parent().unwrap_or(Path::new(PROGRAM_COPY));
     for path in system_dir.into_iter().chain([program_dir]) {
@@ -725,11 +727,26 @@ fn stop(agent: &mut Option<(String, Child)>) {
     }
 }
 
+/// SIGTERM, systemd stopping the service: the socket of the input blocking goes
+/// first (left there, the person's agent took privacy mode for available), then the
+/// signal's default action ends the process, as before. Only async-signal-safe calls.
+extern "C" fn on_sigterm(_: libc::c_int) {
+    // SAFETY: unlink, signal and raise may be called in a signal handler.
+    unsafe {
+        libc::unlink(nuvira_input::local_input::SOCKET_C.as_ptr());
+        libc::signal(libc::SIGTERM, libc::SIG_DFL);
+        libc::raise(libc::SIGTERM);
+    }
+}
+
 /// `nuvira service signin-run`, the system service: an agent at the greeter while
 /// it is the active session of `seat0`, none otherwise.
 pub fn run() -> Result<()> {
     ensure_root().context("signin-run is started by systemd as root")?;
     let _ = tracing_subscriber::fmt().with_ansi(false).try_init();
+    // SAFETY: a handler of async-signal-safe calls only; the children (agents) get the
+    // default action back when they start another program.
+    unsafe { libc::signal(libc::SIGTERM, on_sigterm as *const () as libc::sighandler_t) };
     let exe = std::env::current_exe().context("program path")?;
     let mut settings = load_settings()?;
     // Managed: the organisation's policies, checked again every minute below.

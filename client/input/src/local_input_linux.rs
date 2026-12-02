@@ -32,6 +32,8 @@ use anyhow::{Context, Result, bail};
 use tracing::{info, warn};
 
 pub const SOCKET: &str = "/run/nuvira-input.sock";
+/// [`SOCKET`] for `unlink` in a signal handler (no allocation there).
+pub const SOCKET_C: &std::ffi::CStr = c"/run/nuvira-input.sock";
 /// How often the devices are looked at again (a mouse plugged in during privacy mode).
 const RESCAN_EVERY: Duration = Duration::from_millis(500);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -103,6 +105,23 @@ pub fn block() -> Result<Block> {
         return Ok(Block { stream, devices: n.parse().unwrap_or(0) });
     }
     bail!("{}", line.strip_prefix("error ").unwrap_or("@agent.privacy_failed"));
+}
+
+/// Root: removes [`SOCKET`] when the service that serves it stops or is removed:
+/// left there, the agent took privacy mode for available (`available`) until the
+/// next restart (seen after `dnf remove nuvira` on Fedora 45 KDE, 2026-12-02). Only
+/// a socket: a link or any other file in its place stays.
+pub fn remove_socket() {
+    remove_socket_at(Path::new(SOCKET));
+}
+
+fn remove_socket_at(path: &Path) {
+    use std::os::unix::fs::FileTypeExt as _;
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
+        && let Err(e) = std::fs::remove_file(path)
+    {
+        warn!("cannot remove {}: {e}", path.display());
+    }
 }
 
 /// Root: serves [`SOCKET`] for ever. `allowed` says whether a user id may block
@@ -271,4 +290,44 @@ fn grab(path: &Path) -> Result<Option<(String, OwnedFd)>> {
         bail!("EVIOCGRAB: {}", std::io::Error::last_os_error());
     }
     Ok(Some((String::from_utf8_lossy(name).into_owned(), fd)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_signal_handlers_path_is_the_socket() {
+        assert_eq!(SOCKET_C.to_str().unwrap(), SOCKET);
+    }
+
+    #[test]
+    fn only_a_socket_is_removed() {
+        let dir = std::env::temp_dir().join(format!("nuvira-input-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("s.sock");
+        let _ = std::fs::remove_file(&socket);
+        // A socket whose service is gone (the listener dropped, the file left).
+        drop(UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists());
+        remove_socket_at(&socket);
+        assert!(!socket.exists());
+        // A link to a socket stays, and so does its target; a plain file stays.
+        drop(UnixListener::bind(&socket).unwrap());
+        let link = dir.join("link.sock");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&socket, &link).unwrap();
+        remove_socket_at(&link);
+        assert!(std::fs::symlink_metadata(&link).is_ok() && socket.exists());
+        let file = dir.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        remove_socket_at(&file);
+        assert!(file.exists());
+        // Nothing there: nothing happens.
+        remove_socket_at(&dir.join("none"));
+        for f in [&socket, &link, &file] {
+            std::fs::remove_file(f).unwrap();
+        }
+        std::fs::remove_dir(&dir).unwrap();
+    }
 }
