@@ -92,6 +92,21 @@ mod tests {
         let now = common::now();
         let day = now - 86400;
         let r = query(&LogQuery { since: day, limit: 30, ..Default::default() }).unwrap();
+        // A system whose journal holds no file (the CI's bare ubuntu:22.04 container:
+        // the directory exists, journald does not run) has nothing to read.
+        fn journal_files(dir: &std::path::Path) -> bool {
+            std::fs::read_dir(dir).is_ok_and(|d| {
+                d.flatten().any(|e| {
+                    let p = e.path();
+                    if p.is_dir() { journal_files(&p) } else { p.extension().is_some_and(|x| x == "journal") }
+                })
+            })
+        }
+        let has_journal =
+            ["/var/log/journal", "/run/log/journal"].iter().any(|d| journal_files(std::path::Path::new(d)));
+        if !has_journal && r.entries.is_empty() {
+            return;
+        }
         assert!(!r.entries.is_empty() && r.entries.len() <= 30);
         assert_eq!(r.sources, SOURCES);
         assert!(r.entries.windows(2).all(|w| w[0].time_ms >= w[1].time_ms), "newest first");

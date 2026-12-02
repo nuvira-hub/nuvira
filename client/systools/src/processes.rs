@@ -237,14 +237,19 @@ mod tests {
     fn lists_this_process() {
         let mut l = Lister::new();
         let first = l.list();
-        assert!(first.processes.len() > 5 && first.cpus >= 1 && first.memory_total > 0);
+        // A bare CI container runs only a handful of processes (CI is set by
+        // GitHub Actions); a real computer many.
+        let at_least = if std::env::var_os("CI").is_some() { 1 } else { 5 };
+        assert!(first.processes.len() > at_least && first.cpus >= 1 && first.memory_total > 0);
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let list = l.list();
         let me = list.processes.iter().find(|p| p.pid == std::process::id()).expect("this process");
         assert!(!me.can_end, "never this process");
         assert!(me.started > 1_600_000_000 && me.memory > 0 && !me.path.is_empty() && !me.user.is_empty());
         assert!(list.processes.iter().all(|p| p.cpu >= 0.0 && p.cpu <= 100.5));
-        assert!(list.processes.iter().any(|p| p.can_end), "some process of the same user");
+        if std::env::var_os("CI").is_none() {
+            assert!(list.processes.iter().any(|p| p.can_end), "some process of the same user");
+        }
     }
 
     #[test]
