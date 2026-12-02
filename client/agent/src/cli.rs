@@ -378,7 +378,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
                         // does not end, others), and the next agent waits for this
                         // one. At most 3 s (the service kills it at 5 s).
                         let _ = tokio::time::timeout(std::time::Duration::from_secs(3), crate::LEAVE.done()).await;
-                        std::process::exit(0);
+                        std::process::exit(crate::LEAVE_EXIT.load(std::sync::atomic::Ordering::Relaxed));
                     });
                 }
                 Err(e) => tracing::warn!("SIGTERM not handled: {e}"),
@@ -390,7 +390,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         // shutdown (it waits for the blocking threads).
         #[cfg(unix)]
         if crate::LEAVE.was_asked() {
-            std::process::exit(0);
+            std::process::exit(crate::LEAVE_EXIT.load(std::sync::atomic::Ordering::Relaxed));
         }
         result
     })

@@ -52,7 +52,7 @@ mod video;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -623,6 +623,24 @@ impl LeaveSignal {
 
 pub(crate) static LEAVE: LeaveSignal =
     LeaveSignal { asked: Notify::const_new(), key: std::sync::OnceLock::new(), done: Notify::const_new() };
+
+/// The exit code of an agent that left ([`LEAVE`]): 0 after its service's SIGTERM,
+/// the restart code when the leave came from [`leave_and_restart`].
+pub(crate) static LEAVE_EXIT: AtomicI32 = AtomicI32::new(0);
+
+/// macOS: the person's agent got the "quit" Apple event (`mac_links` in the app:
+/// the person signing out, macOS's "Quit & Reopen" after a permission): it leaves as
+/// on its service's SIGTERM, closing its sessions with their reason first
+/// ([`ending::AGENT_RESTARTING`]: the viewers wait for the agent that takes the ID
+/// next, the sign-in screen's after a sign-out), then ends with `exit_code`, which
+/// launchd starts again. Without the SIGTERM handler (an agent not run by a
+/// service) the signal ends the process at once, as before.
+#[cfg(unix)]
+pub fn leave_and_restart(exit_code: i32) {
+    LEAVE_EXIT.store(exit_code, Ordering::Relaxed);
+    // SAFETY: raise has no preconditions.
+    unsafe { libc::raise(libc::SIGTERM) };
+}
 
 /// Why `end_session` woke a session: the agent leaving, or the person at the PC.
 fn ended_by_notice(ctx: &SessionContext) -> ending::EndedBy {
