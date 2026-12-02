@@ -443,6 +443,7 @@
   "agent.screen_denied": "la personne devant l'ordinateur distant n'a pas autorisé le contrôle",
   "agent.screen_unavailable": "l'ordinateur distant ne peut pas partager son écran pour l'instant : il est peut-être verrouillé (déverrouille-le et reconnecte-toi)",
   "agent.screen_permission_lost": "l'ordinateur distant n'a plus son autorisation enregistrée de partager l'écran (elle a été révoquée ou perdue) : quelqu'un devant cet ordinateur doit autoriser à nouveau le contrôle à distance dans la fenêtre du système",
+  "agent.screen_permission_needed": "l'ordinateur distant n'a pas encore autorisé le partage de l'écran : quelqu'un devant cet ordinateur doit autoriser le contrôle à distance dans la fenêtre du système",
   "agent.screen_permission_mac": "le Mac n'a pas encore autorisé le partage d'écran : sur le Mac, ouvre Réglages Système → Confidentialité et sécurité → Enregistrement de l'écran (et Accessibilité, pour la souris et le clavier), active NuviraHub, puis reconnecte-toi",
 
   "server.denied": "accès refusé",

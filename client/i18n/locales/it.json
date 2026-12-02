@@ -443,6 +443,7 @@
   "agent.screen_denied": "la persona al computer remoto non ha consentito il controllo",
   "agent.screen_unavailable": "il computer remoto non riesce a condividere lo schermo in questo momento: forse è bloccato (sbloccalo e collegati di nuovo)",
   "agent.screen_permission_lost": "il computer remoto non ha più il permesso salvato di condividere lo schermo (è stato revocato o perso): qualcuno davanti a quel computer deve consentire di nuovo il controllo remoto nella finestra del sistema",
+  "agent.screen_permission_needed": "il computer remoto non ha ancora consentito la condivisione dello schermo: qualcuno davanti a quel computer deve consentire il controllo remoto nella finestra del sistema",
   "agent.screen_permission_mac": "il Mac non ha ancora consentito la condivisione dello schermo: sul Mac apri Impostazioni di Sistema → Privacy e sicurezza → Registrazione schermo (e Accessibilità, per mouse e tastiera), attiva NuviraHub e collegati di nuovo",
 
   "server.denied": "accesso negato",
