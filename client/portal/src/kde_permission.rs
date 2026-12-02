@@ -22,9 +22,16 @@
 //! If the start fails, or the agent was stopped during it (the file is still
 //! there at the next start), the entry is written back exactly as it was, and the
 //! start tried again. An entry that is missing with no such file was not lost by
-//! this program: the person revoked it (Plasma's "Application Permissions" page
+//! this program: it was revoked (`flatpak permission-remove remote-desktop TOKEN`
 //! deletes exactly that entry) or it went otherwise. It is never made up again:
 //! the token is dropped and the person asked again (see `lib.rs`).
+//!
+//! Plasma's "Application Permissions" page does not revoke it (Plasma 6.8.1): its
+//! "Remote control" switch only writes the program's "always allow" in the table
+//! `kde-authorized` (`{app id: ["yes"|"no"]}`), and a session restored with the
+//! token does not look there. This agent is not sandboxed and runs as
+//! `nuvira-agent.service`, so the portal gives it the app id `""`, not the page's
+//! `io.github.nuvira-hub.nuvira`; with that app id the token still survived "no".
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
