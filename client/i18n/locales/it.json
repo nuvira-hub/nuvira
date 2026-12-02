@@ -634,6 +634,7 @@
   "viewer.screenshot_saved": "Screenshot salvato in {dir}",
   "viewer.screenshot_failed": "Screenshot non salvato: {reason}",
   "viewer.screenshot_none": "Ancora nessuna immagine da salvare",
+  "viewer.sas_unavailable": "Ctrl+Alt+Canc non è disponibile su questo computer: serve che lì NuviraHub giri come servizio",
   "viewer.recording_failed": "Registrazione interrotta: {reason}",
   "viewer.recording_not_allowed": "Non registrata: la persona al computer remoto non consente le registrazioni",
   "agent.recording_not_allowed": "la persona al computer remoto non consente le registrazioni",

@@ -150,6 +150,20 @@ pub fn wake_display() {
     windows::wake_display();
 }
 
+/// Whether Ctrl+Alt+Del (SecureAttention) can be done from here: on Windows only
+/// with nuvira-service running and this agent started by it; elsewhere it is not
+/// a Windows key at all (the viewer offers it only towards Windows).
+pub fn secure_attention_available() -> bool {
+    #[cfg(windows)]
+    {
+        windows::secure_attention_available()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// How a saved credential (S6) is typed on Windows: each character as a
 /// `VK_PACKET` (`KEYEVENTF_UNICODE`, independent of the keyboard layout), or as
 /// the keys of the foreground window's layout (for a screen that ignores

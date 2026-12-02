@@ -698,6 +698,11 @@ message Hello {
   // (docs/39-shared-sessions.md). Older viewers get "@agent.busy" there; older
   // agents ignore it (they join the viewer as a guest of the dead session).
   bool waits_while_closing = 39;
+  // From the agent: Ctrl+Alt+Del (SecureAttention) cannot be done here, a Windows
+  // agent not started by nuvira-service (Windows takes it only from a service).
+  // The viewer then says so on Ctrl+Alt+End and hides the button. Older agents
+  // leave it false: the viewer offers Ctrl+Alt+Del towards every Windows agent.
+  bool no_secure_attention = 40;
 }
 
 // From the agent, after AuthResult and whenever it changes: what the viewer may do

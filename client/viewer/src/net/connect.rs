@@ -470,8 +470,9 @@ pub(super) async fn handshake(
         width: format.width,
         height: format.height,
         file_manager: agent.file_manager,
-        // Older agents send no system: they are all Windows.
-        secure_attention: agent.os.is_empty() || agent.os == "windows",
+        // Older agents send no system: they are all Windows. A Windows agent not
+        // started by the service says it cannot (older ones never do).
+        secure_attention: (agent.os.is_empty() || agent.os == "windows") && !agent.no_secure_attention,
         remote_mac: agent.os == "macos",
         remote_windows: remote_is_windows(&agent.os),
         privacy: agent.privacy_mode,
