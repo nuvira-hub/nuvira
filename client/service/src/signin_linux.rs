@@ -72,6 +72,10 @@ pub(crate) struct Settings {
     /// Profile of a customised installer of the Pro server (managed installations).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The keys the organisation's policies set at their last application
+    /// ([`crate::policy::Policy::set_keys`]), to say in the log when one is taken away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy_keys: Vec<String>,
 }
 
 fn settings_path() -> PathBuf {
