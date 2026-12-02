@@ -38,6 +38,56 @@ pub(crate) fn connect_entry(app: AppHandle, state: State<NuviraApp>, id: i64, te
     launch_viewer(&app, &state, entry.device_id, entry.password, terminal.unwrap_or_default())
 }
 
+/// macOS: the session window is another process, and since macOS 14 a program can
+/// no longer put itself in front of the active one (cooperative activation): it
+/// opened behind this window and had to be found in the Dock. As soon as the viewer
+/// is known to macOS, the app, while still the active one, hands it the front.
+/// Nothing happens if the person went to another program meanwhile.
+#[cfg(target_os = "macos")]
+fn bring_viewer_in_front(app: &AppHandle, pid: u32) {
+    use objc2_app_kit::NSRunningApplication;
+
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // A viewer shows up in a fraction of a second; one that does not within 5 s
+        // is left where it is.
+        for _ in 0..100 {
+            // NSRunningApplication is thread safe.
+            if NSRunningApplication::runningApplicationWithProcessIdentifier(pid as libc::pid_t).is_some() {
+                let _ = app.run_on_main_thread(move || activate_from_app(pid));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        info!(pid, "session window not seen by macOS: left behind");
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn activate_from_app(pid: u32) {
+    use objc2::sel;
+    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+    use objc2_foundation::NSObjectProtocol;
+
+    let me = NSRunningApplication::currentApplication();
+    if !me.isActive() {
+        return;
+    }
+    let Some(viewer) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid as libc::pid_t)
+    else {
+        return;
+    };
+    let options = NSApplicationActivationOptions::empty();
+    // macOS 14 and later: activation handed over by the active app; macOS 13 (the
+    // oldest the app runs on) has only the older call, which works there.
+    let done = if viewer.respondsToSelector(sel!(activateFromApplication:options:)) {
+        viewer.activateFromApplication_options(&me, options)
+    } else {
+        viewer.activateWithOptions(options)
+    };
+    info!(pid, done, "session window brought in front");
+}
+
 pub(crate) fn launch_viewer(
     app: &AppHandle,
     state: &NuviraApp,
@@ -95,6 +145,8 @@ pub(crate) fn launch_viewer(
         .spawn()
         .map_err(|e| format!("starting the viewer: {e}"))?;
     info!("session towards {device_id} started");
+    #[cfg(target_os = "macos")]
+    bring_viewer_in_front(app, child.id());
     state.update(app, |ui| ui.viewer_message = None);
 
     // The viewer reports on its standard output: session started (time for the
