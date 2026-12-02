@@ -387,6 +387,13 @@ async fn open(token_file: &std::path::Path, ask: bool) -> Result<Opened> {
         if !ask {
             bail!("no saved remote desktop permission");
         }
+        // On KDE the dialog is bounded too: the token is dropped when the permission
+        // was revoked or lost, and an unanswered dialog would hold the session, and
+        // with it every later viewer ("busy", "the previous session is still
+        // closing"), until someone at the computer answered it or the agent restarted.
+        if kde_permission::is_kde() {
+            return ask_again(token_file, "@agent.screen_permission_needed").await;
+        }
         return open_with(token_file, None, None).await;
     };
     if kde_permission::is_kde() {
