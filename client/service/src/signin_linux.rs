@@ -234,6 +234,7 @@ pub(crate) fn remove(keep_identity: bool) -> Result<()> {
         std::fs::remove_file(unit_path()).context("removing the service")?;
         let _ = systemctl(&["daemon-reload"]);
     }
+    remove_greeter_data();
     let system_dir = (!keep_identity).then_some(Path::new(SYSTEM_DIR));
     let program_dir = Path::new(PROGRAM_COPY).parent().unwrap_or(Path::new(PROGRAM_COPY));
     for path in system_dir.into_iter().chain([program_dir]) {
@@ -255,6 +256,28 @@ pub(crate) fn remove(keep_identity: bool) -> Result<()> {
     let _ = std::fs::remove_file(KWIN_DESKTOP);
     info!("sign-in screen agent removed");
     Ok(())
+}
+
+/// The greeters' copies made by [`greeter_data`] (the computer's ID key, password
+/// hash and server): with the service stopped nothing uses them, and left there
+/// they stayed in `/run` after an uninstall until the next restart (seen on
+/// Fedora 45 KDE, 2026-12-02). Only real folders named `nuvira-greeter-<uid>`.
+fn remove_greeter_data() {
+    let Ok(entries) = std::fs::read_dir("/run") else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let ours = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("nuvira-greeter-"))
+            .is_some_and(|uid| !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()));
+        // `file_type` does not follow links: a link is never taken for the folder.
+        if ours
+            && entry.file_type().is_ok_and(|t| t.is_dir())
+            && let Err(e) = std::fs::remove_dir_all(entry.path())
+        {
+            warn!("cannot remove {}: {e}", entry.path().display());
+        }
+    }
 }
 
 /// What logind says of a session (`loginctl show-session`).
