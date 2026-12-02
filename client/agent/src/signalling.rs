@@ -778,7 +778,7 @@ async fn relayed_session(
         });
         tokio::select! {
             r = run => r,
-            _ = ctx.end_session.notified() => {
+            () = crate::end_requested(ctx) => {
                 ended_by = crate::ended_by_notice(ctx);
                 endpoint.close(0u32.into(), &gate.close_reason(&Ok(()), ended_by));
                 Ok(())

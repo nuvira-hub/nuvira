@@ -1138,6 +1138,25 @@ mod gate_characterisation {
         assert!(start.elapsed() >= crate::LEAVE_WAIT && start.elapsed() < crate::LEAVE_WAIT * 2);
     }
 
+    /// A session that starts waiting after `leave` woke the others (it was still
+    /// connecting) ends at once with the agent's reason; one waiting before is woken.
+    #[tokio::test]
+    async fn a_session_connected_after_the_leave_ends_with_its_reason() {
+        use crate::ending::EndedBy;
+        let f = fixture("leave-late", false, false, None);
+        let ctx = &f.ctx;
+        let early = async {
+            crate::end_requested(ctx).await;
+            crate::ended_by_notice(ctx)
+        };
+        let (by, ()) = tokio::join!(early, crate::leave(ctx, crate::ending::AGENT_RESTARTING));
+        assert_eq!(by, EndedBy::Leaving(crate::ending::AGENT_RESTARTING));
+        // After the leave: no notification comes any more, the flag ends it.
+        let late = tokio::time::timeout(Duration::from_millis(500), crate::end_requested(ctx)).await;
+        assert!(late.is_ok(), "a session reaching its wait after the leave must end at once");
+        assert_eq!(crate::ended_by_notice(ctx), EndedBy::Leaving(crate::ending::AGENT_RESTARTING));
+    }
+
     /// The refusal comes right after the viewer's Hello, on the real session path:
     /// the agent sends nothing (no Hello, so no password is asked for or read) and
     /// the session ends with the key, which the caller gives as the close reason.
