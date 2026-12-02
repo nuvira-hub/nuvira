@@ -56,6 +56,24 @@ A first viewer can vanish without closing (its program killed, its network cut, 
 - **Web page.** The same: the notice while it asks again every second for up to 20 s, the same message when it gives up. Its own reconnection after the background (the same viewer back before the loss was noticed, MT-P2-12 F1) now gets this answer too instead of `Reject "@agent.busy"`.
 - **Compatibility.** New agent, older viewer: `"@agent.busy"`, translated, as a refusal before the password (a 0.99.x page in its reconnection after the background asks again on busy, as with the earlier `Reject`; elsewhere the page and the desktop viewer show "the device is busy in another session"): no guest of a dead session any more. Older agent, new viewer: the viewer is joined to the dead session as before (the agent ignores the flag). Server: nothing changes (the `Hello` and the close travel inside the session's QUIC connection). Each refused attempt is a short session for the server (accepted, then closed by the agent), so the Pro session log can show a few of them, one per second at most, while a newcomer waits.
 - **Known limits.** A newcomer whose `Hello` reaches the agent less than 1 s after the first viewer's last packet is still joined as a guest, and dropped when the session ends. The direct connection on the local network without the server is unchanged (busy while a session is in progress, never a guest).
+- **Tests.** Unit: `reopen::tests` (a silent host for any newcomer; a newcomer 1 s after the host went quiet waits until it is silent, or joins when it is heard again; the refusal's key per `Hello` flag), the viewer's `Rejoin::Closing` (key, timing, texts), the web crate (flag in the page's `Hello`, the key as the page's error) and the page's loop (`tests/web-unit`: asks again with its notice, a refusal meanwhile, gives up after 20 s). Live, 2026-12-02 (Ubuntu 26.04 VM: throwaway server and a synthetic agent; first viewer on the Fedora 44 VM's desktop, killed with SIGKILL 8 s after connecting; newcomer on the Ubuntu VM's desktop or, same viewer ID, on Fedora; the web page in headless Chromium on the development PC; evidence `D:/nuvira-review/results-1202-dsw/live`):
+
+| builds (agent / newcomer) | newcomer's request after the kill | result |
+|---|---|---|
+| main / main | 0.9, 2.0, 3.9 s | joined as guest, dropped with the dead session ("closed by peer: end of session (code 0)") after 8-10 s |
+| main / main | 9.9 s | arrived as the dead session ended: "busy" |
+| main / main, same viewer ID | 1.7 s | joined (option D needs 3 s of silence), dropped |
+| new / new | 1.0, 1.9, 3.9, 5.9, 8.1 s | 2-5 refusals, notice, own session 12.5-13.9 s after the kill (the dead one ended at 10.8-12.0 s), ran to the end (500-752 frames) |
+| new / new, same viewer ID | 1.4 s | 3 refusals, own session at 15.7 s |
+| new / main (older viewer) | 2.2, 4.9 s | "the device is busy in another session" at once |
+| main / new (older agent) | 1.9 s | joined, dropped (as before) |
+| new / new, first viewer alive | - | joined as guest at once, as before |
+| web page: main / main | 1.1, 4.1 s | joined, then back home with no message after 5-10 s |
+| web page: new / new | 1.1, 4.1 s (English and Italian) | notice "The previous session on … is still closing…", 4-5 attempts, own session 9.3-12.4 s after submitting, kept |
+| web page: new agent / main page | 1.1 s | home: "the device is busy in another session" |
+| web page: main agent / new page | 1.1 s | joined, dropped (as before) |
+
+Not tried live: the web page reconnecting after the background against the new agent (the same viewer: it now gets the closing answer; its code path is the one tried above), a 0.99.x page in that reconnection (it asks again on `@agent.busy`, by its code and unit tests), Windows and macOS viewers and agents (the logic is the same code on every system), the direct LAN path (unchanged).
 
 ## How
 
