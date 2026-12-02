@@ -95,8 +95,12 @@ pub fn this_install(exe: &Path) -> Install {
             // The bundle itself too: it is moved aside into another folder, which
             // needs write access to it (an app of root's: "Permission denied",
             // Mac mini 2026-11-10).
-            Some(bundle) if bundle.parent().is_some_and(writable) && writable(&bundle) => Install::Bundle(bundle),
-            Some(bundle) if std::fs::metadata(&bundle).is_ok_and(|m| m.uid() == 0) => Install::RootBundle(bundle),
+            Some(bundle) if bundle.parent().is_some_and(writable) && writable(&bundle) => {
+                Install::Bundle(bundle)
+            }
+            Some(bundle) if std::fs::metadata(&bundle).is_ok_and(|m| m.uid() == 0) => {
+                Install::RootBundle(bundle)
+            }
             Some(bundle) => Install::ReadOnly(bundle),
             None => Install::ReadOnly(exe.to_path_buf()),
         }
@@ -168,10 +172,19 @@ pub fn apply(install: &Install, downloaded: &Path) -> Result<()> {
 
 /// The new program must start (libraries, architecture) before replacing anything.
 fn try_program(program: &Path) -> Result<()> {
-    let output = Command::new(program)
-        .args(["agent", "--version"])
-        .output()
-        .with_context(|| format!("starting {}", program.display()))?;
+    // "Text file busy" (ETXTBSY): another thread of this process forked while the
+    // copy of the new program was still open for writing, and the child holds that
+    // descriptor until it calls exec. It goes away in a moment: try again.
+    let mut attempt = 0;
+    let output = loop {
+        match Command::new(program).args(["agent", "--version"]).output() {
+            Err(e) if e.raw_os_error() == Some(libc_etxtbsy()) && attempt < 20 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            other => break other.with_context(|| format!("starting {}", program.display()))?,
+        }
+    };
     if !output.status.success() {
         bail!("the new program does not start: {}", String::from_utf8_lossy(&output.stderr).trim());
     }
@@ -547,4 +560,9 @@ mod tests {
         assert!(!aside_of(&exe).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// ETXTBSY ("Text file busy"): 26 on Linux and macOS.
+const fn libc_etxtbsy() -> i32 {
+    26
 }
