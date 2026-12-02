@@ -60,7 +60,7 @@ A first viewer can vanish without closing (its program killed, its network cut, 
 
 | builds (agent / newcomer) | newcomer's request after the kill | result |
 |---|---|---|
-| main / main | 0.9, 2.0, 3.9 s | joined as guest, dropped with the dead session ("closed by peer: end of session (code 0)") after 8-10 s |
+| main / main | 0.9, 2.0, 3.9 s | joined as guest, dropped with the dead session ("closed by peer: end of session (code 0)") 6-9 s later |
 | main / main | 9.9 s | arrived as the dead session ended: "busy" |
 | main / main, same viewer ID | 1.7 s | joined (option D needs 3 s of silence), dropped |
 | new / new | 1.0, 1.9, 3.9, 5.9, 8.1 s | 2-5 refusals, notice, own session 12.5-13.9 s after the kill (the dead one ended at 10.8-12.0 s), ran to the end (500-752 frames) |
@@ -68,7 +68,7 @@ A first viewer can vanish without closing (its program killed, its network cut, 
 | new / main (older viewer) | 2.2, 4.9 s | "the device is busy in another session" at once |
 | main / new (older agent) | 1.9 s | joined, dropped (as before) |
 | new / new, first viewer alive | - | joined as guest at once, as before |
-| web page: main / main | 1.1, 4.1 s | joined, then back home with no message after 5-10 s |
+| web page: main / main | 1.1, 4.1 s | joined, then back home with no message 6-11 s later |
 | web page: new / new | 1.1, 4.1 s (English and Italian) | notice "The previous session on … is still closing…", 4-5 attempts, own session 9.3-12.4 s after submitting, kept |
 | web page: new agent / main page | 1.1 s | home: "the device is busy in another session" |
 | web page: main agent / new page | 1.1 s | joined, dropped (as before) |
