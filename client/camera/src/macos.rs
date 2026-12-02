@@ -178,8 +178,12 @@ fn to_frame(sample: &CMSampleBuffer) -> Result<Frame, String> {
 }
 
 /// The modes of the device's formats: each frame rate range gives its fastest
-/// and slowest rate, and the requested one when inside.
-fn modes(device: &AVCaptureDevice, req: Request) -> Vec<(Mode, Retained<AVCaptureDeviceFormat>, f64)> {
+/// and slowest rate, and the requested one when inside, each with the frame
+/// duration to set. The fastest and slowest take the range's own durations:
+/// AVFoundation throws (an Objective-C exception, which aborts the process) for
+/// a duration outside the range, and a rate rounded to milliseconds is (30 fps
+/// as 33 ms is 30.3 fps, above a range that ends at 30).
+fn modes(device: &AVCaptureDevice, req: Request) -> Vec<(Mode, Retained<AVCaptureDeviceFormat>, CMTime)> {
     let mut modes = Vec::new();
     // SAFETY: plain AVFoundation getters.
     unsafe {
@@ -191,12 +195,13 @@ fn modes(device: &AVCaptureDevice, req: Request) -> Vec<(Mode, Retained<AVCaptur
             }
             for range in format.videoSupportedFrameRateRanges().iter() {
                 let (min, max) = (range.minFrameRate(), range.maxFrameRate());
-                let mut rates = vec![max, min];
+                let mut rates = vec![(max, range.minFrameDuration()), (min, range.maxFrameDuration())];
                 let want = f64::from(req.fps);
                 if req.fps > 0 && want > min && want < max {
-                    rates.push(want);
+                    // Strictly inside the range: 1000 / (fps × 1000) s is exactly 1 / fps.
+                    rates.push((want, CMTime::new(1000, req.fps as i32 * 1000)));
                 }
-                for rate in rates {
+                for (rate, duration) in rates {
                     if rate <= 0.0 {
                         continue;
                     }
@@ -207,7 +212,7 @@ fn modes(device: &AVCaptureDevice, req: Request) -> Vec<(Mode, Retained<AVCaptur
                         fps_den: 1000,
                         rank: 0,
                     };
-                    modes.push((mode, format.clone(), rate));
+                    modes.push((mode, format.clone(), duration));
                 }
             }
         }
@@ -249,7 +254,7 @@ impl Camera {
             let Some(i) = choose(&only, req) else {
                 return Err(Error::Failed("the camera offers no video format".into()));
             };
-            let (m, format, rate) = &all[i];
+            let (m, format, duration) = &all[i];
 
             let input = AVCaptureDeviceInput::deviceInputWithDevice_error(&device)
                 .map_err(|e| map_ns_error(&e, "camera input"))?;
@@ -290,9 +295,8 @@ impl Camera {
                 );
             } else {
                 device.setActiveFormat(format);
-                let duration = CMTime::new((1000.0 / rate).round().max(1.0) as i64, 1000);
-                device.setActiveVideoMinFrameDuration(duration);
-                device.setActiveVideoMaxFrameDuration(duration);
+                device.setActiveVideoMinFrameDuration(*duration);
+                device.setActiveVideoMaxFrameDuration(*duration);
             }
             session.startRunning();
             if locked.is_ok() {
