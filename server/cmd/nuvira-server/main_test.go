@@ -157,6 +157,19 @@ func TestEnv(t *testing.T) {
 	}
 }
 
+func TestDBSyncInterval(t *testing.T) {
+	for v, want := range map[string]time.Duration{"": 2 * time.Second, "0": 0, "off": 0, "500ms": 500 * time.Millisecond, " 10s ": 10 * time.Second} {
+		if got, err := dbSyncInterval(v); err != nil || got != want {
+			t.Errorf("%q: %v, %v; want %v", v, got, err, want)
+		}
+	}
+	for _, v := range []string{"2", "fast", "-1s"} {
+		if _, err := dbSyncInterval(v); err == nil {
+			t.Errorf("%q: no error", v)
+		}
+	}
+}
+
 // healthcheck completes a QUIC handshake with 127.0.0.1 on the port of
 // NUVIRA_LISTEN (any host part is ignored), certificate not checked, ALPN
 // nuvira-signal/1; it fails within ~3 s when nobody answers.

@@ -8,6 +8,11 @@
 //	               as wss:// on 443 behind a reverse proxy.
 //	NUVIRA_DATA_DIR  folder for database and certificate (default "./data")
 //	NUVIRA_LOG       debug | info (default) | warn
+//	NUVIRA_DB_SYNC   how often the database's log is written to the disk when
+//	               it changed, e.g. "2s" (default), "500ms", "10s"; "0" = only
+//	               when SQLite does it (checkpoints) and the system's write-back.
+//	               It bounds the changes a power cut or a crash of the system
+//	               can lose (see package store); writers never wait for it
 //	NUVIRA_RATE_LIMITS  limits per address (registrations, connection requests):
 //	               unset or "on" = public addresses only (this machine and local
 //	               networks have none); "all" = local addresses too (behind a
@@ -78,6 +83,22 @@ const copyright = "NuviraHub © 2026 Alessandro Blason · AGPL-3.0 · https://gi
 // Signalling ALPN (different from the one of sessions between devices).
 const alpn = "nuvira-signal/1"
 
+// dbSyncInterval reads NUVIRA_DB_SYNC: "" the default, "0" off, else a
+// duration.
+func dbSyncInterval(v string) (time.Duration, error) {
+	switch strings.TrimSpace(v) {
+	case "":
+		return store.DefaultSyncInterval, nil
+	case "0", "off":
+		return 0, nil
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(v))
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("NUVIRA_DB_SYNC %q: a duration like \"2s\", or \"0\" for off", v)
+	}
+	return d, nil
+}
+
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -122,6 +143,11 @@ func run() error {
 		return fmt.Errorf("database: %w", err)
 	}
 	defer st.Close()
+	syncEvery, err := dbSyncInterval(os.Getenv("NUVIRA_DB_SYNC"))
+	if err != nil {
+		return err
+	}
+	st.SyncWAL(syncEvery, log)
 
 	cert, err := tlsutil.LoadOrCreate(dataDir)
 	if err != nil {
@@ -208,7 +234,7 @@ func run() error {
 		return err
 	}
 
-	log.Info("nuvira-server started", "version", version, "edition", edition, "udp", udp.LocalAddr(), "fingerprint", tlsutil.Fingerprint(cert))
+	log.Info("nuvira-server started", "version", version, "edition", edition, "udp", udp.LocalAddr(), "fingerprint", tlsutil.Fingerprint(cert), "db_sync", syncEvery)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

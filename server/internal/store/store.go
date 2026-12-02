@@ -6,10 +6,15 @@
 // therefore never waits for an fsync, so a busy disk (a build, a package
 // install, a backup on the same machine) does not hold registrations up for
 // seconds. The price: on a power cut or a crash of the operating system the
-// last commits before it (the last seconds: device registrations, last-seen
-// times, aliases, blocks, and the Pro modules' rows, which share this
-// database) can be lost; the database is never corrupted, and a crash of the
-// server process alone loses nothing. See the SQLite documentation of
+// last commits before it (device registrations, last-seen times, aliases,
+// blocks, and the Pro modules' rows, which share this database) can be lost.
+// Left to itself, on Linux, that is up to about 30 s of them when few are
+// written (the kernel's write-back delay) and about a second under heavy load
+// (checkpoints sync the log); so the server also flushes the log every 2 s
+// when it changed (SyncWAL, NUVIRA_DB_SYNC), from a goroutine of its own that
+// writers never wait for: at most about 2 s are lost (measured with kernel
+// crashes, deploy/README.md). The database is never corrupted, and a crash of
+// the server process alone loses nothing. See the SQLite documentation of
 // PRAGMA synchronous ("WAL mode is always consistent with synchronous=NORMAL").
 package store
 
@@ -39,6 +44,9 @@ type Device struct {
 
 type Store struct {
 	db *sql.DB
+	// path of the database file ("" from Wrap) and the log flusher (SyncWAL).
+	path   string
+	syncer *walSyncer
 }
 
 const schema = `
@@ -75,7 +83,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("schema: %w", err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, path: path}, nil
 }
 
 // migrateAlias adds the devices' alias to databases of earlier versions.
@@ -180,7 +188,13 @@ func (s *Store) ResolveTarget(target string) string {
 	return id
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+// Close stops the log flusher (SyncWAL) and closes the database.
+func (s *Store) Close() error {
+	if s.syncer != nil {
+		s.syncer.halt()
+	}
+	return s.db.Close()
+}
 
 // Wrap uses a database already open with Open (maintenance commands get its *sql.DB).
 func Wrap(db *sql.DB) *Store { return &Store{db: db} }
