@@ -264,6 +264,14 @@ mod tests {
         eprintln!("software: {} entries, {} user facing", items.len(), facing);
         if cfg!(any(windows, target_os = "linux")) {
             assert!(items.len() > 10, "{}", items.len());
+        }
+        // A Linux system with no menu entries (the CI's ubuntu:22.04 container, a
+        // server) has nothing user-facing; with a desktop there is.
+        let desktop = cfg!(windows)
+            || std::fs::read_dir("/usr/share/applications")
+                .map(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "desktop")))
+                .unwrap_or(false);
+        if cfg!(any(windows, target_os = "linux")) && desktop {
             assert!(facing > 0);
         }
         for i in &items {
