@@ -857,8 +857,7 @@ impl App {
     }
 
     fn ctrl_alt_held(&self) -> bool {
-        let held = |a: &str, b: &str| self.pressed_keys.contains(a) || self.pressed_keys.contains(b);
-        held("ControlLeft", "ControlRight") && held("AltLeft", "AltRight")
+        keys::sas_modifiers_held(&self.pressed_keys, keys::mac_swapped(self.remote_mac))
     }
 
     fn release_keys(&mut self) {
