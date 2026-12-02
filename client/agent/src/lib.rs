@@ -638,6 +638,23 @@ fn ended_by_notice(ctx: &SessionContext) -> ending::EndedBy {
     }
 }
 
+/// Waits until the session is to be ended from outside ([`leave`], the person at
+/// the PC), or returns at once when the agent is leaving already. `leave` wakes
+/// only the sessions waiting at that moment: one still connecting then (the route
+/// accepted, the viewer not connected yet, seen at a sign-in when the desktop's
+/// autostart restarts the agent) reached its wait later and ran on until the agent
+/// exited, without the close and its reason, so the viewer froze until its
+/// timeout instead of connecting again to the next agent.
+pub(crate) async fn end_requested(ctx: &SessionContext) {
+    let mut notified = std::pin::pin!(ctx.end_session.notified());
+    // Registered before the check: a `leave` right after it still wakes this one.
+    notified.as_mut().enable();
+    if ctx.leaving.lock().expect("leaving").is_some() {
+        return;
+    }
+    notified.await;
+}
+
 /// The agent ends ([`LEAVE`]): every session, connecting or in progress, is
 /// closed with `key` (viewers that know it connect again to the agent that takes
 /// the ID next), and given a moment to close.

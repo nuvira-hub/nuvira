@@ -342,7 +342,7 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
             let run = std::pin::pin!(session(conn.clone(), streams, &ctx.config, Some(&gate), None));
             tokio::select! {
                 r = run => r,
-                _ = ctx.end_session.notified() => {
+                () = crate::end_requested(ctx) => {
                     ended_by = crate::ended_by_notice(ctx);
                     conn.close(0u32.into(), &gate.close_reason(&Ok(()), ended_by));
                     Ok(())
