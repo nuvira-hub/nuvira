@@ -295,6 +295,12 @@ pub(crate) async fn run_session(
         wallpaper: wallpaper_state.is_some(),
         annotations: annotations_offered,
         restart_safe_mode: safe_mode_offered,
+        // Told only by a Windows agent that cannot do it (no service, or not started
+        // by it); elsewhere the viewers do not offer Ctrl+Alt+Del anyway.
+        no_secure_attention: cfg!(windows)
+            && !terminal_only
+            && !config.view_only
+            && !nuvira_input::secure_attention_available(),
         microphone: mic_offered,
         // Files through the clipboard: with the clipboard and the files.
         clipboard_files: !terminal_only

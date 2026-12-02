@@ -183,6 +183,18 @@ fn secure_attention() {
     }
 }
 
+/// Whether [`secure_attention`] can work: this process may signal the service's
+/// event (the service is running and this agent was started by it, as SYSTEM).
+pub(crate) fn secure_attention_available() -> bool {
+    match unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(SAS_EVENT)) } {
+        Ok(event) => {
+            let _ = unsafe { CloseHandle(event) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 fn send(input: INPUT) {
     let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
     if sent == 0 {
