@@ -26,7 +26,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tracing::{error, info};
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
-use winit::keyboard::Key;
+use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{Rect, WebContext, WebView, WebViewBuilder};
@@ -480,12 +480,14 @@ impl Camera {
             WindowEvent::ScaleFactorChanged { .. } => self.layout(),
             WindowEvent::RedrawRequested => ui.renderer.render(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                // 1-9: another camera.
+                // 1-9: another camera; Escape closes the window, as in its page.
                 if let Key::Character(c) = &event.logical_key
                     && let Some(n) = c.parse::<u32>().ok().filter(|n| (1..=9).contains(n))
                 {
                     let effects = self.feed.select(n - 1);
                     self.apply(effects);
+                } else if event.logical_key == Key::Named(NamedKey::Escape) {
+                    self.window_event(&WindowEvent::CloseRequested);
                 }
             }
             _ => {}
