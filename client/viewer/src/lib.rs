@@ -27,6 +27,8 @@ mod tunnels;
 mod toolbar;
 mod toolbar_actions;
 mod upload;
+#[cfg(target_os = "linux")]
+mod wheel_x11;
 mod window_events;
 
 use std::collections::HashSet;
@@ -365,6 +367,9 @@ struct App {
     /// The agent warned that the session ends without activity: the next local
     /// mouse or key event answers (`Activity`).
     idle_warned: bool,
+    /// X11: the second event of a wheel notch made of a button press and release.
+    #[cfg(target_os = "linux")]
+    button_wheel: wheel_x11::ButtonWheel,
     slot: Arc<FrameSlot>,
     /// Statistics log of the current session (`NUVIRA_STATS`), only when it is on.
     session_stats: Option<Arc<session_stats::ViewerStats>>,
@@ -1174,6 +1179,19 @@ impl ApplicationHandler<NetEvent> for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         self.window_input(event_loop, id, event);
+    }
+
+    /// X11's raw buttons (only X11 gives `Button` device events on Linux).
+    #[cfg(target_os = "linux")]
+    fn device_event(
+        &mut self,
+        _: &ActiveEventLoop,
+        _: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        if let winit::event::DeviceEvent::Button { button, state } = event {
+            self.button_wheel.raw_button(button, state.is_pressed(), std::time::Instant::now());
+        }
     }
 }
 
