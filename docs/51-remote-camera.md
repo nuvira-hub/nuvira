@@ -11,8 +11,12 @@ nothing is remembered, the next view (also in the same session) asks again.
 
 - **Viewer**: a "Camera" button (only when the agent offers it) opens a window
   that first says it is waiting for the person to allow it, then shows the
-  picture; a list chooses the camera when there are several; closing the window
-  ends the view.
+  picture; a list chooses the camera when there are several (also the keys 1-9);
+  closing the window, or Escape (on the picture as on the list's bar), ends the
+  view. The bar over the picture is always dark, in its own colours (also the
+  closed list: WebKitGTK drew it as a light box with the bar's light text, light
+  grey on white, seen 2026-12-02 on Linux Mint); the open list is the desktop's
+  own (GTK theme on Linux, light or dark).
 - **Controlled computer**: the app comes to the front with "<technician> wants to
   see your camera", **Allow** / **Don't allow**, and a 30 s countdown (then it is
   refused; Escape is Don't allow). On GNOME (Wayland) a program cannot take the
@@ -146,5 +150,17 @@ uvira`), with the pictures counted every 5 s (got / waits /
     off → "blocked by Windows privacy settings", "Ask again" asks the person
     again. Two bugs found and fixed there: the helper's logs on its data pipe,
     and no log of the helper at all.
+- Live, 2026-12-02 (Ubuntu 26.04 VM: agent with two `v4l2loopback` cameras, the
+  viewer on a virtual display with Metacity, keys and clicks through xdotool,
+  screenshots; evidence `D:/nuvira-review/results-1202-dsw/cam`): before the
+  fix, Escape with the picture focused did nothing (the window's key handler took
+  only 1-9), with the bar focused it closed the window; the closed list was light
+  grey on a white box with the default GTK theme too (the theme does not matter:
+  WebKitGTK draws its own controls). After: Escape on the picture closes the
+  window, on the bar too, Escape on the open list closes only the list; the
+  closed list is drawn in the bar's colours, the open list follows the GTK theme
+  (Adwaita light and dark tried). Without a window manager (keys go to the window
+  under the pointer) the window also got the Escape meant for the open list and
+  closed: not seen with a window manager.
 - **Not tried**: macOS (needs a rented Mac with a virtual camera); a Linux
   viewer; a real camera on Linux.
