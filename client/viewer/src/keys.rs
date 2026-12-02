@@ -31,7 +31,7 @@ pub(crate) fn w3c_code(code: winit::keyboard::KeyCode, remote_mac: bool) -> Stri
         "SuperRight" => "MetaRight".into(),
         other => other.to_string(),
     };
-    if cfg!(target_os = "macos") && !remote_mac { mac_swap(name) } else { name }
+    if mac_swapped(remote_mac) { mac_swap(name) } else { name }
 }
 
 /// From a Windows viewer towards a Mac or Linux, AltGr goes through [`AltGrFix`].
@@ -92,6 +92,23 @@ impl AltGrFix {
     }
 }
 
+/// Ctrl and Alt of Ctrl+Alt+End (Ctrl+Alt+Del on the remote computer) are held,
+/// read from the keys as sent to the remote computer. From a Mac towards Windows or
+/// Linux ([`mac_swap`]) Cmd is sent as Ctrl and the Mac's own Ctrl as the Windows
+/// key: Cmd+Option+End and Ctrl+Option+End both count there. Before, the Mac's
+/// Ctrl+Option+End was not recognised and the End reached the remote computer
+/// (with the Windows key and Alt held).
+pub(crate) fn sas_modifiers_held(pressed: &std::collections::HashSet<String>, mac_swapped: bool) -> bool {
+    let held = |a: &str, b: &str| pressed.contains(a) || pressed.contains(b);
+    let ctrl = held("ControlLeft", "ControlRight") || (mac_swapped && held("MetaLeft", "MetaRight"));
+    ctrl && held("AltLeft", "AltRight")
+}
+
+/// Keys from this viewer to that remote computer go through [`mac_swap`].
+pub(crate) fn mac_swapped(remote_mac: bool) -> bool {
+    cfg!(target_os = "macos") && !remote_mac
+}
+
 /// On a Mac, Cmd does what Ctrl does on Windows and Linux (Cmd+C, Cmd+V, Cmd+Z):
 /// towards the remote computer the two are swapped. Option is already Alt.
 fn mac_swap(name: String) -> String {
@@ -114,6 +131,29 @@ mod tests {
     fn super_becomes_meta() {
         assert_eq!(w3c_code(winit::keyboard::KeyCode::SuperLeft, false), "MetaLeft");
         assert_eq!(w3c_code(winit::keyboard::KeyCode::KeyA, false), "KeyA");
+    }
+
+    #[test]
+    fn ctrl_alt_end_from_a_mac_with_ctrl_or_cmd() {
+        let keys =
+            |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<std::collections::HashSet<_>>();
+        // As sent: the Mac's Cmd+Option is Ctrl+Alt there, its Ctrl+Option is Meta+Alt.
+        assert!(sas_modifiers_held(&keys(&["ControlLeft", "AltLeft"]), true));
+        assert!(sas_modifiers_held(&keys(&["MetaLeft", "AltRight"]), true));
+        assert!(sas_modifiers_held(&keys(&["MetaRight", "AltLeft"]), true));
+        // Windows and Linux viewers, and a Mac towards a Mac: only Ctrl+Alt.
+        assert!(sas_modifiers_held(&keys(&["ControlRight", "AltLeft"]), false));
+        assert!(!sas_modifiers_held(&keys(&["MetaLeft", "AltLeft"]), false));
+        // Alt or Ctrl alone is not enough.
+        assert!(!sas_modifiers_held(&keys(&["MetaLeft"]), true));
+        assert!(!sas_modifiers_held(&keys(&["AltLeft"]), true));
+        assert!(!sas_modifiers_held(&keys(&["ControlLeft", "MetaLeft"]), true));
+    }
+
+    #[test]
+    fn only_a_mac_viewer_swaps_towards_others() {
+        assert_eq!(mac_swapped(false), cfg!(target_os = "macos"));
+        assert!(!mac_swapped(true));
     }
 
     #[test]
