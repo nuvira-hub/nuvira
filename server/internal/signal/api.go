@@ -21,7 +21,7 @@ const (
 func (s *Server) api(c *client, req *pb.ApiRequest) {
 	resp := &pb.ApiResponse{Id: req.Id}
 	if err := s.apiCall(c, req, resp); err != nil {
-		if !errors.Is(err, ext.ErrDenied) && !errors.Is(err, ext.ErrNotAvailable) {
+		if !errors.Is(err, ext.ErrDenied) && !errors.Is(err, ext.ErrNotAvailable) && !ext.IsQuiet(err) {
 			s.log.Warn("app request failed", "device", c.device.ID, "err", err)
 		}
 		resp.Result = nil

@@ -135,3 +135,15 @@ func TestMergeLimitsAndAnyLimitCoverPolicy(t *testing.T) {
 		t.Fatalf("merge %v", got)
 	}
 }
+
+// A quiet answer keeps its text for the app and can still be matched.
+func TestQuiet(t *testing.T) {
+	pending := errors.New("@server.sso_pending")
+	q := Quiet(pending)
+	if q.Error() != "@server.sso_pending" || !IsQuiet(q) || !errors.Is(q, pending) {
+		t.Fatalf("quiet answer: %q quiet=%v is=%v", q.Error(), IsQuiet(q), errors.Is(q, pending))
+	}
+	if IsQuiet(pending) || IsQuiet(ErrDenied) || IsQuiet(nil) {
+		t.Fatal("plain errors taken as quiet")
+	}
+}
