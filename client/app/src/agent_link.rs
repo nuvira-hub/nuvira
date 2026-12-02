@@ -54,14 +54,26 @@ pub(crate) fn start_service_link(app: &AppHandle) {
                             // (empty = public), also for outgoing connections.
                             ToApp::Info { server, version, update_blocked, update_stale } => {
                                 *state.service_server.lock().expect("service server") = Some(server.clone());
-                                keep_service_server(&server);
+                                let moved = keep_service_server(&server);
                                 state.update(&app, |ui| {
                                     ui.server = shown_server(&server);
+                                    // As when the person changes the server: what the app
+                                    // showed came from the old one.
+                                    if moved {
+                                        ui.account = None;
+                                        ui.books.clear();
+                                        ui.features.clear();
+                                    }
                                     ui.installed = nuvira_update::newer(&version, nuvira_update::CURRENT)
                                         .then_some(version);
                                     ui.update_blocked = update_blocked;
                                     ui.update_stale = update_stale;
-                                })
+                                });
+                                // The address book link (opened at start with the server of
+                                // the settings) and its features go to the service's server.
+                                if moved {
+                                    crate::address_book::reopen(&app);
+                                }
                             }
                             ToApp::Event { event } => on_agent_event(&app, event),
                         }
@@ -334,19 +346,23 @@ fn credential_text(viewer_name: &str, account: &str, name: &str, ok: bool) -> St
 /// access installed with another server (`service install --server`, the MSI, an
 /// older app) moved to the app's own server, often the public one, with a new ID,
 /// when the person removed it and installed it again from the app.
-fn keep_service_server(server: &str) {
+/// True when the settings had another server.
+fn keep_service_server(server: &str) -> bool {
     let shown = shown_server(server);
     let mut settings = load_settings();
     if settings.server.trim().eq_ignore_ascii_case(&shown) {
-        return;
+        return false;
     }
     info!(server = %shown, "the service's server kept in the app's settings");
     settings.server = shown;
-    // The fingerprint went with the old server: the new one is checked on first use.
+    // The fingerprint and the address book sign-in went with the old server: the new
+    // one is checked on first use (as when the person changes the server).
     settings.server_key = None;
+    settings.token = None;
     if let Err(e) = save_settings(&settings) {
         warn!("settings not saved: {e:#}");
     }
+    true
 }
 
 /// Server as shown in the settings: empty for the public one.

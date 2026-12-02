@@ -247,6 +247,19 @@ pub fn restore(app: &AppHandle) {
     });
 }
 
+/// The service's agent moved the app to another server: the link opened with the old
+/// one (at start, from the settings) is dropped, then the books are loaded from the new.
+pub fn reopen(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        *app.state::<NuviraApp>().address_book.client.lock().await = None;
+        if let Err(e) = refresh(&app).await {
+            warn!("address book not loaded: {e}");
+            app.state::<NuviraApp>().update(&app, |ui| ui.address_book_error = Some(e));
+        }
+    });
+}
+
 /// The books are read again every 30 s: who is online changes.
 pub fn start_presence(app: &AppHandle) {
     let app = app.clone();
