@@ -650,6 +650,7 @@
   "server.recording_name": "nom non valide pour un enregistrement",
   "server.recording_too_large": "l'enregistrement est plus grand que ce que le serveur accepte",
   "server.recording_busy": "cet enregistrement est déjà en cours de réception",
+  "server.recording_no_space": "le serveur n'a pas de place pour l'enregistrement pour le moment : il sera envoyé de nouveau plus tard",
   "server.upload_failed": "le serveur n'a pas pu enregistrer le fichier",
 
   "perm.input": "Clavier et souris",

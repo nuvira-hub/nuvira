@@ -650,6 +650,7 @@
   "server.recording_name": "nombre no válido para una grabación",
   "server.recording_too_large": "la grabación es más grande de lo que acepta el servidor",
   "server.recording_busy": "esta grabación ya se está recibiendo",
+  "server.recording_no_space": "el servidor no tiene espacio para la grabación ahora mismo: se enviará de nuevo más tarde",
   "server.upload_failed": "el servidor no pudo guardar el archivo",
 
   "perm.input": "Teclado y ratón",
