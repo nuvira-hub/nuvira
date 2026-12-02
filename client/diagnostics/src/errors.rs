@@ -2,7 +2,7 @@
 //! (counted, the top sources) and the automatic services that are not
 //! running, both through `nuvira_systools` (S2).
 
-use nuvira_proto::v1::{ErrorSource, LogEntry, LogQuery, RecentErrors, ServiceInfo};
+use nuvira_proto::v1::{ErrorSource, LogEntries, LogEntry, LogQuery, RecentErrors, ServiceInfo};
 use std::collections::HashMap;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -12,7 +12,10 @@ const TOP_SOURCES: usize = 5;
 const MAX_FAILED: usize = 20;
 /// Longest last message of a source, in characters.
 const MESSAGE_CHARS: usize = 300;
-/// Most entries read per log (the most `LogQuery` allows).
+/// Most entries read per log (the most `LogQuery` allows). A log with more
+/// errors than this is counted as `LIMIT` and the count marked as a lower
+/// bound (`errors_capped`, "1000+"): counting them all would mean reading
+/// every entry of a noisy log (a Mac logged 2.27 million errors in 2.3 hours).
 const LIMIT: u32 = 1000;
 
 /// The logs counted: Windows System and Application, elsewhere the default one.
@@ -31,6 +34,7 @@ fn read(seconds: i64) -> RecentErrors {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let mut entries = Vec::new();
     let mut error = String::new();
+    let mut errors_capped = false;
     for source in SOURCES {
         let query = LogQuery {
             source: source.to_string(),
@@ -40,13 +44,17 @@ fn read(seconds: i64) -> RecentErrors {
             ..Default::default()
         };
         match nuvira_systools::logs(&query) {
-            Ok(list) => entries.extend(list.entries),
+            Ok(list) => {
+                errors_capped |= capped(&list);
+                entries.extend(list.entries);
+            }
             Err(e) => {
                 tracing::debug!(source, error = %e, "diagnostics: log not read");
                 error = e.0;
             }
         }
     }
+    let logs_ms = started.elapsed().as_millis() as u64;
     // One log read is enough to count: the error is only for none at all.
     if !entries.is_empty() {
         error.clear();
@@ -61,11 +69,21 @@ fn read(seconds: i64) -> RecentErrors {
     };
     tracing::debug!(
         errors = errors_24h,
+        capped = errors_capped,
+        logs_ms,
         failed = failed_services.len(),
         ms = started.elapsed().as_millis() as u64,
         "diagnostics: recent errors read"
     );
-    RecentErrors { errors_24h, top_sources, failed_services, error }
+    RecentErrors { errors_24h, top_sources, failed_services, error, errors_capped }
+}
+
+/// Whether a log had more errors than were read: `nuvira_systools::logs`
+/// says so with `truncated` (more entries matched than `limit`, or the read
+/// stopped at its time limit). A log with exactly `LIMIT` errors is not
+/// truncated: its count is exact.
+pub(crate) fn capped(list: &LogEntries) -> bool {
+    list.truncated
 }
 
 /// The count of error entries and the sources with most of them (each with
@@ -178,6 +196,19 @@ mod tests {
     }
 
     #[test]
+    fn a_full_log_is_a_lower_bound() {
+        let full: Vec<LogEntry> = (0..LIMIT as i64).map(|i| entry("noisy", i, "x")).collect();
+        let exact = LogEntries { entries: full.clone(), truncated: false, ..Default::default() };
+        let more = LogEntries { entries: full, truncated: true, ..Default::default() };
+        // Exactly LIMIT errors: the count is exact.
+        assert!(!capped(&exact));
+        // More matched than were read: LIMIT is a lower bound.
+        assert!(capped(&more));
+        assert_eq!(aggregate(&more.entries).0, LIMIT);
+        assert!(!capped(&LogEntries::default()));
+    }
+
+    #[test]
     fn long_messages_are_cut() {
         let long = "é".repeat(400);
         let (_, top) = aggregate(&[entry("x", 1, &long)]);
@@ -222,9 +253,11 @@ mod tests {
         assert!(r.top_sources.len() <= TOP_SOURCES);
         assert!(r.failed_services.len() <= MAX_FAILED);
         assert!(r.top_sources.iter().map(|s| s.count).sum::<u32>() <= r.errors_24h);
+        assert!(r.errors_24h <= LIMIT * SOURCES.len() as u32);
         eprintln!(
-            "errors_24h {} sources {} failed services {} error {:?}",
+            "errors_24h {} capped {} sources {} failed services {} error {:?}",
             r.errors_24h,
+            r.errors_capped,
             r.top_sources.len(),
             r.failed_services.len(),
             r.error
