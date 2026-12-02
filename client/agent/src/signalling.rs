@@ -766,16 +766,28 @@ async fn relayed_session(
         local: None,
     };
     let mut ended_by = EndedBy::Session;
-    let result = tokio::select! {
-        r = async {
+    let result = {
+        // Pinned here, not moved into the select: when the session is ended from
+        // outside (the agent leaving, the person at the PC), the viewer gets the
+        // close with its reason before the session is taken down (`run` dropped
+        // at the end of this block). Taking it down ends its streams, and can
+        // take seconds: at a sign-out the desktop's portal is going away. A
+        // viewer that saw the streams end first ended the session without the
+        // reason (the web page after 0.5 s, the desktop viewer at once), so it
+        // never connected again to the sign-in screen's agent.
+        let run = std::pin::pin!(async {
             match request.join {
                 true => watched(&conn, shared::guest_session(conn.clone(), streams, &gate)).await,
                 false => session(conn.clone(), streams, &ctx.config, Some(&gate), None).await,
             }
-        } => r,
-        _ = ctx.end_session.notified() => {
-            ended_by = crate::ended_by_notice(ctx);
-            Ok(())
+        });
+        tokio::select! {
+            r = run => r,
+            _ = ctx.end_session.notified() => {
+                ended_by = crate::ended_by_notice(ctx);
+                endpoint.close(0u32.into(), &gate.close_reason(&Ok(()), ended_by));
+                Ok(())
+            }
         }
     };
     let result = normal_end(result);

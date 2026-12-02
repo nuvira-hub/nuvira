@@ -337,11 +337,16 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
             local: Some(LocalViewer { guess_key: guess_key.clone(), verified }),
         };
         let mut ended_by = EndedBy::Session;
-        let result = tokio::select! {
-            r = session(conn.clone(), streams, &ctx.config, Some(&gate), None) => r,
-            _ = ctx.end_session.notified() => {
-                ended_by = crate::ended_by_notice(ctx);
-                Ok(())
+        let result = {
+            // The reason before the session is taken down, as in `signalling`.
+            let run = std::pin::pin!(session(conn.clone(), streams, &ctx.config, Some(&gate), None));
+            tokio::select! {
+                r = run => r,
+                _ = ctx.end_session.notified() => {
+                    ended_by = crate::ended_by_notice(ctx);
+                    conn.close(0u32.into(), &gate.close_reason(&Ok(()), ended_by));
+                    Ok(())
+                }
             }
         };
         let result = normal_end(result);
