@@ -1045,37 +1045,50 @@ mod tests {
         assert_eq!(choose(&mac, s(1920, 1050)), Some(s(1920, 1080)));
     }
 
-    /// Windows: a 1080p laptop panel as Intel lists it (sizes only), and a small window.
+    /// Windows: the modes of two 1080p monitors on Intel graphics (PC-STUDIO-NUC,
+    /// read with the `resolution` tool, 2026-12-03), and small windows.
     #[test]
     fn windows_modes() {
         #[rustfmt::skip]
-        let win = [
-            s(640, 480), s(800, 600), s(1024, 768), s(1152, 864), s(1176, 664), s(1280, 600),
-            s(1280, 720), s(1280, 768), s(1280, 800), s(1280, 960), s(1280, 1024), s(1360, 768),
-            s(1366, 768), s(1400, 1050), s(1440, 900), s(1600, 900), s(1680, 1050), s(1920, 1080),
+        let first = [
+            s(320, 200), s(320, 240), s(400, 300), s(512, 384), s(640, 400), s(640, 480), s(720, 480),
+            s(720, 576), s(800, 600), s(1024, 768), s(1152, 864), s(1280, 600), s(1280, 720),
+            s(1280, 768), s(1280, 800), s(1280, 960), s(1280, 1024), s(1360, 768), s(1366, 768),
+            s(1400, 1050), s(1440, 900), s(1600, 900), s(1680, 1050), s(1920, 1080),
         ];
-        assert_eq!(choose(&win, s(1280, 720)), Some(s(1280, 720)));
-        assert_eq!(choose(&win, s(1918, 1017)), Some(s(1920, 1080)));
-        assert_eq!(choose(&win, s(1430, 890)), Some(s(1440, 900)));
-        // A 16:9 window smaller than every mode of 800x600 and up: 1176x664 is the
-        // 16:9 one (0.2% off), 800x600 and 1024x768 are 4:3.
-        assert_eq!(choose(&win, s(600, 338)), Some(s(1176, 664)));
-        // A 16:10 one: 1280x800.
-        assert_eq!(choose(&win, s(600, 375)), Some(s(1280, 800)));
+        #[rustfmt::skip]
+        let second = [
+            s(640, 480), s(720, 480), s(720, 576), s(800, 600), s(1024, 768), s(1280, 720),
+            s(1280, 960), s(1280, 1024), s(1440, 900), s(1680, 1050), s(1920, 1080),
+        ];
+        assert_eq!(choose(&first, s(1280, 720)), Some(s(1280, 720)));
+        assert_eq!(choose(&first, s(1918, 1017)), Some(s(1920, 1080)));
+        assert_eq!(choose(&first, s(1430, 890)), Some(s(1440, 900)));
+        // Every mode of 800x600 and up too large: the window's shape (800x600 before).
+        assert_eq!(choose(&first, s(600, 338)), Some(s(1280, 720)));
+        assert_eq!(choose(&first, s(600, 375)), Some(s(1280, 800)));
+        assert_eq!(choose(&first, s(600, 450)), Some(s(800, 600)));
+        assert_eq!(choose(&second, s(600, 338)), Some(s(1280, 720)));
+        // No 1280x800 there: the smallest 16:10 one.
+        assert_eq!(choose(&second, s(600, 375)), Some(s(1440, 900)));
     }
 
-    /// Linux X11: Mint's virtual screen (VirtualBox/QEMU style list) and a small window.
+    /// Linux X11: the modes of Mint's virtual screen (VM .197, 2026-12-03), and
+    /// small windows: the same choices as the live test with the `resolution` tool.
     #[test]
     fn x11_modes() {
         #[rustfmt::skip]
         let x11 = [
-            s(640, 480), s(800, 600), s(1024, 768), s(1280, 720), s(1280, 768), s(1280, 800),
-            s(1280, 960), s(1280, 1024), s(1360, 768), s(1400, 1050), s(1440, 900), s(1600, 900),
-            s(1600, 1200), s(1680, 1050), s(1920, 1080), s(1920, 1200), s(2560, 1440), s(2560, 1600),
+            s(640, 480), s(800, 600), s(1024, 768), s(1280, 768), s(1280, 800), s(1280, 960),
+            s(1280, 1024), s(1360, 768), s(1400, 1050), s(1440, 900), s(1600, 1200), s(1680, 1050),
+            s(1792, 1344), s(1856, 1392), s(1920, 1080), s(1920, 1200), s(1920, 1440), s(2048, 1152),
+            s(2560, 1080), s(3840, 2160), s(4096, 2160), s(5120, 2160),
         ];
-        assert_eq!(choose(&x11, s(1280, 720)), Some(s(1280, 720)));
+        assert_eq!(choose(&x11, s(1280, 720)), Some(s(1360, 768)));
         assert_eq!(choose(&x11, s(1264, 840)), Some(s(1280, 800)));
-        assert_eq!(choose(&x11, s(600, 338)), Some(s(1280, 720)));
+        // Every mode too large: 16:9, 16:10 and 4:3 windows (800x600 for all before).
+        assert_eq!(choose(&x11, s(600, 338)), Some(s(1360, 768)));
+        assert_eq!(choose(&x11, s(600, 375)), Some(s(1280, 800)));
         assert_eq!(choose(&x11, s(600, 450)), Some(s(800, 600)));
     }
 }
