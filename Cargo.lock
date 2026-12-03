@@ -3908,6 +3908,7 @@ name = "nuvira-input"
 version = "0.99.8"
 dependencies = [
  "anyhow",
+ "block2 0.6.2",
  "core-foundation 0.10.1",
  "core-graphics 0.25.0",
  "dispatch2",
