@@ -116,6 +116,8 @@ impl App {
                 if let Some(name) = self.reverse_of.clone() {
                     if let Some(window) = &self.window {
                         window.set_title(&tf("viewer.reverse_title", &[("name", &name)]));
+                        #[cfg(target_os = "macos")]
+                        crate::order_front_regardless(window);
                     }
                     self.notice(&tf("viewer.reverse_notice", &[("name", &name)]), false);
                 }
