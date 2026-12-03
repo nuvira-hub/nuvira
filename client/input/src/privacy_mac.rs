@@ -11,6 +11,10 @@
 //!   process, see `nuvira_capture::hide_process`). The windows start transparent
 //!   and turn black only once the capture leaves them out, so the technician never
 //!   sees them; `NSWindowSharingNone` is set as well.
+//! - Screens added, removed or with a new mode while privacy mode is on: the
+//!   child makes one window per screen again (macOS's screen-change notification,
+//!   and a check every second), the new ones before the old ones are closed.
+//!   They belong to the same process, so the capture leaves them out too.
 //! - Local mouse and keyboard: an active event tap in the agent's session drops
 //!   every event without [`INJECTED_TAG`] in its user-data field (set on the
 //!   events NuviraHub injects). It needs the Accessibility permission, which
@@ -217,19 +221,44 @@ pub fn overlay_if_asked() {
 }
 
 mod overlay {
+    use std::cell::RefCell;
+    use std::ptr::NonNull;
+    use std::time::Duration;
+
+    use block2::RcBlock;
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSFont, NSScreen,
-        NSTextAlignment, NSTextField, NSWindow, NSWindowCollectionBehavior, NSWindowSharingType,
-        NSWindowStyleMask,
+        NSApplication, NSApplicationActivationPolicy, NSApplicationDidChangeScreenParametersNotification,
+        NSBackingStoreType, NSColor, NSFont, NSScreen, NSTextAlignment, NSTextField, NSWindow,
+        NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
     };
-    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    use objc2_foundation::{
+        NSNotification, NSNotificationCenter, NSOperationQueue, NSPoint, NSRect, NSSize, NSString,
+    };
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         /// Level of the windows above everything but the cursor (`CGShieldingWindowLevel`).
         fn CGShieldingWindowLevel() -> i32;
+    }
+
+    /// How often the windows are checked against the screens, besides the
+    /// screen-change notification (a missed or early notification).
+    const CHECK_EVERY: Duration = Duration::from_secs(1);
+
+    /// The black windows, on the main thread.
+    struct Screens {
+        message: String,
+        /// The agent said "show": the capture leaves this process out, new windows are black at once.
+        shown: bool,
+        /// Screen frames the windows were made for.
+        frames: Vec<NSRect>,
+        windows: Vec<Retained<NSWindow>>,
+    }
+
+    thread_local! {
+        static SCREENS: RefCell<Option<Screens>> = const { RefCell::new(None) };
     }
 
     pub fn run(message: &str) -> ! {
@@ -240,11 +269,38 @@ mod overlay {
         let app = NSApplication::sharedApplication(mtm);
         // No Dock icon, no menu bar of its own.
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        let frames = screen_frames(mtm);
         let windows: Vec<Retained<NSWindow>> =
-            NSScreen::screens(mtm).iter().map(|screen| black_window(mtm, screen.frame(), message)).collect();
+            frames.iter().map(|&frame| black_window(mtm, frame, message, 0.0)).collect();
         let numbers: Vec<String> = windows.iter().map(|w| w.windowNumber().to_string()).collect();
+        SCREENS.set(Some(Screens { message: message.to_owned(), shown: false, frames, windows }));
         println!("ready {}", numbers.join(" "));
         let _ = std::io::Write::flush(&mut std::io::stdout());
+
+        // Screens added, removed or with a new mode: one window per screen again,
+        // at once on macOS's notification and at the latest at the next check.
+        let block = RcBlock::new(|_: NonNull<NSNotification>| {
+            // SAFETY: the observer runs on the main queue.
+            follow_screens(unsafe { MainThreadMarker::new_unchecked() });
+        });
+        // SAFETY: a static notification name, no object, the main queue; the observer lives as long as the process.
+        let _observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidChangeScreenParametersNotification),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &block,
+            )
+        };
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(CHECK_EVERY);
+                dispatch2::DispatchQueue::main().exec_async(|| {
+                    // SAFETY: work given to the main queue runs on the main thread.
+                    follow_screens(unsafe { MainThreadMarker::new_unchecked() });
+                });
+            }
+        });
 
         std::thread::spawn(|| {
             let stdin = std::io::stdin();
@@ -255,11 +311,14 @@ mod overlay {
                     Ok(0) | Err(_) => std::process::exit(0),
                     Ok(_) if line.trim() == "show" => {
                         dispatch2::DispatchQueue::main().exec_async(|| {
-                            // SAFETY: work given to the main queue runs on the main thread.
-                            let mtm = unsafe { MainThreadMarker::new_unchecked() };
-                            for window in NSApplication::sharedApplication(mtm).windows().iter() {
-                                window.setAlphaValue(1.0);
-                            }
+                            SCREENS.with_borrow_mut(|screens| {
+                                if let Some(screens) = screens {
+                                    screens.shown = true;
+                                    for window in &screens.windows {
+                                        window.setAlphaValue(1.0);
+                                    }
+                                }
+                            });
                         });
                     }
                     Ok(_) => {}
@@ -267,11 +326,50 @@ mod overlay {
             }
         });
         app.run();
-        drop(windows);
+        SCREENS.set(None);
         std::process::exit(0);
     }
 
-    fn black_window(mtm: MainThreadMarker, frame: NSRect, message: &str) -> Retained<NSWindow> {
+    fn screen_frames(mtm: MainThreadMarker) -> Vec<NSRect> {
+        NSScreen::screens(mtm).iter().map(|screen| screen.frame()).collect()
+    }
+
+    fn same_frames(a: &[NSRect], b: &[NSRect]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a == b)
+    }
+
+    /// Makes the windows match the screens: new windows when the screens changed
+    /// (the new ones first, then the old ones closed, so no screen is ever left
+    /// uncovered), a window put back where it belongs when macOS moved it.
+    fn follow_screens(mtm: MainThreadMarker) {
+        SCREENS.with_borrow_mut(|screens| {
+            let Some(screens) = screens else { return };
+            let frames = screen_frames(mtm);
+            if same_frames(&frames, &screens.frames) {
+                for (window, &frame) in screens.windows.iter().zip(&frames) {
+                    if window.frame() != frame {
+                        window.setFrame_display(frame, true);
+                    }
+                }
+                return;
+            }
+            let alpha = if screens.shown { 1.0 } else { 0.0 };
+            let windows: Vec<Retained<NSWindow>> =
+                frames.iter().map(|&frame| black_window(mtm, frame, &screens.message, alpha)).collect();
+            for old in std::mem::replace(&mut screens.windows, windows) {
+                old.orderOut(None);
+                old.close();
+            }
+            let sizes: Vec<String> = frames
+                .iter()
+                .map(|f| format!("{},{} {}x{}", f.origin.x, f.origin.y, f.size.width, f.size.height))
+                .collect();
+            eprintln!("privacy overlay: screens changed, black windows made again: {}", sizes.join("; "));
+            screens.frames = frames;
+        });
+    }
+
+    fn black_window(mtm: MainThreadMarker, frame: NSRect, message: &str, alpha: f64) -> Retained<NSWindow> {
         // SAFETY: plain window creation on the main thread; released by `Retained`.
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -287,6 +385,9 @@ mod overlay {
         window.setBackgroundColor(Some(&NSColor::blackColor()));
         window.setOpaque(false);
         window.setHasShadow(false);
+        // No fade or zoom when shown or closed: a window made again covers its
+        // screen at once (seen: 97% of a screen for a moment with the default).
+        window.setAnimationBehavior(NSWindowAnimationBehavior::None);
         window.setIgnoresMouseEvents(true);
         window.setSharingType(NSWindowSharingType::None);
         window.setCollectionBehavior(
@@ -295,8 +396,9 @@ mod overlay {
                 | NSWindowCollectionBehavior::FullScreenAuxiliary
                 | NSWindowCollectionBehavior::IgnoresCycle,
         );
-        // Transparent until the capture leaves it out ("show" from the agent).
-        window.setAlphaValue(0.0);
+        // Transparent until the capture leaves it out ("show" from the agent);
+        // windows made again later are black at once.
+        window.setAlphaValue(alpha);
 
         let label = NSTextField::wrappingLabelWithString(&NSString::from_str(message), mtm);
         label.setTextColor(Some(&NSColor::whiteColor()));

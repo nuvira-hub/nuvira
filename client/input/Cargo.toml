@@ -42,6 +42,8 @@ tokio = { workspace = true, features = ["rt"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The black windows follow screen changes (NSNotificationCenter observer block).
+block2 = "0.6"
 core-foundation = "0.10"
 core-graphics = { version = "0.25", features = ["highsierra"] }
 dispatch2 = "0.3"
