@@ -174,6 +174,12 @@ W11 VM (W11-NUVIRATEST), a nuvira-server on the VM itself (127.0.0.1:21196) serv
 - `service.json` made read-only, so that the installation fails after the stop: stopped at 15:24:18, "update failed: writing ...service.json: Access is denied", "service started again on the program in place" at 15:24:19, rescue task removed.
 Afterwards the VM was put back as it was (0.99.6, `nuvira.old.exe` 0.99.5, the service's configuration, policies and backup with the same SHA-256 as before, the same ID on its usual server) and the test files removed.
 
+## Test of 2026-12-03 (Mac, official releases)
+
+Rented Mac mini M1, macOS 27.2.1, only files of the GitHub releases (no test key): 0.99.7 installed, 0.99.8 offered by a Pro server whose console published the release's update zip, or by the public server.
+- **Whole Mac** (0.99.7 package): the system service updated the app 2 minutes after it started, the person's agent came back with the same ID and macOS kept Screen Recording and Accessibility; with the 0.28.0 manifest (no publication time) it logged "updates may be held back".
+- **A person's installation** (the app copied from the dmg as a download from Safari, unattended access installed): with the 0.28.0 manifest the agent wrote `update-stale` and the app connected to it showed "Updates may be held back: the newest version your server offers (0.28.0) has no publication date…"; with 0.99.8 offered the agent replaced the app in 2 minutes, the notice gave way to "NuviraHub 0.99.8 has been installed" with Restart, same ID and no keychain question. The same from the public server over `https://connect.nuvirahub.dev/nuvira/update/` (0.99.7 → 0.99.8 in 4 s after the check). Removing unattended access and the app and installing both again from the dmg kept the ID with no keychain question: the Developer ID app keeps its Keychain device key across updates and reinstalls.
+
 ## To do
 
 - The server could fetch new versions from GitHub Releases by itself once the repository is public.
