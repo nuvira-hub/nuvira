@@ -159,32 +159,58 @@ impl Default for EncoderSettings {
 pub const LTR_SLOTS: u8 = 2;
 
 /// The largest picture an encoder takes ([`VideoEncoder::max_size`]): its longer
-/// side, its shorter side (so an upright screen gets the same rule) and its area
-/// in pixels.
+/// side, its shorter side (so an upright screen gets the same rule), its area in
+/// pixels and its area in 16x16 macroblocks (the picture rounded up to them, as the
+/// H.264 levels count it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SizeLimit {
     pub long_side: u32,
     pub short_side: u32,
     pub area: u64,
+    pub macroblocks: u32,
+}
+
+/// Macroblocks of H.264 level 5.1 and 5.2 (MaxFS): OpenH264, every viewer's default
+/// decoder, refuses a larger picture ("OpenH264 decoding" at every frame), whatever
+/// level the encoder writes: 3360x2808 (36,960) was refused, 3344x2816 (36,784)
+/// decoded (Media Foundation on Intel UHD, 2026-12-03).
+pub const LEVEL_5_MACROBLOCKS: u32 = 36_864;
+
+/// Macroblocks of a `width` x `height` picture.
+pub fn macroblocks(width: u32, height: u32) -> u32 {
+    width.div_ceil(16) * height.div_ceil(16)
 }
 
 impl SizeLimit {
     /// H.264 level 5.1 (36 864 macroblocks, 4096x2304) and 4096 on a side: the
     /// hardware encoders' limit. All the screens side by side go beyond it (two 4K
     /// screens, or a Mac's screens at the Retina scale: 6400x2160 was refused by
-    /// VideoToolbox, which then failed every frame).
-    pub const DEFAULT: Self = Self::sides(4096, 4096).with_area(36_864 * 256);
+    /// VideoToolbox, which then failed every frame). The macroblocks count too: a
+    /// 4K screen above a 1080p one ("All", 3840x3240) became 3344x2822, within the
+    /// area in pixels but 36,993 macroblocks, which OpenH264 refused.
+    pub const DEFAULT: Self = Self::sides(4096, 4096)
+        .with_area(LEVEL_5_MACROBLOCKS as u64 * 256)
+        .with_macroblocks(LEVEL_5_MACROBLOCKS);
     /// OpenH264 (the `openh264` crate's own check, before the library's): 3840x2160,
     /// or 2160x3840 upright.
     pub const OPENH264: Self = Self::sides(3840, 2160);
 
     /// `long` x `short` (area: their product).
     pub const fn sides(long: u32, short: u32) -> Self {
-        Self { long_side: long, short_side: short, area: long as u64 * short as u64 }
+        Self {
+            long_side: long,
+            short_side: short,
+            area: long as u64 * short as u64,
+            macroblocks: long.div_ceil(16) * short.div_ceil(16),
+        }
     }
 
     const fn with_area(self, area: u64) -> Self {
         Self { area, ..self }
+    }
+
+    const fn with_macroblocks(self, macroblocks: u32) -> Self {
+        Self { macroblocks, ..self }
     }
 
     /// Does a `width` x `height` picture fit?
@@ -192,6 +218,7 @@ impl SizeLimit {
         width.max(height) <= self.long_side
             && width.min(height) <= self.short_side
             && u64::from(width) * u64::from(height) <= self.area
+            && macroblocks(width, height) <= self.macroblocks
     }
 }
 
@@ -203,15 +230,26 @@ pub fn encoded_size(width: u32, height: u32, (vw, vh): (u32, u32), limit: SizeLi
     let fit_limit = (f64::from(limit.long_side) / f64::from(long))
         .min(f64::from(limit.short_side) / f64::from(short))
         .min((limit.area as f64 / (f64::from(width) * f64::from(height)).max(1.0)).sqrt());
-    if (vw == 0 || vh == 0 || (vw >= width && vh >= height)) && fit_limit >= 1.0 {
+    if (vw == 0 || vh == 0 || (vw >= width && vh >= height))
+        && fit_limit >= 1.0
+        && macroblocks(width, height) <= limit.macroblocks
+    {
         return (width, height);
     }
     let mut scale = fit_limit.min(1.0);
     if vw > 0 && vh > 0 {
         scale = scale.min(f64::from(vw) / f64::from(width)).min(f64::from(vh) / f64::from(height));
     }
-    let fit = |n: u32| (((f64::from(n) * scale).round() as u32) & !1).max(64).min(n);
-    (fit(width), fit(height))
+    let fit = |scale: f64, n: u32| (((f64::from(n) * scale).round() as u32) & !1).max(64).min(n);
+    // Rounded up to macroblocks a picture within the area can still have too many
+    // of them: a little smaller until it fits.
+    loop {
+        let size = (fit(scale, width), fit(scale, height));
+        if macroblocks(size.0, size.1) <= limit.macroblocks || size.0.min(size.1) <= 64 {
+            return size;
+        }
+        scale *= 0.995;
+    }
 }
 
 /// Process-wide: one encoder pipeline at a time (see [`dmabuf_import_modifiers`]).
