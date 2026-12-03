@@ -46,11 +46,18 @@ const MIN: Size = Size { width: 800, height: 600 };
 /// (tried on PC-LABORATORIO and Mint, 2026-11-09).
 const MAX_SHRINK: f64 = 0.85;
 
+/// Aspect ratios this close (natural log of their quotient, about 3%) count as the
+/// same shape when every mode is too large: 1366x768 and 1360x768 are 16:9, while
+/// 16:10 (10% off) and 4:3 are other shapes.
+const SAME_SHAPE: f64 = 0.03;
+
 /// The mode for an area of `target` pixels: the one that fills it best once fitted
 /// in it, among those it shrinks by at most [`MAX_SHRINK`]; a shrunk mode counts a
 /// little less (blurrier text), so an exact fit wins at equal size, then the shape
-/// closest to the area's. When every mode is larger than that, the smallest.
-/// `None` without modes.
+/// closest to the area's. When every mode is larger than that, the shape closest to
+/// the area's first (within [`SAME_SHAPE`]), then the smallest of that shape: a 16:9
+/// window takes 1920x1080 rather than 1600x1200 (a Retina screen of the Mac whose
+/// modes are all larger than the window, 2026-12-03). `None` without modes.
 pub fn choose(modes: &[Size], target: Size) -> Option<Size> {
     let large: Vec<Size> =
         modes.iter().copied().filter(|m| m.width >= MIN.width && m.height >= MIN.height).collect();
@@ -67,7 +74,10 @@ pub fn choose(modes: &[Size], target: Size) -> Option<Size> {
         .iter()
         .filter(|m| scale(m) >= MAX_SHRINK)
         .max_by(|a, b| score(a).total_cmp(&score(b)).then(off_shape(b).total_cmp(&off_shape(a))))
-        .or_else(|| modes.iter().min_by_key(|m| area(m)))
+        .or_else(|| {
+            let closest = modes.iter().map(off_shape).min_by(f64::total_cmp)?;
+            modes.iter().filter(|m| off_shape(m) <= closest + SAME_SHAPE).min_by_key(|m| area(m))
+        })
         .copied()
 }
 
@@ -1003,11 +1013,69 @@ mod tests {
     }
 
     #[test]
-    fn smallest_when_none_fits() {
-        assert_eq!(choose(&MODES, s(500, 400)), Some(s(800, 600)));
+    fn smallest_of_the_closest_shape_when_none_fits() {
+        // A 4:3 area: 800x600 and 1024x768 are 4:3, the smallest.
+        assert_eq!(choose(&MODES, s(480, 360)), Some(s(800, 600)));
+        // A 5:4 area: 1280x1024 is 5:4, the 4:3 modes are 6% off.
+        assert_eq!(choose(&MODES, s(500, 400)), Some(s(1280, 1024)));
+        // A 16:9 area: 1280x720 (exactly 16:9), not 800x600.
+        assert_eq!(choose(&MODES, s(640, 360)), Some(s(1280, 720)));
+        // 1366x768 and 1360x768 are the same shape: the smaller.
+        assert_eq!(choose(&[s(1366, 768), s(1360, 768), s(1024, 768)], s(640, 360)), Some(s(1360, 768)));
         let tiny = [s(320, 200), s(640, 480), s(800, 600), s(1024, 768)];
         assert_eq!(choose(&tiny, s(700, 500)), Some(s(800, 600)));
         assert_eq!(choose(&tiny[..2], s(500, 400)), Some(s(320, 200)));
         assert_eq!(choose(&[], s(500, 400)), None);
+    }
+
+    /// The Retina virtual screen of the Mac test of 2026-12-03 (CGVirtualDisplay,
+    /// 1280x720 points at 2x): its usable 2x modes in pixels, a 1213x731 viewer area.
+    /// 1600x1200 was taken before; 1920x1080 is the 16:9 one.
+    #[test]
+    fn mac_retina_modes_take_the_window_shape() {
+        let mac = [s(1600, 1200), s(1920, 1080), s(2560, 1440)];
+        assert_eq!(choose(&mac, s(1213, 731)), Some(s(1920, 1080)));
+        // A 4:3 window keeps the 4:3 mode.
+        assert_eq!(choose(&mac, s(1000, 750)), Some(s(1600, 1200)));
+        // A MacBook Air panel (2560x1664) at 2x: 16:10-ish modes; a 16:9 window takes
+        // the smallest of the shape closest to it.
+        let air = [s(2048, 1330), s(2560, 1664), s(2940, 1912), s(3420, 2224)];
+        assert_eq!(choose(&air, s(1213, 731)), Some(s(2048, 1330)));
+        // A window large enough: the normal rule, unchanged.
+        assert_eq!(choose(&mac, s(1920, 1050)), Some(s(1920, 1080)));
+    }
+
+    /// Windows: a 1080p laptop panel as Intel lists it (sizes only), and a small window.
+    #[test]
+    fn windows_modes() {
+        #[rustfmt::skip]
+        let win = [
+            s(640, 480), s(800, 600), s(1024, 768), s(1152, 864), s(1176, 664), s(1280, 600),
+            s(1280, 720), s(1280, 768), s(1280, 800), s(1280, 960), s(1280, 1024), s(1360, 768),
+            s(1366, 768), s(1400, 1050), s(1440, 900), s(1600, 900), s(1680, 1050), s(1920, 1080),
+        ];
+        assert_eq!(choose(&win, s(1280, 720)), Some(s(1280, 720)));
+        assert_eq!(choose(&win, s(1918, 1017)), Some(s(1920, 1080)));
+        assert_eq!(choose(&win, s(1430, 890)), Some(s(1440, 900)));
+        // A 16:9 window smaller than every mode of 800x600 and up: 1176x664 is the
+        // 16:9 one (0.2% off), 800x600 and 1024x768 are 4:3.
+        assert_eq!(choose(&win, s(600, 338)), Some(s(1176, 664)));
+        // A 16:10 one: 1280x800.
+        assert_eq!(choose(&win, s(600, 375)), Some(s(1280, 800)));
+    }
+
+    /// Linux X11: Mint's virtual screen (VirtualBox/QEMU style list) and a small window.
+    #[test]
+    fn x11_modes() {
+        #[rustfmt::skip]
+        let x11 = [
+            s(640, 480), s(800, 600), s(1024, 768), s(1280, 720), s(1280, 768), s(1280, 800),
+            s(1280, 960), s(1280, 1024), s(1360, 768), s(1400, 1050), s(1440, 900), s(1600, 900),
+            s(1600, 1200), s(1680, 1050), s(1920, 1080), s(1920, 1200), s(2560, 1440), s(2560, 1600),
+        ];
+        assert_eq!(choose(&x11, s(1280, 720)), Some(s(1280, 720)));
+        assert_eq!(choose(&x11, s(1264, 840)), Some(s(1280, 800)));
+        assert_eq!(choose(&x11, s(600, 338)), Some(s(1280, 720)));
+        assert_eq!(choose(&x11, s(600, 450)), Some(s(800, 600)));
     }
 }
