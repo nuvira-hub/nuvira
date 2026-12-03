@@ -12,10 +12,17 @@
 //! file's contents, or, for a folder, with what it holds; the attribute is
 //! removed at the end. Pasting again elsewhere fills that copy too.
 //!
+//! Pasted into a folder macOS protects (Desktop, Documents, Downloads, iCloud
+//! Drive, other volumes), the first look at the copy brings up macOS's "would
+//! like to access files in your ... folder" question. With "Don't Allow" the
+//! attribute cannot be read: a new entry with the name of one of the offered
+//! ones is then taken for the refused copy, removed if it can be (an empty
+//! folder or file), and the other side is told ([`RemoteFiles::refused`]).
+//!
 //! Nothing here needs the main thread or a run loop: the pasteboard is written
 //! with the file URLs at once, and the events come on a dispatch queue.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -31,6 +38,9 @@ use crate::share::{RemoteFiles, fetch_to_file};
 
 /// The extended attribute that marks a placeholder (and Finder's copies of it).
 const MARK: &str = "com.nuvirahub.paste";
+/// The events of one refused paste come within this time; a paste on the same
+/// path after it (Finder's "Replace") is reported again.
+const REFUSED_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
 // FSEvents (CoreServices), from FSEvents.h.
 type StreamRef = *mut c_void;
@@ -92,6 +102,9 @@ struct Shared {
     /// Pasted copies already being filled, by path and inode (the same copy
     /// gives several events; a copy pasted again over it is a new inode).
     filling: HashSet<(PathBuf, u64)>,
+    /// Copies the system did not let us open, when they were reported (per
+    /// offer): one paste gives several events, a paste again later is told again.
+    refused: HashMap<PathBuf, std::time::Instant>,
 }
 
 /// The pasteboard side of the other side's files, for the clipboard thread.
@@ -181,7 +194,9 @@ impl MacOffer {
             top.push(path);
         }
         debug!(entries = files.files.len(), top = top.len(), "files of the other side on the pasteboard");
-        self.shared.lock().expect("paste state").offer = Some(Offer { token, files, dir });
+        let mut shared = self.shared.lock().expect("paste state");
+        shared.offer = Some(Offer { token, files, dir });
+        shared.refused.clear();
         Ok(top)
     }
 }
@@ -224,13 +239,18 @@ extern "C" fn on_events(
         }
         // SAFETY: a C string of the event, valid during the callback.
         let path = PathBuf::from(std::ffi::OsStr::from_bytes(unsafe { CStr::from_ptr(path) }.to_bytes()));
-        pasted(shared, path);
+        pasted(shared, path, flag);
     }
 }
 
 /// A file created or changed: a copy of one of our placeholders gets filled.
-fn pasted(shared: &Mutex<Shared>, path: PathBuf) {
-    let Some(mark) = get_mark(&path) else { return };
+fn pasted(shared: &Mutex<Shared>, path: PathBuf, flag: u32) {
+    let mark = match read_mark(&path) {
+        Ok(Some(mark)) => mark,
+        Ok(None) => return,
+        Err(e) if denied(&e) => return refused(shared, path, flag, e),
+        Err(_) => return,
+    };
     let mut state = shared.lock().expect("paste state");
     let Some(offer) = state.offer.as_ref() else { return };
     if path.starts_with(&offer.dir) {
@@ -253,6 +273,94 @@ fn pasted(shared: &Mutex<Shared>, path: PathBuf) {
         }
         let _ = remove_mark(&path);
     });
+}
+
+/// The system refused access to a new entry (macOS's privacy protection of
+/// Desktop, Documents...): when it bears the name of one of the offered entries
+/// it is taken for our placeholder pasted there. It is removed when it can be
+/// (only as an empty folder or an empty file) and the other side is told, once a paste.
+fn refused(shared: &Mutex<Shared>, path: PathBuf, flag: u32, error: std::io::Error) {
+    if flag & ITEM_CREATED == 0 {
+        return;
+    }
+    let mut state = shared.lock().expect("paste state");
+    let Some(offer) = state.offer.as_ref() else { return };
+    if path.starts_with(&offer.dir) {
+        return;
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return };
+    let Some(entry) = offer.files.files.iter().find(|f| {
+        crate::list::safe_relative(&f.path)
+            .is_some_and(|rel| rel.components().count() == 1 && pasted_name_of(name, &f.path, f.dir))
+    }) else {
+        return;
+    };
+    let (dir, entry_name, files) = (entry.dir, entry.path.clone(), offer.files.clone());
+    let now = std::time::Instant::now();
+    if state.refused.get(&path).is_some_and(|&at| now.duration_since(at) < REFUSED_AGAIN_AFTER) {
+        return;
+    }
+    state.refused.insert(path.clone(), now);
+    drop(state);
+    let dir = dir || flag & ITEM_IS_DIR != 0;
+    let removed = if dir {
+        // rmdir: only an empty folder goes.
+        std::fs::remove_dir(&path)
+    } else {
+        std::fs::symlink_metadata(&path).and_then(|m| {
+            if m.len() == 0 { std::fs::remove_file(&path) } else { Err(std::io::Error::other("not empty")) }
+        })
+    };
+    let reason = refused_reason(&path);
+    match &removed {
+        Ok(()) => {
+            warn!(path = %path.display(), reason, "pasted files not received: access refused ({error}), placeholder removed")
+        }
+        Err(e) => warn!(
+            path = %path.display(),
+            reason,
+            "pasted files not received: access refused ({error}), placeholder not removed: {e}"
+        ),
+    }
+    let reason = if removed.is_ok() { reason.to_owned() } else { format!("{reason}_left") };
+    files.refused(&entry_name, &reason);
+}
+
+/// Whether `name` is the entry `entry` (a top-level name) as Finder pasted it:
+/// the same name, or with Finder's " 2", " 3"... of "Keep Both" (before the
+/// extension of a file).
+fn pasted_name_of(name: &str, entry: &str, dir: bool) -> bool {
+    if name == entry {
+        return true;
+    }
+    let (stem, ext) = match entry.rfind('.') {
+        Some(dot) if !dir && dot > 0 => entry.split_at(dot),
+        _ => (entry, ""),
+    };
+    name.strip_prefix(stem)
+        .and_then(|rest| rest.strip_suffix(ext))
+        .and_then(|number| number.strip_prefix(' '))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The `@key` that tells the other side which folder the Mac kept closed.
+fn refused_reason(path: &Path) -> &'static str {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let under = |folder: &str| !home.as_os_str().is_empty() && path.starts_with(home.join(folder));
+    if under("Desktop") {
+        "@agent.paste_refused_desktop"
+    } else if under("Documents") {
+        "@agent.paste_refused_documents"
+    } else if under("Downloads") {
+        "@agent.paste_refused_downloads"
+    } else {
+        "@agent.paste_refused"
+    }
+}
+
+/// An error of macOS's privacy protection (or of plain permissions).
+fn denied(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EPERM | libc::EACCES))
 }
 
 /// Fills the pasted copy of entry `index` (a file, or a folder and all it holds).
@@ -311,8 +419,15 @@ fn set_mark(path: &Path, value: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn get_mark(path: &Path) -> Option<String> {
-    let p = c_path(path).ok()?;
+    read_mark(path).ok().flatten()
+}
+
+/// The mark of `path`: `None` without one, an error when it cannot be read
+/// (the entry is gone, or the system refuses access).
+fn read_mark(path: &Path) -> std::io::Result<Option<String>> {
+    let p = c_path(path).map_err(std::io::Error::other)?;
     let name = CString::new(MARK).expect("no NUL");
     let mut buf = [0u8; 128];
     // SAFETY: valid C strings and a buffer of the given length; XATTR_NOFOLLOW
@@ -320,7 +435,14 @@ fn get_mark(path: &Path) -> Option<String> {
     let n = unsafe {
         libc::getxattr(p.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, libc::XATTR_NOFOLLOW)
     };
-    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+    if n < 0 {
+        let error = std::io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENOATTR) => Ok(None),
+            _ => Err(error),
+        };
+    }
+    Ok((n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned()))
 }
 
 fn remove_mark(path: &Path) -> Result<()> {
@@ -375,6 +497,31 @@ mod tests {
         assert_eq!(get_mark(&file).as_deref(), Some("t/3"));
         remove_mark(&file).unwrap();
         assert_eq!(get_mark(&file), None);
+        assert!(read_mark(&dir.join("gone")).is_err_and(|e| !denied(&e)));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finder_keep_both_names_are_recognised() {
+        assert!(pasted_name_of("photos", "photos", true));
+        assert!(pasted_name_of("photos 2", "photos", true));
+        assert!(pasted_name_of("photos.d 12", "photos.d", true));
+        assert!(pasted_name_of("a b.txt", "a b.txt", false));
+        assert!(pasted_name_of("a b 2.txt", "a b.txt", false));
+        assert!(pasted_name_of(".profile 2", ".profile", false));
+        assert!(!pasted_name_of("photos2", "photos", true));
+        assert!(!pasted_name_of("photos copy", "photos", true));
+        assert!(!pasted_name_of("photos 2", "photo", true));
+        assert!(!pasted_name_of("a b.txt 2", "a b.txt", false));
+        assert!(pasted_name_of("a b.txt 2", "a b.txt", true));
+    }
+
+    #[test]
+    fn refused_folders_name_the_protected_ones() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!(refused_reason(&home.join("Desktop/x")), "@agent.paste_refused_desktop");
+        assert_eq!(refused_reason(&home.join("Documents/a/x")), "@agent.paste_refused_documents");
+        assert_eq!(refused_reason(&home.join("Downloads/x")), "@agent.paste_refused_downloads");
+        assert_eq!(refused_reason(Path::new("/Volumes/USB/x")), "@agent.paste_refused");
     }
 }

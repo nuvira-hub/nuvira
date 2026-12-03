@@ -25,17 +25,32 @@ pub type Chunk = Result<Vec<u8>, String>;
 const CHUNK: usize = 256 * 1024;
 
 type Fetch = dyn Fn(u32, u64) -> mpsc::Receiver<Chunk> + Send + Sync;
+type Refused = dyn Fn(&str, &str) + Send + Sync;
 
 /// Files copied on the other side, as this side's clipboard offers them.
 #[derive(Clone)]
 pub struct RemoteFiles {
     pub files: Vec<ClipboardFile>,
     fetch: Arc<Fetch>,
+    refused: Arc<Refused>,
 }
 
 impl RemoteFiles {
     pub fn new(files: Vec<ClipboardFile>, fetch: impl Fn(u32, u64) -> mpsc::Receiver<Chunk> + Send + Sync + 'static) -> Self {
-        Self { files, fetch: Arc::new(fetch) }
+        Self { files, fetch: Arc::new(fetch), refused: Arc::new(|_, _| {}) }
+    }
+
+    /// Called with the pasted entry's name and an `@key` reason when the system
+    /// refuses this side access to the folder the files were pasted into (macOS:
+    /// "Don't Allow" for Desktop, Documents...), to tell the other side.
+    pub fn on_refused(mut self, refused: impl Fn(&str, &str) + Send + Sync + 'static) -> Self {
+        self.refused = Arc::new(refused);
+        self
+    }
+
+    /// A paste that could not be filled: see [`Self::on_refused`].
+    pub fn refused(&self, name: &str, reason: &str) {
+        (self.refused)(name, reason)
     }
 
     /// No files: written to the clipboard, it takes the other side's files off

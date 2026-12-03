@@ -1326,7 +1326,17 @@ pub(crate) async fn run_session(
                 Some(Msg::ClipboardFiles(list)) => {
                     if files_allowed() && let Some(clipboard) = &clipboard {
                         info!(entries = list.files.len(), "files copied at the viewer: on the clipboard");
-                        let _ = clipboard.send(nuvira_clipboard::Content::RemoteFiles(sharing.remote(list)).into());
+                        // A paste here the system did not allow (macOS: Desktop,
+                        // Documents...): the viewer is told, as for a file not received.
+                        let file_tx = file_tx.clone();
+                        let remote = sharing.remote(list).on_refused(move |name, reason| {
+                            let _ = file_tx.send(nuvira_proto::v1::FileReceived {
+                                name: name.to_owned(),
+                                message: reason.to_owned(),
+                                ..Default::default()
+                            });
+                        });
+                        let _ = clipboard.send(nuvira_clipboard::Content::RemoteFiles(remote).into());
                     }
                 }
                 // Files copied here, pasted at the viewer: read as the user signed in.
