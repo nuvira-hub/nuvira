@@ -22,7 +22,7 @@
 //! Nothing here needs the main thread or a run loop: the pasteboard is written
 //! with the file URLs at once, and the events come on a dispatch queue.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -38,6 +38,9 @@ use crate::share::{RemoteFiles, fetch_to_file};
 
 /// The extended attribute that marks a placeholder (and Finder's copies of it).
 const MARK: &str = "com.nuvirahub.paste";
+/// The events of one refused paste come within this time; a paste on the same
+/// path after it (Finder's "Replace") is reported again.
+const REFUSED_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
 // FSEvents (CoreServices), from FSEvents.h.
 type StreamRef = *mut c_void;
@@ -99,8 +102,9 @@ struct Shared {
     /// Pasted copies already being filled, by path and inode (the same copy
     /// gives several events; a copy pasted again over it is a new inode).
     filling: HashSet<(PathBuf, u64)>,
-    /// Copies the system did not let us open, already reported (per offer).
-    refused: HashSet<PathBuf>,
+    /// Copies the system did not let us open, when they were reported (per
+    /// offer): one paste gives several events, a paste again later is told again.
+    refused: HashMap<PathBuf, std::time::Instant>,
 }
 
 /// The pasteboard side of the other side's files, for the clipboard thread.
@@ -274,7 +278,7 @@ fn pasted(shared: &Mutex<Shared>, path: PathBuf, flag: u32) {
 /// The system refused access to a new entry (macOS's privacy protection of
 /// Desktop, Documents...): when it bears the name of one of the offered entries
 /// it is taken for our placeholder pasted there. It is removed when it can be
-/// (only as an empty folder or an empty file) and the other side is told once.
+/// (only as an empty folder or an empty file) and the other side is told, once a paste.
 fn refused(shared: &Mutex<Shared>, path: PathBuf, flag: u32, error: std::io::Error) {
     if flag & ITEM_CREATED == 0 {
         return;
@@ -292,9 +296,11 @@ fn refused(shared: &Mutex<Shared>, path: PathBuf, flag: u32, error: std::io::Err
         return;
     };
     let (dir, entry_name, files) = (entry.dir, entry.path.clone(), offer.files.clone());
-    if !state.refused.insert(path.clone()) {
+    let now = std::time::Instant::now();
+    if state.refused.get(&path).is_some_and(|&at| now.duration_since(at) < REFUSED_AGAIN_AFTER) {
         return;
     }
+    state.refused.insert(path.clone(), now);
     drop(state);
     let dir = dir || flag & ITEM_IS_DIR != 0;
     let removed = if dir {
