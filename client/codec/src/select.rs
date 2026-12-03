@@ -5,7 +5,8 @@
 //! graphics card may be busy with something else. At start-up software, hardware
 //! with the image from RAM and hardware with the image already on the GPU are
 //! tried on a desktop-like image; the fastest is chosen and the decision holds
-//! for the whole life of the process.
+//! for the whole life of the process. On macOS VideoToolbox is taken whenever it
+//! works: sessions hand it the capture's buffers with no copy (see `auto_plan`).
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -106,6 +107,14 @@ pub(crate) fn auto_plan(settings: EncoderSettings) -> EncoderPlan {
             (Err(_), Err(_)) => None,
         };
         let plan = match (best_hw, &software) {
+            // macOS: the test gives VideoToolbox the picture from RAM, sessions give it
+            // ScreenCaptureKit's buffers with no copy, and there it always did better.
+            // Mac mini M1, 2026-12-03, a moving picture streamed at actual size: the
+            // test said software 6.2 ms, hardware 9.4 ms (so OpenH264 was chosen), but
+            // in 22 s sessions VideoToolbox took 4.7 s of agent CPU at 57 fps for
+            // 1080p (OpenH264 15.2 s, 46 fps), 4.6 s at 29 fps for 4K (24.1 s, 17 fps)
+            // and 5.6 s at 30 fps for 5K (54.9 s, 16 fps).
+            (Some((plan, _)), _) if cfg!(target_os = "macos") => plan,
             (Some((_, hw)), Ok(sw)) if sw * SOFTWARE_MARGIN < hw => EncoderPlan::Software,
             (Some((plan, _)), _) => plan,
             (None, _) => EncoderPlan::Software,
