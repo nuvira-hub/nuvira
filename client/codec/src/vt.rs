@@ -26,7 +26,7 @@ use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 use tracing::{debug, info};
 
-use crate::{BgraImage, EncodedFrame, EncoderSettings, VideoEncoder};
+use crate::{BgraImage, EncodedFrame, EncoderSettings, SizeLimit, VideoEncoder};
 
 type OSStatus = i32;
 type VTCompressionSessionRef = *mut c_void;
@@ -628,9 +628,21 @@ impl VtEncoder {
     }
 }
 
+/// The largest picture given to VideoToolbox. It chooses the H.264 level itself
+/// (`AutoLevel`) from the size and the frame rate: 4096x2304 (or 3840x2400) at
+/// 60 fps is level 6.0, which OpenH264, every viewer's default decoder, refuses
+/// ("no parameter sets": nothing shown, a keyframe asked for again and again; seen
+/// with a 5K screen, 2026-12-03). 4096 by 2160 at most is 34,560 macroblocks, within
+/// level 5.2 at 60 fps (2,073,600 a second), whatever the rounding to macroblocks.
+pub(crate) const VT_LIMIT: SizeLimit = SizeLimit::sides(4096, 2160);
+
 impl VideoEncoder for VtEncoder {
     fn name(&self) -> &'static str {
         "videotoolbox"
+    }
+
+    fn max_size(&self) -> SizeLimit {
+        VT_LIMIT
     }
 
     fn set_bitrate(&mut self, bps: u32) {
@@ -747,5 +759,35 @@ mod tests {
         assert_eq!((dw, dh), (322, 180));
         // x=100, y=90: B=100, G=90, R=128 → Y about 16 + 0.257*128 + 0.504*90 + 0.098*100 ≈ 104.
         assert!((90..=118).contains(&luma), "luma {luma}");
+    }
+
+    /// The level VideoToolbox writes in the SPS (level_idc) for a size at 60 fps.
+    fn level_at(w: u32, h: u32) -> (u8, bool) {
+        let data = vec![90u8; w as usize * h as usize * 4];
+        let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &data };
+        let mut enc = VtEncoder::new(EncoderSettings::default(), false).expect("VideoToolbox");
+        let mut dec = crate::OpenH264Decoder::new().unwrap();
+        for i in 0..5 {
+            if let Some(frame) = enc.encode(&image, i == 0).unwrap() {
+                let d = &frame.data;
+                let at = d.windows(4).position(|s| s[..3] == [0, 0, 1] && s[3] & 0x1f == 7).expect("SPS");
+                let decodes = crate::VideoDecoder::decode(&mut dec, d).is_ok();
+                return (d[at + 6], decodes);
+            }
+        }
+        panic!("no frame");
+    }
+
+    #[test]
+    fn largest_picture_stays_within_level_5_2() {
+        // A 5K screen (5120x2880) and a 16:10 one get a size OpenH264 decodes.
+        for (sw, sh) in [(5120, 2880), (3840, 2400), (6016, 3384)] {
+            let (w, h) = crate::encoded_size(sw, sh, (0, 0), VT_LIMIT);
+            assert!(w.div_ceil(16) * h.div_ceil(16) <= 34_560, "{w}x{h}");
+            let (level, decodes) = level_at(w, h);
+            assert!(level <= 52 && decodes, "{sw}x{sh} encoded at {w}x{h}: level {level}, decodes {decodes}");
+        }
+        // Without the limit 4096x2304 was level 6.0 and OpenH264 refused it.
+        assert!(!VT_LIMIT.fits(4096, 2304));
     }
 }
