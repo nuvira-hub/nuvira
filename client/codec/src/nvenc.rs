@@ -890,6 +890,14 @@ impl Drop for NvencEncoder {
     }
 }
 
+/// The largest picture given to NVENC. It chooses the H.264 level itself
+/// (`NV_ENC_LEVEL_AUTOSELECT`) from the size and the frame rate, as VideoToolbox
+/// does: 4096x2304 at 60 fps is 2,211,840 macroblocks a second, beyond level 5.2
+/// (2,073,600), so level 6.0, which OpenH264 refuses (VideoToolbox wrote 6.0 there,
+/// seen 2026-12-03). 4096 by 2160 at most is 34,560 macroblocks, within level 5.2
+/// at 60 fps. Not measured on an NVIDIA card (none free for it).
+pub(crate) const NVENC_LIMIT: crate::SizeLimit = crate::SizeLimit::sides(4096, 2160);
+
 impl VideoEncoder for NvencEncoder {
     fn name(&self) -> &'static str {
         if self.fallback.is_some() { "openh264 (NVENC failed)" } else { "nvenc" }
@@ -897,7 +905,7 @@ impl VideoEncoder for NvencEncoder {
 
     fn max_size(&self) -> crate::SizeLimit {
         // After the switch to OpenH264, its own (smaller) limit.
-        self.fallback.as_ref().map_or(crate::SizeLimit::DEFAULT, |sw| sw.max_size())
+        self.fallback.as_ref().map_or(NVENC_LIMIT, |sw| sw.max_size())
     }
 
     fn set_bitrate(&mut self, bps: u32) {

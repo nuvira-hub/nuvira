@@ -1053,6 +1053,42 @@ mod tests {
         }
     }
 
+    /// Sizes at the hardware encoders' limit, as the pipeline computes them: Media
+    /// Foundation writes level 5.2 at most and OpenH264 decodes them. A 4K screen
+    /// above a 1080p one was 3344x2822 before (36,993 macroblocks), which OpenH264
+    /// refused at every frame. Needs a hardware MFT.
+    #[test]
+    fn largest_pictures_decode_with_openh264() {
+        for (sw, sh) in [(3840u32, 3240u32), (3360, 2808), (5120, 2880), (2880, 5120)] {
+            let (w, h) = crate::encoded_size(sw, sh, (0, 0), SizeLimit::DEFAULT);
+            let settings = EncoderSettings { max_fps: 60, ..EncoderSettings::default() };
+            let mut enc = match MfEncoder::new(settings) {
+                Ok(enc) => enc,
+                Err(e) => {
+                    eprintln!("no hardware encoder ({e:#}): skipped");
+                    return;
+                }
+            };
+            let data: Vec<u8> = (0..w * h * 4).map(|i| (i % 251) as u8).collect();
+            let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &data };
+            let mut decoder = crate::OpenH264Decoder::new().unwrap();
+            let mut checked = false;
+            for i in 0..8 {
+                if let Some(frame) = enc.encode(&image, i == 0).unwrap() {
+                    let d = &frame.data;
+                    let at = d.windows(4).position(|s| s[..3] == [0, 0, 1] && s[3] & 0x1f == 7).expect("SPS");
+                    let decoded = crate::VideoDecoder::decode(&mut decoder, d).map(|_| ());
+                    eprintln!("{sw}x{sh} -> {w}x{h} by {}: level_idc {}", enc.name(), d[at + 6]);
+                    assert!(d[at + 6] <= 52, "level {}", d[at + 6]);
+                    assert!(decoded.is_ok(), "{w}x{h}: {decoded:?}");
+                    checked = true;
+                    break;
+                }
+            }
+            assert!(checked, "no frame");
+        }
+    }
+
     #[test]
     fn finds_sps() {
         assert!(has_sps(&[0, 0, 0, 1, 0x67, 1, 2]));

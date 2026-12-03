@@ -679,6 +679,16 @@ mod tests {
         // Within them: unchanged.
         assert_eq!(hw(4096, 2304, 0), (4096, 2304));
         assert_eq!(hw(3840, 2160, 0), (3840, 2160));
+        // A 4K screen above a 1080p one: within the area in pixels at 3344x2822,
+        // but 36,993 macroblocks, beyond level 5.1/5.2 (OpenH264 refused it).
+        assert_eq!(hw(3840, 3240, 0), (3328, 2808));
+        // A screen of that size itself, and an odd one just beyond.
+        assert_eq!(hw(3360, 2808, 0), (3342, 2794));
+        for (w, h) in [(3840, 3240), (3360, 2808), (2808, 3360), (4096, 2304), (5120, 2880), (6016, 3384)] {
+            let (ew, eh) = hw(w, h, 0);
+            assert!(SizeLimit::DEFAULT.fits(ew, eh), "{w}x{h} -> {ew}x{eh}");
+            assert!(nuvira_codec::macroblocks(ew, eh) <= 36_864, "{w}x{h} -> {ew}x{eh}");
+        }
 
         // OpenH264 (VID-1): 3840 on the long side, 2160 on the short one. These
         // sizes were encoded at 4096 wide before, which OpenH264 refuses at every
