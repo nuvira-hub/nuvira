@@ -119,6 +119,12 @@ impl WsSocket {
     }
 }
 
+/// The unspecified address of `server`'s family, port 0: what the tunnel's socket
+/// reports as its own.
+fn local_addr_for(server: SocketAddr) -> SocketAddr {
+    if server.is_ipv6() { SocketAddr::from(([0u16; 8], 0)) } else { SocketAddr::from(([0, 0, 0, 0], 0)) }
+}
+
 #[derive(Debug)]
 struct AlwaysWritable;
 
@@ -167,7 +173,12 @@ impl AsyncUdpSocket for WsSocket {
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
-        Ok(SocketAddr::from(([0, 0, 0, 0], 0)))
+        // Of the server's family: quinn refuses an IPv6 remote on an endpoint whose
+        // socket says IPv4 ("invalid remote address"), and on an IPv6 one turns an
+        // IPv4 remote into an IPv4-mapped address that `try_send` would not match.
+        // A server name resolved to IPv6 first (a Mac on Scaleway, any network with
+        // IPv6) made the WebSocket fallback fail every time.
+        Ok(local_addr_for(self.server))
     }
 
     fn max_transmit_segments(&self) -> usize {
@@ -187,5 +198,41 @@ mod tests {
         let b: SocketAddr = "[::1]:9000".parse().unwrap();
         assert_eq!(default_url("[::1]:9000", b), "ws://[::1]:9000/nuvira");
         assert_eq!(default_url("::1", b), "ws://[::1]:9000/nuvira");
+    }
+
+    /// A tunnel to a server known by an IPv6 address: QUIC must accept it as the
+    /// remote and send its packets into the tunnel (it used to refuse it with
+    /// "invalid remote address"); the same for IPv4.
+    #[tokio::test]
+    async fn quic_connects_through_the_tunnel_for_both_families() {
+        for server in ["[2001:db8::1]:21116", "192.0.2.1:21116"] {
+            let server: SocketAddr = server.parse().unwrap();
+            let (tx, mut sent) = mpsc::unbounded_channel::<Vec<u8>>();
+            let (_in_tx, rx) = mpsc::channel::<Vec<u8>>(1);
+            let socket = Arc::new(WsSocket { server, tx, rx: Mutex::new(rx) });
+            assert_eq!(local_addr_for(server).is_ipv6(), server.is_ipv6());
+            let endpoint = quinn::Endpoint::new_with_abstract_socket(
+                quinn::EndpointConfig::default(),
+                None,
+                socket,
+                Arc::new(quinn::TokioRuntime),
+            )
+            .unwrap();
+            let tls = rustls::ClientConfig::builder_with_provider(crate::provider())
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth();
+            let config = quinn::ClientConfig::new(Arc::new(
+                quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap(),
+            ));
+            let connecting = endpoint.connect_with(config, server, "nuvira-server");
+            assert!(connecting.is_ok(), "{server}: {:?}", connecting.err());
+            let first = tokio::time::timeout(Duration::from_secs(5), sent.recv()).await;
+            assert!(
+                matches!(first, Ok(Some(ref p)) if p.len() >= 1200),
+                "{server}: no Initial into the tunnel"
+            );
+        }
     }
 }
