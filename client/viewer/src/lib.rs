@@ -257,6 +257,28 @@ fn dock_icon() {
     }
 }
 
+/// Switch sides on macOS: the window with the technician's screen is started by the
+/// agent, a background process that is never the active program, and since macOS 14
+/// a program cannot make itself active (cooperative activation): the window opened
+/// behind the front program's windows (seen on a Mac mini with macOS 27.2.1 behind
+/// a Finder window). Ordered in front of the other programs' windows without
+/// activating anything, as on Windows, where it opens on top; the keyboard focus
+/// stays where it was.
+#[cfg(target_os = "macos")]
+pub(crate) fn order_front_regardless(window: &winit::window::Window) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else { return };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else { return };
+    // SAFETY: winit's NSView of a live window, used on the main thread (the event
+    // loop's), where this is called.
+    let view: &objc2_app_kit::NSView = unsafe { appkit.ns_view.cast().as_ref() };
+    if let Some(ns_window) = view.window() {
+        ns_window.orderFrontRegardless();
+        info!("switch sides: window put in front");
+    }
+}
+
 fn icon(png_bytes: &[u8]) -> Option<winit::window::Icon> {
     let mut reader = png::Decoder::new(std::io::Cursor::new(png_bytes)).read_info().ok()?;
     let mut rgba = vec![0; reader.output_buffer_size()?];
