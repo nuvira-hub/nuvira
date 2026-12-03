@@ -231,7 +231,7 @@ mod overlay {
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSApplicationDidChangeScreenParametersNotification,
         NSBackingStoreType, NSColor, NSFont, NSScreen, NSTextAlignment, NSTextField, NSWindow,
-        NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
+        NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
     };
     use objc2_foundation::{
         NSNotification, NSNotificationCenter, NSOperationQueue, NSPoint, NSRect, NSSize, NSString,
@@ -385,6 +385,9 @@ mod overlay {
         window.setBackgroundColor(Some(&NSColor::blackColor()));
         window.setOpaque(false);
         window.setHasShadow(false);
+        // No fade or zoom when shown or closed: a window made again covers its
+        // screen at once (seen: 97% of a screen for a moment with the default).
+        window.setAnimationBehavior(NSWindowAnimationBehavior::None);
         window.setIgnoresMouseEvents(true);
         window.setSharingType(NSWindowSharingType::None);
         window.setCollectionBehavior(
