@@ -33,7 +33,11 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
     mkdir -p "$out/symbols/$target" "$stage/bin/$target"
     for program in nuvira nuvira-cups; do
         rm -rf "$out/symbols/$target/$program.dSYM"
-        cp -R "target/$target/release/$program.dSYM" "$out/symbols/$target/"
+        # target/<target>/release/<program>.dSYM is a relative symbolic link into
+        # build/…/out: -L copies the bundle itself (plain -R copied the link, which
+        # pointed nowhere in dist/symbols; found on a Mac on 2026-12-04).
+        cp -RL "target/$target/release/$program.dSYM" "$out/symbols/$target/"
+        [ -f "$out/symbols/$target/$program.dSYM/Contents/Info.plist" ] || { echo "no dSYM for $program ($target)" >&2; exit 1; }
         strip -S -o "$stage/bin/$target/$program" "target/$target/release/$program"
     done
 done
@@ -131,8 +135,11 @@ cp deploy/macos/postinstall "$stage/pkg-scripts/postinstall"
 chmod 755 "$stage/pkg-scripts/postinstall"
 pkgbuild --analyze --root "$pkgroot" "$stage/component.plist"
 # Always into /Applications (not wherever a copy of the app was found), and never
-# over a newer app that the automatic updates put there.
-/usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" -c "Set :0:BundleIsVersionChecked true" "$stage/component.plist"
+# over a newer app that the automatic updates put there. `plutil -replace` adds the
+# keys when missing: pkgbuild leaves BundleIsRelocatable out on a Mac where the app
+# is already installed (macOS 27.2, tried 2026-12-04), and PlistBuddy's Set fails then.
+plutil -replace 0.BundleIsRelocatable -bool NO "$stage/component.plist"
+plutil -replace 0.BundleIsVersionChecked -bool YES "$stage/component.plist"
 pkgbuild --root "$pkgroot" --component-plist "$stage/component.plist" --scripts "$stage/pkg-scripts" \
     --identifier io.github.nuvira-hub.nuvira.pkg --version "$version" --install-location / "$stage/component.pkg"
 pkg="$out/nuvira-macos.pkg"
