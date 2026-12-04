@@ -1240,6 +1240,10 @@ type Policy struct {
 	NoCamera bool `protobuf:"varint,20,opt,name=no_camera,json=noCamera,proto3" json:"no_camera,omitempty"`
 	// No saved credentials typed in sessions (S6).
 	NoCredentials bool `protobuf:"varint,21,opt,name=no_credentials,json=noCredentials,proto3" json:"no_credentials,omitempty"`
+	// No icon of the app in the notification area / menu bar / top bar: a rule of
+	// the computer, not of a session; while a session is in progress the icon is
+	// shown anyway.
+	NoTray        bool `protobuf:"varint,22,opt,name=no_tray,json=noTray,proto3" json:"no_tray,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1417,6 +1421,13 @@ func (x *Policy) GetNoCamera() bool {
 func (x *Policy) GetNoCredentials() bool {
 	if x != nil {
 		return x.NoCredentials
+	}
+	return false
+}
+
+func (x *Policy) GetNoTray() bool {
+	if x != nil {
+		return x.NoTray
 	}
 	return false
 }
@@ -7484,7 +7495,7 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\bfeatures\x18\x03 \x03(\tR\bfeatures\x12\x14\n" +
 	"\x05alias\x18\x04 \x01(\tR\x05alias\x12\x1f\n" +
 	"\valias_error\x18\x05 \x01(\tR\n" +
-	"aliasError\"\xc3\x05\n" +
+	"aliasError\"\xdc\x05\n" +
 	"\x06Policy\x12%\n" +
 	"\x0econfirm_always\x18\x01 \x01(\bR\rconfirmAlways\x12\x19\n" +
 	"\bno_files\x18\x02 \x01(\bR\anoFiles\x12!\n" +
@@ -7510,7 +7521,8 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\rno_lan_direct\x18\x12 \x01(\bR\vnoLanDirect\x12&\n" +
 	"\x0fno_system_tools\x18\x13 \x01(\bR\rnoSystemTools\x12\x1b\n" +
 	"\tno_camera\x18\x14 \x01(\bR\bnoCamera\x12%\n" +
-	"\x0eno_credentials\x18\x15 \x01(\bR\rnoCredentials\"c\n" +
+	"\x0eno_credentials\x18\x15 \x01(\bR\rnoCredentials\x12\x17\n" +
+	"\ano_tray\x18\x16 \x01(\bR\x06noTray\"c\n" +
 	"\x06Upload\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1d\n" +
 	"\n" +

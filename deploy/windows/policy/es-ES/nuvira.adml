@@ -13,6 +13,9 @@
       <string id="PasswordHash_Help">La contraseña permanente del acceso desatendido, como hash: nunca la contraseña en sí, porque cualquier usuario del PC puede leer las directivas. El hash se obtiene con: nuvira.exe service password-hash (pide la contraseña). Usa una contraseña larga y aleatoria: quien lea el hash puede probar contraseñas sin conexión.</string>
       <string id="Profile">Perfil de instalador personalizado (Pro)</string>
       <string id="Profile_Help">NuviraHub Pro: el código de un perfil de instalador personalizado de tu servidor (consola web, Instaladores). Los PC toman del servidor el logotipo, los colores, los contactos y el idioma de ese perfil.</string>
+      <string id="SUPPORTED_NuviraHub_Tray">Una versión de NuviraHub con el icono en el área de notificación o posterior</string>
+      <string id="NoTray">Ocultar el icono en el área de notificación</string>
+      <string id="NoTray_Help">La aplicación NuviraHub no muestra su icono en el área de notificación de la barra de tareas. Mientras un técnico está conectado, el icono se muestra igualmente, para que la persona del PC lo vea y pueda terminar la sesión. Cerrar la ventana cierra entonces la aplicación, como en las versiones sin icono; el servicio (acceso desatendido) sigue activo.</string>
     </stringTable>
     <presentationTable>
       <presentation id="Server">

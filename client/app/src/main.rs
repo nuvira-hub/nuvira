@@ -25,6 +25,7 @@ mod local_book;
 mod outgoing;
 mod settings;
 mod settings_ui;
+mod tray;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -448,7 +449,8 @@ impl NuviraApp {
             change(&mut ui);
             ui.clone()
         };
-        let _ = app.emit("state", state);
+        let _ = app.emit("state", &state);
+        tray::changed(app, &state);
     }
 
     fn send(&self, command: AgentCommand) {
@@ -949,6 +951,11 @@ fn main() {
         return;
     }
     init_logging();
+    // The start at login is for installations with the service (unattended access).
+    if tray::hidden_start() && !service_installed() {
+        info!("started hidden without the service installed: not opening");
+        return;
+    }
     wait_for_predecessor();
     nuvira_input::set_dpi_awareness();
     let mut settings = load_settings();
@@ -999,7 +1006,10 @@ fn main() {
         // One app at a time: another start (a nuvirahub:// link opened in the
         // browser) hands its link to this one and closes. First of the plugins.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            bring_to_front(app);
+            // The start at login finds the app already open: left as it is.
+            if !argv.iter().any(|a| a == tray::HIDDEN_ARG) {
+                bring_to_front(app);
+            }
             // The program of an invitation's page started while this one runs.
             if let Some((code, server)) = argv.first().and_then(|exe| file_invite(exe)) {
                 invite::receive(app, code, server);
@@ -1105,7 +1115,9 @@ fn main() {
             get_branding,
             open_support,
             settings_ui::i18n,
-            settings_ui::set_language
+            settings_ui::set_language,
+            tray::tray_hide,
+            tray::tray_notice
         ])
         .setup(move |app| {
             if let Some(b) = branding::get().filter(|b| !b.name.is_empty())
@@ -1113,6 +1125,7 @@ fn main() {
             {
                 let _ = window.set_title(&b.name);
             }
+            tray::init(app.handle());
             start_update_checks(app.handle());
             start_agent(app.handle());
             start_links(app.handle(), started_invite.clone());

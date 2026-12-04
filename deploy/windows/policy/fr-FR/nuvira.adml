@@ -13,6 +13,9 @@
       <string id="PasswordHash_Help">Le mot de passe permanent de l'accès sans surveillance, sous forme de hachage : jamais le mot de passe lui-même, car tout utilisateur du PC peut lire les stratégies. Le hachage s'obtient avec : nuvira.exe service password-hash (il demande le mot de passe). Utilise un mot de passe long et aléatoire : qui lit le hachage peut essayer des mots de passe hors ligne.</string>
       <string id="Profile">Profil de programme d'installation personnalisé (Pro)</string>
       <string id="Profile_Help">NuviraHub Pro : le code d'un profil de programme d'installation personnalisé de ton serveur (console web, Programmes d'installation). Les PC reçoivent du serveur le logo, les couleurs, les contacts et la langue de ce profil.</string>
+      <string id="SUPPORTED_NuviraHub_Tray">Une version de NuviraHub avec l'icône dans la zone de notification ou ultérieure</string>
+      <string id="NoTray">Masquer l'icône dans la zone de notification</string>
+      <string id="NoTray_Help">L'application NuviraHub n'affiche pas son icône dans la zone de notification de la barre des tâches. Pendant qu'un technicien est connecté, l'icône est affichée quand même, pour que la personne au PC le voie et puisse terminer la session. Fermer la fenêtre quitte alors l'application, comme dans les versions sans icône ; le service (accès sans surveillance) reste actif.</string>
     </stringTable>
     <presentationTable>
       <presentation id="Server">

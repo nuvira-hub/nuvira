@@ -11,6 +11,7 @@
   <supportedOn>
     <definitions>
       <definition name="SUPPORTED_NuviraHub_0_17" displayName="$(string.SUPPORTED_NuviraHub_0_17)" />
+      <definition name="SUPPORTED_NuviraHub_Tray" displayName="$(string.SUPPORTED_NuviraHub_Tray)" />
     </definitions>
   </supportedOn>
   <categories>
@@ -41,6 +42,14 @@
       <elements>
         <text id="Profile" valueName="Profile" required="true" maxLength="64" />
       </elements>
+    </policy>
+    <policy name="NoTray" class="Machine" displayName="$(string.NoTray)" explainText="$(string.NoTray_Help)"
+        key="Software\Policies
+uvira" valueName="NoTray">
+      <parentCategory ref="NuviraHub" />
+      <supportedOn ref="SUPPORTED_NuviraHub_Tray" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
     </policy>
   </policies>
 </policyDefinitions>

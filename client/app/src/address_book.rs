@@ -804,6 +804,9 @@ pub struct PolicyUi {
     /// No saved credentials typed in sessions (S6).
     #[serde(default)]
     pub no_credentials: bool,
+    /// No tray icon of the app (a rule of the computer; shown during a session).
+    #[serde(default)]
+    pub no_tray: bool,
 }
 
 impl From<pb::Policy> for PolicyUi {
@@ -830,6 +833,7 @@ impl From<pb::Policy> for PolicyUi {
             no_system_tools: p.no_system_tools,
             no_camera: p.no_camera,
             no_credentials: p.no_credentials,
+            no_tray: p.no_tray,
         }
     }
 }
@@ -858,6 +862,7 @@ impl From<PolicyUi> for pb::Policy {
             no_system_tools: p.no_system_tools,
             no_camera: p.no_camera,
             no_credentials: p.no_credentials,
+            no_tray: p.no_tray,
         }
     }
 }

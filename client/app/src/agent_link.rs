@@ -300,12 +300,15 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
             }
         }
         AgentEvent::Access { view } => state.update(app, |ui| ui.access = Some(view)),
-        AgentEvent::Rules { recording_required, lock_required, idle_minutes, lan_off } => state.update(app, |ui| {
-            ui.recording_required = recording_required;
-            ui.lock_required = lock_required;
-            ui.idle_required = idle_minutes;
-            ui.lan_off = lan_off;
-        }),
+        AgentEvent::Rules { recording_required, lock_required, idle_minutes, lan_off, no_tray } => {
+            crate::tray::set_rule(app, no_tray);
+            state.update(app, |ui| {
+                ui.recording_required = recording_required;
+                ui.lock_required = lock_required;
+                ui.idle_required = idle_minutes;
+                ui.lan_off = lan_off;
+            })
+        }
         AgentEvent::SessionEnded { error } => state.update(app, |ui| {
             ui.session = None;
             ui.camera_request = None;

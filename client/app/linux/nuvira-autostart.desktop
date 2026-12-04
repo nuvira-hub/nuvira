@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=NuviraHub
+Comment=NuviraHub's status icon, on computers with unattended access
+Exec=/usr/bin/nuvira --hidden
+Icon=io.github.nuvira-hub.nuvira
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-after=panel

@@ -597,6 +597,7 @@ function showPolicy(policy) {
   $("policy-mic").checked = policy.no_microphone;
   $("policy-lan").checked = policy.no_lan_discovery;
   $("policy-lan-direct").checked = policy.no_lan_direct;
+  $("policy-tray").checked = policy.no_tray;
   $("policy-idle").value = String(policy.idle_minutes || 0);
   $("policy-no-record").checked = policy.no_record;
   $("policy-record").checked = policy.record_always;
@@ -623,6 +624,7 @@ $("policy-form").addEventListener("submit", async (e) => {
     no_microphone: $("policy-mic").checked,
     no_lan_discovery: $("policy-lan").checked,
     no_lan_direct: $("policy-lan-direct").checked,
+    no_tray: $("policy-tray").checked,
     idle_minutes: Math.max(0, Math.min(1440, Number($("policy-idle").value) || 0)),
     no_record: $("policy-no-record").checked,
     record_always: $("policy-record").checked,

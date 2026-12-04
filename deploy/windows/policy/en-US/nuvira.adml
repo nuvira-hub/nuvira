@@ -13,6 +13,9 @@
       <string id="PasswordHash_Help">The permanent password for unattended access, as a hash: never the password itself, because every user of the PC can read the policies. Make the hash with: nuvira.exe service password-hash (it asks for the password). Use a long random password: whoever can read the hash can try passwords against it offline.</string>
       <string id="Profile">Customized installer profile (Pro)</string>
       <string id="Profile_Help">NuviraHub Pro: the code of a customized installer profile of your server (web console, Installers). The PCs take logo, colors, contacts and language of that profile from the server.</string>
+      <string id="SUPPORTED_NuviraHub_Tray">A version of NuviraHub with the tray icon or later</string>
+      <string id="NoTray">Hide the icon in the notification area</string>
+      <string id="NoTray_Help">The NuviraHub app shows no icon in the notification area of the taskbar. While a technician is connected the icon is shown anyway, so that the person at the PC can see it and end the session. Closing the window then quits the app, as in versions without the icon; the service (unattended access) keeps running.</string>
     </stringTable>
     <presentationTable>
       <presentation id="Server">

@@ -267,6 +267,7 @@
           <label class="check"><input id="policy-lock" type="checkbox"> <span data-i18n="admin.policy_lock">Lock the computer when the session ends</span></label>
           <label class="check"><input id="policy-lan" type="checkbox"> <span data-i18n="admin.policy_lan">Not visible on the local network</span></label>
           <label class="check"><input id="policy-lan-direct" type="checkbox"> <span data-i18n="admin.policy_lan_direct">No connections on the local network without the server</span></label>
+          <label class="check"><input id="policy-tray" type="checkbox"> <span data-i18n="admin.policy_tray">No NuviraHub icon in the notification area (shown anyway during a session)</span></label>
           <label class="select-row"><span data-i18n="admin.policy_idle">End sessions without activity after (minutes, 0 never)</span> <input id="policy-idle" type="number" min="0" max="1440" step="1" value="0"></label>
           <label class="check"><input id="policy-no-record" type="checkbox"> <span data-i18n="admin.policy_no_record">No recordings by whoever connects</span></label>
           <label class="check hidden" id="policy-record-row"><input id="policy-record" type="checkbox"> <span data-i18n="admin.policy_record">Record every session (sent to the server)</span></label>
@@ -637,10 +638,22 @@
     </form>
   </div>
 
+  <div id="tray-notice" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="tray-notice-title">
+    <div class="dialog">
+      <h2 id="tray-notice-title" data-i18n="tray.notice_title">NuviraHub is still running</h2>
+      <p id="tray-notice-text"></p>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" id="tray-notice-ok" class="primary" data-i18n="tray.notice_ok">OK</button>
+      </div>
+    </div>
+  </div>
+
   <script src="main.js"></script>
   <script src="address-book.js"></script>
   <script src="support.js"></script>
   <script src="rmm.js"></script>
   <script src="access.js"></script>
+  <script src="tray.js"></script>
 </body>
 </html>

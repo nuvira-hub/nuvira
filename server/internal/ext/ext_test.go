@@ -74,8 +74,9 @@ func TestMergeLimitsAndAnyLimitCoverPolicy(t *testing.T) {
 	}
 	// Fields of Policy that are deliberately not session limits: rules of the
 	// computer itself (no_lan_discovery: its announcement on the local network;
-	// no_lan_direct: direct connections there without the server).
-	notLimitFields := map[string]bool{"no_lan_discovery": true, "no_lan_direct": true}
+	// no_lan_direct: direct connections there without the server; no_tray: the
+	// app's icon on the computer).
+	notLimitFields := map[string]bool{"no_lan_discovery": true, "no_lan_direct": true, "no_tray": true}
 	if AnyLimit(nil) || AnyLimit(&pb.Policy{}) {
 		t.Fatal("no limits")
 	}
