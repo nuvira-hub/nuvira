@@ -20,9 +20,10 @@ use std::ffi::c_void;
 use std::ptr;
 
 use anyhow::{Result, bail};
-use core_foundation::base::TCFType;
+use core_foundation::base::{CFType, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
+use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 
 use crate::{VideoDecoder, YuvFrame};
@@ -118,6 +119,7 @@ unsafe extern "C" {
     fn CVPixelBufferGetIOSurface(buffer: CVImageBufferRef) -> *mut c_void;
     static kCVPixelBufferIOSurfacePropertiesKey: *const c_void;
     static kCVPixelBufferMetalCompatibilityKey: *const c_void;
+    static kCVPixelBufferPixelFormatTypeKey: *const c_void;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -207,6 +209,7 @@ extern "C" fn on_frame(
     // SAFETY: a decoded picture handed to the callback.
     let format = unsafe { CVPixelBufferGetPixelFormatType(image) };
     if format != NV12_VIDEO && format != NV12_FULL {
+        tracing::warn!(format = %String::from_utf8_lossy(&format.to_be_bytes()), "VideoToolbox picture not NV12");
         out.status = -1;
         return;
     }
@@ -341,24 +344,31 @@ impl VtDecoder {
             bail!("CMVideoFormatDescriptionCreateFromH264ParameterSets: {status}");
         }
         let callback = OutputCallback { callback: on_frame, refcon: (&mut *self.out as *mut Output).cast() };
-        // Native pictures: in IOSurfaces Metal can read.
-        let attributes = self.out.native.then(|| {
+        // NV12 asked for by name: left to itself, VideoToolbox on macOS 27 gives its
+        // lossless-compressed form ('&8v0'), which neither the reading below nor
+        // the Metal renderer can take (rented Mac mini M1, 2026-12-04: every
+        // picture refused, the decoder dropped for OpenH264). Native pictures: in
+        // IOSurfaces Metal can read.
+        let attributes = {
             // SAFETY: CoreVideo's key constants.
-            let (surface_key, metal_key) = unsafe {
+            let (format_key, surface_key, metal_key) = unsafe {
                 (
+                    CFString::wrap_under_get_rule(kCVPixelBufferPixelFormatTypeKey.cast()),
                     CFString::wrap_under_get_rule(kCVPixelBufferIOSurfacePropertiesKey.cast()),
                     CFString::wrap_under_get_rule(kCVPixelBufferMetalCompatibilityKey.cast()),
                 )
             };
-            let empty: CFDictionary<CFString, CFBoolean> = CFDictionary::from_CFType_pairs(&[]);
-            CFDictionary::from_CFType_pairs(&[
-                (surface_key, empty.as_CFType()),
-                (metal_key, CFBoolean::true_value().as_CFType()),
-            ])
-        });
-        let attributes_ref = attributes.as_ref().map_or(ptr::null(), |a| a.as_concrete_TypeRef().cast());
-        // SAFETY: a valid format; no decoder requirements (NV12 in the decoder's
-        // own format); the callback's refcon outlives the session.
+            let mut pairs: Vec<(CFString, CFType)> = vec![(format_key, CFNumber::from(NV12_VIDEO as i32).as_CFType())];
+            if self.out.native {
+                let empty: CFDictionary<CFString, CFBoolean> = CFDictionary::from_CFType_pairs(&[]);
+                pairs.push((surface_key, empty.as_CFType()));
+                pairs.push((metal_key, CFBoolean::true_value().as_CFType()));
+            }
+            CFDictionary::from_CFType_pairs(&pairs)
+        };
+        let attributes_ref: *const c_void = attributes.as_concrete_TypeRef().cast();
+        // SAFETY: a valid format; no decoder requirements; the callback's refcon
+        // outlives the session.
         let status = unsafe {
             VTDecompressionSessionCreate(ptr::null(), self.format, ptr::null(), attributes_ref, &callback, &mut self.session)
         };
