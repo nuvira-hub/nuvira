@@ -1186,6 +1186,10 @@ impl ApplicationHandler<NetEvent> for App {
                 return;
             }
         };
+        // The size it was created with is the viewer's (Windows sets it after a default
+        // one): recorded now, before the toolbar's web views take their time, so that
+        // a resize by hand meanwhile is the person's.
+        self.auto_size.sized(window.inner_size(), Instant::now());
         match Renderer::new(window.clone()) {
             Ok((mut r, info)) => {
                 info!("rendering with {info}");
@@ -1221,7 +1225,7 @@ impl ApplicationHandler<NetEvent> for App {
             Ok(notice) => self.notice = Some(notice),
             Err(e) => debug!("notice not available: {e:#}"),
         }
-        self.auto_size.sized(window.inner_size(), Instant::now());
+        self.auto_size.busy_until(Instant::now());
         self.window = Some(window);
         // The default size can be larger than the screen (125% on a 1366x768 laptop).
         self.keep_in_work_area();
