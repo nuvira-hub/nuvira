@@ -65,6 +65,14 @@ pub fn place_inside(at: (i32, i32), outer: (u32, u32), work: Area) -> (i32, i32)
     (axis(at.0, outer.0, work.x, work.width), axis(at.1, outer.1, work.y, work.height))
 }
 
+/// The client size a window with client `inner` and frame `frame` must take so
+/// that its outer size is no larger than `work`; `None` when it is not larger.
+pub fn clamp_inner(inner: (u32, u32), frame: (u32, u32), work: Area) -> Option<(u32, u32)> {
+    let w = inner.0.min(work.width.saturating_sub(frame.0));
+    let h = inner.1.min(work.height.saturating_sub(frame.1));
+    (w > 0 && h > 0 && (w, h) != inner).then_some((w, h))
+}
+
 /// What the viewer knows of the window's size (see the module's comment).
 #[derive(Debug, Default)]
 pub struct AutoSize {
@@ -149,11 +157,50 @@ impl App {
                 self.apply_view();
             }
             info!("window opened at real size ({width}x{height}, 1:1)");
-        } else if std::mem::take(&mut self.auto_size.set_actual) {
-            // A larger screen than the one the window was made for: fit again.
-            self.view.actual = false;
-            self.apply_view();
-            info!("the remote screen does not fit: picture fitted to the window");
+        } else {
+            if std::mem::take(&mut self.auto_size.set_actual) {
+                // A larger screen than the one the window was made for: fit again.
+                self.view.actual = false;
+                self.apply_view();
+                info!("the remote screen does not fit: picture fitted to the window");
+            }
+            self.keep_in_work_area();
+        }
+    }
+
+    /// A window the person has not sized is never larger than the work area of
+    /// its monitor, and lies inside it: the default size (1280x720 points) is
+    /// 1600x900 pixels at 125%, larger than a 1366x768 screen (seen on a laptop,
+    /// 2026-12-04). Called when the window is created and when the remote screen
+    /// does not fit.
+    pub(crate) fn keep_in_work_area(&mut self) {
+        if self.auto_size.off {
+            return;
+        }
+        let Some(window) = self.window.clone() else { return };
+        let minimized = window.is_minimized() == Some(true);
+        if window.fullscreen().is_some() || window.is_maximized() || minimized {
+            return;
+        }
+        let Some(work) = work_area(&window) else { return };
+        let (inner, outer) = (window.inner_size(), window.outer_size());
+        let frame = (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height));
+        let mut client = (inner.width, inner.height);
+        if let Some((w, h)) = clamp_inner(client, frame, work) {
+            info!(from = ?client, to = ?(w, h), work = ?work, "window reduced to the work area");
+            let size = PhysicalSize::new(w, h);
+            self.auto_size.sized(size, Instant::now());
+            if let Some(now) = window.request_inner_size(size) {
+                self.auto_size.sized(now, Instant::now());
+            }
+            client = (w, h);
+        }
+        if let Ok(at) = window.outer_position() {
+            let to = place_inside((at.x, at.y), (client.0 + frame.0, client.1 + frame.1), work);
+            if to != (at.x, at.y) {
+                debug!(?to, "window moved inside the work area");
+                window.set_outer_position(PhysicalPosition::new(to.0, to.1));
+            }
         }
     }
 
@@ -325,6 +372,21 @@ mod tests {
         // A second monitor on the right, taskbar on its top.
         let right = Area { x: 1920, y: 40, width: 1920, height: 1040 };
         assert_eq!(place_inside((3500, 0), outer, right), (2800, 40));
+    }
+
+    #[test]
+    fn a_new_window_is_never_larger_than_the_work_area() {
+        // 1280x720 points at 125% on a 1366x768 laptop (taskbar 60 px, frame 18x47).
+        let laptop = Area { x: 0, y: 0, width: 1366, height: 708 };
+        assert_eq!(clamp_inner((1600, 900), (18, 47), laptop), Some((1348, 661)));
+        // Only the axis that is too large changes.
+        assert_eq!(clamp_inner((1000, 900), (18, 47), laptop), Some((1000, 661)));
+        assert_eq!(clamp_inner((1600, 500), (18, 47), laptop), Some((1348, 500)));
+        // Already inside, also exactly: unchanged.
+        assert_eq!(clamp_inner((1280, 720), FRAME, WORK), None);
+        assert_eq!(clamp_inner((1904, 993), FRAME, WORK), None);
+        // A work area smaller than the frame: left alone rather than 0 pixels.
+        assert_eq!(clamp_inner((800, 600), (16, 39), Area { x: 0, y: 0, width: 10, height: 10 }), None);
     }
 
     #[test]
