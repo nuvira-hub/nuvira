@@ -92,7 +92,13 @@ somebody is connected and can end the session.
 - NuviraHub Pro rule "No NuviraHub icon in the notification area" (`Policy.no_tray`,
   field 22), a rule of the computers like `no_lan_discovery`: web console and the
   app's administration, sent by the server with the other rules
-  (`AgentEvent::Rules.no_tray` to the app).
+  (`AgentEvent::Rules.no_tray` to the app). The app knows it only through the
+  agent, so it remembers the last value received, with the server it came from,
+  in `tray-rule.json` in its data folder (only while the rule is on): read before
+  the icon is made, it keeps the icon hidden from the first instant of a start and
+  while the agent cannot be reached (service stopped, link lost), until the agent
+  sends the rules again. Another server does not use it (a server change shows the
+  icon until that server's rules arrive); the rule off removes the file.
 
 ## Linux: desktops without a host
 
@@ -196,5 +202,7 @@ the official 0.99.8 afterwards.
   restarting the service. Quit left the agent running.
 
 Also tried on 2026-12-04: **Ubuntu 26.04 GNOME Wayland** (the AppIndicator extension Ubuntu ships): icon in the top bar, menu, session state, close notice, `--hidden` started by the autostart entry after a reboot with automatic login, `no_tray` in `/etc/nuvira/policy.json` (hidden in 45 s without restarting the agent, shown during a session, back 34 s after the file was removed), also with the managed installation; the **Pro rule `no_tray` end to end** with a Pro server built from main: hidden within a second, shown during a session, back when the rule is off, no agent restart. GNOME Shell logs "unable to update icon: GdkPixbuf.PixbufError" at each icon change (Ubuntu's extension; the right icon is shown).
+
+Also tried on 2026-12-04, later: **the Pro rule remembered by the app** (Ubuntu 26.04 GNOME, the app of main with this change, its agent in service mode on a Pro server of main): rule on, `tray-rule.json` written; agent stopped: the icon stayed hidden (item `Passive`, the app showing Unreachable); the app started again with the agent stopped: the item registered already `Passive` and was never `Active` (D-Bus trace and polling from the start); agent back: still hidden; rule off: shown within the same second and the file removed; the app started again with the rule off and the agent stopped: shown, grey.
 
 Not tried: **macOS** (no Mac available: template icon, menu bar, the pkg's LaunchAgent and `NoTray` are untested); a real sign-out and sign-in on Windows (the Run key was checked and `--hidden` started by hand: PC-LABORATORIO is in use by its owner, and the Lenovo's account is a Microsoft account signed in with Windows Hello only); 150 % scale (the Lenovo's panel stops at 125 %); Mint Cinnamon (the Mint VM was in use by other tests).

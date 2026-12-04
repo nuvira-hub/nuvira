@@ -11,7 +11,11 @@
 //! - `--hidden` (the start at login of installations with the service, D2) starts
 //!   with the window hidden; without the service installed it does not start at all.
 //! - The organisation can hide the icon: the local policy `NoTray` / `no_tray` or the
-//!   Pro rule `no_tray`. During a session the icon is shown anyway (D3).
+//!   Pro rule `no_tray`. During a session the icon is shown anyway (D3). The Pro rule
+//!   comes from the agent, so the last one received is remembered for its server
+//!   (`tray-rule.json` in the data folder) and used from the start until the agent
+//!   says otherwise: the icon does not appear while the agent cannot be reached. The
+//!   local policy is read live and never saved.
 //! - Linux without a StatusNotifierItem host (stock GNOME without the AppIndicator
 //!   extension) shows no icon: the app works as before, a log line says it (D4).
 //!
@@ -71,6 +75,8 @@ struct Tray {
     /// The organisation's local policy (`NoTray`), read at start and every minute.
     policy: bool,
     policy_read: Option<Instant>,
+    /// The server of the settings (empty: the public one), whose Pro rule is remembered.
+    server: Option<String>,
 }
 
 static TRAY: Mutex<Option<Tray>> = Mutex::new(None);
@@ -114,9 +120,17 @@ pub(crate) fn init(app: &AppHandle) {
             let _ = window.set_focus();
         }
     }
+    // Before the icon is made: hidden from the first instant when the rule was on.
+    let server = app.state::<NuviraApp>().ui.lock().expect("state").server.clone();
+    let rule = remembered_rule(&rule_path(), &server);
+    if rule {
+        info!("Pro rule no_tray remembered for this server: on until the agent says otherwise");
+    }
+    RULE.store(rule, Ordering::Relaxed);
     with_tray(|tray| {
         tray.policy = nuvira_service_policy();
         tray.policy_read = Some(Instant::now());
+        tray.server = Some(server);
     });
     if available() {
         build(app);
@@ -232,8 +246,16 @@ pub(crate) fn changed(app: &AppHandle, ui: &UiState) {
         if inputs.session.is_some() && tray.inputs.session != inputs.session {
             tray.since = local_hhmm();
         }
-        let differs = tray.inputs != inputs;
+        let mut differs = tray.inputs != inputs;
         tray.inputs = inputs;
+        // Another server: its own remembered rule (none: shown) until its rules come.
+        if tray.server.as_deref().is_some_and(|s| !same_server(s, &ui.server)) {
+            let rule = remembered_rule(&rule_path(), &ui.server);
+            RULE.store(rule, Ordering::Relaxed);
+            info!(rule, "server changed: the remembered Pro rule no_tray of the new one");
+            differs = true;
+        }
+        tray.server = Some(ui.server.clone());
         differs
     });
     if differs {
@@ -243,9 +265,65 @@ pub(crate) fn changed(app: &AppHandle, ui: &UiState) {
 
 /// The Pro rule `no_tray` (the agent's rules of the server).
 pub(crate) fn set_rule(app: &AppHandle, on: bool) {
+    if let Some(server) = with_tray(|tray| tray.server.clone()) {
+        remember_rule(&rule_path(), &server, on);
+    }
     if RULE.swap(on, Ordering::Relaxed) != on {
         info!(on, "Pro rule no_tray");
         render(app);
+    }
+}
+
+/// The last Pro rule `no_tray` received and its server: kept only while the rule is
+/// on (off: no file).
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct RememberedRule {
+    server: String,
+    no_tray: bool,
+}
+
+fn rule_path() -> std::path::PathBuf {
+    nuvira_transport::identity::data_dir().join("tray-rule.json")
+}
+
+fn same_server(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+fn read_rule(path: &std::path::Path) -> Option<RememberedRule> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// The rule remembered for `server` (another server's, or none: off).
+fn remembered_rule(path: &std::path::Path, server: &str) -> bool {
+    read_rule(path).is_some_and(|r| r.no_tray && same_server(&r.server, server))
+}
+
+/// Keeps the rule received from `server`: written when on (and not already there),
+/// removed when off.
+fn remember_rule(path: &std::path::Path, server: &str, on: bool) {
+    if !on {
+        if path.exists() {
+            match std::fs::remove_file(path) {
+                Ok(()) => info!("Pro rule no_tray off: no longer remembered"),
+                Err(e) => warn!("remembered Pro rule not removed: {e}"),
+            }
+        }
+        return;
+    }
+    if remembered_rule(path, server) {
+        return;
+    }
+    let rule = RememberedRule { server: server.trim().to_string(), no_tray: true };
+    let written = serde_json::to_vec(&rule).map_err(std::io::Error::other).and_then(|data| {
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, data)?;
+        std::fs::rename(&tmp, path)
+    });
+    match written {
+        Ok(()) => info!("Pro rule no_tray remembered for this server"),
+        Err(e) => warn!("Pro rule no_tray not remembered: {e}"),
     }
 }
 
@@ -661,6 +739,40 @@ mod tests {
         let out = resize(&src, 4, 2, 32);
         assert_eq!(&out[..4], &[0, 0, 0, 0]);
         assert_eq!(&out[(16 * 32 + 16) * 4..][..4], &[255, 0, 0, 255]);
+    }
+
+    /// The Pro rule is remembered for its server only, and forgotten when off.
+    #[test]
+    fn pro_rule_remembered_per_server() {
+        let dir = std::env::temp_dir().join(format!("nuvira-tray-rule-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tray-rule.json");
+        // Nothing received yet: shown.
+        assert!(!remembered_rule(&path, "pro.example.com"));
+        remember_rule(&path, "pro.example.com", true);
+        assert!(remembered_rule(&path, "pro.example.com"));
+        assert!(remembered_rule(&path, " PRO.example.com "), "same server, other spelling");
+        // Another server (or the public one, empty): not this one's rule.
+        assert!(!remembered_rule(&path, "other.example.com"));
+        assert!(!remembered_rule(&path, ""));
+        // Received again: the file is left as it is.
+        let before = std::fs::read(&path).unwrap();
+        remember_rule(&path, "PRO.example.com", true);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        // The rule of another server replaces the old one.
+        remember_rule(&path, "other.example.com", true);
+        assert!(remembered_rule(&path, "other.example.com") && !remembered_rule(&path, "pro.example.com"));
+        // Off: forgotten.
+        remember_rule(&path, "other.example.com", false);
+        assert!(!path.exists() && !remembered_rule(&path, "other.example.com"));
+        remember_rule(&path, "other.example.com", false);
+        // A file that cannot be read: off, and replaced when the rule comes again.
+        std::fs::write(&path, b"{ broken").unwrap();
+        assert!(!remembered_rule(&path, "other.example.com"));
+        remember_rule(&path, "other.example.com", true);
+        assert!(remembered_rule(&path, "other.example.com"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
