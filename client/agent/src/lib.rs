@@ -825,7 +825,7 @@ pub async fn serve_via_server(
     let current = ctx.password.lock().expect("password").clone();
     let _ = ctx.events.send(AgentEvent::Password { password: current });
     let _ = ctx.events.send(AgentEvent::Access { view: access::View::of(&ctx.access_dir) });
-    if let Some(c) = nuvira_reports::Choice::load(&ctx.access_dir) {
+    if let Some(c) = nuvira_reports::Choice::load(&error_reports::folder(&ctx)) {
         let _ = ctx.events.send(AgentEvent::ErrorReportsChoice { send: c.send, project: c.project });
     }
 

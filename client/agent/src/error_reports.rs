@@ -15,11 +15,20 @@ use tracing::{info, warn};
 
 use crate::{AgentEvent, ErrorReportItem, SessionContext};
 
+/// The data folder whose crash files and choice this agent follows: where its
+/// program writes its crash files (`nuvira_transport::identity::data_dir`: the
+/// service's folder for the Windows service's agent, the person's for a person's
+/// agent on Linux and macOS, also when its key is a copy elsewhere). Tests: the
+/// context's folder.
+pub(crate) fn folder(ctx: &SessionContext) -> std::path::PathBuf {
+    if cfg!(test) { ctx.access_dir.clone() } else { nuvira_transport::identity::data_dir() }
+}
+
 /// What holds for this agent's data folder: the copy of the choice there (the
 /// person's, or the service's copy), the computer's policies, the server's rules.
 pub(crate) fn effective(ctx: &SessionContext) -> Effective {
     let server = Rules::of_policy(&ctx.policy.lock().expect("policy"));
-    consent::effective(Choice::load(&ctx.access_dir).as_ref(), consent::os_rules(), server)
+    consent::effective(Choice::load(&folder(ctx)).as_ref(), consent::os_rules(), server)
 }
 
 enum Source {
@@ -51,7 +60,7 @@ impl Outbox {
         if !ctx.unattended || !effective(ctx).send {
             return outbox;
         }
-        let reports = nuvira_reports::for_server(&ctx.access_dir);
+        let reports = nuvira_reports::for_server(&folder(ctx));
         if !reports.is_empty() {
             info!(count = reports.len(), "error reports to the server");
         }
@@ -95,7 +104,7 @@ impl Outbox {
         match self.pending.remove(id) {
             Some(Source::Own(name)) => {
                 info!(file = name, "error report kept by the server");
-                queue::mark_sent(&nuvira_reports::crash_dir(&ctx.access_dir), &name, queue::Leg::Server);
+                queue::mark_sent(&nuvira_reports::crash_dir(&folder(ctx)), &name, queue::Leg::Server);
             }
             Some(Source::App) => {
                 let _ = ctx.events.send(AgentEvent::ErrorReportStored { id: id.to_string() });
@@ -108,12 +117,12 @@ impl Outbox {
 /// The person (or the installation) changed the choice: kept in this agent's
 /// data folder, the service's copy when it is the service's agent.
 pub(crate) fn keep_choice(ctx: &SessionContext, send: bool, project: bool) {
-    let current = Choice::load(&ctx.access_dir).unwrap_or_default();
+    let current = Choice::load(&folder(ctx)).unwrap_or_default();
     if current.send == send && current.project == (project && send) {
         return;
     }
     let choice = current.with(send, project);
-    match choice.save(&ctx.access_dir) {
+    match choice.save(&folder(ctx)) {
         Ok(()) => info!(
             send = choice.send,
             project = choice.project,
@@ -133,8 +142,8 @@ pub(crate) fn spawn_project_sender(ctx: Arc<SessionContext>) {
         loop {
             let effective = effective(&ctx);
             if effective.project {
-                let installation = Choice::load(&ctx.access_dir).map(|c| c.installation).unwrap_or_default();
-                nuvira_reports::send_to_project(&ctx.access_dir, &effective, &installation).await;
+                let installation = Choice::load(&folder(ctx)).map(|c| c.installation).unwrap_or_default();
+                nuvira_reports::send_to_project(&folder(ctx), &effective, &installation).await;
             }
             tokio::time::sleep(Duration::from_secs(10 * 60)).await;
         }
