@@ -8,11 +8,17 @@
       <string id="SUPPORTED_NuviraHub_0_17">NuviraHub 0.17 oder neuer</string>
       <string id="NuviraHub">NuviraHub</string>
       <string id="Server">Server</string>
-      <string id="Server_Help">Der NuviraHub-Server, bei dem sich die PCs registrieren, als Host oder Host:Port (zum Beispiel nuvira.example.com), und optional der Fingerabdruck seines Zertifikats (wie im Protokoll des Servers). Dienst und App verwenden ihn anstelle ihrer eigenen Einstellungen, und die App zeigt den Server als von der Organisation festgelegt. Ohne diese Richtlinie behalten die PCs den Server, mit dem sie installiert wurden; ohne jeden Server verwenden sie den öffentlichen NuviraHub-Server.</string>
+      <string id="Server_Help">Der NuviraHub-Server, bei dem sich die PCs registrieren, als Host oder Host:Port (zum Beispiel nuvira.example.com), und optional der Fingerabdruck seines Zertifikats (wie im Protokoll des Servers). Dienst und App verwenden ihn anstelle ihrer eigenen Einstellungen, und die App zeigt den Server als von der Organisation festgelegt. Ohne diese Richtlinie behalten die PCs den Server, mit dem sie installiert wurden; ohne jeden Server verwenden sie den öffentlichen NuviraHub-Server.
+
+WICHTIG: Wenn du diese Richtlinie entfernst, behält der PC den letzten Wert (Server und Fingerabdruck zusammen), sonst wäre er nicht mehr erreichbar: Um ihn zu ändern, lege einen neuen Wert fest.</string>
       <string id="PasswordHash">Dauerhaftes Passwort</string>
-      <string id="PasswordHash_Help">Das dauerhafte Passwort für den unbeaufsichtigten Zugriff, als Hash: nie das Passwort selbst, denn jeder Benutzer des PCs kann die Richtlinien lesen. Den Hash erzeugst du mit: nuvira.exe service password-hash (fragt nach dem Passwort). Verwende ein langes, zufälliges Passwort: Wer den Hash lesen kann, kann offline Passwörter ausprobieren.</string>
+      <string id="PasswordHash_Help">Das dauerhafte Passwort für den unbeaufsichtigten Zugriff, als Hash: nie das Passwort selbst, denn jeder Benutzer des PCs kann die Richtlinien lesen. Den Hash erzeugst du mit: nuvira.exe service password-hash (fragt nach dem Passwort). Verwende ein langes, zufälliges Passwort: Wer den Hash lesen kann, kann offline Passwörter ausprobieren.
+
+WICHTIG: Wenn du diese Richtlinie entfernst, behält der PC den letzten Wert, sonst wäre er nicht mehr erreichbar: Um ihn zu ändern, lege einen neuen Wert fest.</string>
       <string id="Profile">Profil des angepassten Installationsprogramms (Pro)</string>
-      <string id="Profile_Help">NuviraHub Pro: der Code eines Profils für angepasste Installationsprogramme deines Servers (Webkonsole, Installationsprogramme). Die PCs übernehmen Logo, Farben, Kontakte und Sprache dieses Profils vom Server.</string>
+      <string id="Profile_Help">NuviraHub Pro: der Code eines Profils für angepasste Installationsprogramme deines Servers (Webkonsole, Installationsprogramme). Die PCs übernehmen Logo, Farben, Kontakte und Sprache dieses Profils vom Server.
+
+Wenn du diese Richtlinie entfernst, gilt wieder die lokale Einstellung: das Profil, mit dem der PC installiert wurde (PROFILE=), oder keines.</string>
     </stringTable>
     <presentationTable>
       <presentation id="Server">

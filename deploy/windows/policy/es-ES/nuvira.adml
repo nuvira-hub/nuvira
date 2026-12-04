@@ -8,11 +8,17 @@
       <string id="SUPPORTED_NuviraHub_0_17">NuviraHub 0.17 o posterior</string>
       <string id="NuviraHub">NuviraHub</string>
       <string id="Server">Servidor</string>
-      <string id="Server_Help">El servidor NuviraHub en el que se registran los PC, como host o host:puerto (por ejemplo nuvira.example.com), y si quieres la huella de su certificado (como en el registro del servidor). El servicio y la app lo usan en lugar de sus propios ajustes, y la app muestra el servidor como fijado por la organización. Sin esta directiva los PC mantienen el servidor con el que se instalaron; sin ninguno usan el servidor público de NuviraHub.</string>
+      <string id="Server_Help">El servidor NuviraHub en el que se registran los PC, como host o host:puerto (por ejemplo nuvira.example.com), y si quieres la huella de su certificado (como en el registro del servidor). El servicio y la app lo usan en lugar de sus propios ajustes, y la app muestra el servidor como fijado por la organización. Sin esta directiva los PC mantienen el servidor con el que se instalaron; sin ninguno usan el servidor público de NuviraHub.
+
+IMPORTANTE: si quitas esta directiva, el PC mantiene el último valor (servidor y huella juntos), de lo contrario ya no sería accesible: para cambiarlo, fija un valor nuevo.</string>
       <string id="PasswordHash">Contraseña permanente</string>
-      <string id="PasswordHash_Help">La contraseña permanente del acceso desatendido, como hash: nunca la contraseña en sí, porque cualquier usuario del PC puede leer las directivas. El hash se obtiene con: nuvira.exe service password-hash (pide la contraseña). Usa una contraseña larga y aleatoria: quien lea el hash puede probar contraseñas sin conexión.</string>
+      <string id="PasswordHash_Help">La contraseña permanente del acceso desatendido, como hash: nunca la contraseña en sí, porque cualquier usuario del PC puede leer las directivas. El hash se obtiene con: nuvira.exe service password-hash (pide la contraseña). Usa una contraseña larga y aleatoria: quien lea el hash puede probar contraseñas sin conexión.
+
+IMPORTANTE: si quitas esta directiva, el PC mantiene el último valor, de lo contrario ya no sería accesible: para cambiarlo, fija un valor nuevo.</string>
       <string id="Profile">Perfil de instalador personalizado (Pro)</string>
-      <string id="Profile_Help">NuviraHub Pro: el código de un perfil de instalador personalizado de tu servidor (consola web, Instaladores). Los PC toman del servidor el logotipo, los colores, los contactos y el idioma de ese perfil.</string>
+      <string id="Profile_Help">NuviraHub Pro: el código de un perfil de instalador personalizado de tu servidor (consola web, Instaladores). Los PC toman del servidor el logotipo, los colores, los contactos y el idioma de ese perfil.
+
+Si quitas esta directiva vuelve el ajuste local: el perfil con el que se instaló el PC (PROFILE=), o ninguno.</string>
     </stringTable>
     <presentationTable>
       <presentation id="Server">

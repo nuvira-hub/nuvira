@@ -201,7 +201,7 @@
   "settings.server_label": "Servidor NuviraHub",
   "settings.save": "Guardar",
   "settings.server_hint": "Déjalo vacío para usar el servidor público de NuviraHub, o indica tu propio servidor (necesario para las libretas compartidas y los módulos Pro).",
-  "settings.server_managed": "El servidor lo fijan las directivas de tu organización (directivas de grupo o Intune).",
+  "settings.server_managed": "El servidor lo fijan las directivas de tu organización (directivas de grupo o Intune). Si se quita la directiva, el PC mantiene este servidor; de lo contrario ya no sería accesible.",
   "settings.server_managed_unix": "El servidor lo fija tu organización.",
   "settings.server_service": "Con el acceso desatendido instalado, también es el servidor del servicio: guardar uno nuevo pide la confirmación de un administrador, y el ID puede cambiar.",
   "settings.server_service_unix": "Con el acceso desatendido instalado, también es el servidor del servicio: guardar uno nuevo reinstala el servicio con ese servidor, y el ID puede cambiar.",

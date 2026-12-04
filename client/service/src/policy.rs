@@ -15,6 +15,16 @@
 //!   /Library/Preferences/io.github.nuvira-hub.nuvira Server …`): keys `Server`,
 //!   `ServerKey`, `PasswordHash`, `Profile`, as the Windows policies, and
 //!   `Keyboard` (`auto`, `iso` or `ansi`, macOS only: see [`Policy::keyboard`]).
+//!
+//! When the administrator takes a policy away ([`OnRemoval`]):
+//!
+//! - `Server` (with `ServerKey`, always as a pair) and `PasswordHash` keep their
+//!   last value on the computer: they are written over the local settings, so the
+//!   computer stays reachable by the technicians. To change them, set a new value.
+//! - Every other policy (`Profile`, macOS `Keyboard`, and those to come) works as a
+//!   classic Group Policy: its value is never written over the local setting, the
+//!   setting in force is [`in_force`] (the policy's, otherwise the local one), so
+//!   taking the policy away brings back the local setting.
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Policy {
@@ -31,7 +41,9 @@ pub struct Policy {
     /// what macOS reports). A Mac without a keyboard of its own (Mac mini, Mac
     /// Studio in a rack) reports ANSI, and on an ISO layout (Italian, German,
     /// French…) the key left of 1 and the one left of Z then come out swapped.
-    /// Given to the agent as `NUVIRA_MAC_KEYBOARD`.
+    /// Given to the agent as `NUVIRA_MAC_KEYBOARD`. Never saved
+    /// ([`OnRemoval::Local`]): taken away, the agent goes back to the local setting
+    /// (its own `NUVIRA_MAC_KEYBOARD`, otherwise what macOS reports).
     pub keyboard: Option<String>,
 }
 
@@ -67,8 +79,32 @@ pub enum Key {
     Profile,
 }
 
+/// What a setting does when its policy is taken away (see the module's notes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnRemoval {
+    /// The last value stays on the computer: without it the computer would no
+    /// longer be reachable (server and its key, permanent password).
+    Keep,
+    /// Back to the local setting, as a Group Policy: the policy's value is never
+    /// saved over the local one.
+    Local,
+}
+
+/// A setting of the [`OnRemoval::Local`] kind in force: the policy's value while the
+/// policy is set, otherwise the local one.
+pub fn in_force<T: Clone>(policy: &Option<T>, local: &Option<T>) -> Option<T> {
+    policy.clone().or_else(|| local.clone())
+}
+
 impl Key {
     const ALL: [Key; 4] = [Key::Server, Key::ServerKey, Key::PasswordHash, Key::Profile];
+
+    pub fn on_removal(self) -> OnRemoval {
+        match self {
+            Key::Server | Key::ServerKey | Key::PasswordHash => OnRemoval::Keep,
+            Key::Profile => OnRemoval::Local,
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match (self, cfg!(windows)) {
@@ -102,26 +138,33 @@ impl Policy {
 }
 
 /// The log's lines for the keys `previous` (the [`Policy::set_keys`] of the last
-/// application) has and the policies set no longer: a key taken away leaves its
-/// value in place (documented in `docs/34-linux-deployment.md`; not undone as a
-/// Group Policy would), so the log says which one stays, e.g. "no longer set by the
-/// policies: keeping server=nuvira.example.com". `kept` is the value kept for a key;
-/// the password's hash is never written.
+/// application) has and the policies set no longer. A key of the
+/// [`OnRemoval::Keep`] kind leaves its value in place (documented in
+/// `docs/30-msi-deployment.md`, `34-linux-deployment.md`, `35-macos-deployment.md`),
+/// e.g. "no longer set by the policies: keeping server=nuvira.example.com"; one of
+/// the [`OnRemoval::Local`] kind goes back to the local setting, e.g. "no longer set
+/// by the policies: back to the local setting profile=(none)". `value` is the value
+/// now in force for a key (for a `Local` key: the local one); the password's hash
+/// is never written.
 pub fn no_longer_set(
     previous: &[String],
     policy: &Policy,
-    kept: impl Fn(Key) -> Option<String>,
+    value: impl Fn(Key) -> Option<String>,
 ) -> Vec<String> {
     let now = policy.set_keys();
     Key::ALL
         .into_iter()
         .filter(|k| previous.iter().any(|p| p == k.name()) && !now.iter().any(|n| n == k.name()))
         .map(|k| {
-            let value = match k {
+            let shown = match k {
                 Key::PasswordHash => "(the hash in place, not shown)".to_string(),
-                _ => kept(k).unwrap_or_else(|| "(none)".to_string()),
+                _ => value(k).unwrap_or_else(|| "(none)".to_string()),
             };
-            format!("no longer set by the policies: keeping {}={value}", k.name())
+            let what = match k.on_removal() {
+                OnRemoval::Keep => "keeping",
+                OnRemoval::Local => "back to the local setting",
+            };
+            format!("no longer set by the policies: {what} {}={shown}", k.name())
         })
         .collect()
 }
@@ -364,9 +407,25 @@ mod tests {
         let lines = no_longer_set(&all.set_keys(), &Policy::default(), kept);
         assert_eq!(lines.len(), 4);
         assert!(lines[1].ends_with(&format!("{}=(none)", Key::ServerKey.name())), "{lines:?}");
-        assert!(lines[3].ends_with(&format!("{}=p1", Key::Profile.name())), "{lines:?}");
+        assert_eq!(
+            lines[3],
+            format!("no longer set by the policies: back to the local setting {}=p1", Key::Profile.name())
+        );
         // A key added is not "taken away".
         assert!(no_longer_set(&fewer.set_keys(), &all, kept).is_empty());
+    }
+
+    #[test]
+    fn what_a_removal_does() {
+        // Without these the computer would be lost to the technicians.
+        for key in [Key::Server, Key::ServerKey, Key::PasswordHash] {
+            assert_eq!(key.on_removal(), OnRemoval::Keep, "{key:?}");
+        }
+        assert_eq!(Key::Profile.on_removal(), OnRemoval::Local);
+        let (set, local) = (Some("policy".to_string()), Some("local".to_string()));
+        assert_eq!(in_force(&set, &local), set);
+        assert_eq!(in_force(&None, &local), local);
+        assert_eq!(in_force::<String>(&None, &None), None);
     }
 
     /// APP-7: only a hash `verify` can match is taken from the policies.
