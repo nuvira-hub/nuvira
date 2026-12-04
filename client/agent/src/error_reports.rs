@@ -170,3 +170,120 @@ impl From<&nuvira_reports::Report> for ErrorReportItem {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gate::gate_characterisation::fixture;
+
+    fn crash(dir: &std::path::Path, at_ms: u64) {
+        let c = nuvira_crashlog::Crash {
+            component: "agent",
+            version: "0.99.9",
+            os: "Windows 10.0.26300 x86_64".into(),
+            time: std::time::UNIX_EPOCH + Duration::from_millis(at_ms),
+            uptime_s: 1,
+            pid: 7,
+            thread: "main".into(),
+            message: "boom".into(),
+            location: Some("client/agent/src/lib.rs:1:1".into()),
+            backtrace: "   0: main".into(),
+            log: vec![],
+        };
+        nuvira_crashlog::write(&nuvira_reports::crash_dir(dir), &c).unwrap();
+    }
+
+    fn features() -> Vec<String> {
+        vec![nuvira_reports::SERVER_FEATURE.to_string()]
+    }
+
+    fn choose(dir: &std::path::Path, send: bool) {
+        Choice::default().with(send, false).save(dir).unwrap();
+    }
+
+    #[test]
+    fn only_to_a_server_that_keeps_them_and_not_the_public_one() {
+        let f = fixture("reports-open", true, false, None);
+        crash(&f.ctx.access_dir, 1_796_379_330_000);
+        choose(&f.ctx.access_dir, true);
+        assert!(!Outbox::registered(&f.ctx, "nuvira.example.com", &[]).has_next(), "old server");
+        assert!(!Outbox::registered(&f.ctx, "connect.nuvirahub.dev", &features()).has_next(), "public");
+        let mut o = Outbox::registered(&f.ctx, "nuvira.example.com", &features());
+        let sent = o.next().expect("the report");
+        assert_eq!(sent.component, "agent");
+        assert!(!o.has_next());
+        // Kept by the server: marked, not sent again at the next registration.
+        o.stored(&f.ctx, &sent.id);
+        assert!(!Outbox::registered(&f.ctx, "nuvira.example.com", &features()).has_next());
+    }
+
+    #[test]
+    fn the_server_rules_decide_above_the_person() {
+        let f = fixture("reports-rules", true, false, None);
+        crash(&f.ctx.access_dir, 1_796_379_330_000);
+        // The person said no: nothing, unless the rules force it on.
+        choose(&f.ctx.access_dir, false);
+        assert!(!Outbox::registered(&f.ctx, "nuvira.example.com", &features()).has_next());
+        f.ctx.policy.lock().unwrap().error_reports = nuvira_reports::Rule::On.to_proto();
+        assert!(Outbox::registered(&f.ctx, "nuvira.example.com", &features()).has_next());
+        // The person said yes, the rules say off.
+        choose(&f.ctx.access_dir, true);
+        f.ctx.policy.lock().unwrap().error_reports = nuvira_reports::Rule::Off.to_proto();
+        assert!(!Outbox::registered(&f.ctx, "nuvira.example.com", &features()).has_next());
+        // Rule taken away: the person's choice again.
+        f.ctx.policy.lock().unwrap().error_reports = nuvira_reports::Rule::User.to_proto();
+        assert!(Outbox::registered(&f.ctx, "nuvira.example.com", &features()).has_next());
+    }
+
+    #[test]
+    fn the_apps_own_agent_leaves_its_folder_to_the_app() {
+        // Not unattended: the app hands its reports over itself.
+        let f = fixture("reports-app", false, false, None);
+        crash(&f.ctx.access_dir, 1_796_379_330_000);
+        choose(&f.ctx.access_dir, true);
+        assert!(!Outbox::registered(&f.ctx, "nuvira.example.com", &features()).has_next());
+    }
+
+    #[test]
+    fn the_apps_reports() {
+        let mut f = fixture("reports-handed", false, false, None);
+        let item = ErrorReportItem {
+            id: "abc".into(),
+            component: "viewer".into(),
+            version: "0.99.9".into(),
+            os: "Windows".into(),
+            time: 1,
+            message: "m".into(),
+            location: "l".into(),
+            text: "t".into(),
+        };
+        let mut closed = Outbox::registered(&f.ctx, "nuvira.example.com", &[]);
+        closed.from_app(&f.ctx, vec![item.clone()]);
+        assert!(!closed.has_next(), "a server that does not keep them");
+        let mut o = Outbox::registered(&f.ctx, "nuvira.example.com", &features());
+        f.ctx.policy.lock().unwrap().error_reports = nuvira_reports::Rule::Off.to_proto();
+        o.from_app(&f.ctx, vec![item.clone()]);
+        assert!(!o.has_next(), "turned off by the rules");
+        f.ctx.policy.lock().unwrap().error_reports = nuvira_reports::Rule::User.to_proto();
+        o.from_app(&f.ctx, vec![item.clone()]);
+        let sent = o.next().unwrap();
+        assert_eq!((sent.id.as_str(), sent.text.as_str()), ("abc", "t"));
+        o.stored(&f.ctx, "abc");
+        let mut told = false;
+        while let Ok(e) = f.events.try_recv() {
+            told |= matches!(e, AgentEvent::ErrorReportStored { ref id } if id == "abc");
+        }
+        assert!(told, "the app is told");
+    }
+
+    #[test]
+    fn the_choice_is_kept_in_the_agents_folder() {
+        let f = fixture("reports-choice", true, false, None);
+        keep_choice(&f.ctx, true, true);
+        let c = Choice::load(&f.ctx.access_dir).unwrap();
+        assert!(c.send && c.project && c.installation.len() == 32);
+        keep_choice(&f.ctx, false, true);
+        let c = Choice::load(&f.ctx.access_dir).unwrap();
+        assert!(!c.send && !c.project);
+    }
+}

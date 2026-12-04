@@ -22,6 +22,7 @@ A NuviraHub Pro server with the REST API in its licence (feature `pro.rest_api`)
 | `GET /sessions` | Session log (filters `from`, `to`, `device`, `q`, `limit`) |
 | `GET /reports` | Support time to invoice, per customer and technician |
 | `GET /queue` | Support requests waiting and just taken |
+| `GET /errors`; `GET`, `DELETE /errors/{device}/{id}`; `DELETE /errors/{device}` | Error reports of the computers (administrators): the devices with reports and the latest ones (filters `device`, `limit`), one with its whole text, delete one or all of a device's ([54](54-error-reports.md)) |
 
 Tested on 2026-11-06 with the Pro test server on a Linux VM: tokens made and revoked from the console in Edge, every call from a script on Windows, read-only and technician tokens refused where they should be, a book and an entry created, changed and deleted with the password kept and never returned; and the same calls from PowerShell on another Windows PC.
 

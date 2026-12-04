@@ -402,7 +402,7 @@ impl Gate<'_> {
 /// behaviour; the connection around it (Hello, AuthResult, pauses) is the end-to-end
 /// tests' part.
 #[cfg(test)]
-mod gate_characterisation {
+pub(crate) mod gate_characterisation {
     use super::*;
     use anyhow::anyhow;
 
@@ -435,9 +435,9 @@ mod gate_characterisation {
         H.get_or_init(|| (nuvira_secret::hash(PERMANENT), nuvira_secret::hash(PROFILE)))
     }
 
-    struct Fixture {
-        ctx: SessionContext,
-        events: mpsc::UnboundedReceiver<AgentEvent>,
+    pub(crate) struct Fixture {
+        pub(crate) ctx: SessionContext,
+        pub(crate) events: mpsc::UnboundedReceiver<AgentEvent>,
     }
 
     impl Drop for Fixture {
@@ -446,7 +446,7 @@ mod gate_characterisation {
         }
     }
 
-    fn fixture(tag: &str, permanent: bool, confirm: bool, rules: Option<&str>) -> Fixture {
+    pub(crate) fn fixture(tag: &str, permanent: bool, confirm: bool, rules: Option<&str>) -> Fixture {
         let dir = std::env::temp_dir().join(format!("nuvira-p2-gate-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

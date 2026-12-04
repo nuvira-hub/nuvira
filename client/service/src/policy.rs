@@ -504,7 +504,7 @@ mod tests {
         assert_eq!((rules.send, rules.project), (nuvira_reports::Rule::On, nuvira_reports::Rule::Off));
         // "user", or not understood: not set, the person decides.
         let p = from_keys(&serde_json::json!({ "ErrorReports": "user", "ErrorReportsProject": "maybe" }));
-        assert_eq!((p.error_reports, p.error_reports_project), (None, None));
+        assert_eq!((p.error_reports.as_deref(), p.error_reports_project.as_deref()), (None, None));
         assert_eq!(p.error_rules(), nuvira_reports::Rules::default());
         assert!(from_keys(&serde_json::json!({ "ErrorReports": 1 })).error_reports.as_deref() == Some("on"));
         // Not a reason to start the service again.

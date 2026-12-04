@@ -929,3 +929,42 @@ mod tests {
         assert_eq!(snapshot.events().count(), 0);
     }
 }
+
+#[cfg(test)]
+mod error_report_messages {
+    use crate::{AgentCommand, AgentEvent, ErrorReportItem};
+
+    /// Error reports through the local channel: the app's choice and reports to
+    /// the service's agent, its answer back; an older agent only warns about them.
+    #[test]
+    fn through_the_local_channel() {
+        let json = serde_json::to_string(&AgentCommand::ErrorReportsChoice { send: true, project: false }).unwrap();
+        assert_eq!(json, r#"{"command":"error_reports_choice","send":true,"project":false}"#);
+        let item = ErrorReportItem {
+            id: "abc".into(),
+            component: "viewer".into(),
+            version: "0.99.9".into(),
+            os: "Windows 10.0.26300 x86_64".into(),
+            time: 1_796_379_330,
+            message: "m".into(),
+            location: "l".into(),
+            text: "t".into(),
+        };
+        let json = serde_json::to_string(&AgentCommand::SendErrorReports { reports: vec![item.clone()] }).unwrap();
+        match serde_json::from_str(&json).unwrap() {
+            AgentCommand::SendErrorReports { reports } => assert_eq!(reports, vec![item]),
+            other => panic!("{other:?}"),
+        }
+        // A choice without "project" (an older app would never send one, but a hand-made line).
+        let c: AgentCommand = serde_json::from_str(r#"{"command":"error_reports_choice","send":true}"#).unwrap();
+        assert!(matches!(c, AgentCommand::ErrorReportsChoice { send: true, project: false }));
+        let json = serde_json::to_string(&AgentEvent::ErrorReportStored { id: "abc".into() }).unwrap();
+        assert!(matches!(serde_json::from_str(&json).unwrap(), AgentEvent::ErrorReportStored { id } if id == "abc"));
+        // The rules of an older agent (no error_rules): the person decides.
+        let old = r#"{"event":"rules","recording_required":false}"#;
+        match serde_json::from_str(old).unwrap() {
+            AgentEvent::Rules { error_rules, .. } => assert_eq!(error_rules, nuvira_reports::Rules::default()),
+            other => panic!("{other:?}"),
+        }
+    }
+}
