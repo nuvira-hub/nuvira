@@ -110,7 +110,9 @@ Found and fixed there: the app could not read the service's copy (the folder is 
 **Fedora 44 VM** (GNOME, managed installation; rpm of the branch built on the VM, installed with `--nodeps`, see below; open server of the branch on the VM; put back afterwards: the released 0.99.8 rpm, settings, ID 462 631 005 on the public server):
 
 - `policy.json` `"error_reports"`: off (nothing sent), on (sent although the person had no choice), user (the person's choice), key removed (back to the person's choice, then sent once the person said yes). The person's agent of the managed installation sends the person's folder (`~/.config/nuvira`); reports of a Linux computer had no user or computer name.
-- The app's first-start question shown (screenshot through the capture), both boxes unchecked. The answer buttons were not clicked (no input injection there).
+- The app's first-start question shown (screenshot through the capture), both boxes unchecked; clicked through a small viewer window connected to the VM's own agent: "Don't send" saved the choice off (asked), the box and "Save" saved it on.
+- The Wayland sign-in screen's agent (GDM, after signing out): its crash file sent with `error_reports` on in `policy.json`. Found and fixed: its folder in `/run/nuvira-greeter-<uid>` was made again at every start, deleting the crash files before the next agent could send them; now `crashes` is kept.
+- Updates without the tray icon's library: after making it a weak dependency (main, `fix/tray-lib-recommends`), `rpm -U` and `dnf reinstall --setopt=install_weak_deps=False` of the package over the released 0.99.8 succeeded on the stock Fedora without `libayatana-appindicator-gtk3`; the app starts with no icon. The deb's control file has it under `Recommends` (not installed on a Debian system: checked in the package only).
 
 Found and fixed there: a person's agent of a managed installation looked for crash files and the choice in the folder of its key (`/run/nuvira-session-<uid>`), not in its program's data folder.
 
@@ -119,11 +121,13 @@ Found and fixed there: a person's agent of a managed installation looked for cra
 Findings not fixed (decisions for the owner):
 
 - **Backtraces of release builds have no names**: the Linux packages strip the program (`<unknown>` frames); on Windows names come only with the `.pdb`, which is not shipped. With `strip --strip-debug` the Linux program keeps its function names (measured: 59.6 → 80.3 MB). Otherwise the symbols must be kept per release and the reports symbolised later (plan 55, "symbol storage").
-- **The rpm now requires `libayatana-appindicator-gtk3`** (tray icon): `rpm -U` fails on a stock Fedora GNOME without it (`dnf install ./…rpm` pulls it).
-- **Linux and macOS managed installations**: the sign-in screen's agent (folder `/var/lib/nuvira`, `/Library/Application Support/NuviraHub`) follows only the policies: no app gives it a choice.
+- The rpm required `libayatana-appindicator-gtk3` (tray icon), so `rpm -U` failed on a stock Fedora GNOME: fixed on main, now only recommended (see above).
+- **Linux and macOS managed installations**: the sign-in screen's agent (folder `/run/nuvira-greeter-<uid>` on Wayland, `/var/lib/nuvira` on X11, `/Library/Application Support/NuviraHub`) follows only the policies: no app gives it a choice.
 
 ### Not tried
 
-- The app's admin rules page (Pro, in the app), the first-start question's buttons on Linux; everything on macOS (checklist 57 A).
-- The sign-in screen's agent's reports on Linux (needs signing out), the Linux person's own (not managed) installation.
+- Everything on macOS (checklist 57 A).
+- The Linux person's own (not managed) installation; the deb installed on a Debian or Ubuntu system.
 - The NSIS setup's two boxes clicked in the wizard (tried silently only).
+
+Also tried on 2026-12-04: the app's admin Rules page (W11, the branch's app on its own data folder, the service pointed at the licensed Pro test copy): signed in as the server's administrator, "Error reports of the computers" set to "Always sent to this server" and the developers' copy to "Never sent", saved ("Rules applied"): the server's rules were on / off.
