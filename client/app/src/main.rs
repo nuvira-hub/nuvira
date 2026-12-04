@@ -583,6 +583,8 @@ fn get_state(state: State<NuviraApp>) -> UiState {
         .filter(|c| c["automatic"].as_bool() == Some(true))
         .and_then(|c| c["printer"].as_str().map(String::from));
     ui.gnome_sign_in_again = gnome_sign_in_again();
+    // New crash files (a session window's) while the app is open.
+    ui.error_reports = error_reports::ui();
     ui.clone()
 }
 

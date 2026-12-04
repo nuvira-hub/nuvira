@@ -121,6 +121,7 @@ pub(crate) fn keep_choice(ctx: &SessionContext, send: bool, project: bool) {
         ),
         Err(e) => warn!("error reports' choice not saved: {e}"),
     }
+    let _ = ctx.events.send(AgentEvent::ErrorReportsChoice { send: choice.send, project: choice.project });
 }
 
 /// The service's agent: its folder's reports to the NuviraHub developers, now

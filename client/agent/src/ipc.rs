@@ -150,6 +150,8 @@ struct Snapshot {
     camera_request: Option<AgentEvent>,
     /// The technician sees the camera.
     camera: Option<AgentEvent>,
+    /// The error reports' choice kept in the service's data folder.
+    error_choice: Option<AgentEvent>,
 }
 
 impl Snapshot {
@@ -203,6 +205,7 @@ impl Snapshot {
             AgentEvent::Rules { .. } => &mut self.rules,
             AgentEvent::Access { .. } => &mut self.access,
             AgentEvent::Alias { .. } => &mut self.alias,
+            AgentEvent::ErrorReportsChoice { .. } => &mut self.error_choice,
         };
         *slot = Some(event.clone());
     }
@@ -213,6 +216,7 @@ impl Snapshot {
             &self.rules,
             &self.access,
             &self.alias,
+            &self.error_choice,
             &self.password,
             &self.session,
             &self.recording,
@@ -960,6 +964,8 @@ mod error_report_messages {
         assert!(matches!(c, AgentCommand::ErrorReportsChoice { send: true, project: false }));
         let json = serde_json::to_string(&AgentEvent::ErrorReportStored { id: "abc".into() }).unwrap();
         assert!(matches!(serde_json::from_str(&json).unwrap(), AgentEvent::ErrorReportStored { id } if id == "abc"));
+        let json = serde_json::to_string(&AgentEvent::ErrorReportsChoice { send: true, project: false }).unwrap();
+        assert_eq!(json, r#"{"event":"error_reports_choice","send":true,"project":false}"#);
         // The rules of an older agent (no error_rules): the person decides.
         let old = r#"{"event":"rules","recording_required":false}"#;
         match serde_json::from_str(old).unwrap() {

@@ -311,6 +311,14 @@ pub enum AgentEvent {
     ErrorReportStored {
         id: String,
     },
+    /// The error reports' choice kept in the agent's data folder (for the
+    /// service's agent: the installer's or the last app's), at the start and
+    /// when it changes: an app with no choice of its own starts from it (the
+    /// service's folder is not readable by the person).
+    ErrorReportsChoice {
+        send: bool,
+        project: bool,
+    },
     /// State of this device's support request (support queue, NuviraHub Pro):
     /// its place in the queue, who took it, or closed.
     Support {
@@ -817,6 +825,9 @@ pub async fn serve_via_server(
     let current = ctx.password.lock().expect("password").clone();
     let _ = ctx.events.send(AgentEvent::Password { password: current });
     let _ = ctx.events.send(AgentEvent::Access { view: access::View::of(&ctx.access_dir) });
+    if let Some(c) = nuvira_reports::Choice::load(&ctx.access_dir) {
+        let _ = ctx.events.send(AgentEvent::ErrorReportsChoice { send: c.send, project: c.project });
+    }
 
     let serve = async {
         let mut back_to_udp = false;

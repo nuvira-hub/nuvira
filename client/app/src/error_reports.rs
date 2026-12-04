@@ -94,6 +94,21 @@ pub(crate) fn set_server_rules(app: &AppHandle, rules: Rules) {
     }
 }
 
+/// The choice kept by the agent: the service's copy (written by the setup or
+/// the MSI) when the person has made none yet. The service's data folder is
+/// readable only by administrators, so it comes through the agent.
+pub(crate) fn agents_choice(app: &AppHandle, send: bool, project: bool) {
+    if Choice::load(&data_dir()).is_some() {
+        return;
+    }
+    let c = Choice { asked: false, ..Choice::default().with(send, project) };
+    match c.save(&data_dir()) {
+        Ok(()) => info!(send = c.send, project = c.project, "error reports: the installation's choice taken"),
+        Err(e) => warn!("error reports' choice not saved: {e}"),
+    }
+    refresh(app);
+}
+
 /// The choice for the agent (kept in its data folder: the service's copy).
 pub(crate) fn send_choice(commands: &tokio::sync::mpsc::UnboundedSender<AgentCommand>) {
     if let Some(c) = choice() {
