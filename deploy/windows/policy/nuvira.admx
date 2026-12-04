@@ -12,6 +12,7 @@
     <definitions>
       <definition name="SUPPORTED_NuviraHub_0_17" displayName="$(string.SUPPORTED_NuviraHub_0_17)" />
       <definition name="SUPPORTED_NuviraHub_Tray" displayName="$(string.SUPPORTED_NuviraHub_Tray)" />
+      <definition name="SUPPORTED_NuviraHub_ErrorReports" displayName="$(string.SUPPORTED_NuviraHub_ErrorReports)" />
     </definitions>
   </supportedOn>
   <categories>
@@ -49,6 +50,30 @@
       <supportedOn ref="SUPPORTED_NuviraHub_Tray" />
       <enabledValue><decimal value="1" /></enabledValue>
       <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="ErrorReports" class="Machine" displayName="$(string.ErrorReports)" explainText="$(string.ErrorReports_Help)"
+        presentation="$(presentation.ErrorReports)" key="Software\Policies\nuvira">
+      <parentCategory ref="NuviraHub" />
+      <supportedOn ref="SUPPORTED_NuviraHub_ErrorReports" />
+      <elements>
+        <enum id="ErrorReports" valueName="ErrorReports" required="true">
+          <item displayName="$(string.ErrorReports_On)"><value><string>on</string></value></item>
+          <item displayName="$(string.ErrorReports_Off)"><value><string>off</string></value></item>
+          <item displayName="$(string.ErrorReports_User)"><value><string>user</string></value></item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="ErrorReportsProject" class="Machine" displayName="$(string.ErrorReportsProject)" explainText="$(string.ErrorReportsProject_Help)"
+        presentation="$(presentation.ErrorReportsProject)" key="Software\Policies\nuvira">
+      <parentCategory ref="NuviraHub" />
+      <supportedOn ref="SUPPORTED_NuviraHub_ErrorReports" />
+      <elements>
+        <enum id="ErrorReportsProject" valueName="ErrorReportsProject" required="true">
+          <item displayName="$(string.ErrorReports_On)"><value><string>on</string></value></item>
+          <item displayName="$(string.ErrorReports_Off)"><value><string>off</string></value></item>
+          <item displayName="$(string.ErrorReports_User)"><value><string>user</string></value></item>
+        </enum>
+      </elements>
     </policy>
   </policies>
 </policyDefinitions>

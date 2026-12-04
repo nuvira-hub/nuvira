@@ -276,6 +276,7 @@ pub(crate) fn apply_policy(settings: &mut Settings, policy: &Policy) -> Result<(
         Key::Server => Some(settings.server.clone()),
         Key::ServerKey => settings.server_key.clone(),
         Key::Profile => settings.profile.clone(),
+        Key::ErrorReports | Key::ErrorReportsProject => Some("the person's choice".to_string()),
         Key::PasswordHash => None,
     };
     for line in crate::policy::no_longer_set(&settings.policy_keys, policy, value) {

@@ -24,6 +24,18 @@ Removing this policy brings back the local setting: the profile the PC was insta
       <string id="NoTray_Help">The NuviraHub app shows no icon in the notification area of the taskbar. While a technician is connected the icon is shown anyway, so that the person at the PC can see it and end the session. Closing the window then quits the app, as in versions without the icon; the service (unattended access) keeps running.
 
 Removing this policy brings back the local setting: the icon is shown again.</string>
+      <string id="SUPPORTED_NuviraHub_ErrorReports">A version of NuviraHub with error reports or later</string>
+      <string id="ErrorReports">Error reports</string>
+      <string id="ErrorReports_Help">Whether the NuviraHub programs of the PCs send a report when they crash (message, place in the code, the last lines of the log, filtered: no user or computer names, no paths of the user's folders, no file names, addresses or IDs) to the NuviraHub server the PC uses. On: always sent. Off: never sent. Let the person decide: the switch in the app's settings (off unless turned on). With On or Off the app shows the switch locked, set by the administrator. Nothing goes to NuviraHub's public server as "the PC's server".
+
+Removing this policy brings back the local setting: the person's choice in the app.</string>
+      <string id="ErrorReportsProject">Error reports to the NuviraHub developers</string>
+      <string id="ErrorReportsProject_Help">Whether the same reports also go to the NuviraHub developers (the project's error collector, errors.nuvirahub.dev, kept 90 days), to help fix the crashes. On: sent even if the person did not agree (your organization is responsible for that choice; the app says it is set by the administrator). Off: never. Let the person decide: the second switch of the app, which counts only with error reports on.
+
+Removing this policy brings back the local setting: the person's choice in the app.</string>
+      <string id="ErrorReports_On">On: send</string>
+      <string id="ErrorReports_Off">Off: never send</string>
+      <string id="ErrorReports_User">Let the person decide in the app</string>
     </stringTable>
     <presentationTable>
       <presentation id="Server">
@@ -35,6 +47,12 @@ Removing this policy brings back the local setting: the icon is shown again.</st
       </presentation>
       <presentation id="Profile">
         <textBox refId="Profile"><label>Profile code:</label></textBox>
+      </presentation>
+      <presentation id="ErrorReports">
+        <dropdownList refId="ErrorReports" defaultItem="2" noSort="true">Error reports:</dropdownList>
+      </presentation>
+      <presentation id="ErrorReportsProject">
+        <dropdownList refId="ErrorReportsProject" defaultItem="2" noSort="true">Error reports:</dropdownList>
       </presentation>
     </presentationTable>
   </resources>

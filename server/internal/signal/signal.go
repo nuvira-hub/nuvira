@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/nuvira-hub/nuvira/server/internal/errreports"
 	"github.com/nuvira-hub/nuvira/server/internal/ext"
 	"github.com/nuvira-hub/nuvira/server/internal/limits"
 	"github.com/nuvira-hub/nuvira/server/internal/pb"
@@ -157,6 +158,9 @@ type Server struct {
 	newDeviceLimit *limiter
 	presenceLimit  *limiter        // device IDs asked by GetPresence
 	connections    *limits.Counter // open connections per address
+
+	// Error reports of the devices (nil or 0 days: none kept, not announced).
+	reports *errreports.Store
 }
 
 func New(st *store.Store, r *relay.Relay, log *slog.Logger) *Server {
@@ -191,6 +195,9 @@ func (s *Server) SetLimitMode(mode limits.Mode) {
 
 // SetModules sets the optional modules, before Serve.
 func (s *Server) SetModules(modules []ext.Module) { s.modules = modules }
+
+// SetErrorReports sets where the devices' error reports are kept, before Serve.
+func (s *Server) SetErrorReports(r *errreports.Store) { s.reports = r }
 
 // Serve accepts connections until the listener is closed.
 func (s *Server) Serve(ctx context.Context, ln *quic.Listener) error {
@@ -316,6 +323,8 @@ func (s *Server) handle(ctx context.Context, conn *quic.Conn) error {
 					d.NetworkScan(c.device.ID, m.NetworkScan)
 				}
 			}
+		case *pb.ClientMessage_ErrorReport:
+			s.errorReport(c, m.ErrorReport)
 		case *pb.ClientMessage_CredentialResult:
 			// Saved credentials (S6): only the device's own connection, which is
 			// the one the credential was sent on; an apiOnly one with the same
@@ -418,6 +427,9 @@ func (s *Server) register(conn *quic.Conn, stream *quic.Stream, read func() (*pb
 	} else if d, err := s.store.ByID(device.ID); err == nil && d != nil {
 		registered.Alias = d.Alias
 	}
+	if s.reports.Enabled() {
+		registered.Features = append(registered.Features, errreports.Feature)
+	}
 	for _, m := range s.modules {
 		registered.Features = append(registered.Features, m.Features()...)
 		if registered.Policy == nil {
@@ -428,6 +440,33 @@ func (s *Server) register(conn *quic.Conn, stream *quic.Stream, read func() (*pb
 	}
 	err = c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_Registered{Registered: registered}})
 	return c, err
+}
+
+// errorReport keeps a device's crash report and answers, also when it was kept
+// already (the client sends it again until it hears) or dropped (too many
+// today: sending it again would not help).
+func (s *Server) errorReport(c *client, r *pb.ErrorReport) {
+	if !s.reports.Enabled() {
+		return
+	}
+	added, err := s.reports.Add(c.device.ID, r, time.Now())
+	switch {
+	case errors.Is(err, errreports.ErrInvalid):
+		s.log.Debug("invalid error report", "id", c.device.ID)
+		return
+	case errors.Is(err, errreports.ErrLimit):
+		s.log.Warn("error report dropped: too many from this device today", "id", c.device.ID)
+	case err != nil:
+		// Not kept: no answer, the client tries again later.
+		s.log.Warn("error report not kept", "id", c.device.ID, "err", err)
+		return
+	case added:
+		s.log.Info("error report kept", "id", c.device.ID, "component", r.GetComponent(), "version", r.GetVersion(),
+			"report", r.GetId())
+	}
+	_ = c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_ErrorReportStored{
+		ErrorReportStored: &pb.ErrorReportStored{Id: r.GetId()},
+	}})
 }
 
 // aliasError is the key the app shows for a refused alias.

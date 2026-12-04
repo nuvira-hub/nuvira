@@ -15,13 +15,17 @@
 //!   /Library/Preferences/io.github.nuvira-hub.nuvira Server …`): keys `Server`,
 //!   `ServerKey`, `PasswordHash`, `Profile`, as the Windows policies, and
 //!   `Keyboard` (`auto`, `iso` or `ansi`, macOS only: see [`Policy::keyboard`]).
+//! - Error reports, everywhere: `ErrorReports` and `ErrorReportsProject` (Linux
+//!   `error_reports`, `error_reports_project`): `on`, `off` or `user` (the person
+//!   decides). Read by every program through `nuvira_reports::consent`.
 //!
 //! When the administrator takes a policy away ([`OnRemoval`]):
 //!
 //! - `Server` (with `ServerKey`, always as a pair) and `PasswordHash` keep their
 //!   last value on the computer: they are written over the local settings, so the
 //!   computer stays reachable by the technicians. To change them, set a new value.
-//! - Every other policy (`Profile`, macOS `Keyboard`, and those to come) works as a
+//! - Every other policy (`Profile`, macOS `Keyboard`, `NoTray`, `ErrorReports`,
+//!   `ErrorReportsProject`, and those to come) works as a
 //!   classic Group Policy: its value is never written over the local setting, the
 //!   setting in force is [`in_force`] (the policy's, otherwise the local one), so
 //!   taking the policy away brings back the local setting.
@@ -49,6 +53,15 @@ pub struct Policy {
     /// tray icon): during a session it is shown anyway. Windows: DWORD `NoTray` = 1;
     /// Linux: `"no_tray": true`; macOS: `NoTray` true.
     pub no_tray: bool,
+    /// Error reports of this computer's programs: `on` (sent to its server), `off`
+    /// (never sent); not set or `user`: the person decides in the app. Windows:
+    /// `ErrorReports` (text `on`/`off`/`user`, or DWORD 1/0); Linux:
+    /// `"error_reports": "on"`; macOS: `ErrorReports`. Never saved
+    /// ([`OnRemoval::Local`]).
+    pub error_reports: Option<String>,
+    /// The same for the copy to the NuviraHub developers (`ErrorReportsProject`,
+    /// `error_reports_project`): `on` sends it even if the person did not agree.
+    pub error_reports_project: Option<String>,
 }
 
 impl Policy {
@@ -56,10 +69,25 @@ impl Policy {
         *self == Self::default()
     }
 
-    /// The same for the service and its agent: `no_tray` concerns only the app, which
-    /// reads it by itself, so changing it does not start the service again.
+    /// The same for the service and its agent: `no_tray` concerns only the app, and
+    /// the error reports' rules are read by every program when it sends, so
+    /// changing them does not start the service again.
     pub fn same_for_service(&self, other: &Policy) -> bool {
-        Policy { no_tray: false, ..self.clone() } == Policy { no_tray: false, ..other.clone() }
+        let common = |p: &Policy| Policy {
+            no_tray: false,
+            error_reports: None,
+            error_reports_project: None,
+            ..p.clone()
+        };
+        common(self) == common(other)
+    }
+
+    /// The error reports' rules of these policies.
+    pub fn error_rules(&self) -> nuvira_reports::Rules {
+        let rule = |v: &Option<String>| {
+            v.as_deref().and_then(nuvira_reports::Rule::parse).unwrap_or(nuvira_reports::Rule::User)
+        };
+        nuvira_reports::Rules { send: rule(&self.error_reports), project: rule(&self.error_reports_project) }
     }
 
     /// Empty values count as not set; a password that is not a usable hash (a
@@ -76,6 +104,22 @@ impl Policy {
                 .map(|k| k.to_ascii_lowercase())
                 .filter(|k| matches!(k.as_str(), "iso" | "ansi")),
             no_tray: self.no_tray,
+            error_reports: error_rule(self.error_reports),
+            error_reports_project: error_rule(self.error_reports_project),
+        }
+    }
+}
+
+/// `on` or `off`; `user`, empty or not understood: not set (the person decides),
+/// the last said once in the log.
+fn error_rule(value: Option<String>) -> Option<String> {
+    let value = value?;
+    match nuvira_reports::Rule::parse(&value) {
+        Some(nuvira_reports::Rule::User) => None,
+        Some(rule) => Some(rule.name().to_string()),
+        None => {
+            tracing::warn!("error reports' policy {value:?} ignored: on, off or user");
+            None
         }
     }
 }
@@ -88,6 +132,8 @@ pub enum Key {
     ServerKey,
     PasswordHash,
     Profile,
+    ErrorReports,
+    ErrorReportsProject,
 }
 
 /// What a setting does when its policy is taken away (see the module's notes).
@@ -108,12 +154,19 @@ pub fn in_force<T: Clone>(policy: &Option<T>, local: &Option<T>) -> Option<T> {
 }
 
 impl Key {
-    const ALL: [Key; 4] = [Key::Server, Key::ServerKey, Key::PasswordHash, Key::Profile];
+    const ALL: [Key; 6] = [
+        Key::Server,
+        Key::ServerKey,
+        Key::PasswordHash,
+        Key::Profile,
+        Key::ErrorReports,
+        Key::ErrorReportsProject,
+    ];
 
     pub fn on_removal(self) -> OnRemoval {
         match self {
             Key::Server | Key::ServerKey | Key::PasswordHash => OnRemoval::Keep,
-            Key::Profile => OnRemoval::Local,
+            Key::Profile | Key::ErrorReports | Key::ErrorReportsProject => OnRemoval::Local,
         }
     }
 
@@ -123,10 +176,14 @@ impl Key {
             (Key::ServerKey, false) => "server_key",
             (Key::PasswordHash, false) => "password_hash",
             (Key::Profile, false) => "profile",
+            (Key::ErrorReports, false) => "error_reports",
+            (Key::ErrorReportsProject, false) => "error_reports_project",
             (Key::Server, true) => "Server",
             (Key::ServerKey, true) => "ServerKey",
             (Key::PasswordHash, true) => "PasswordHash",
             (Key::Profile, true) => "Profile",
+            (Key::ErrorReports, true) => "ErrorReports",
+            (Key::ErrorReportsProject, true) => "ErrorReportsProject",
         }
     }
 }
@@ -142,6 +199,8 @@ impl Policy {
                 Key::ServerKey => self.server_key.is_some(),
                 Key::PasswordHash => self.password_hash.is_some(),
                 Key::Profile => self.profile.is_some(),
+                Key::ErrorReports => self.error_reports.is_some(),
+                Key::ErrorReportsProject => self.error_reports_project.is_some(),
             })
             .map(|k| k.name().to_string())
             .collect()
@@ -205,13 +264,27 @@ pub fn read() -> Policy {
         profile: windows_value("Profile"),
         keyboard: None,
         no_tray: windows_flag("NoTray"),
+        error_reports: windows_value("ErrorReports").or_else(|| windows_dword("ErrorReports").map(on_off)),
+        error_reports_project: windows_value("ErrorReportsProject")
+            .or_else(|| windows_dword("ErrorReportsProject").map(on_off)),
     }
     .cleaned()
+}
+
+#[cfg(windows)]
+fn on_off(value: u32) -> String {
+    if value != 0 { "on" } else { "off" }.to_string()
 }
 
 /// A DWORD policy set to something other than 0.
 #[cfg(windows)]
 fn windows_flag(name: &str) -> bool {
+    windows_dword(name).is_some_and(|v| v != 0)
+}
+
+/// A DWORD policy, if set.
+#[cfg(windows)]
+fn windows_dword(name: &str) -> Option<u32> {
     use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
     use windows::core::{HSTRING, w};
 
@@ -229,7 +302,8 @@ fn windows_flag(name: &str) -> bool {
         )
     }
     .ok()
-    .is_ok_and(|_| value != 0)
+    .ok()
+    .map(|_| value)
 }
 
 #[cfg(windows)]
@@ -281,6 +355,10 @@ fn read_file(path: &std::path::Path) -> Policy {
         profile: Option<String>,
         #[serde(default)]
         no_tray: bool,
+        #[serde(default)]
+        error_reports: Option<serde_json::Value>,
+        #[serde(default)]
+        error_reports_project: Option<serde_json::Value>,
     }
     if !root_only(path) {
         return Policy::default();
@@ -294,6 +372,8 @@ fn read_file(path: &std::path::Path) -> Policy {
             profile: f.profile,
             keyboard: None,
             no_tray: f.no_tray,
+            error_reports: f.error_reports.as_ref().and_then(rule_text),
+            error_reports_project: f.error_reports_project.as_ref().and_then(rule_text),
         }
         .cleaned(),
         Err(e) => {
@@ -346,6 +426,8 @@ pub fn read() -> Policy {
         profile: managed.profile.or(local.profile),
         keyboard: managed.keyboard.or(local.keyboard),
         no_tray: managed.no_tray || local.no_tray,
+        error_reports: managed.error_reports.or(local.error_reports),
+        error_reports_project: managed.error_reports_project.or(local.error_reports_project),
     }
 }
 
@@ -377,8 +459,21 @@ fn from_keys(value: &serde_json::Value) -> Policy {
         profile: text("Profile"),
         keyboard: text("Keyboard"),
         no_tray: value.get("NoTray").and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0))).unwrap_or(false),
+        error_reports: value.get("ErrorReports").and_then(rule_text),
+        error_reports_project: value.get("ErrorReportsProject").and_then(rule_text),
     }
     .cleaned()
+}
+
+/// A rule as written in a JSON file or a profile: text, boolean or number.
+#[cfg_attr(windows, allow(dead_code))]
+fn rule_text(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Bool(b) => Some(if *b { "on" } else { "off" }.to_string()),
+        serde_json::Value::Number(n) => Some(if n.as_i64() != Some(0) { "on" } else { "off" }.to_string()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -398,6 +493,26 @@ mod tests {
         let a = Policy { server: Some("a.example.com".into()), ..Default::default() };
         assert!(a.same_for_service(&Policy { no_tray: true, ..a.clone() }));
         assert!(!a.same_for_service(&Policy { server: Some("b.example.com".into()), ..a.clone() }));
+    }
+
+    #[test]
+    fn error_reports_keys() {
+        let p = from_keys(&serde_json::json!({ "ErrorReports": "ON", "ErrorReportsProject": false }));
+        assert_eq!(p.error_reports.as_deref(), Some("on"));
+        assert_eq!(p.error_reports_project.as_deref(), Some("off"));
+        let rules = p.error_rules();
+        assert_eq!((rules.send, rules.project), (nuvira_reports::Rule::On, nuvira_reports::Rule::Off));
+        // "user", or not understood: not set, the person decides.
+        let p = from_keys(&serde_json::json!({ "ErrorReports": "user", "ErrorReportsProject": "maybe" }));
+        assert_eq!((p.error_reports.as_deref(), p.error_reports_project.as_deref()), (None, None));
+        assert_eq!(p.error_rules(), nuvira_reports::Rules::default());
+        assert!(from_keys(&serde_json::json!({ "ErrorReports": 1 })).error_reports.as_deref() == Some("on"));
+        // Not a reason to start the service again.
+        let a = Policy::default();
+        assert!(a.same_for_service(&Policy { error_reports: Some("on".into()), ..Default::default() }));
+        // Taken away: back to the person's choice, never kept.
+        assert_eq!(Key::ErrorReports.on_removal(), OnRemoval::Local);
+        assert_eq!(Key::ErrorReportsProject.on_removal(), OnRemoval::Local);
     }
 
     #[test]
@@ -435,12 +550,15 @@ mod tests {
             profile: Some("p1".into()),
             keyboard: None,
             no_tray: false,
+            error_reports: Some("off".into()),
+            error_reports_project: Some("on".into()),
         };
         let name = |k: Key| k.name().to_string();
         assert_eq!(all.set_keys(), Key::ALL.map(name).to_vec());
         let kept = |k: Key| match k {
             Key::Server => Some("a.example.com".to_string()),
             Key::Profile => Some("p1".to_string()),
+            Key::ErrorReports | Key::ErrorReportsProject => Some("the person's choice".to_string()),
             _ => None,
         };
         // Nothing remembered yet (the first start of a version that remembers): silent.
@@ -461,7 +579,14 @@ mod tests {
         assert!(!lines.concat().contains(&hash));
         // All taken away (the file deleted); a value not there is said so.
         let lines = no_longer_set(&all.set_keys(), &Policy::default(), kept);
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 6);
+        assert_eq!(
+            lines[4],
+            format!(
+                "no longer set by the policies: back to the local setting {}=the person's choice",
+                Key::ErrorReports.name()
+            )
+        );
         assert!(lines[1].ends_with(&format!("{}=(none)", Key::ServerKey.name())), "{lines:?}");
         assert_eq!(
             lines[3],

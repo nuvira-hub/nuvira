@@ -35,6 +35,19 @@ once when no such session is in progress (`not_here`) or the request was seen
 before (`used`). Neither side logs the user name or the password; the agent
 wipes them after typing. See [52-saved-credentials.md](52-saved-credentials.md).
 
+**Error reports.** A server that keeps them announces `error_reports` in
+`Registered.features`. When error reports are on for the device, the agent sends
+each crash report, filtered, as `ClientMessage.error_report` (`ErrorReport`: an ID
+chosen by the device, the same at every attempt, component, version, system,
+time, message, location and the whole text, at most 48 KB); the server keeps one
+per device and ID and answers `ServerMessage.error_report_stored` with the ID,
+also when it had it already or dropped it (too many from the device that day).
+No answer: the device sends it again at its next registration. An older server
+ignores the message; the device never sends it to the public server. The rules
+`Policy.error_reports` and `error_reports_project` (`ErrorReportsRule`: the person
+decides, on, off) tell the device what its administrator chose. See
+[54-error-reports.md](54-error-reports.md).
+
 ## 3. Starting a session
 
 ```

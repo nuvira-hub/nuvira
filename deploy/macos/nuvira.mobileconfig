@@ -52,6 +52,13 @@
 			<!-- true: no menu bar icon of the app, except during a session -->
 			<key>NoTray</key>
 			<false/>
+			<!-- Error reports when a NuviraHub program crashes: on (sent to the Mac's
+			     NuviraHub server), off (never), user (the person decides in the app) -->
+			<key>ErrorReports</key>
+			<string>user</string>
+			<!-- The same for the copy to the NuviraHub developers -->
+			<key>ErrorReportsProject</key>
+			<string>user</string>
 		</dict>
 		<dict>
 			<key>PayloadType</key>

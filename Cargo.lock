@@ -3679,6 +3679,7 @@ dependencies = [
  "nuvira-pointer",
  "nuvira-portal",
  "nuvira-proto",
+ "nuvira-reports",
  "nuvira-secret",
  "nuvira-systools",
  "nuvira-transport",
@@ -3738,6 +3739,7 @@ dependencies = [
  "nuvira-i18n",
  "nuvira-input",
  "nuvira-proto",
+ "nuvira-reports",
  "nuvira-secret",
  "nuvira-service",
  "nuvira-transport",
@@ -3985,6 +3987,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuvira-reports"
+version = "0.99.8"
+dependencies = [
+ "anyhow",
+ "nuvira-crashlog",
+ "nuvira-proto",
+ "regex",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "webpki-roots 1.0.11",
+]
+
+[[package]]
 name = "nuvira-secret"
 version = "0.99.8"
 dependencies = [
@@ -4004,6 +4024,7 @@ dependencies = [
  "nuvira-cups",
  "nuvira-input",
  "nuvira-proto",
+ "nuvira-reports",
  "nuvira-secret",
  "nuvira-transport",
  "nuvira-update",
