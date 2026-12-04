@@ -327,6 +327,11 @@ pub enum AgentEvent {
         /// it also over a choice of its own.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         installer: bool,
+        /// The random installation ID of that choice (empty while off): the app
+        /// takes it, so that the computer is one installation at the developers.
+        /// Never the device's ID.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        installation: String,
     },
     /// State of this device's support request (support queue, NuviraHub Pro):
     /// its place in the queue, who took it, or closed.
@@ -493,6 +498,10 @@ pub enum AgentCommand {
         /// made now): it does not replace an installation's newer choice.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stored: bool,
+        /// With a change made now: the app's installation ID for it, which this
+        /// agent keeps too (one ID per computer from the first report on).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        installation: String,
     },
     /// The app's crash reports, filtered, for the device's server (answer:
     /// [`AgentEvent::ErrorReportStored`] for each one the server kept).
@@ -844,6 +853,7 @@ pub async fn serve_via_server(
             send: c.send,
             project: c.project,
             installer: c.installer,
+            installation: c.installation,
         });
     }
 

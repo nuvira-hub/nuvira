@@ -242,11 +242,13 @@ impl Snapshot {
 
     fn events(&self) -> impl Iterator<Item = &AgentEvent> {
         [
+            // Before the status: an app told "online" sends its error reports at
+            // once, with the installation ID it takes from this choice.
+            &self.error_choice,
             &self.status,
             &self.rules,
             &self.access,
             &self.alias,
-            &self.error_choice,
             &self.password,
             &self.session,
             &self.recording,
@@ -997,13 +999,19 @@ mod tests {
 
 #[cfg(test)]
 mod error_report_messages {
+    use super::Snapshot;
     use crate::{AgentCommand, AgentEvent, ErrorReportItem};
 
     /// Error reports through the local channel: the app's choice and reports to
     /// the service's agent, its answer back; an older agent only warns about them.
     #[test]
     fn through_the_local_channel() {
-        let choice = AgentCommand::ErrorReportsChoice { send: true, project: false, stored: false };
+        let choice = AgentCommand::ErrorReportsChoice {
+            send: true,
+            project: false,
+            stored: false,
+            installation: String::new(),
+        };
         let json = serde_json::to_string(&choice).unwrap();
         assert_eq!(json, r#"{"command":"error_reports_choice","send":true,"project":false}"#);
         let item = ErrorReportItem {
@@ -1023,17 +1031,50 @@ mod error_report_messages {
         }
         // A choice without "project" (an older app would never send one, but a hand-made line).
         let c: AgentCommand = serde_json::from_str(r#"{"command":"error_reports_choice","send":true}"#).unwrap();
-        assert!(matches!(c, AgentCommand::ErrorReportsChoice { send: true, project: false, stored: false }));
+        assert!(matches!(
+            c,
+            AgentCommand::ErrorReportsChoice { send: true, project: false, stored: false, .. }
+        ));
         // The app's stored choice at a connection, and the installation's back.
-        let choice = AgentCommand::ErrorReportsChoice { send: true, project: false, stored: true };
+        let choice = AgentCommand::ErrorReportsChoice {
+            send: true,
+            project: false,
+            stored: true,
+            installation: String::new(),
+        };
         let json = serde_json::to_string(&choice).unwrap();
         assert_eq!(json, r#"{"command":"error_reports_choice","send":true,"project":false,"stored":true}"#);
-        let choice = AgentEvent::ErrorReportsChoice { send: true, project: true, installer: true };
+        let choice = AgentEvent::ErrorReportsChoice {
+            send: true,
+            project: true,
+            installer: true,
+            installation: "ab12".into(),
+        };
         let json = serde_json::to_string(&choice).unwrap();
-        assert_eq!(json, r#"{"event":"error_reports_choice","send":true,"project":true,"installer":true}"#);
+        let expected = concat!(
+            r#"{"event":"error_reports_choice","send":true,"project":true,"#,
+            r#""installer":true,"installation":"ab12"}"#
+        );
+        assert_eq!(json, expected);
+        match serde_json::from_str(&json).unwrap() {
+            AgentEvent::ErrorReportsChoice { installation, .. } => assert_eq!(installation, "ab12"),
+            other => panic!("{other:?}"),
+        }
+        // Repeated to an app that connects before the status: told "online", it
+        // sends its reports at once with the ID of this choice.
+        let mut snapshot = Snapshot::default();
+        snapshot.apply(&AgentEvent::Online { device_id: "123456789".into(), websocket: false });
+        snapshot.apply(&choice);
+        let first = snapshot.events().next().map(|e| format!("{e:?}")).unwrap_or_default();
+        assert!(first.starts_with("ErrorReportsChoice {"), "{first}");
         let json = serde_json::to_string(&AgentEvent::ErrorReportStored { id: "abc".into() }).unwrap();
         assert!(matches!(serde_json::from_str(&json).unwrap(), AgentEvent::ErrorReportStored { id } if id == "abc"));
-        let choice = AgentEvent::ErrorReportsChoice { send: true, project: false, installer: false };
+        let choice = AgentEvent::ErrorReportsChoice {
+            send: true,
+            project: false,
+            installer: false,
+            installation: String::new(),
+        };
         let json = serde_json::to_string(&choice).unwrap();
         assert_eq!(json, r#"{"event":"error_reports_choice","send":true,"project":false}"#);
         // The rules of an older agent (no error_rules): the person decides.
