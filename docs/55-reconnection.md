@@ -158,6 +158,41 @@ the viewer's 10 s route wait is what got it through):
   page tries for 2 minutes and goes home after 131 s with "could not be restored
   within 2 minutes … (the device is not reachable)".
 
-Not tried: macOS (agent and viewer), a confirmed session with a Windows agent
-and its app, the server fix live (needs the NAS server updated), a cut of the
-Windows agent's own network.
+- **Agent and app on PC-LABORATORIO (Windows 10), confirmed sessions and the
+  agent's own network cut** (main of 2026-12-04, release build; 2026-12-04
+  evening): main's agent (`nuvira.exe agent --ipc`, permanent password, its own
+  ID and data folder) and main's app in mrbla's session next to the installed
+  0.99.8 service and app, which stayed untouched: `NUVIRA_TEST_PIPE` gives the
+  two their own local channel (an app under test could not be paired with its
+  agent on a PC with NuviraHub installed before). "Accetta" clicked in the app's
+  question and the switches clicked on its session strip (WebView2 DevTools
+  port). The loss: LAB's Ethernet adapter switched off and on by a SYSTEM task
+  (a second task every minute switched it on again if a cut outlived its plan:
+  never needed), so the agent also lost the server and registered again.
+  Viewer on the NUC (view only, `--duration`):
+  - confirmed, "File" switched off at the PC, 15 s off: the window said
+    "riconnessione in corso…" 12 s after the cut, the agent kept the token
+    (`valid_s=120`), registered again 4 s after the adapter came back, the
+    window was back 9 s after it ("access with the token … was=confirmed"), no
+    question in the app, "File" still off in the app and in the viewer's
+    permissions; the app's log "the technician reconnected after a network loss".
+  - confirmed, "File" off, 60 s off: the same, back 12 s after the adapter came
+    back (the agent's server attempts run every ~18 s while the network is
+    away); the app's strip showed "Il tecnico si è ricollegato" ("Modifiche (1)"),
+    no question at any moment (the app read every 2-3 s).
+  - confirmed, 130 s off: the agent was on the server again only 125 s after
+    the loss, past the window's 2 minutes: the window closed at 2 minutes with
+    "Non è stato possibile ripristinare la connessione con PC-LABORATORIO entro
+    2 minuti. … (il dispositivo non è raggiungibile)", nobody asked.
+  - confirmed, 135 s with the agent reachable (the viewer frozen, as the
+    earlier runs): the token `Expired`, "reconnection after the loss refused: it
+    would need a new confirmation", the window closed with the same message and
+    "(accesso negato: è passato troppo tempo dalla perdita della connessione: …)",
+    no question in the app.
+  - unattended (permanent password), 60 s off: back 13 s after the adapter came
+    back, without asking, access `reconnect` (was `permanent`).
+
+Not tried: macOS (agent and viewer), the server fix live (needs the NAS server
+updated). With the agent's own network away, the agent's attempts to reach the
+server (every ~18 s) eat into the 2 minutes: a cut of the agent's network
+longer than about 100-110 s can end with "not reachable", as above.
