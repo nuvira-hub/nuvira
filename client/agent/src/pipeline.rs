@@ -250,6 +250,25 @@ const REFINE_FRAMES: u32 = 15;
 /// is being resized the encoder is not restarted at every step.
 const VIEW_SETTLE: Duration = Duration::from_millis(300);
 
+/// After a change of the encoded size, the time after which the memory freed
+/// meanwhile is given back to the system (see [`release_freed_memory`]).
+const TRIM_AFTER_RESIZE: Duration = Duration::from_secs(2);
+
+/// Linux (glibc): gives back to the system the free memory kept in the
+/// allocator's arenas. A change of resolution frees the capture, scaling and
+/// encoder buffers of the old size, megabytes each, scattered over the arenas
+/// of several threads, which glibc keeps: an X11 agent (Mint VM) went from 89
+/// to 294 MB resident through 3x29 changes with 52-60 MB in use all along
+/// (malloc_info); trimmed it stays at 130-185 MB. Elsewhere nothing.
+fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: takes the allocator's own locks; frees nothing in use.
+        let released = unsafe { libc::malloc_trim(0) };
+        tracing::debug!(released, "freed memory given back to the system");
+    }
+}
+
 /// Viewer area packed in an `AtomicU64` (width in the high half, 0 = full size).
 pub fn pack_view(width: u32, height: u32) -> u64 {
     ((width as u64) << 32) | height as u64
@@ -332,10 +351,16 @@ fn encode_loop(
     let mut refine_left = 0u32;
     // Encoding errors in a row (see `Failures`).
     let mut failures = Failures::default();
+    // When the memory freed by a change of size goes back to the system.
+    let mut trim_at: Option<Instant> = None;
 
     while !shared.stop.load(Ordering::Relaxed) {
         // Frames-per-second limit: meanwhile the slot is updated with the most recent image.
         let t_loop = Instant::now();
+        if trim_at.is_some_and(|at| t_loop >= at) {
+            trim_at = None;
+            release_freed_memory();
+        }
         let min_interval = Duration::from_secs(1) / max_fps.load(Ordering::Relaxed).max(1);
         let wait = min_interval.saturating_sub(last_encoded.elapsed());
         // A pending keyframe goes out at once, unless encoding is failing: then the
@@ -413,6 +438,8 @@ fn encode_loop(
         if size != encoded_at {
             info!("encoding {}x{} at {}x{}", image.width, image.height, size.0, size.1);
             encoded_at = size;
+            // The buffers of the old size are freed over the next frames.
+            trim_at = Some(Instant::now() + TRIM_AFTER_RESIZE);
         }
 
         let t = Instant::now();
