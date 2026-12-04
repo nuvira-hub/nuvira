@@ -69,7 +69,7 @@ pub fn shape(scale: f64) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
     CGContext::draw_image(Some(&context), rect, Some(&cg));
     drop(context);
     // The bitmap's first row is the top one. Premultiplied to straight alpha.
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         let a = u32::from(px[3]);
         if a > 0 && a < 255 {
             for c in &mut px[..3] {

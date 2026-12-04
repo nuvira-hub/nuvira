@@ -293,7 +293,7 @@ pub fn serial_of(width: u32, height: u32, hot_x: u32, hot_y: u32, bgra: &[u8]) -
 /// hundred bytes instead of 4 KB.
 pub fn png_of(shape: &Shape) -> Vec<u8> {
     let mut rgba = shape.bgra.as_ref().clone();
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     let mut out = Vec::new();
@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn png_is_smaller_and_decodes() {
         let mut bgra = vec![0u8; 32 * 32 * 4];
-        for (i, px) in bgra.chunks_exact_mut(4).enumerate() {
+        for (i, px) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             if i % 32 < i / 32 {
                 px.copy_from_slice(&[10, 20, 30, 255]);
             }

@@ -18,11 +18,13 @@ mod macos;
 mod win;
 
 pub(crate) const OK: &str = "ok";
+#[cfg_attr(target_os = "macos", allow(dead_code))] // used on Windows and Linux
 pub(crate) const WARNING: &str = "warning";
 pub(crate) const FAILING: &str = "failing";
 pub(crate) const UNKNOWN: &str = "unknown";
 
 /// Wear (percentage of rated life used) from which a disk is "warning".
+#[cfg_attr(target_os = "macos", allow(dead_code))] // used on Windows and Linux
 pub(crate) const WEAR_WARNING: u32 = 90;
 
 const LIMIT: Duration = Duration::from_secs(25);
@@ -75,6 +77,7 @@ pub(crate) fn is_virtual(model: &str, device: &str) -> bool {
 }
 
 /// Raises "ok" to "warning" for wear or media errors a disk reports.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // used on Windows and Linux
 pub(crate) fn refine(d: &mut DiskHealth) {
     if d.state == OK && (d.wear_percent >= WEAR_WARNING || d.media_errors > 0) {
         d.state = WARNING.into();

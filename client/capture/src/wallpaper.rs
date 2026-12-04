@@ -406,7 +406,8 @@ mod mac_helper {
                         }
                         .is_ok()
                     })
-                    .fold(true, |a, b| a && b)
+                    // Every screen gets it, even after one that failed (not `all`).
+                    .fold(true, std::ops::BitAnd::bitand)
             }
             _ => false,
         };

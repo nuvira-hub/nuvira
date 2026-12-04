@@ -421,6 +421,10 @@ pub struct ScreenCaptureKitCapturer {
     /// per point.
     points: (f64, f64, f64, f64),
     scale: f64,
+    /// The display mode's pixels when the stream was opened: the stream keeps its
+    /// size when the mode changes (it scales the picture), so a change is seen
+    /// here and the stream opened again at the new size.
+    mode_pixels: (u32, u32),
     pointer_shape: Option<cursor::Shape>,
     shape_checked: Option<Instant>,
     /// Pixels of the last published position.
@@ -479,6 +483,7 @@ impl ScreenCaptureKitCapturer {
             gpu: false,
             points: (0.0, 0.0, 1.0, 1.0),
             scale: 1.0,
+            mode_pixels: (0, 0),
             pointer_shape: None,
             shape_checked: None,
             pointer_at: None,
@@ -549,6 +554,7 @@ impl ScreenCaptureKitCapturer {
         let frame = sc_display.frame();
         self.points = (frame.origin.x, frame.origin.y, frame.size.width, frame.size.height);
         self.scale = f64::from(screen.width) / frame.size.width.max(1.0);
+        self.mode_pixels = pixel_size(self.display_id);
         // A new stream: the pointer is published and drawn again.
         self.pointer_shape = None;
         self.pointer_at = None;
@@ -586,6 +592,21 @@ impl ScreenCaptureKitCapturer {
                 self.wake();
             }
             self.reopen_at = Instant::now() + Duration::from_millis(500);
+        }
+        // The display's mode changed (System Settings, another program, the
+        // technician's resolution): ScreenCaptureKit goes on at the old size,
+        // scaled, so neither the pipeline nor the viewer would ever hear of it
+        // (rented Mac mini, 2026-12-04: 1920x1080 -> 1280x720 during a session left
+        // the picture and the mouse at 1920x1080). A new stream at the new size.
+        if self.running.is_some() && !self.common {
+            let now = pixel_size(self.display_id);
+            if now != self.mode_pixels && now.0 > 0 && now.1 > 0 {
+                info!(from = ?self.mode_pixels, to = ?now, "display mode changed: capture opened again at its size");
+                if let Some(running) = self.running.take() {
+                    let _ = running.stream.stop_capture();
+                }
+                self.reopen_at = Instant::now();
+            }
         }
         if self.running.is_none() && Instant::now() >= self.reopen_at {
             match self.start() {
