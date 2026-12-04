@@ -1084,7 +1084,7 @@ impl VideoEncoder for VaapiEncoder {
         // Intel's driver takes linear pictures with rows of a multiple of 64 bytes
         // only: 1366 pixels (5464 bytes, as GNOME makes them) came out sheared. Not
         // taken, and no DMA-BUFs asked any more: the compositor's shared memory.
-        if image.stride % 64 != 0 {
+        if !image.stride.is_multiple_of(64) {
             warn!(stride = image.stride, width = image.width, "DMA-BUF rows not aligned for the driver: shared memory instead");
             self.dmabuf = false;
             crate::set_dmabuf_import_modifiers(Vec::new());
