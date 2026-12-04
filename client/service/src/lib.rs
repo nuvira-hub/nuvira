@@ -277,7 +277,10 @@ fn set_error_reports(dir: &std::path::Path, send: Option<String>, project: Optio
     }
     let current = Choice::load(dir).unwrap_or_default();
     let send = send.unwrap_or(current.send);
-    let choice = Choice { asked: current.asked, ..current.with(send, project.unwrap_or(current.project)) };
+    // Marked: the app takes it although it had a choice of its own (the person
+    // checked the boxes of this installation after that).
+    let chosen = current.with(send, project.unwrap_or(current.project));
+    let choice = Choice { asked: current.asked, installer: true, ..chosen };
     match choice.save(dir) {
         Ok(()) => tracing::info!(send = choice.send, project = choice.project, "error reports set by the installation"),
         Err(e) => tracing::warn!("error reports' choice not saved: {e}"),
@@ -507,7 +510,7 @@ mod error_report_tests {
         assert!(nuvira_reports::Choice::load(&dir).is_none());
         super::set_error_reports(&dir, Some("1".into()), Some("0".into()));
         let c = nuvira_reports::Choice::load(&dir).unwrap();
-        assert!(c.send && !c.project && !c.asked && c.installation.len() == 32);
+        assert!(c.send && !c.project && !c.asked && c.installer && c.installation.len() == 32);
         super::set_error_reports(&dir, None, Some("1".into()));
         let c = nuvira_reports::Choice::load(&dir).unwrap();
         assert!(c.send && c.project);

@@ -39,6 +39,11 @@ pub struct Choice {
     /// a new one each time sending is turned on again.
     #[serde(default)]
     pub installation: String,
+    /// Written by the installation (the Windows setup's boxes, the MSI's
+    /// properties) and not changed in the app since: the service's agent keeps it
+    /// over the choice the app had before, and the app takes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub installer: bool,
 }
 
 impl Choice {
@@ -64,7 +69,7 @@ impl Choice {
             (true, true) if !self.installation.is_empty() => self.installation.clone(),
             (true, _) => new_installation_id(),
         };
-        Choice { send, project: project && send, asked: true, installation }
+        Choice { send, project: project && send, asked: true, installation, installer: false }
     }
 }
 

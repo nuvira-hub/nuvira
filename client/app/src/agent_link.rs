@@ -289,8 +289,8 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
             });
         }
         AgentEvent::ErrorReportStored { id } => crate::error_reports::stored(app, &id),
-        AgentEvent::ErrorReportsChoice { send, project } => {
-            crate::error_reports::agents_choice(app, send, project)
+        AgentEvent::ErrorReportsChoice { send, project, installer } => {
+            crate::error_reports::agents_choice(app, send, project, installer)
         }
         AgentEvent::CredentialTyped { viewer_name, account, name, ok } => {
             info!(name, ok, "saved credential typed by the controlling side");

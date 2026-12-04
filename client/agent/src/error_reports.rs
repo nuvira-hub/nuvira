@@ -114,11 +114,28 @@ impl Outbox {
     }
 }
 
-/// The person (or the installation) changed the choice: kept in this agent's
-/// data folder, the service's copy when it is the service's agent.
-pub(crate) fn keep_choice(ctx: &SessionContext, send: bool, project: bool) {
+/// The person changed the choice in the app (`stored`: the app's choice as it
+/// had it, sent at each connection): kept in this agent's data folder, the
+/// service's copy when it is the service's agent. An installation's choice not
+/// changed in the app since wins over the app's stored one: the app takes it.
+pub(crate) fn keep_choice(ctx: &SessionContext, send: bool, project: bool, stored: bool) {
     let current = Choice::load(&folder(ctx)).unwrap_or_default();
-    if current.send == send && current.project == (project && send) {
+    if stored && current.installer {
+        if current.send != send || current.project != (project && send) {
+            info!(
+                send = current.send,
+                project = current.project,
+                "error reports: the installation's choice kept over the app's"
+            );
+        }
+        let _ = ctx.events.send(AgentEvent::ErrorReportsChoice {
+            send: current.send,
+            project: current.project,
+            installer: true,
+        });
+        return;
+    }
+    if current.send == send && current.project == (project && send) && !current.installer {
         return;
     }
     let choice = current.with(send, project);
@@ -130,7 +147,11 @@ pub(crate) fn keep_choice(ctx: &SessionContext, send: bool, project: bool) {
         ),
         Err(e) => warn!("error reports' choice not saved: {e}"),
     }
-    let _ = ctx.events.send(AgentEvent::ErrorReportsChoice { send: choice.send, project: choice.project });
+    let _ = ctx.events.send(AgentEvent::ErrorReportsChoice {
+        send: choice.send,
+        project: choice.project,
+        installer: false,
+    });
 }
 
 /// The service's agent: its folder's reports to the NuviraHub developers, now
@@ -290,11 +311,44 @@ mod tests {
     #[test]
     fn the_choice_is_kept_in_the_agents_folder() {
         let f = fixture("reports-choice", true, false, None);
-        keep_choice(&f.ctx, true, true);
+        keep_choice(&f.ctx, true, true, false);
         let c = Choice::load(&f.ctx.access_dir).unwrap();
         assert!(c.send && c.project && c.installation.len() == 32);
-        keep_choice(&f.ctx, false, true);
+        keep_choice(&f.ctx, false, true, false);
         let c = Choice::load(&f.ctx.access_dir).unwrap();
         assert!(!c.send && !c.project);
+    }
+
+    /// The setup's boxes checked after the person chose in the app: the app's
+    /// stored choice, sent again at its connection, does not undo them; the app
+    /// is told to take them. A change made in the app afterwards wins.
+    #[test]
+    fn the_installations_choice_wins_over_the_apps_stored_one() {
+        let mut f = fixture("reports-installer", true, false, None);
+        let installed = Choice { installer: true, ..Choice::default().with(true, true) };
+        installed.save(&f.ctx.access_dir).unwrap();
+        while f.events.try_recv().is_ok() {}
+        keep_choice(&f.ctx, true, false, true);
+        let c = Choice::load(&f.ctx.access_dir).unwrap();
+        assert!(c.send && c.project && c.installer, "kept: {c:?}");
+        let mut told = None;
+        while let Ok(e) = f.events.try_recv() {
+            if let AgentEvent::ErrorReportsChoice { send, project, installer } = e {
+                told = Some((send, project, installer));
+            }
+        }
+        assert_eq!(told, Some((true, true, true)), "the app is given the installation's choice");
+        // Changed in the app: kept, no longer the installation's.
+        keep_choice(&f.ctx, true, false, false);
+        let c = Choice::load(&f.ctx.access_dir).unwrap();
+        assert!(c.send && !c.project && !c.installer);
+        // The same choice confirmed in the app clears the mark too.
+        let installed = Choice { installer: true, ..Choice::default().with(true, false) };
+        installed.save(&f.ctx.access_dir).unwrap();
+        keep_choice(&f.ctx, true, false, false);
+        assert!(!Choice::load(&f.ctx.access_dir).unwrap().installer);
+        // Without the mark the app's stored choice is kept as before.
+        keep_choice(&f.ctx, false, false, true);
+        assert!(!Choice::load(&f.ctx.access_dir).unwrap().send);
     }
 }
