@@ -321,7 +321,26 @@ Function SettingsPage
   ${If} $ErrorReportsProject == "1"
     ${NSD_Check} $ErrorReportsProjectBox
   ${EndIf}
+  ; The developers' copy only together with the first box: as in the app, the
+  ; second box is usable only while the first is checked.
+  ${NSD_OnClick} $ErrorReportsBox ErrorReportsClicked
+  Call ErrorReportsSync
   nsDialogs::Show
+FunctionEnd
+
+Function ErrorReportsClicked
+  Pop $0
+  Call ErrorReportsSync
+FunctionEnd
+
+Function ErrorReportsSync
+  ${NSD_GetState} $ErrorReportsBox $0
+  ${If} $0 == ${BST_CHECKED}
+    EnableWindow $ErrorReportsProjectBox 1
+  ${Else}
+    ${NSD_Uncheck} $ErrorReportsProjectBox
+    EnableWindow $ErrorReportsProjectBox 0
+  ${EndIf}
 FunctionEnd
 
 Function SettingsLeave

@@ -14,9 +14,9 @@ Decisions of the owner (2026-12-03, nuvira-pro `docs/internal/55-error-reports.m
 - **Delete unsent reports**: deletes the crash files not sent anywhere yet. The line above the buttons says how many there are.
 - **Set by your administrator**: a policy of the computer or a rule of the Pro server decides; the switches are locked.
 
-On **macOS and Linux** the app asks once, at its first start (the pkg and the deb/rpm have no page of their own): both boxes unchecked, "Don't send" or "Save". On **Windows** the setup has two unchecked boxes on its settings page, and the app does not ask again (decision D4).
+On **macOS and Linux** the app asks once, at its first start (the pkg and the deb/rpm have no page of their own): both boxes unchecked, "Don't send" or "Save". On **Windows** the setup has two unchecked boxes on its settings page, and the app does not ask again (decision D4). The second box can be checked only while the first is (as in the app's settings: unchecking the first clears and disables it).
 
-The choice is a file, `error-reports.json` in the app's data folder (`send`, `project`, `asked`, and a random `installation` ID used only to group one installation's reports at the developers, made new each time sending is turned on again). Every program of the person reads it. The service keeps its own copy in its data folder (Windows: `%ProgramData%\nuvira`), written by the setup or the MSI and then by the app each time it connects to the service; the service's own crash files follow that copy. With no file of its own yet, the app starts from the service's copy (the setup's choice).
+The choice is a file, `error-reports.json` in the app's data folder (`send`, `project`, `asked`, and a random `installation` ID used only to group one installation's reports at the developers, made new each time sending is turned on again). Every program of the person reads it. The service keeps its own copy in its data folder (Windows: `%ProgramData%\nuvira`), written by the setup or the MSI and then by the app each time it connects to the service; the service's own crash files follow that copy. With no file of its own yet, the app starts from the service's copy (the setup's choice). A choice given by an installation (the setup's checked boxes, the MSI's properties) is marked `installer` in the service's copy: the app takes it also over a choice of its own made before, and the choice the app sends again at each connection does not undo it; the next change in the app's settings replaces it and the mark goes.
 
 ## What a report contains
 
@@ -64,7 +64,7 @@ Web console, Settings → Rules: **Error reports** and **Error reports to the Nu
 
 ### Installation
 
-- Windows setup: two unchecked boxes on the settings page; silently `/ERRORREPORTS=1 /ERRORREPORTSPROJECT=1`. Left unchecked, an update does not change a choice already made.
+- Windows setup: two unchecked boxes on the settings page, the second usable only with the first; silently `/ERRORREPORTS=1 /ERRORREPORTSPROJECT=1`. Left unchecked, an update does not change a choice already made; checked, they replace it, also the one made in the app.
 - MSI: `NUVIRA_ERROR_REPORTS=1` and `NUVIRA_ERROR_REPORTS_PROJECT=1` (`0` turns them off; empty keeps the choice in place). Both are written as the service's copy of the choice.
 - `nuvira service install --error-reports 1 --error-reports-project 1` does the same by hand.
 - pkg, deb, rpm: no page; the app asks at its first start, or the policies decide.
@@ -162,11 +162,24 @@ Findings not fixed (decisions for the owner):
 - Unit tests: the identifiers (PE GUID/age, code ID, ELF build ID, Mach-O UUID), the sections written and read back, the hook's file with the test program's own image and debug ID (Windows and Linux), the report's text and filter (image names), the event's frames and `debug_meta` (and an older crash file without addresses).
 - Temporary GlitchTip project and tokens deleted afterwards.
 
+### The setup's boxes clicked, 2026-12-04 (W11-NUVIRATEST)
+
+The NSIS wizard built from main as `tools/build-setup.sh` does (unsigned, `makensis -INPUTCHARSET UTF8` with the release `nuvira.exe`), run interactively in the person's session (as administrator, no UAC prompt) and clicked through VNC; the service already installed with policies (NAS server), the app open on its settings page. Results read in `%ProgramData%
+uvira\error-reports.json` (the service's copy), `%APPDATA%
+uvira\error-reports.json` (the app's) and the app's switches:
+
+- No choice anywhere, **only the developers' box** checked: nothing written, the app off. The box was clickable although it means nothing alone (the app disables it) → **fixed**: now disabled and cleared while the first is unchecked (clicked: disabled at first, enabled by the first box, cleared and disabled again when the first is unchecked).
+- **First box only**: the service's copy `send` on, project off; the app with no choice of its own took it ("the installation's choice taken"), its switch on, the developers' box off and enabled.
+- **Both boxes**, over the app's earlier choice (on, off): the service's copy was written on/on, then the app's agent link sent its own choice again and the agent wrote it back over the setup's (`error reports chosen by the person at the PC send=true project=false`): **the developers' box checked in the setup was lost** → **fixed** (`installer` mark above). With the fix: both boxes → service's copy on/on with the mark, agent log `the installation's choice kept over the app's`, the app took on/on and showed both switches on; the developers' switch turned off in the app → both copies on/off, the mark gone, still so after restarting the service. App turned off, then the setup with the first box: the app took on/off.
+- **No box** over an existing choice: both copies unchanged (same installation IDs), with and without the fix.
+- Screenshots of the page in English (the VM's language) and Italian (a test build of the script with `$LANGUAGE` forced, since Windows picks the setup's language from the display language and the VM has only the English one): the texts fit at 100 %.
+
+Not tried there: the French, German and Spanish pages (texts not seen in the wizard); the `installer` mark written by the MSI (same `service install` code, unit-tested only); the developers' copy actually sent from such an installation (the stand-in collector tests above cover the sending).
+
 ### Not tried
 
 - Everything on macOS (checklist 57 A), including the Mach-O part of the symbols (`client/crashlog/src/native.rs` compiles for `aarch64-apple-darwin`; not run), the `.dSYM` and `strip -S` steps of `tools/package-macos.sh`, and the arm64 architecture name in GlitchTip.
 - The two workflows' symbol step (not run: no workflow is started without a release); `tools/package-linux.sh` as a whole.
 - The Linux person's own (not managed) installation; the deb installed on a Debian or Ubuntu system.
-- The NSIS setup's two boxes clicked in the wizard (tried silently only).
 
 Also tried on 2026-12-04: the app's admin Rules page (W11, the branch's app on its own data folder, the service pointed at the licensed Pro test copy): signed in as the server's administrator, "Error reports of the computers" set to "Always sent to this server" and the developers' copy to "Never sent", saved ("Rules applied"): the server's rules were on / off.

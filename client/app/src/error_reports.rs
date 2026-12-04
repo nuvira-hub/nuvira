@@ -95,13 +95,19 @@ pub(crate) fn set_server_rules(app: &AppHandle, rules: Rules) {
 }
 
 /// The choice kept by the agent: the service's copy (written by the setup or
-/// the MSI) when the person has made none yet. The service's data folder is
-/// readable only by administrators, so it comes through the agent.
-pub(crate) fn agents_choice(app: &AppHandle, send: bool, project: bool) {
-    if Choice::load(&data_dir()).is_some() {
-        return;
+/// the MSI) when the person has made none yet, or when it is the installation's
+/// (`installer`: the boxes of a setup run after the person's choice). The
+/// service's data folder is readable only by administrators, so it comes
+/// through the agent.
+pub(crate) fn agents_choice(app: &AppHandle, send: bool, project: bool, installer: bool) {
+    let own = Choice::load(&data_dir());
+    match &own {
+        Some(_) if !installer => return,
+        Some(c) if c.send == send && c.project == (project && send) => return,
+        _ => {}
     }
-    let c = Choice { asked: false, ..Choice::default().with(send, project) };
+    let base = own.unwrap_or_default();
+    let c = Choice { asked: base.asked, ..base.with(send, project) };
     match c.save(&data_dir()) {
         Ok(()) => info!(send = c.send, project = c.project, "error reports: the installation's choice taken"),
         Err(e) => warn!("error reports' choice not saved: {e}"),
@@ -112,7 +118,8 @@ pub(crate) fn agents_choice(app: &AppHandle, send: bool, project: bool) {
 /// The choice for the agent (kept in its data folder: the service's copy).
 pub(crate) fn send_choice(commands: &tokio::sync::mpsc::UnboundedSender<AgentCommand>) {
     if let Some(c) = choice() {
-        let _ = commands.send(AgentCommand::ErrorReportsChoice { send: c.send, project: c.project });
+        let stored = AgentCommand::ErrorReportsChoice { send: c.send, project: c.project, stored: true };
+        let _ = commands.send(stored);
     }
 }
 
@@ -128,7 +135,7 @@ pub(crate) fn set_error_reports(
     let new = current.with(send, project);
     new.save(&data_dir()).map_err(|e| e.to_string())?;
     info!(send = new.send, project = new.project, "error reports chosen in the app");
-    state.send(AgentCommand::ErrorReportsChoice { send: new.send, project: new.project });
+    state.send(AgentCommand::ErrorReportsChoice { send: new.send, project: new.project, stored: false });
     refresh(&app);
     if effective().send || effective().project {
         let app = app.clone();
