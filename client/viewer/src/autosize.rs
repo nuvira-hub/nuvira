@@ -85,6 +85,11 @@ pub struct AutoSize {
     /// Real size was turned on by this, not by the person: a later remote screen
     /// that does not fit puts the fit back.
     pub set_actual: bool,
+    /// The window's inner size before this gave it the remote screen's size: a
+    /// later remote screen that does not fit gets it back, instead of a picture
+    /// fitted into the small window of a small screen (800x600, then "All
+    /// screens" at 2080x1024: seen on PC-LABORATORIO, 2026-12-04).
+    pub before: Option<PhysicalSize<u32>>,
 }
 
 impl AutoSize {
@@ -138,6 +143,9 @@ impl App {
                 window.set_maximized(false);
             }
             if inner != size || maximized {
+                if self.auto_size.before.is_none() && !maximized {
+                    self.auto_size.before = Some(inner);
+                }
                 self.auto_size.sized(size, Instant::now());
                 if let Some(now) = window.request_inner_size(size) {
                     self.auto_size.sized(now, Instant::now());
@@ -163,6 +171,17 @@ impl App {
                 self.view.actual = false;
                 self.apply_view();
                 info!("the remote screen does not fit: picture fitted to the window");
+            }
+            // The window had a small screen's size: the size it had before.
+            if let Some(before) = self.auto_size.before.take()
+                && before != inner
+                && !maximized
+            {
+                info!(from = ?(inner.width, inner.height), to = ?(before.width, before.height), "window back to its size before real size");
+                self.auto_size.sized(before, Instant::now());
+                if let Some(now) = window.request_inner_size(before) {
+                    self.auto_size.sized(now, Instant::now());
+                }
             }
             self.keep_in_work_area();
         }
