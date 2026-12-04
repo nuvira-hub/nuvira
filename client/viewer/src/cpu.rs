@@ -17,8 +17,22 @@ use winit::window::Window;
 
 use crate::render::{CursorOverlay, View, Viewport, place};
 
+/// X11: frames presented with one softbuffer surface before it is made again.
+/// softbuffer 0.4.8 drops, at every present, the cookie of the request it waits
+/// on (`ShmBuffer::begin_wait`); x11rb then keeps its sequence number (8 bytes)
+/// for an error check that only an event loop on softbuffer's own connection
+/// wrapper would run, and none does: the list grew for the whole session (about
+/// 1.7 MB an hour at 60 frames a second plus the holes of its reallocations,
+/// review finding F1). A new surface drops the wrapper with its list: at most
+/// 240 KB, every 8 minutes or so at 60 frames a second.
+const X11_PRESENTS_PER_SURFACE: u32 = 30_000;
+
 pub struct CpuRenderer {
     surface: softbuffer::Surface<Arc<Window>, Arc<Window>>,
+    window: Arc<Window>,
+    /// Presented with this surface; counted only on X11 (see
+    /// [`X11_PRESENTS_PER_SURFACE`]).
+    presents: Option<u32>,
     width: u32,
     height: u32,
     /// Last frame received (used to redraw after a resize).
@@ -34,10 +48,12 @@ pub struct CpuRenderer {
 impl CpuRenderer {
     pub fn new(window: Arc<Window>) -> Result<Self> {
         let size = window.inner_size();
-        let context = softbuffer::Context::new(window.clone()).map_err(|e| anyhow!("{e}"))?;
-        let surface = softbuffer::Surface::new(&context, window).map_err(|e| anyhow!("{e}"))?;
+        let surface = new_surface(&window)?;
+        let presents = is_x11(&window).then_some(0);
         let mut r = Self {
             surface,
+            window,
+            presents,
             width: 0,
             height: 0,
             last: None,
@@ -174,12 +190,47 @@ impl CpuRenderer {
     }
 
     pub fn render(&mut self) -> Result<()> {
+        if let Some(n) = self.presents.as_mut() {
+            *n += 1;
+            if *n > X11_PRESENTS_PER_SURFACE {
+                *n = 1;
+                self.renew_surface();
+            }
+        }
         let mut buffer = self.surface.buffer_mut().map_err(|e| anyhow!("{e}")).context("buffer")?;
         if buffer.len() == self.pixels.len() {
             buffer.copy_from_slice(&self.pixels);
         }
         buffer.present().map_err(|e| anyhow!("{e}"))
     }
+
+    /// A new softbuffer surface, the size of the old one, in its place (see
+    /// [`X11_PRESENTS_PER_SURFACE`]); the old one is kept if that fails. The window
+    /// keeps showing the last picture until the next present.
+    fn renew_surface(&mut self) {
+        let (Some(w), Some(h)) = (NonZeroU32::new(self.width), NonZeroU32::new(self.height)) else { return };
+        match new_surface(&self.window).and_then(|mut s| {
+            s.resize(w, h).map_err(|e| anyhow!("{e}"))?;
+            Ok(s)
+        }) {
+            Ok(surface) => self.surface = surface,
+            Err(e) => tracing::warn!("softbuffer surface not made again: {e:#}"),
+        }
+    }
+}
+
+fn new_surface(window: &Arc<Window>) -> Result<softbuffer::Surface<Arc<Window>, Arc<Window>>> {
+    let context = softbuffer::Context::new(window.clone()).map_err(|e| anyhow!("{e}"))?;
+    softbuffer::Surface::new(&context, window.clone()).map_err(|e| anyhow!("{e}"))
+}
+
+/// The window is an X11 one (Xlib or XCB display), where softbuffer uses x11rb.
+fn is_x11(window: &Window) -> bool {
+    use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    matches!(
+        window.display_handle().map(|h| h.as_raw()),
+        Ok(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_))
+    )
 }
 
 /// For each of `count` window pixels starting at `from`, the first and last source
