@@ -114,9 +114,11 @@ says once `no StatusNotifierItem host on this desktop (stock GNOME without the
 AppIndicator extension?)`. The app checks again every 10 seconds.
 
 The icon is drawn by `libayatana-appindicator3` (loaded at run time): the `.deb`
-depends on `libayatana-appindicator3-1`, the `.rpm` on
-`libayatana-appindicator-gtk3`. The `tar.gz` starts without it: no icon, and the log
-says `no status icon: libayatana-appindicator3 is not installed`.
+recommends `libayatana-appindicator3-1`, the `.rpm` `libayatana-appindicator-gtk3`
+(weak dependencies: apt and dnf install them by default, `dpkg -i` and `rpm -U` do
+not, and an update never fails for them). Without it (also the `tar.gz`) the app
+starts with no icon, and the log says `no status icon: libayatana-appindicator3 is
+not installed`.
 
 ## Code
 
