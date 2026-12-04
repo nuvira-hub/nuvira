@@ -2,6 +2,7 @@
 //! build). 48 kHz stereo, one packet per 20 ms.
 
 use anyhow::{Result, bail, ensure};
+#[allow(clippy::unsafe_removed_from_name)] // every call through it is in an `unsafe` block
 use unsafe_libopus as ffi;
 
 use crate::{CHANNELS, FRAME, RATE};
