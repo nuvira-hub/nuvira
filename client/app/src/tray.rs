@@ -143,8 +143,13 @@ pub(crate) fn init(app: &AppHandle) {
             if tick % 5 == 0 {
                 let host = sni_host().await;
                 if HOST.swap(host, Ordering::Relaxed) != host || tick == 0 {
-                    if host {
+                    if host && with_tray(|tray| tray.icon.is_some()) {
                         info!("status icon shown (StatusNotifierItem host found)");
+                    } else if host {
+                        // Without libayatana-appindicator3 (logged when starting).
+                        info!(
+                            "StatusNotifierItem host found, but no status icon: closing the window quits the app"
+                        );
                     } else {
                         info!(
                             "no StatusNotifierItem host on this desktop (stock GNOME without the AppIndicator \

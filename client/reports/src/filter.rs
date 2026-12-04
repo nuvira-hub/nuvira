@@ -32,8 +32,14 @@ static USER_FOLDERS: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 /// Any absolute path, Windows or Unix (two segments at least), or a UNC path.
+/// Names with spaces (`/home/anna/My Files/Invoice Rossi.pdf`): the words after
+/// it go too, up to one with a separator or a file's extension, three plain
+/// words at most before it (`… and /tmp/x` is one path; `… for printing` stays).
 static PATHS: LazyLock<Regex> = LazyLock::new(|| {
-    re(r#"(?i)(?:\b[a-z]:[\\/]|\\\\[^\\\s"']+\\|(?:^|(?P<pre>[\s"'(=\[]))/(?:[^/\s"']+/)+)[^\s"'<>|,;)\]]*"#)
+    re(concat!(
+        r#"(?i)(?:\b[a-z]:[\\/]|\\\\[^\\\s"']+\\|(?:^|(?P<pre>[\s"'(=\[]))/(?:[^/\s"']+/)+)[^\s"'<>|,;)\]]*"#,
+        r#"(?:(?:[ ][^\s"'<>|,;)\]=]+){0,3}[ ][^\s"'<>|,;)\]=]*(?:[\\/]|\.[a-z0-9]{1,5}\b)[^\s"'<>|,;)\]]*)*"#,
+    ))
 });
 /// Host names (a server's, a computer's on the network): three labels or more,
 /// or two with a common top-level domain (`example.com`, not `main.rs`).
@@ -53,10 +59,11 @@ static IPV6: LazyLock<Regex> =
 static IDS: LazyLock<Regex> = LazyLock::new(|| re(r"\b\d{3}[ -]?\d{3}[ -]?\d{3}\b"));
 /// Keys, fingerprints, tokens: long runs of hex or base64.
 static SECRETS: LazyLock<Regex> = LazyLock::new(|| re(r"\b[0-9a-fA-F]{32,}\b|\b[A-Za-z0-9+/_-]{40,}={0,2}"));
-/// Fields of the log that may name a person, an account, a computer or a file.
+/// Fields of the log that may name a person, an account, a computer or a file
+/// (the key; where its value ends: [`field_value_end`]).
 static FIELDS: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r#"(?i)\b(?P<key>[a-z_]*(?:name|user|account|email|mail|login|path|file|dir|folder|title|text|message|alias|viewer|host|server|ticket|note|invite|code|token|password|secret|key)s?)=(?P<value>"(?:[^"\\]|\\.)*"|[^\s,]+)"#,
+        r#"(?i)\b(?P<key>[a-z_]*(?:name|user|account|email|mail|login|path|file|dir|folder|title|text|message|alias|viewer|host|server|ticket|note|invite|code|token|password|secret|key)s?)="#,
     )
 });
 /// Text in quotes (log messages often quote names): `"<…>"`.
@@ -127,7 +134,7 @@ impl Scrub {
 
     /// For the panic's message and the log's lines.
     pub fn text(&self, text: &str) -> String {
-        let text = FIELDS.replace_all(text, |c: &Captures| format!("{}=<…>", &c["key"]));
+        let text = fields(text);
         let text = PATHS
             .replace_all(&text, |c: &Captures| format!("{}<path>", c.name("pre").map_or("", |p| p.as_str())));
         // A user's folder left in what is not a whole path.
@@ -182,6 +189,67 @@ impl Scrub {
         }
         out
     }
+}
+
+/// The values of the fields that may name someone or something become `<…>`.
+fn fields(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut kept = 0;
+    let mut from = 0;
+    while let Some(c) = FIELDS.captures_at(text, from) {
+        let all = c.get(0).expect("whole match");
+        let end = field_value_end(text, all.end());
+        from = end;
+        if end == all.end() {
+            // `key=` with nothing after it.
+            continue;
+        }
+        out.push_str(&text[kept..all.start()]);
+        out.push_str(&c["key"]);
+        out.push_str("=<…>");
+        kept = end;
+    }
+    out.push_str(&text[kept..]);
+    out
+}
+
+/// Where the value of a field starting at `start` ends: a quoted one at its
+/// closing quote; else its first word and the next words of the line up to the
+/// next field (`word=`), since a value written with `%` (Display), such as a
+/// path or a name with spaces (`path=/home/anna/My Files/Invoice Rossi.pdf`), has
+/// no quotes. The field of a span (`conn{server=…}:`) is its first word only.
+fn field_value_end(text: &str, start: usize) -> usize {
+    let rest = &text[start..];
+    if let Some(quoted) = rest.strip_prefix('"') {
+        let mut escaped = false;
+        for (i, ch) in quoted.char_indices() {
+            match ch {
+                '\n' => break,
+                '\\' if !escaped => escaped = true,
+                '"' if !escaped => return start + 1 + i + 1,
+                _ => escaped = false,
+            }
+        }
+    }
+    let first = rest.find(|ch: char| ch.is_whitespace() || ch == ',').unwrap_or(rest.len());
+    if first == 0 || rest[..first].contains('}') {
+        return start + first;
+    }
+    let mut end = first;
+    loop {
+        let after = &rest[end..];
+        let spaces = after.len() - after.trim_start_matches([' ', '\t']).len();
+        if spaces == 0 {
+            break;
+        }
+        let word = &after[spaces..];
+        let len = word.find(char::is_whitespace).unwrap_or(word.len());
+        if len == 0 || word[..len].contains('=') {
+            break;
+        }
+        end += spaces + len;
+    }
+    start + end
 }
 
 /// `C:\Users\mario\…` → `C:\Users\<user>\…`, `/home/mario/…` → `/home/<user>/…`.
@@ -271,6 +339,47 @@ mod tests {
         assert!(out[3].contains("direct path <ip>:50000"), "{}", out[3]);
         assert!(out[4].contains("<email>") && out[4].contains("<computer>"), "{}", out[4]);
         assert!(out[8].contains("hello <user>, on <host>"), "{}", out[8]);
+    }
+
+    /// Found on the Mint VM (2026-12-04): a file name with a space kept its second
+    /// word (`path=<…> Rossi.pdf`).
+    #[test]
+    fn names_with_spaces_go_whole() {
+        let s = Scrub::with(&["anna".into()], &["anna-laptop".into()]);
+        let cases = [
+            (
+                r#"INFO nuvira::files: file received path=/home/anna/Documenti/Fattura Rossi.pdf viewer_name="Marco Bianchi""#,
+                r#"INFO nuvira::files: file received path=<…> viewer_name=<…>"#,
+            ),
+            (
+                "INFO x: pasted path=/home/anna/Le mie foto/Mare Bianchi 2026.jpg size=3",
+                "INFO x: pasted path=<…> size=3",
+            ),
+            (
+                r"WARN x: saved path=C:\Users\Mario Rossi\Documents\Offerta Bianchi.docx, retrying",
+                "WARN x: saved path=<…>",
+            ),
+            (
+                "INFO x: opened /home/anna/Documenti/Fattura Rossi.pdf for printing",
+                "INFO x: opened <path> for printing",
+            ),
+            (
+                r"INFO x: copied C:\Program Files\Studio Rossi\listino prezzi.xlsx to D:\Archivio Bianchi\x.txt now",
+                "INFO x: copied <path> now",
+            ),
+            // Over-redaction rather than a leak: a word with an extension after a path goes with it.
+            ("INFO x: wrote /tmp/x/report.txt and service.log", "INFO x: wrote <path>"),
+            ("INFO x: wrote /tmp/x/report.txt, then stopped", "INFO x: wrote <path>, then stopped"),
+            ("conn{server=1.2.3.4}: nuvira_agent: hello world", "conn{server=<…> nuvira_agent: hello world"),
+            ("INFO x: empty name= here", "INFO x: empty name= here"),
+            (r#"INFO x: name="a \"b\" c" done"#, "INFO x: name=<…> done"),
+        ];
+        for (line, expected) in cases {
+            assert_eq!(s.text(line), expected, "from {line}");
+        }
+        // A multi-line log: a field's value never takes the next line.
+        let log = "INFO a: path=/home/anna/x y.txt\nINFO b: still here";
+        assert_eq!(s.text(log), "INFO a: path=<…>\nINFO b: still here");
     }
 
     #[test]

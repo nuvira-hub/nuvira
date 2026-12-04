@@ -117,8 +117,9 @@ The icon is drawn by `libayatana-appindicator3` (loaded at run time): the `.deb`
 recommends `libayatana-appindicator3-1`, the `.rpm` `libayatana-appindicator-gtk3`
 (weak dependencies: apt and dnf install them by default, `dpkg -i` and `rpm -U` do
 not, and an update never fails for them). Without it (also the `tar.gz`) the app
-starts with no icon, and the log says `no status icon: libayatana-appindicator3 is
-not installed`.
+starts with no icon, the log says `no status icon: libayatana-appindicator3 is
+not installed` (and, where the desktop has a host, `StatusNotifierItem host found,
+but no status icon`), and closing the window quits the app.
 
 ## Code
 
@@ -211,4 +212,6 @@ Also tried on 2026-12-04: **a real sign-out and sign-in on Windows 11** (W11-NUV
 uvira
 uvira.exe" --hidden`; signed out (`logoff`), the sign-in screen did not sign in by itself, the password typed on it (VNC): about a minute after the sign-in `nuvira.exe --hidden` was running as the person in the new session, the desktop had no NuviraHub window, the icon was in the overflow area with the tooltip "NuviraHub — Ready" (screenshots), the app log `started hidden (start at login)`, `tray icon created`, state Ready. `nuvira service uninstall` removed the Run key (the service gone, program and data left); `--hidden` started then in the person's session (scheduled task, interactive) closed before the first 100 ms sample, exit code 0, log `started hidden without the service installed: not opening`. The VM was put back afterwards.
 
-Not tried: **macOS** (no Mac available: template icon, menu bar, the pkg's LaunchAgent and `NoTray` are untested); 150 % scale (the Lenovo's panel stops at 125 %); Mint Cinnamon (the Mint VM was in use by other tests).
+Also tried on 2026-12-04: **Linux Mint 22.3 Cinnamon X11** (VM, a person's own installation with her unattended access as a user service; the `.deb` of main built in an Ubuntu 22.04 container as the workflow does). On Mint the network applet depends on `libayatana-appindicator3-1`, so it was removed with `dpkg -r --force-depends` for the test: `dpkg -i` of the package over 0.99.6 succeeded without it; the app started with no icon in the panel, the log said `no status icon: libayatana-appindicator3 is not installed`, and closing the window quit the app. **Found and fixed**: the next log line said `status icon shown (StatusNotifierItem host found)`; now `StatusNotifierItem host found, but no status icon: closing the window quits the app`. With the library back, `apt install ./nuvira.deb` as an update from 0.99.6: the icon in Cinnamon's panel (its StatusNotifier host), the menu with a left and with a right click (name and ID, Ready, Copy ID, Open NuviraHub, "Quit NuviraHub (unattended access stays on)"), Quit closed the app and left her service's agent running. In clean Ubuntu 24.04 containers: `apt install ./nuvira.deb` installed `libayatana-appindicator3-1` (and its two libraries) with the package; with only the package's dependencies installed, `dpkg -i` succeeded and the library stayed absent.
+
+Not tried: **macOS** (no Mac available: template icon, menu bar, the pkg's LaunchAgent and `NoTray` are untested); 150 % scale (the Lenovo's panel stops at 125 %); a Debian system (the `.deb` was installed on Mint and Ubuntu).
