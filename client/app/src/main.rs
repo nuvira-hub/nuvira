@@ -919,6 +919,16 @@ fn reverse_host(
 }
 
 fn main() {
+    // A panic leaves a crash file next to the logs (a viewer started by the app
+    // has nobody reading its standard error). As a service, `NUVIRA_DATA_DIR` is
+    // set to its data folder (ProgramData on Windows) before it does anything
+    // else, and the agents it starts inherit it: the folder is asked for at the
+    // time of the panic.
+    let component = std::env::args()
+        .nth(1)
+        .and_then(|a| SUBCOMMANDS.into_iter().find(|s| *s == a))
+        .unwrap_or("app");
+    nuvira_crashlog::install(component, env!("CARGO_PKG_VERSION"), nuvira_transport::identity::data_dir);
     // This program is both: the agent can open a viewer (switch sides), the viewer
     // can serve this computer's screen.
     nuvira_agent::reverse::set_viewer_available();

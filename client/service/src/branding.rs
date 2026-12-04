@@ -69,6 +69,35 @@ pub fn installed_path() -> PathBuf {
         .join("branding.json")
 }
 
+/// Next to [`installed_path`] while it holds the customisation of a Pro profile
+/// (module `profile`): the profile's code.
+pub fn profile_marker(installed: &Path) -> PathBuf {
+    installed.with_extension("profile")
+}
+
+/// Where the installation's own customisation (customised installer) waits while
+/// a profile's is in [`installed_path`]: it comes back when no profile is in force
+/// any more (the profile's policy taken away, [`crate::policy::OnRemoval::Local`]).
+pub fn local_copy(installed: &Path) -> PathBuf {
+    installed.with_file_name("branding.local.json")
+}
+
+/// The customisation of the installation (customised installer) saved: in place,
+/// or aside while a profile's is in force.
+pub fn save_installed(installed: &Path, doc: &[u8]) -> std::io::Result<()> {
+    if profile_marker(installed).exists() {
+        std::fs::write(local_copy(installed), doc)
+    } else {
+        std::fs::write(installed, doc)
+    }
+}
+
+/// The installation's files of the customisation, for its removal.
+pub fn installed_files() -> [PathBuf; 3] {
+    let installed = installed_path();
+    [profile_marker(&installed), local_copy(&installed), installed]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,10 @@
+[package]
+name = "nuvira-crashlog"
+description = "NuviraHub: a panic written to a local crash file (nothing is sent)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# Only the standard library: it runs inside a panic.
+[dependencies]

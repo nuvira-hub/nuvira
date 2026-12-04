@@ -3670,6 +3670,7 @@ dependencies = [
  "nuvira-capture",
  "nuvira-clipboard",
  "nuvira-codec",
+ "nuvira-crashlog",
  "nuvira-cups",
  "nuvira-diagnostics",
  "nuvira-discovery",
@@ -3732,6 +3733,7 @@ dependencies = [
  "nuvira-annotate",
  "nuvira-capture",
  "nuvira-codec",
+ "nuvira-crashlog",
  "nuvira-discovery",
  "nuvira-i18n",
  "nuvira-input",
@@ -3860,6 +3862,10 @@ dependencies = [
  "tracing-subscriber",
  "windows",
 ]
+
+[[package]]
+name = "nuvira-crashlog"
+version = "0.99.8"
 
 [[package]]
 name = "nuvira-cups"
@@ -3994,6 +4000,7 @@ dependencies = [
  "clap",
  "libc",
  "nuvira-capture",
+ "nuvira-crashlog",
  "nuvira-cups",
  "nuvira-input",
  "nuvira-proto",
@@ -4083,6 +4090,7 @@ dependencies = [
  "nuvira-audio",
  "nuvira-clipboard",
  "nuvira-codec",
+ "nuvira-crashlog",
  "nuvira-discovery",
  "nuvira-i18n",
  "nuvira-proto",

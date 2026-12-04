@@ -198,7 +198,8 @@ pub fn install(opts: InstallOptions) -> Result<Installed> {
     // Customised installer: its configuration stays next to the program, for
     // the app of every user and across the updates (which bring the standard program).
     if let Some(doc) = crate::branding::read_trailer(&src).filter(|_| !keep_newer) {
-        std::fs::write(program_dir.join("branding.json"), doc).context("saving the customisation")?;
+        crate::branding::save_installed(&program_dir.join("branding.json"), &doc)
+            .context("saving the customisation")?;
     }
 
     // Data readable only by SYSTEM and administrators: it holds the key and the password.

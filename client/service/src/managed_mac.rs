@@ -322,7 +322,8 @@ pub fn remove() -> Result<()> {
     if let Err(e) = signin::remove(true) {
         errors.push(format!("sign-in screen: {e:#}"));
     }
-    for path in [daemon_plist(), agent_plist(), app_plist(), PathBuf::from(STATE_FILE), crate::branding::installed_path()] {
+    let files = [daemon_plist(), agent_plist(), app_plist(), PathBuf::from(STATE_FILE)];
+    for path in files.into_iter().chain(crate::branding::installed_files()) {
         match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => errors.push(format!("{}: {e}", path.display())),
             _ => {}
@@ -354,9 +355,8 @@ pub(crate) fn apply_policy(settings: &mut Settings, policy: &Policy) -> Result<(
     if policy.server_key.is_some() {
         settings.server_key = policy.server_key.clone();
     }
-    if policy.profile.is_some() {
-        settings.profile = policy.profile.clone();
-    }
+    // The profile's policy is not saved over the installation's own profile
+    // (`OnRemoval::Local`): taking the policy away brings that one back.
     if *settings != before {
         info!(server = settings.server, "settings from the organisation's profile applied");
         signin::save_settings(settings)?;
@@ -370,7 +370,7 @@ pub(crate) fn apply_policy(settings: &mut Settings, policy: &Policy) -> Result<(
     let state = State {
         server: settings.server.clone(),
         server_key: settings.server_key.clone(),
-        profile: settings.profile.clone(),
+        profile: crate::policy::in_force(&policy.profile, &settings.profile),
     };
     if self::state().as_ref() != Some(&state) {
         write_public(Path::new(STATE_FILE), &serde_json::to_string_pretty(&state)?)?;

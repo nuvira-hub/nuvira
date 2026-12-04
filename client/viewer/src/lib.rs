@@ -5,6 +5,7 @@
 //! The window title shows frames per second, capture→display latency, RTT and
 //! bandwidth; the toolbar is at the top (`toolbar.rs`).
 
+mod autosize;
 mod camera;
 mod cli;
 mod cpu;
@@ -505,6 +506,10 @@ struct App {
     terminal_log: Option<std::fs::File>,
     /// Fit or real size, and the pan at real size.
     view: render::View,
+    /// The window at the remote screen's real size until the person resizes it.
+    auto_size: autosize::AutoSize,
+    /// The session window's size when it opens, in points (`--window-size` for tests).
+    window_size: (f64, f64),
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     toolbar: Option<toolbar::Toolbar>,
@@ -1144,7 +1149,7 @@ impl ApplicationHandler<NetEvent> for App {
         dock_icon();
         let attrs = window_attributes()
             .with_title(tf("viewer.title_connecting", &[("agent", &self.agent)]))
-            .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
+            .with_inner_size(winit::dpi::LogicalSize::new(self.window_size.0, self.window_size.1));
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -1188,7 +1193,10 @@ impl ApplicationHandler<NetEvent> for App {
             Ok(notice) => self.notice = Some(notice),
             Err(e) => debug!("notice not available: {e:#}"),
         }
+        self.auto_size.sized(window.inner_size(), Instant::now());
         self.window = Some(window);
+        // The default size can be larger than the screen (125% on a 1366x768 laptop).
+        self.keep_in_work_area();
         self.update_toolbar_state();
         // The connection starts only once window and rendering are ready: when the
         // network came first, the video channel was sometimes never accepted.

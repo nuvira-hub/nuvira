@@ -85,6 +85,10 @@ somebody is connected and can end the session.
   - Linux: `"no_tray": true` in `/etc/nuvira/policy.json` ([34](34-linux-deployment.md#policies));
   - macOS: key `NoTray` (boolean) in the managed preferences of
     `io.github.nuvira-hub.nuvira` ([35](35-macos-deployment.md)).
+
+  Removing the policy brings back the local setting (the icon is shown again):
+  the app reads the value live and never saves it, as for every policy other
+  than the server and the permanent password.
 - NuviraHub Pro rule "No NuviraHub icon in the notification area" (`Policy.no_tray`,
   field 22), a rule of the computers like `no_lan_discovery`: web console and the
   app's administration, sent by the server with the other rules
