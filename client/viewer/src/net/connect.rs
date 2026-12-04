@@ -59,6 +59,7 @@ pub(super) async fn open_connection(
                 }
             })?;
             let expected = server_key.or_else(|| signal::known_server::get(&server_name));
+            let reconnecting = password.is_some_and(|p| p.starts_with(crate::RESUME_TOKEN));
             // The computer may also be announced on the local network: reached there
             // directly when the server does not answer (docs/49-lan-discovery.md).
             let mut lan = LanTry::start(expected.as_ref(), &device_id, password, &identity_path);
@@ -86,13 +87,25 @@ pub(super) async fn open_connection(
                         account_token: account_token.clone(),
                     }))
                     .await?;
-                let route = loop {
-                    match sig.rx.recv().await? {
-                        Some(server_message::Msg::Route(r)) if r.role() == Role::Viewer => break r,
-                        Some(server_message::Msg::Error(e)) => bail!("{}", nuvira_i18n::message(&e.message)),
-                        Some(_) => {}
-                        None => bail!("nuvira-server closed the connection"),
+                let wait_route = async {
+                    loop {
+                        match sig.rx.recv().await? {
+                            Some(server_message::Msg::Route(r)) if r.role() == Role::Viewer => break anyhow::Ok(r),
+                            Some(server_message::Msg::Error(e)) => bail!("{}", nuvira_i18n::message(&e.message)),
+                            Some(_) => {}
+                            None => bail!("nuvira-server closed the connection"),
+                        }
                     }
+                };
+                // Reconnecting after a network loss: the server may still hold the
+                // agent's old connection (dead with the network) and hand it the
+                // request, which nobody answers (a server answers that only after
+                // 60 s): asked again instead. A live agent answers in a moment.
+                let route = match reconnecting {
+                    true => tokio::time::timeout(RECONNECT_ROUTE_WAIT, wait_route)
+                        .await
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("{}", nuvira_i18n::message("@agent.no_answer"))))?,
+                    false => wait_route.await?,
                 };
                 let session_id = route.session_id.clone();
                 let peer_id = route.peer_id.clone();
@@ -182,6 +195,10 @@ pub(super) async fn open_connection(
         }
     }
 }
+
+/// Reconnecting after a network loss: how long the route is waited for before
+/// asking again (see `open_connection`).
+const RECONNECT_ROUTE_WAIT: Duration = Duration::from_secs(10);
 
 /// Without an answer from the server within this time, a computer announced on
 /// the local network is reached directly.
