@@ -10,6 +10,9 @@
 //! - Once a second the screen is read anyway and compared: if it changed with no
 //!   damage reported (some drivers or compositors), XDamage is left aside after
 //!   three such times and the screen is polled as without it.
+//! - **RandR**: a resolution changed at the computer (xrandr, the display settings)
+//!   is followed: the images come at the new size, which the agent tells the
+//!   viewers. Without RandR's notices, the root window's size is looked at once a second.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -76,6 +79,47 @@ fn monitors(conn: &RustConnection, root: u32) -> Vec<Display> {
         .collect()
 }
 
+/// The part of the X screen to capture, `width` x `height` big: one monitor of
+/// [`displays`] (the one named `name` if it is still there, else `index`, else
+/// the primary one, else the leftmost), or [`crate::ALL_DISPLAYS`] for all of it.
+fn area(
+    conn: &RustConnection,
+    root: u32,
+    width: u32,
+    height: u32,
+    index: Option<usize>,
+    name: Option<&str>,
+) -> Result<Display> {
+    let whole = display(width, height);
+    let monitors = monitors(conn, root);
+    if monitors.len() < 2 {
+        return Ok(whole);
+    }
+    if index == Some(crate::ALL_DISPLAYS) {
+        return Ok(Display {
+            index: crate::ALL_DISPLAYS,
+            name: "all screens".into(),
+            primary: false,
+            ..whole
+        });
+    }
+    let pick = name.and_then(|n| monitors.iter().position(|m| m.name == n)).or_else(|| match index {
+        Some(i) => monitors.iter().position(|m| m.index == i),
+        None => monitors.iter().position(|m| m.primary).or(Some(0)),
+    });
+    monitors.into_iter().nth(pick.context("screen not found")?).context("screen not found")
+}
+
+/// Shared memory for an image of `display`, unless disabled or not available.
+fn new_shm(conn: &RustConnection, display: &Display) -> Option<Shm> {
+    if std::env::var_os("NUVIRA_X11_NO_SHM").is_some() {
+        return None;
+    }
+    Shm::new(conn, display.width as usize * display.height as usize * 4)
+        .inspect_err(|e| info!("X11 capture without shared memory: {e:#}"))
+        .ok()
+}
+
 /// A System V shared memory segment attached to the X server.
 struct Shm {
     seg: u32,
@@ -132,6 +176,13 @@ impl Drop for Shm {
 pub struct X11Capturer {
     conn: RustConnection,
     root: u32,
+    /// The screen asked for (see [`X11Capturer::new`]), to find it again after a
+    /// change of the X screen.
+    index: Option<usize>,
+    /// The size of the X screen (root window) the capture is set for.
+    root_size: (u16, u16),
+    /// RandR told of a change of the screen's size or monitors since the last look.
+    resized: bool,
     display: Display,
     cursor: bool,
     shm: Option<Shm>,
@@ -164,29 +215,15 @@ impl X11Capturer {
         if root.root_depth != 24 && root.root_depth != 32 {
             bail!("X screen with depth {} is not supported", root.root_depth);
         }
-        let mut area = display(root.width_in_pixels.into(), root.height_in_pixels.into());
-        let monitors = monitors(&conn, root.root);
-        if monitors.len() >= 2 {
-            area = if index == Some(crate::ALL_DISPLAYS) {
-                Display { index: crate::ALL_DISPLAYS, name: "all screens".into(), primary: false, ..area }
-            } else {
-                let pick = match index {
-                    Some(i) => monitors.iter().position(|m| m.index == i),
-                    None => monitors.iter().position(|m| m.primary).or(Some(0)),
-                };
-                monitors.into_iter().nth(pick.context("screen not found")?).context("screen not found")?
-            };
-        }
+        let root_size = (root.width_in_pixels, root.height_in_pixels);
         let root = root.root;
+        let area = area(&conn, root, root_size.0.into(), root_size.1.into(), index, None)?;
         let (w, h) = (area.width, area.height);
+        let randr = watch_screen(&conn, root)
+            .inspect_err(|e| info!("X11 capture without RandR notices: {e:#}"))
+            .is_ok();
         let cursor = conn.xfixes_query_version(4, 0).ok().and_then(|c| c.reply().ok()).is_some();
-        let shm = if std::env::var_os("NUVIRA_X11_NO_SHM").is_some() {
-            None
-        } else {
-            Shm::new(&conn, w as usize * h as usize * 4)
-                .inspect_err(|e| info!("X11 capture without shared memory: {e:#}"))
-                .ok()
-        };
+        let shm = new_shm(&conn, &area);
         let damage = if std::env::var_os("NUVIRA_X11_NO_DAMAGE").is_some() {
             None
         } else {
@@ -204,11 +241,15 @@ impl X11Capturer {
             metadata,
             shm = shm.is_some(),
             damage = damage.is_some(),
+            randr,
             "X11 capture"
         );
         Ok(Self {
             conn,
             root,
+            index,
+            root_size,
+            resized: false,
             display: area,
             cursor,
             shm,
@@ -263,11 +304,57 @@ impl X11Capturer {
     /// Takes the events waiting: any damage notice means the screen changed.
     fn drain_events(&mut self) -> Result<()> {
         while let Some(event) = self.conn.poll_for_event()? {
-            if let Event::DamageNotify(_) = event {
-                self.damaged = true;
+            match event {
+                Event::DamageNotify(_) => self.damaged = true,
+                Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => self.resized = true,
+                _ => {}
             }
         }
         Ok(())
+    }
+
+    /// Follows a change of the X screen made at the computer (xrandr, the display
+    /// settings): the root window's new size, the monitor's new place and size.
+    /// The images then come at the new size (the agent notices it and tells the
+    /// viewers). Asked on RandR's notices, and with `force` (the check of every
+    /// second, a failed read) also without them. Whether the captured area changed.
+    fn follow_screen(&mut self, force: bool) -> Result<bool> {
+        let notice = std::mem::take(&mut self.resized);
+        if !notice && !force {
+            return Ok(false);
+        }
+        let geometry = self.conn.get_geometry(self.root)?.reply().context("X11 GetGeometry")?;
+        let root_size = (geometry.width, geometry.height);
+        // Without a notice only the root's size is looked at (one round trip); after
+        // one also the monitors, which may have moved or changed with the same root.
+        if !notice && root_size == self.root_size {
+            return Ok(false);
+        }
+        let name = (self.display.index != crate::ALL_DISPLAYS).then(|| self.display.name.clone());
+        let area =
+            area(&self.conn, self.root, root_size.0.into(), root_size.1.into(), self.index, name.as_deref())?;
+        self.root_size = root_size;
+        let old = &self.display;
+        if (area.left, area.top, area.width, area.height) == (old.left, old.top, old.width, old.height) {
+            return Ok(false);
+        }
+        info!(
+            from = format!("{}x{}+{}+{}", old.width, old.height, old.left, old.top),
+            to = format!("{}x{}+{}+{}", area.width, area.height, area.left, area.top),
+            "X11 capture: the screen changed"
+        );
+        if (area.width, area.height) != (old.width, old.height)
+            && let Some(old) = self.shm.take()
+        {
+            let _ = self.conn.shm_detach(old.seg);
+            drop(old);
+            self.shm = new_shm(&self.conn, &area);
+        }
+        self.display = area;
+        // A whole new image at once.
+        self.last_screen.clear();
+        self.damaged = true;
+        Ok(true)
     }
 
     /// The screen into `last_screen` when it differs from it; whether it did.
@@ -338,6 +425,22 @@ impl X11Capturer {
     }
 }
 
+/// RandR notices on the root window when the screen's size or its monitors change.
+fn watch_screen(conn: &RustConnection, root: u32) -> Result<()> {
+    use x11rb::protocol::randr::{ConnectionExt as _, NotifyMask};
+    let version = conn.randr_query_version(1, 5)?.reply().context("RandR")?;
+    if (version.major_version, version.minor_version) < (1, 2) {
+        bail!("RandR {}.{}", version.major_version, version.minor_version);
+    }
+    conn.randr_select_input(
+        root,
+        NotifyMask::SCREEN_CHANGE | NotifyMask::CRTC_CHANGE | NotifyMask::OUTPUT_CHANGE,
+    )?
+    .check()
+    .context("RRSelectInput")?;
+    Ok(())
+}
+
 /// A Damage object on the root window: one notice each time its damaged region
 /// goes from empty to not empty (emptied again with DamageSubtract).
 fn create_damage(conn: &RustConnection, root: u32) -> Result<u32> {
@@ -375,6 +478,7 @@ impl Capturer for X11Capturer {
         }
         cursor_moved |= switched;
         let check = self.last_check.elapsed() >= Duration::from_secs(1);
+        self.follow_screen(check)?;
         if self.damage.is_some() && !self.damaged && !cursor_moved && !check && self.frame.is_some() {
             return Ok(None);
         }
@@ -386,7 +490,16 @@ impl Capturer for X11Capturer {
             // Emptied before reading: what changes from here is reported again.
             self.conn.damage_subtract(damage, x11rb::NONE, x11rb::NONE)?;
         }
-        let changed = self.read_screen()?;
+        let changed = match self.read_screen() {
+            Ok(changed) => changed,
+            // The screen got smaller than the area just before its notice came: the
+            // area is out of it (BadMatch).
+            Err(e) if self.follow_screen(true)? => {
+                info!("X11 capture read again after a change of the screen ({e:#})");
+                self.read_screen()?
+            }
+            Err(e) => return Err(e),
+        };
         if changed && !damaged && self.damage.is_some() && self.frame.is_some() {
             // A change while reading may be reported just now.
             self.drain_events()?;
