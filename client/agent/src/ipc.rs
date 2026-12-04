@@ -112,7 +112,24 @@ pub fn current_session() -> u32 {
 
 #[cfg(windows)]
 fn pipe_name(session: u32) -> String {
-    format!(r"\\.\pipe\nuvira-agent-{session}")
+    match test_pipe() {
+        Some(suffix) => format!(r"\\.\pipe\nuvira-agent-{session}-{suffix}"),
+        None => format!(r"\\.\pipe\nuvira-agent-{session}"),
+    }
+}
+
+/// Tests only: `NUVIRA_TEST_PIPE=<name>` gives an agent started by hand with
+/// `--ipc` and an app started by hand a channel of their own next to an installed
+/// service's (whose name they would otherwise take or find held), and lets the
+/// app take that channel from its own program (not the service's, not SYSTEM).
+/// An app started so is also not the one app at a time and leaves the
+/// nuvirahub:// links to the installed one. Never set by the service or the
+/// installer.
+#[cfg(windows)]
+pub fn test_pipe() -> Option<String> {
+    std::env::var("NUVIRA_TEST_PIPE")
+        .ok()
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
 }
 
 /// The NuviraHub service is installed (a normal user can check this too).
@@ -531,6 +548,13 @@ fn check_server(pipe: &tokio::net::windows::named_pipe::NamedPipeClient) -> Resu
         }
         .context("agent program")?;
         let image = std::path::PathBuf::from(String::from_utf16_lossy(&buffer[..len as usize]));
+        if test_pipe().is_some() {
+            let own = std::env::current_exe().context("own program")?;
+            if !image.to_string_lossy().eq_ignore_ascii_case(&own.to_string_lossy()) {
+                anyhow::bail!("the test channel is held by {} instead of this program", image.display());
+            }
+            return Ok(());
+        }
         let expected = std::env::var_os("ProgramFiles")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| r"C:\Program Files".into())

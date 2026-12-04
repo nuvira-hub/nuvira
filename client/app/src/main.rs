@@ -1021,10 +1021,15 @@ fn main() {
     };
 
     let started_invite = std::env::current_exe().ok().and_then(|p| file_invite(&p.to_string_lossy()));
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // An app started for a test next to an installed one (see
+    // `nuvira_agent::ipc::test_pipe`) leaves it its single instance, its links and
+    // its window's place.
+    let testing = test_instance();
+    if !testing {
         // One app at a time: another start (a nuvirahub:// link opened in the
         // browser) hands its link to this one and closes. First of the plugins.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             // The start at login finds the app already open: left as it is.
             if !argv.iter().any(|a| a == tray::HIDDEN_ARG) {
                 bring_to_front(app);
@@ -1039,13 +1044,14 @@ fn main() {
             for url in argv.iter().skip(1).filter(|a| a.starts_with("nuvirahub:")) {
                 invite::open_url(app, url);
             }
-        }))
-        .plugin(tauri_plugin_deep_link::init())
-        .plugin(tauri_plugin_opener::init())
+        }));
+    }
+    builder = builder.plugin(tauri_plugin_deep_link::init()).plugin(tauri_plugin_opener::init());
+    if !testing {
         // The window comes back with the size, position and maximized state it
         // had when the app last closed (a position off every connected screen is
         // not restored). Not its visibility: how the app starts decides that.
-        .plugin(
+        builder = builder.plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(
                     tauri_plugin_window_state::StateFlags::SIZE
@@ -1053,7 +1059,9 @@ fn main() {
                         | tauri_plugin_window_state::StateFlags::MAXIMIZED,
                 )
                 .build(),
-        )
+        );
+    }
+    builder
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             get_state,
@@ -1162,6 +1170,15 @@ fn main() {
     std::thread::sleep(Duration::from_millis(100));
 }
 
+/// An app started for a test next to an installed one (Windows,
+/// `NUVIRA_TEST_PIPE`, see `nuvira_agent::ipc::test_pipe`).
+fn test_instance() -> bool {
+    #[cfg(windows)]
+    return nuvira_agent::ipc::test_pipe().is_some();
+    #[cfg(not(windows))]
+    false
+}
+
 /// nuvirahub:// links (invitations): this program is the scheme's handler (Windows:
 /// in the user's registry; Linux: a hidden .desktop file; macOS: the app's
 /// Info.plist), the link it was started with, the ones handed by later starts, and
@@ -1169,7 +1186,9 @@ fn main() {
 fn start_links(app: &AppHandle, file_invite: Option<(String, String)>) {
     use tauri_plugin_deep_link::DeepLinkExt;
     #[cfg(windows)]
-    if let Err(e) = app.deep_link().register_all() {
+    if test_instance() {
+        tracing::info!("test instance: nuvirahub:// links left to the installed app");
+    } else if let Err(e) = app.deep_link().register_all() {
         tracing::warn!("nuvirahub:// links not registered: {e}");
     }
     #[cfg(target_os = "linux")]
