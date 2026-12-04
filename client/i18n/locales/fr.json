@@ -201,7 +201,7 @@
   "settings.server_label": "Serveur NuviraHub",
   "settings.save": "Enregistrer",
   "settings.server_hint": "Laisse vide pour utiliser le serveur public NuviraHub, ou indique ton propre serveur (nécessaire pour les carnets d'adresses partagés et les modules Pro).",
-  "settings.server_managed": "Le serveur est défini par les stratégies de ton organisation (stratégies de groupe ou Intune).",
+  "settings.server_managed": "Le serveur est défini par les stratégies de ton organisation (stratégies de groupe ou Intune). Si la stratégie est retirée, le PC garde ce serveur, sinon il ne serait plus joignable.",
   "settings.server_managed_unix": "Le serveur est défini par ton organisation.",
   "settings.server_service": "Avec l'accès sans surveillance installé, c'est aussi le serveur du service : en enregistrer un nouveau demande la confirmation d'un administrateur, et l'ID peut changer.",
   "settings.server_service_unix": "Avec l'accès sans surveillance installé, c'est aussi le serveur du service : en enregistrer un nouveau réinstalle le service avec ce serveur, et l'ID peut changer.",

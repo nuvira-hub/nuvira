@@ -42,7 +42,10 @@ The same command can be run by hand or by a script, with the options of Linux: `
 3. **System extension**: Karabiner's driver extension for the virtual keyboard (team G43BCU2T37) allowed beforehand: the agent asks macOS to load it at its first start and it loads with no click.
 4. **Background items** (`com.apple.servicemanagement`): NuviraHub's and the driver's items cannot be switched off in Login Items.
 
-The daemon reads the settings at start and every minute: when they change it starts again (launchd, within 5 seconds) with them, and the person's agent with it. Removing a key does not bring the earlier value back.
+The daemon reads the settings at start and every minute: when they change it starts again (launchd, within 5 seconds) with them, and the person's agent with it. Removing a key (or the whole profile), as on Windows and Linux (decision of 2026-12-04):
+
+- **`Server` (with `ServerKey`, as a pair) and `PasswordHash` keep their last value on the Mac**: removing the key keeps the last value, otherwise the Mac would no longer be reachable by the technicians. They are saved with the daemon's settings in `/Library/Application Support/NuviraHub`. To change them, set a new value in the profile, or remove the keys and run `sudo nuvira service deploy --server HOST --server-key FINGERPRINT`.
+- **Every other key** (`Profile`, `Keyboard`, and those to come) works as a classic Group Policy: removing it brings back the local setting. `Profile`: the installation's own (`deploy --profile`), whose customisation is fetched again, or none (`branding.json` goes); `Keyboard`: the agent's own `NUVIRA_MAC_KEYBOARD`, otherwise what macOS reports. Installations of versions before this change saved the profile's `Profile` over their own: there it stays as the local one until `deploy --profile` sets another. Not tried on macOS (no Mac at the time of the change).
 
 ## The app on such a Mac
 

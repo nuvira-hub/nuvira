@@ -233,8 +233,9 @@ pub fn remove() -> Result<()> {
     for uid in leftovers() {
         release(uid);
     }
-    for path in [Path::new(USER_UNIT), Path::new(AUTOSTART), Path::new(STATE_FILE), &crate::branding::installed_path()] {
-        match std::fs::remove_file(path) {
+    let files: [PathBuf; 3] = [USER_UNIT.into(), AUTOSTART.into(), STATE_FILE.into()];
+    for path in files.into_iter().chain(crate::branding::installed_files()) {
+        match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => errors.push(format!("{}: {e}", path.display())),
             _ => {}
         }
@@ -269,16 +270,15 @@ pub(crate) fn apply_policy(settings: &mut Settings, policy: &Policy) -> Result<(
     if policy.server_key.is_some() {
         settings.server_key = policy.server_key.clone();
     }
-    if policy.profile.is_some() {
-        settings.profile = policy.profile.clone();
-    }
-    let kept = |key: Key| match key {
+    // The profile's policy is not saved over the installation's own profile
+    // (`OnRemoval::Local`): taking the policy away brings that one back.
+    let value = |key: Key| match key {
         Key::Server => Some(settings.server.clone()),
         Key::ServerKey => settings.server_key.clone(),
         Key::Profile => settings.profile.clone(),
         Key::PasswordHash => None,
     };
-    for line in crate::policy::no_longer_set(&settings.policy_keys, policy, kept) {
+    for line in crate::policy::no_longer_set(&settings.policy_keys, policy, value) {
         info!("{line}");
     }
     settings.policy_keys = policy.set_keys();
@@ -295,7 +295,7 @@ pub(crate) fn apply_policy(settings: &mut Settings, policy: &Policy) -> Result<(
     let state = State {
         server: settings.server.clone(),
         server_key: settings.server_key.clone(),
-        profile: settings.profile.clone(),
+        profile: crate::policy::in_force(&policy.profile, &settings.profile),
     };
     if self::state().as_ref() != Some(&state) {
         write_public(Path::new(STATE_FILE), &serde_json::to_string_pretty(&state)?)?;
@@ -492,10 +492,18 @@ mod tests {
             Policy { server: Some("a.example.com".into()), profile: Some("p".into()), ..Default::default() };
         let _ = apply_policy(&mut s, &policy);
         assert_eq!(s.policy_keys, ["server", "profile"]);
-        // The profile taken away: it stays, and the key is no longer remembered.
-        let _ = apply_policy(&mut s, &Policy { profile: None, ..policy });
-        assert_eq!(s.profile.as_deref(), Some("p"));
+        // The policy's profile is not saved over the installation's own (none here).
+        assert_eq!(s.profile, None);
+        // The profile taken away: the key is no longer remembered, the installation's
+        // profile is in force again.
+        let _ = apply_policy(&mut s, &Policy { profile: None, ..policy.clone() });
+        assert_eq!(s.profile, None);
         assert_eq!(s.policy_keys, ["server"]);
+        // With a profile of its own (deploy --profile) the policy's wins while set.
+        s.profile = Some("own".into());
+        let _ = apply_policy(&mut s, &policy);
+        assert_eq!(s.profile.as_deref(), Some("own"));
+        assert_eq!(crate::policy::in_force(&policy.profile, &s.profile).as_deref(), Some("p"));
         // signin.json of an earlier version (no keys) still reads; none written when empty.
         let old: Settings =
             serde_json::from_str(r#"{"server":"a","server_key":null,"managed":true}"#).unwrap();

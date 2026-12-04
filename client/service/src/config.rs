@@ -40,7 +40,9 @@ pub struct ServiceConfig {
     /// tools): the installed apps entry then removes it through Windows Installer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msi_product: Option<String>,
-    /// Profile of a customised installer of the Pro server (see `profile`).
+    /// Profile of a customised installer of the Pro server (see `profile`): the
+    /// installation's own; the policy's is never saved here, so taking the policy
+    /// away brings this one back ([`crate::policy::OnRemoval::Local`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// The values the organisation's policies set at their last application
@@ -68,7 +70,10 @@ impl ServiceConfig {
     }
 
     /// Puts the policies of the organisation (Group Policy, Intune) in place of the
-    /// settings they set. True if something changed.
+    /// settings they set: only those that keep their value when the policy is taken
+    /// away ([`crate::policy::OnRemoval::Keep`]: server, its key, password). The
+    /// others are read from the policies where they are used. True if something
+    /// changed.
     pub fn apply_policy(&mut self, policy: &crate::policy::Policy) -> bool {
         let before = (self.server.clone(), self.server_key.clone(), self.password_hash.clone());
         if let Some(server) = &policy.server
@@ -85,13 +90,13 @@ impl ServiceConfig {
             self.password_hash = hash.clone();
         }
         use crate::policy::Key;
-        let kept = |key: Key| match key {
+        let value = |key: Key| match key {
             Key::Server => Some(self.server.clone()),
             Key::ServerKey => self.server_key.clone(),
             Key::Profile => self.profile.clone(),
             Key::PasswordHash => None,
         };
-        for line in crate::policy::no_longer_set(&self.policy_keys, policy, kept) {
+        for line in crate::policy::no_longer_set(&self.policy_keys, policy, value) {
             tracing::info!("{line}");
         }
         let keys = policy.set_keys();
@@ -194,6 +199,12 @@ mod tests {
         assert_eq!(c.policy_keys, ["Server"]);
         let text = serde_json::to_string(&c).unwrap();
         assert!(text.contains(r#""policy_keys":["Server"]"#), "{text}");
+        // The profile's policy never touches the installation's own profile.
+        c.profile = Some("local".into());
+        assert!(c.apply_policy(&Policy { profile: Some("gpo".into()), ..policy.clone() }));
+        assert_eq!(c.profile.as_deref(), Some("local"));
+        assert!(c.apply_policy(&policy));
+        assert_eq!(c.profile.as_deref(), Some("local"));
         // All taken away: nothing remembered, nothing written.
         assert!(c.apply_policy(&Policy::default()));
         assert_eq!(c.server, "b.example.com");

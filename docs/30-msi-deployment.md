@@ -36,11 +36,18 @@ A Group Policy software installation cannot pass properties to a package: the se
 
 | Policy | Value under `HKLM\SOFTWARE\Policies\nuvira` | Effect |
 |---|---|---|
-| Server | `Server`, `ServerKey` | Server (and fingerprint) of the service and of the app; in the app the field is read-only, with "The server is set by your organisation's policies". |
-| Permanent password | `PasswordHash` | Permanent password of unattended access. Only its hash: every user of the PC can read the policies. `nuvira.exe service password-hash` makes it (it asks for the password); use a long random one, since whoever reads the hash can try passwords against it offline. |
-| Customised installer profile (Pro) | `Profile` | Code of a customised installer profile of the Pro server: wins over the `PROFILE` of the installation. |
+| Policy | Value under `HKLM\SOFTWARE\Policies\nuvira` | Effect | When the policy is removed |
+|---|---|---|---|
+| Server | `Server`, `ServerKey` | Server (and fingerprint) of the service and of the app; in the app the field is read-only, with "The server is set by your organisation's policies". | **The last value stays** (server and fingerprint, as a pair). |
+| Permanent password | `PasswordHash` | Permanent password of unattended access. Only its hash: every user of the PC can read the policies. `nuvira.exe service password-hash` makes it (it asks for the password); use a long random one, since whoever reads the hash can try passwords against it offline. | **The last value stays.** |
+| Customised installer profile (Pro) | `Profile` | Code of a customised installer profile of the Pro server: wins over the `PROFILE` of the installation. | The local setting comes back: the `PROFILE` of the installation, or none. |
 
-The service applies the policies when it starts and checks them every minute: when they change it ends and the service manager starts it again within 5 seconds (its failure actions), with the new settings saved in `service.json`. Removing a policy does not bring the earlier value back: the PC keeps the last one (saved in `service.json`), and `service.log` says so once, e.g. `no longer set by the policies: keeping Server=nuvira.example.com`. To change it, set the new value in the policy (e.g. another server and key), or remove the policy and set the value with the service's own command (`nuvira service install --server HOST --server-key FINGERPRINT` as administrator) or a new MSI with that server.
+The service applies the policies when it starts and checks them every minute: when they change it ends and the service manager starts it again within 5 seconds (its failure actions), with the new settings in place.
+
+**Removing a policy** (decision of 2026-12-04):
+
+- **Server (with its fingerprint) and Permanent password keep the last value on the PC**: removing the policy keeps the last value, otherwise the PC would no longer be reachable by the technicians. They are saved in `service.json` over the PC's own settings, and `service.log` says so once, e.g. `no longer set by the policies: keeping Server=nuvira.example.com`. To change them, set a new value in the policy (e.g. another server and key), or remove the policy and set the value with the service's own command (`nuvira service install --server HOST --server-key FINGERPRINT` as administrator) or a new MSI with that server.
+- **Every other policy** (Customised installer profile, and those to come) works as a classic Group Policy: removing it brings back the local setting, the one the PC had before or would have without the policy. Its value is never saved over the PC's own (the `PROFILE` of the installation stays in `service.json`); `service.log` says e.g. `no longer set by the policies: back to the local setting Profile=(none)`.
 
 ## Customised installers through the package (NuviraHub Pro)
 
@@ -49,6 +56,7 @@ One package, signed, for every customer: the customisation does not go into the 
 - The service of a PC installed with `PROFILE=` (or given the policy) asks its server for the profile's customisation (`GetBranding` on the signalling connection, with the certificate checked against `KEY` or the remembered fingerprint) when it starts and once a day, and keeps it next to the program (`%ProgramFiles%\nuvira\branding.json`), where the app reads it as for a customised program: name, logo, colour, support contacts, preset and locked server and language. A changed profile reaches the PCs within a day, the app shows it from its next start.
 - The request needs no sign-in: the code is the key (12 characters, 60 random bits). The answer is what the customised program would carry, nothing more; on a server without the CUSTOM_INSTALLER entitlement it is `@server.pro_required`.
 - A profile belongs to its server: installing on another server drops it.
+- With the policy's profile in force, the customisation in `branding.json` is the policy profile's, and `branding.profile` next to it names that profile; the customisation of a customised installer is put aside in `branding.local.json`. When the policy is removed the service, as it starts again, fetches the installation's own profile, or, without one, puts the installer's customisation back (none: `branding.json` goes); the app shows it from its next start.
 
 ## Tests of 2026-11-07
 
