@@ -92,7 +92,13 @@ somebody is connected and can end the session.
 - NuviraHub Pro rule "No NuviraHub icon in the notification area" (`Policy.no_tray`,
   field 22), a rule of the computers like `no_lan_discovery`: web console and the
   app's administration, sent by the server with the other rules
-  (`AgentEvent::Rules.no_tray` to the app).
+  (`AgentEvent::Rules.no_tray` to the app). The app knows it only through the
+  agent, so it remembers the last value received, with the server it came from,
+  in `tray-rule.json` in its data folder (only while the rule is on): read before
+  the icon is made, it keeps the icon hidden from the first instant of a start and
+  while the agent cannot be reached (service stopped, link lost), until the agent
+  sends the rules again. Another server does not use it (a server change shows the
+  icon until that server's rules arrive); the rule off removes the file.
 
 ## Linux: desktops without a host
 
