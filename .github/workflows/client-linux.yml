@@ -6,7 +6,7 @@ name: nuvira-linux
 # 0.3.48): tools/pipewire-headers.sh puts them next to the system's library, which
 # the program is linked against, so a successful link means it runs on 0.3.48 too.
 # The packages are a workflow artifact; they go into the release by hand, together
-# with the signed Windows files.
+# with the signed Windows files. The debug symbols go only to GlitchTip.
 on:
   push:
     branches: [main]
@@ -67,3 +67,16 @@ jobs:
             dist/nuvira-linux-x64.deb
             dist/nuvira-linux-x64.rpm
           if-no-files-found: error
+
+      # The release's debug symbols (dist/symbols: never in the artifact above,
+      # which anyone may download) to the developers' GlitchTip, where the error
+      # reports' addresses become functions and lines (docs/54-error-reports.md,
+      # "Symbols"). Only for tags and runs started by hand; needs the secret
+      # GLITCHTIP_SYMBOLS_TOKEN. Last, so a missing secret fails the run (on a
+      # tag) without losing the packages.
+      - name: Upload debug symbols
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.GLITCHTIP_SYMBOLS_TOKEN }}
+          NUVIRA_SYMBOLS_REQUIRED: ${{ github.ref_type == 'tag' && '1' || '0' }}
+        run: tools/upload-symbols.sh dist/symbols

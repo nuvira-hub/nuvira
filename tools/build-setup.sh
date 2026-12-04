@@ -5,6 +5,12 @@
 #
 # NSIS 3 is downloaded once into target/tools (the same archive Tauri uses),
 # checked against its SHA-256.
+#
+# The debug symbols of this nuvira.exe (target/release/nuvira.pdb, never in the
+# setup or the MSI) are copied to dist/symbols/windows and uploaded to the
+# developers' GlitchTip with tools/upload-symbols.sh (needs SENTRY_AUTH_TOKEN;
+# docs/54-error-reports.md, "Symbols"). Upload the .pdb of the exe that is
+# released: a rebuild gives another debug ID.
 
 set -euo pipefail
 
@@ -38,3 +44,9 @@ echo "== building the setup ($VERSION)"
 "$ROOT/tools/sign-code.sh" "$ROOT/dist/nuvira-setup.exe"
 ls -la "$ROOT/dist/nuvira-setup.exe"
 "$ROOT/tools/build-msi.sh"
+
+echo "== debug symbols"
+rm -rf "$ROOT/dist/symbols/windows"
+mkdir -p "$ROOT/dist/symbols/windows"
+cp "$ROOT/target/release/nuvira.pdb" "$ROOT/dist/symbols/windows/"
+"$ROOT/tools/upload-symbols.sh" "$ROOT/dist/symbols/windows"

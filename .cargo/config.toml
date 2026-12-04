@@ -6,3 +6,12 @@ rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]
 
 [target.x86_64-apple-darwin]
 rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]
+
+# Linux: a GNU build ID in every program, the key that matches a crash report's
+# addresses to the release's symbols (docs/54-error-reports.md, "Symbols"). Most
+# toolchains add one already; this makes it certain (rust-lld does not by itself).
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,--build-id=sha1"]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,--build-id=sha1"]

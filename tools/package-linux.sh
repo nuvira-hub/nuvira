@@ -6,6 +6,10 @@
 # PipeWire headers of tools/pipewire-headers.sh): the binary needs a glibc at
 # least as new as the build one.
 #
+# The programs' debug symbols (line tables, see [profile.release] in Cargo.toml)
+# are copied to out_dir/symbols/*.debug before the programs are stripped: they
+# are for tools/upload-symbols.sh, never for a package.
+#
 #   tools/package-linux.sh [out_dir]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,13 +21,14 @@ trap 'rm -rf "$(dirname "$stage")"' EXIT
 
 cargo build --release -p nuvira-app -p nuvira-cups
 
-mkdir -p "$stage/icons" "$out"
+mkdir -p "$stage/icons" "$out/symbols"
 out=$(cd "$out" && pwd)
-install -m 755 target/release/nuvira "$stage/nuvira"
-strip "$stage/nuvira"
-# The CUPS backend of the NuviraHub printer (remote printing).
-install -m 755 target/release/nuvira-cups "$stage/nuvira-cups"
-strip "$stage/nuvira-cups"
+# The CUPS backend of the NuviraHub printer (remote printing) next to the app.
+for program in nuvira nuvira-cups; do
+    objcopy --only-keep-debug "target/release/$program" "$out/symbols/$program.debug"
+    install -m 755 "target/release/$program" "$stage/$program"
+    strip "$stage/$program"
+done
 install -m 755 client/app/linux/install.sh "$stage/install.sh"
 cp client/app/linux/*.desktop "$stage/"
 cp client/app/icons/32x32.png "$stage/icons/app-32.png"

@@ -3,9 +3,17 @@
 //! Sentry SDK: a JSON event built here from the filtered report, posted with
 //! the DSN's public key (made to ship inside programs: it only lets one send
 //! events to that project).
+//!
+//! The programs ship without debug symbols; each release's are uploaded to the
+//! same GlitchTip (tools/upload-symbols.sh). The event carries the stack as
+//! instruction addresses and the program's image with its debug ID
+//! (`debug_meta`), and GlitchTip turns them into functions, files and lines
+//! (docs/54-error-reports.md, "Symbols").
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
+
+use nuvira_crashlog::native::Trace;
 
 use crate::report::Report;
 
@@ -94,6 +102,63 @@ pub fn frames(backtrace: &str) -> Vec<Value> {
     frames
 }
 
+/// The stack from its addresses (outermost first, as Sentry wants them) and
+/// the `debug_meta` naming the program's image; `None` without the program's
+/// image and its debug ID. Only frames in the program's image carry their
+/// address: GlitchTip resolves a stack trace with one debug file, so an address
+/// in a system library would be looked up in the program's symbols. Those
+/// frames carry their library and offset as the function's name instead.
+pub fn native_frames(trace: &Trace) -> Option<(Vec<Value>, Value)> {
+    let own = trace.images.iter().position(|i| i.own && !i.debug_id.is_empty())?;
+    let image = &trace.images[own];
+    let mut frames: Vec<Value> = trace
+        .frames
+        .iter()
+        .map(|(addr, index)| match index.and_then(|i| trace.images.get(i).map(|m| (i, m))) {
+            // The function's name is GlitchTip's once resolved; until then
+            // (the first report of a release, while GlitchTip builds its cache
+            // of the symbols) the image and offset.
+            Some((i, m)) if i == own => json!({
+                "function": format!("{}+0x{:x}", m.name, addr.wrapping_sub(m.base)),
+                "instruction_addr": format!("0x{addr:x}"),
+                "image_addr": format!("0x{:x}", m.base),
+                "package": m.name,
+                "in_app": true,
+            }),
+            Some((_, m)) => json!({
+                "function": format!("{}+0x{:x}", m.name, addr.wrapping_sub(m.base)),
+                "package": m.name,
+                "in_app": false,
+            }),
+            None => json!({ "function": format!("0x{addr:x}"), "in_app": false }),
+        })
+        .collect();
+    frames.reverse();
+    let mut meta = json!({
+        "type": image.kind,
+        "debug_id": image.debug_id,
+        "image_addr": format!("0x{:x}", image.base),
+        "image_size": image.size,
+        "code_file": image.name,
+    });
+    if !image.code_id.is_empty() {
+        meta["code_id"] = image.code_id.clone().into();
+    }
+    if !image.debug_file.is_empty() {
+        meta["debug_file"] = image.debug_file.clone().into();
+    }
+    Some((frames, json!({ "images": [meta] })))
+}
+
+/// The architecture as Sentry's symbol files name it (`aarch64` is `arm64`).
+fn sentry_arch(arch: &str) -> &str {
+    match arch {
+        "aarch64" => "arm64",
+        "i686" | "i586" | "i386" => "x86",
+        other => other,
+    }
+}
+
 /// The event for GlitchTip. No user, no server name, no IP: the installation's
 /// random ID only as a tag, for grouping.
 pub fn event(report: &Report, installation: &str) -> Value {
@@ -102,7 +167,22 @@ pub fn event(report: &Report, installation: &str) -> Value {
     if !installation.is_empty() {
         tags["installation"] = installation.into();
     }
-    json!({
+    let mut extra = json!({
+        "location": report.location,
+        "thread": report.thread,
+        "uptime_s": report.uptime_s,
+        "log": report.log,
+    });
+    // With the addresses the frames come from them (the text's names are
+    // `<unknown>` without symbols); the text stays, for the system's frames.
+    let (stacktrace, debug_meta) = match native_frames(&report.native) {
+        Some((frames, meta)) => {
+            extra["backtrace"] = report.backtrace.chars().take(16 << 10).collect::<String>().into();
+            (json!({ "frames": frames, "instruction_addr_adjustment": "all" }), Some(meta))
+        }
+        None => (json!({ "frames": frames(&report.backtrace) }), None),
+    };
+    let mut event = json!({
         "event_id": event_id(report),
         "timestamp": report.time.max(0),
         "platform": "native",
@@ -114,21 +194,20 @@ pub fn event(report: &Report, installation: &str) -> Value {
         "tags": tags,
         "contexts": {
             "os": { "name": os_name, "version": os_version },
-            "device": { "arch": arch },
+            "device": { "arch": sentry_arch(&arch) },
         },
         "exception": { "values": [{
             "type": "panic",
             "value": report.message.chars().take(2000).collect::<String>(),
             "mechanism": { "type": "panic", "handled": false },
-            "stacktrace": { "frames": frames(&report.backtrace) },
+            "stacktrace": stacktrace,
         }]},
-        "extra": {
-            "location": report.location,
-            "thread": report.thread,
-            "uptime_s": report.uptime_s,
-            "log": report.log,
-        },
-    })
+        "extra": extra,
+    });
+    if let Some(meta) = debug_meta {
+        event["debug_meta"] = meta;
+    }
+    event
 }
 
 /// "Windows 10.0.26300 x86_64" → ("Windows", "10.0.26300", "x86_64").
@@ -213,6 +292,44 @@ mod tests {
         assert!(e.get("user").is_none());
         let e = event(&report, "");
         assert!(e["tags"].get("installation").is_none());
+    }
+
+    /// With the addresses: frames for GlitchTip's symbols, the program's image.
+    #[test]
+    fn the_event_with_addresses() {
+        let report = Report::parse(&crate::report::tests::sample_native())
+            .unwrap()
+            .filtered(&Scrub::with(&["mario".into()], &[]));
+        let e = event(&report, "");
+        let st = &e["exception"]["values"][0]["stacktrace"];
+        assert_eq!(st["instruction_addr_adjustment"], "all");
+        let frames = st["frames"].as_array().unwrap();
+        assert_eq!(frames.len(), 4);
+        // Outermost first: the unknown one, the system's, then the program's.
+        assert_eq!(frames[0]["function"], "0x1000");
+        assert_eq!(frames[1]["function"], "<user>'s KERNEL32.DLL+0x2dda7");
+        assert!(frames[1].get("instruction_addr").is_none());
+        assert_eq!(frames[3]["instruction_addr"], "0x7ff6a1b21234");
+        assert_eq!(frames[3]["function"], "nuvira.exe+0x1234");
+        assert_eq!(frames[3]["image_addr"], "0x7ff6a1b20000");
+        assert_eq!(frames[3]["package"], "nuvira.exe");
+        assert_eq!(frames[3]["in_app"], true);
+        let images = e["debug_meta"]["images"].as_array().unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0]["type"], "pe");
+        assert_eq!(images[0]["debug_id"], "3c7f1a2b-4d5e-6f70-8192-a3b4c5d6e7f8-1");
+        assert_eq!(images[0]["code_id"], "5f3a0b1c2a5c000");
+        assert_eq!(images[0]["debug_file"], "nuvira.pdb");
+        assert_eq!(images[0]["code_file"], "nuvira.exe");
+        assert_eq!(images[0]["image_addr"], "0x7ff6a1b20000");
+        assert_eq!(images[0]["image_size"], 0x2a5_c000);
+        assert!(e["extra"]["backtrace"].as_str().unwrap().contains("nuvira_viewer::cpu::convert"));
+        // Without the addresses (older crash files): the frames of the text.
+        let old = event(&Report::parse(&crate::report::tests::sample()).unwrap(), "");
+        assert!(old.get("debug_meta").is_none());
+        assert_eq!(old["exception"]["values"][0]["stacktrace"]["frames"].as_array().unwrap().len(), 3);
+        assert_eq!(sentry_arch("aarch64"), "arm64");
+        assert_eq!(sentry_arch("x86_64"), "x86_64");
     }
 
     #[test]

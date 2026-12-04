@@ -76,3 +76,12 @@ png = "0.18"
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
 windows = "0.62"
+
+# Release builds keep line tables (functions, files, lines; no variables or
+# types) for the error reports' symbols (docs/54-error-reports.md, "Symbols").
+# What ships carries none: on Windows they are in the .pdb next to the .exe,
+# which is not shipped; the Linux and macOS packages copy them aside and strip
+# the programs (tools/package-linux.sh, tools/package-macos.sh). The symbols go
+# to the developers' GlitchTip (tools/upload-symbols.sh), never into a package.
+[profile.release]
+debug = "line-tables-only"
