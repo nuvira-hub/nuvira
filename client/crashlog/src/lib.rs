@@ -12,6 +12,8 @@
 //! hook aborts the process. The hook that was there before (Rust's message on
 //! standard error) still runs afterwards.
 
+pub mod native;
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -54,6 +56,8 @@ pub fn install(component: &'static str, version: &'static str, data_dir: fn() ->
     std::panic::set_hook(Box::new(move |info| {
         if let Some(installed) = INSTALLED.get() {
             let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+            // The addresses first: the fewer frames of the hook's own above them.
+            let native = native::capture();
             let message = payload_text(info.payload());
             let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
             let backtrace = std::backtrace::Backtrace::force_capture().to_string();
@@ -71,6 +75,7 @@ pub fn install(component: &'static str, version: &'static str, data_dir: fn() ->
                 message,
                 location,
                 backtrace,
+                native,
                 log,
             };
             let dir = data_dir.join(FOLDER);
@@ -100,6 +105,9 @@ pub struct Crash {
     pub message: String,
     pub location: Option<String>,
     pub backtrace: String,
+    /// The same stack as addresses and the images they fall in (for the
+    /// release's symbols: the programs ship without them).
+    pub native: native::Trace,
     /// The last lines of the program's log (none: no log file of its own).
     pub log: Vec<String>,
 }
@@ -121,6 +129,9 @@ impl Crash {
         let _ = writeln!(s, "thread: {}", self.thread);
         let _ = writeln!(s, "message: {}", self.message);
         let _ = writeln!(s, "location: {}", self.location.as_deref().unwrap_or("unknown"));
+        if !self.native.frames.is_empty() {
+            let _ = write!(s, "\n{}", self.native.text());
+        }
         let _ = writeln!(s, "\nbacktrace:\n{}", self.backtrace);
         if !self.log.is_empty() {
             let _ = writeln!(s, "\n{LOG_SECTION}");
@@ -328,6 +339,7 @@ mod tests {
             message: "index out of bounds".into(),
             location: Some("client/viewer/src/cpu.rs:173:30".into()),
             backtrace: "   0: std::backtrace::Backtrace::force_capture\n   1: nuvira_viewer::cpu".into(),
+            native: native::Trace::default(),
             log: vec!["2026-12-04T10:15:29Z  INFO nuvira_viewer: frame".into()],
         }
     }
@@ -427,6 +439,11 @@ mod tests {
         assert!(text.contains("index out of bounds"), "{text}");
         assert!(text.contains("crashlog") && text.contains("lib.rs:"), "{text}");
         assert!(text.contains("backtrace:\n") && text.lines().count() > 15, "{text}");
+        // The addresses, and the test program's image with its debug ID.
+        let trace = native::Trace::parse(&text);
+        assert!(trace.frames.len() > 5, "{text}");
+        assert!(trace.images.iter().any(|i| i.own && !i.debug_id.is_empty()), "{text}");
+        eprintln!("{}", trace.text());
         std::fs::remove_dir_all(hook_dir()).unwrap();
     }
 

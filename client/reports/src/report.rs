@@ -1,10 +1,13 @@
 //! A crash file of `nuvira-crashlog` read back, and what of it leaves the
 //! computer once filtered ([`Report::filtered`]): component, version, system,
-//! time, message, location, backtrace, the last lines of the log. Not the
-//! process ID, not the computer's or the user's names.
+//! time, message, location, backtrace (as text, and as addresses with the
+//! images they fall in, for the release's symbols), the last lines of the log.
+//! Not the process ID, not the computer's or the user's names.
 
 use std::fmt::Write as _;
 use std::path::Path;
+
+use nuvira_crashlog::native::Trace;
 
 use crate::filter::Scrub;
 
@@ -25,6 +28,8 @@ pub struct Report {
     pub message: String,
     pub location: String,
     pub backtrace: String,
+    /// The stack as addresses, and the images (with their debug IDs).
+    pub native: Trace,
     pub log: Vec<String>,
 }
 
@@ -62,6 +67,7 @@ impl Report {
             message,
             location: field("location").unwrap_or_default(),
             backtrace: backtrace.trim_end().to_string(),
+            native: Trace::parse(head),
             log: log.lines().map(str::to_string).filter(|l| !l.trim().is_empty()).collect(),
         })
     }
@@ -79,6 +85,19 @@ impl Report {
             message: scrub.text(&self.message),
             location: scrub.code(&self.location),
             backtrace: scrub.code(&self.backtrace),
+            native: Trace {
+                frames: self.native.frames.clone(),
+                images: self
+                    .native
+                    .images
+                    .iter()
+                    .map(|i| nuvira_crashlog::native::Image {
+                        name: scrub.code(&i.name),
+                        debug_file: scrub.code(&i.debug_file),
+                        ..i.clone()
+                    })
+                    .collect(),
+            },
             log: self.log.iter().map(|l| scrub.text(l)).collect(),
         }
     }
@@ -96,6 +115,9 @@ impl Report {
             let _ = writeln!(s, "thread: {}", self.thread);
             let _ = writeln!(s, "message: {}", self.message);
             let _ = writeln!(s, "location: {}", self.location);
+            if !self.native.frames.is_empty() {
+                let _ = write!(s, "\n{}", self.native.text());
+            }
             let _ = writeln!(s, "\nbacktrace:\n{backtrace}");
             if !log.is_empty() {
                 let _ = writeln!(s, "\n{}", nuvira_crashlog::LOG_SECTION);
@@ -201,6 +223,47 @@ pub(crate) mod tests {
          2026-12-04T10:15:29Z  INFO nuvira_viewer: session with 123 456 789 on nuvira.example.com\r\n\
          2026-12-04T10:15:30Z  WARN nuvira_viewer: frame late\r\n"
             .to_string()
+    }
+
+    /// The sample with the addresses' sections (crash files since 0.99.9).
+    pub(crate) fn sample_native() -> String {
+        sample().replace(
+            "location: client/viewer/src/cpu.rs:173:30\r\n",
+            "location: client/viewer/src/cpu.rs:173:30\r\n\
+             \r\n\
+             addresses (innermost first):\r\n\
+             0x00007ff6a1b21234 0 nuvira.exe+0x1234\r\n\
+             0x00007ff6a1b25678 0 nuvira.exe+0x5678\r\n\
+             0x00007ffebbeedda7 1 KERNEL32.DLL+0x2dda7\r\n\
+             0x0000000000001000 - ?\r\n\
+             images:\r\n\
+             0 pe 0x00007ff6a1b20000 0x2a5c000 3c7f1a2b-4d5e-6f70-8192-a3b4c5d6e7f8-1 5f3a0b1c2a5c000 own nuvira.pdb nuvira.exe\r\n\
+             1 pe 0x00007ffebbec0000 0xcb000 32220f3e-2f25-2752-6588-ee4fa3488bb7-1 e1bf79d9cb000 other kernel32.pdb mario's KERNEL32.DLL\r\n",
+        )
+    }
+
+    #[test]
+    fn the_addresses_read_back_and_sent() {
+        let r = Report::parse(&sample_native()).unwrap();
+        assert_eq!(r.native.frames.len(), 4);
+        assert_eq!(r.native.frames[0], (0x7ff6_a1b2_1234, Some(0)));
+        assert_eq!(r.native.frames[3], (0x1000, None));
+        assert_eq!(r.native.images.len(), 2);
+        assert!(r.native.images[0].own && r.native.images[0].debug_file == "nuvira.pdb");
+        assert_eq!(r.native.images[1].name, "mario's KERNEL32.DLL");
+        // The rest is read as before.
+        assert_eq!(r.location, "client/viewer/src/cpu.rs:173:30");
+        assert!(r.backtrace.trim_start().starts_with("0: std::backtrace"), "{}", r.backtrace);
+        let f = r.filtered(&Scrub::with(&["mario".into()], &[]));
+        assert_eq!(f.native.images[1].name, "<user>'s KERNEL32.DLL");
+        assert_eq!(f.native.frames, r.native.frames);
+        let text = f.to_proto().text;
+        assert!(
+            text.contains("\naddresses (innermost first):\n0x00007ff6a1b21234 0 nuvira.exe+0x1234\n"),
+            "{text}"
+        );
+        assert!(text.contains("own nuvira.pdb nuvira.exe\n"), "{text}");
+        assert!(!text.contains("mario"), "{text}");
     }
 
     #[test]

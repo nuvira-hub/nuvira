@@ -77,7 +77,38 @@ NuviraHub's public server: the computers never send their reports to it as "thei
 
 ## The crash file
 
-`crashes/crash-<UTC time>-<component>-<pid>.txt` in the program's data folder (the service and its agents: the service's data folder), written by the panic hook (`client/crashlog`): component, version, system, time, uptime, process ID, thread, message, location, backtrace and, since this version, the last 50 lines of the program's log. Tests: `NUVIRA_TEST_PANIC=<component>` makes that program panic as soon as the hook is in place.
+`crashes/crash-<UTC time>-<component>-<pid>.txt` in the program's data folder (the service and its agents: the service's data folder), written by the panic hook (`client/crashlog`): component, version, system, time, uptime, process ID, thread, message, location, the stack as addresses with the images they fall in (below), backtrace and, since this version, the last 50 lines of the program's log. Tests: `NUVIRA_TEST_PANIC=<component>` makes that program panic as soon as the hook is in place.
+
+## Symbols
+
+The programs ship without debug symbols, so a backtrace written on the person's computer has no names: `<unknown>` on Linux (the packages strip the program), and on Windows names only where the `.pdb` lies next to the `.exe` (never in a setup). Every release's symbols are kept by the developers instead and the reports are resolved there (decision of the owner, 2026-12-04).
+
+**On the computer.** Besides the text backtrace the panic hook writes the stack as instruction addresses (`client/crashlog/src/native.rs`, standard library and system calls only: `RtlCaptureStackBackTrace` on Windows, `_Unwind_Backtrace` on Linux and macOS) and, for each image a frame falls in, its load address, size and the identifiers that match it to its symbols: Windows the PDB's GUID and age (debug ID) and the link time and size (code ID), Linux the GNU build ID, macOS the Mach-O UUID. In the crash file:
+
+```text
+addresses (innermost first):
+0x00007ff7ea5886a5 0 nuvira.exe+0x286a5
+0x00007ffebbeedda7 1 KERNEL32.DLL+0x2dda7
+images:
+0 pe 0x00007ff7ea560000 0x106000 00c468ec-6d8f-447e-aea0-23e97f646fd8-2 6b12f640106000 own nuvira.pdb nuvira.exe
+1 pe 0x00007ffebbec0000 0xcb000 32220f3e-2f25-2752-6588-ee4fa3488bb7-1 e1bf79d9cb000 other kernel32.pdb KERNEL32.DLL
+```
+
+Images are named by their file name only (no folder), and the names go through the filter. Addresses say nothing about the person; they are sent as they are, also to the device's server (in the report's text).
+
+**At the developers.** The event for GlitchTip carries the frames of the program's own image as `instruction_addr` with the image's `debug_meta` (type, debug ID, code ID, load address), and `instruction_addr_adjustment: all` (every address is a return address). GlitchTip 7 resolves them with the release's symbols into function, file and line (nuvira-pro `docs/internal/56-glitchtip.md`, "Debug symbols", for what was read in its source). Frames in system libraries go without an address, as `KERNEL32.DLL+0x2dda7`: GlitchTip resolves one stack trace with one symbol file, and would look them up in the program's. The text backtrace goes along in the event's `extra` (it has the system libraries' names on Windows). An older crash file without addresses is sent as before (frames from the text).
+
+**The symbols of a release.** `[profile.release]` in `Cargo.toml` keeps line tables (`debug = "line-tables-only"`: functions, files, lines; no variables). What ships does not change:
+
+| | Symbols | Kept aside by | The shipped program |
+|---|---|---|---|
+| Windows | `target/release/nuvira.pdb` (next to the exe, as before; with line tables now) | `tools/build-setup.sh`: copy in `dist/symbols/windows`, then upload | `nuvira.exe` unchanged in practice: 46 239 744 bytes against 46 248 448 for the same code without debug info (sections within 0.05 %); the `.pdb` grows from 19.5 MB to 155 MB |
+| Linux | `nuvira.debug`, `nuvira-cups.debug` (`objcopy --only-keep-debug`) | `tools/package-linux.sh` → `dist/symbols/` | stripped as before (`strip`); `.cargo/config.toml` adds `--build-id` to the link |
+| macOS | `nuvira.dSYM`, `nuvira-cups.dSYM` per architecture (`CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed`) | `tools/package-macos.sh` → `dist/symbols/<target>/` | `strip -S` before `lipo` (what cargo did by itself without debug info) |
+
+`tools/upload-symbols.sh <folder>...` sends them to GlitchTip (`https://errors.nuvirahub.dev`, organisation `nuvirahub`, project `nuvira-client`) with sentry-cli 3.8.2 (downloaded into `target/tools`, SHA-256 checked). It needs `SENTRY_AUTH_TOKEN`, a GlitchTip token with the scope `project:write`; without it nothing is sent and it says so. The workflows `client-linux` and `client-macos` run it as their last step on tags and on runs started by hand, with the secret `GLITCHTIP_SYMBOLS_TOKEN` (on a tag a missing secret fails the run; the packages are already saved). `dist/symbols` is never part of a workflow artifact (the repository is public). On Windows, upload the `.pdb` of the very `nuvira.exe` that is released: another build of the same code has another debug ID.
+
+**Without GlitchTip** (an administrator holding a release's symbols, or a check by hand): the image line gives the image's load address, so `address - load address` is the offset in the file. Linux: `addr2line -f -C -i -e nuvira.debug 0x<offset - 1>` (a return address minus 1 gives the line of the call; tried). Windows: `llvm-symbolizer --obj=nuvira.exe --pdb=nuvira.pdb 0x<0x140000000 + offset - 1>` (the exe's preferred base; not tried: no llvm-symbolizer on the NUC). macOS: `atos -o nuvira.dSYM/Contents/Resources/DWARF/nuvira -arch arm64 -l 0x<load address> 0x<address>` (not tried).
 
 ## Tests
 
@@ -118,12 +149,20 @@ Found and fixed there: a person's agent of a managed installation looked for cra
 
 Findings not fixed (decisions for the owner):
 
-- **Backtraces of release builds have no names**: the Linux packages strip the program (`<unknown>` frames); on Windows names come only with the `.pdb`, which is not shipped. With `strip --strip-debug` the Linux program keeps its function names (measured: 59.6 → 80.3 MB). Otherwise the symbols must be kept per release and the reports symbolised later (plan 55, "symbol storage").
+- **Backtraces of release builds have no names**: the Linux packages strip the program (`<unknown>` frames); on Windows names come only with the `.pdb`, which is not shipped. With `strip --strip-debug` the Linux program keeps its function names (measured: 59.6 → 80.3 MB). Decided on 2026-12-04: the symbols are kept per release and the reports resolved by GlitchTip ([Symbols](#symbols)).
 - **The rpm now requires `libayatana-appindicator-gtk3`** (tray icon): `rpm -U` fails on a stock Fedora GNOME without it (`dnf install ./…rpm` pulls it).
 - **Linux and macOS managed installations**: the sign-in screen's agent (folder `/var/lib/nuvira`, `/Library/Application Support/NuviraHub`) follows only the policies: no app gives it a choice.
 
+### Symbols, tried on 2026-12-04 (NUC)
+
+- **Windows**: release build of the branch (`debug = "line-tables-only"`), `nuvira.exe` copied alone into a test folder (no `.pdb` beside it, as shipped), `NUVIRA_TEST_PANIC=app` with `NUVIRA_DATA_DIR` there: the crash file's text backtrace was all `<unknown>` (the problem), its addresses section had 13 frames in `nuvira.exe` plus `KERNEL32.DLL` and `ntdll.dll`, and the image's debug ID was the one `sentry-cli debug-files check` reads in `nuvira.pdb` (code ID too). `tools/upload-symbols.sh` uploaded the `.pdb` (155 MB, 25 s) with a token holding only `project:write`; the report, filtered and sent with the code of `client/reports` to a temporary GlitchTip project, came back resolved: `nuvira::main()` at `client/app/src/main.rs:937`, `nuvira_crashlog::install()` at `client/crashlog/src/lib.rs:90` (the test panic's line), std's frames with their files and lines, the system's frames as `KERNEL32.DLL+0x2dda7`. **The first event after an upload stayed unresolved**: GlitchTip builds its cache of a new symbol file on the first event that needs it and waits only 5 s for it; the next events were resolved. So the first report of a new release may show only `nuvira.exe+0x…` (offsets that can be resolved by hand, above).
+- **Linux**: no Linux machine was free (the Ubuntu VM was in use by another agent), so on the NUC's WSL (Ubuntu 26.04, no compiler): a small test program with the panic hook, built here for `x86_64-unknown-linux-musl` (static, rust-lld, `--build-id`), split with `objcopy --only-keep-debug` and `strip` as `tools/package-linux.sh` does. Run stripped: backtrace `<unknown>`, addresses and the ELF image with its build ID; debug ID and code ID equal to `sentry-cli debug-files check`; `.debug` uploaded, the event resolved to the test's functions and lines (`main.rs:8` for the panic, `:14` for its caller). `addr2line` on the `.debug` gave the same by hand. The crashlog unit tests passed there too. Not tried: a glibc build (dynamic, several images), the real `nuvira` program on Linux, the workflow itself.
+- Unit tests: the identifiers (PE GUID/age, code ID, ELF build ID, Mach-O UUID), the sections written and read back, the hook's file with the test program's own image and debug ID (Windows and Linux), the report's text and filter (image names), the event's frames and `debug_meta` (and an older crash file without addresses).
+- Temporary GlitchTip project and tokens deleted afterwards.
+
 ### Not tried
 
-- The app's admin rules page (Pro, in the app), the first-start question's buttons on Linux; everything on macOS (checklist 57 A).
+- The app's admin rules page (Pro, in the app), the first-start question's buttons on Linux; everything on macOS (checklist 57 A), including the Mach-O part of the symbols (`client/crashlog/src/native.rs` compiles for `aarch64-apple-darwin`; not run), the `.dSYM` and `strip -S` steps of `tools/package-macos.sh`, and the arm64 architecture name in GlitchTip.
+- The two workflows' symbol step (not run: no workflow is started without a release); `tools/package-linux.sh` as a whole.
 - The sign-in screen's agent's reports on Linux (needs signing out), the Linux person's own (not managed) installation.
 - The NSIS setup's two boxes clicked in the wizard (tried silently only).

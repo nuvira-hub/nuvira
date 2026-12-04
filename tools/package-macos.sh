@@ -8,6 +8,12 @@
 #
 # Needs the Rust targets aarch64-apple-darwin and x86_64-apple-darwin, nasm and
 # rsvg-convert (librsvg) for the icon.
+#
+# The programs' debug symbols (line tables, see [profile.release] in Cargo.toml)
+# go into a .dSYM per program and architecture, copied to
+# out_dir/symbols/<target>/ for tools/upload-symbols.sh; the programs in the app
+# are stripped of their debug map (strip -S, what cargo does by itself when a
+# profile has no debug info), so the app is the same as without symbols.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,18 +24,28 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 export MACOSX_DEPLOYMENT_TARGET=13.0
 
+# packed: rustc runs dsymutil and cargo puts nuvira.dSYM next to the program.
+export CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
     cargo build --release --target "$target" -p nuvira-app -p nuvira-cups
+    mkdir -p "$out/symbols/$target" "$stage/bin/$target"
+    for program in nuvira nuvira-cups; do
+        rm -rf "$out/symbols/$target/$program.dSYM"
+        cp -R "target/$target/release/$program.dSYM" "$out/symbols/$target/"
+        strip -S -o "$stage/bin/$target/$program" "target/$target/release/$program"
+    done
 done
 
 app="$stage/dmg/NuviraHub.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 lipo -create -output "$app/Contents/MacOS/nuvira" \
-    target/aarch64-apple-darwin/release/nuvira target/x86_64-apple-darwin/release/nuvira
+    "$stage/bin/aarch64-apple-darwin/nuvira" "$stage/bin/x86_64-apple-darwin/nuvira"
 # The CUPS backend of the NuviraHub printer (remote printing), copied into
 # /usr/libexec/cups/backend when unattended access is installed.
 lipo -create -output "$app/Contents/MacOS/nuvira-cups" \
-    target/aarch64-apple-darwin/release/nuvira-cups target/x86_64-apple-darwin/release/nuvira-cups
+    "$stage/bin/aarch64-apple-darwin/nuvira-cups" "$stage/bin/x86_64-apple-darwin/nuvira-cups"
 
 # Icon: every size of the iconset from the SVG of the app logo.
 set_dir="$stage/nuvira.iconset"

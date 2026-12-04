@@ -198,6 +198,7 @@ mod tests {
             message: "boom".into(),
             location: Some("client/agent/src/lib.rs:1:1".into()),
             backtrace: "   0: main".into(),
+            native: Default::default(),
             log: vec![],
         };
         nuvira_crashlog::write(&nuvira_reports::crash_dir(dir), &c).unwrap();
