@@ -195,7 +195,7 @@ fn watch_policies() {
     let _ = std::thread::Builder::new().name("policies".into()).spawn(move || {
         while !STOP.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_secs(60));
-            if crate::policy::read() != applied {
+            if !crate::policy::read().same_for_service(&applied) {
                 warn!("the organisation's policies for NuviraHub changed: starting again with them");
                 std::process::exit(3);
             }

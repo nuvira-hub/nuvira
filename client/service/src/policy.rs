@@ -44,6 +44,12 @@ impl Policy {
         *self == Self::default()
     }
 
+    /// The same for the service and its agent: `no_tray` concerns only the app, which
+    /// reads it by itself, so changing it does not start the service again.
+    pub fn same_for_service(&self, other: &Policy) -> bool {
+        Policy { no_tray: false, ..self.clone() } == Policy { no_tray: false, ..other.clone() }
+    }
+
     /// Empty values count as not set; a password that is not a usable hash (a
     /// password in clear text, a hash cut short or with other parameters) is
     /// ignored, and said once in the log.
@@ -342,6 +348,13 @@ mod tests {
         let p = from_keys(&value);
         assert_eq!(p.server.as_deref(), Some("nuvira.example.com"));
         assert_eq!(p.server_key, None);
+    }
+
+    #[test]
+    fn no_tray_does_not_restart_the_service() {
+        let a = Policy { server: Some("a.example.com".into()), ..Default::default() };
+        assert!(a.same_for_service(&Policy { no_tray: true, ..a.clone() }));
+        assert!(!a.same_for_service(&Policy { server: Some("b.example.com".into()), ..a.clone() }));
     }
 
     #[test]

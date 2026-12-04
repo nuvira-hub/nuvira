@@ -334,7 +334,8 @@ fn menu(
         menu.append(&MenuItem::with_id(app, "end_session", t("tray.end_session"), true, None::<&str>)?)?;
         menu.append(&MenuItem::with_id(app, "chat", t("tray.chat"), true, None::<&str>)?)?;
     }
-    if inputs.support && inputs.session.is_none() {
+    // Not while somebody is connected, nor while the request could not be sent.
+    if inputs.support && inputs.session.is_none() && inputs.online {
         menu.append(&MenuItem::with_id(app, "support", t("tray.support"), true, None::<&str>)?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
