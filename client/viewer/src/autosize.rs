@@ -20,9 +20,13 @@ use winit::window::Window;
 
 use crate::App;
 
-/// How long after the viewer sized the window (or created it) its size changes
-/// are the system's, not the person's: the window manager may apply the request
-/// in steps or adjust it (a size limit, a Linux window manager placing it).
+/// How long a size the viewer asked for (or created the window with) stays
+/// pending: until it is seen, or for this long, a size change is taken as the
+/// system answering that request (the window manager may apply it in steps or
+/// adjust it: a size limit, a Linux window manager placing it). Without a
+/// pending request every size change is the person's, at any time: a resize by
+/// hand while the toolbar was being created ("connecting...") used to fall in a
+/// time window and count as the system's (seen on the NUC, 2026-12-04).
 const OWN_RESIZE_GRACE: Duration = Duration::from_millis(1500);
 
 /// Linux: without the desktop's work area (GDK has none), the monitor less this
@@ -78,8 +82,9 @@ pub fn clamp_inner(inner: (u32, u32), frame: (u32, u32), work: Area) -> Option<(
 pub struct AutoSize {
     /// The person resized the window or chose fit/real size: never again.
     pub off: bool,
-    /// Until then a size change is the viewer's or the system's.
-    grace_until: Option<Instant>,
+    /// The sizes the viewer asked for and has not seen yet, oldest first, with
+    /// the time they were asked for.
+    pending: Vec<(PhysicalSize<u32>, Instant)>,
     /// The inner size the viewer last gave the window.
     expected: Option<PhysicalSize<u32>>,
     /// Real size was turned on by this, not by the person: a later remote screen
@@ -96,17 +101,43 @@ impl AutoSize {
     /// The window has this size by the viewer's doing (created, or asked for).
     pub fn sized(&mut self, size: PhysicalSize<u32>, now: Instant) {
         self.expected = Some(size);
-        self.grace_until = Some(now + OWN_RESIZE_GRACE);
+        if self.pending.last().map(|p| p.0) != Some(size) {
+            self.pending.push((size, now));
+        }
     }
 
+    /// The event loop was busy (the toolbar's web views being created, which can
+    /// take more than [`OWN_RESIZE_GRACE`] on a slow PC): the size changes for the
+    /// pending requests have not been seen yet, so their time starts now.
+    pub fn busy_until(&mut self, now: Instant) {
+        for (_, at) in &mut self.pending {
+            *at = now;
+        }
+    }
     /// A size change of the window: true when it is the person's (the first one
-    /// turns this off). Minimised windows (0x0) and the size the viewer asked for
-    /// are not; during the grace period the new size is taken as the viewer's.
+    /// turns this off). Minimised windows (0x0), a size the viewer asked for and,
+    /// while a request of the viewer is pending, another size (the system on its
+    /// way to it, or adjusting it) are not. With nothing pending, any other size
+    /// is the person's, however soon it comes. Windows creates the window at a
+    /// default size first (1424x714 on the NUC) and gives it the one asked for
+    /// right after: both arrive as size changes.
     pub fn resized(&mut self, size: PhysicalSize<u32>, now: Instant) -> bool {
-        if self.off || size.width == 0 || size.height == 0 || self.expected == Some(size) {
+        self.pending.retain(|(_, at)| now.saturating_duration_since(*at) < OWN_RESIZE_GRACE);
+        if self.off || size.width == 0 || size.height == 0 {
             return false;
         }
-        if self.grace_until.is_some_and(|until| now < until) {
+        if let Some(i) = self.pending.iter().position(|(s, _)| *s == size) {
+            // Seen: this request and the older ones are answered.
+            self.pending.drain(..=i);
+            self.expected = Some(size);
+            return false;
+        }
+        if self.expected == Some(size) {
+            return false;
+        }
+        if !self.pending.is_empty() {
+            // On the way to a request, or the system's adjusted answer to it: the
+            // request stays pending until it is seen or its time is over.
             self.expected = Some(size);
             return false;
         }
@@ -426,5 +457,81 @@ mod tests {
         auto.sized(PhysicalSize::new(1024, 768), later);
         assert!(!auto.resized(PhysicalSize::new(800, 600), later + Duration::from_secs(5)));
         assert!(auto.off);
+    }
+
+    #[test]
+    fn a_resize_by_hand_counts_as_soon_as_the_window_has_its_size() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut auto = AutoSize::default();
+        // Windows: created at a default size, then the one asked for (seen on the NUC).
+        auto.sized(PhysicalSize::new(1280, 720), ms(0));
+        assert!(!auto.resized(PhysicalSize::new(1424, 714), ms(1300)));
+        assert!(!auto.resized(PhysicalSize::new(1280, 720), ms(1301)));
+        // A resize by hand at once (the toolbar still being created): the person's.
+        assert!(auto.resized(PhysicalSize::new(1100, 650), ms(1350)));
+        assert!(auto.off);
+    }
+
+    #[test]
+    fn the_viewers_request_answered_then_the_person_at_once() {
+        let start = Instant::now();
+        let mut auto = AutoSize::default();
+        auto.sized(PhysicalSize::new(1280, 720), start);
+        // The window at real size: the request answered exactly.
+        auto.sized(PhysicalSize::new(800, 600), start + Duration::from_millis(10));
+        assert!(!auto.resized(PhysicalSize::new(800, 600), start + Duration::from_millis(20)));
+        // A drag by hand 30 ms later, well inside the old 1.5 s window: the person's.
+        assert!(auto.resized(PhysicalSize::new(820, 610), start + Duration::from_millis(50)));
+        assert!(auto.off);
+    }
+
+    #[test]
+    fn requests_answered_in_steps_or_adjusted_are_the_systems() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut auto = AutoSize::default();
+        // GNOME: maximised by the system, then un-maximised and sized by the viewer.
+        auto.sized(PhysicalSize::new(1920, 1000), ms(0));
+        auto.sized(PhysicalSize::new(800, 600), ms(1));
+        // The un-maximised size (unknown to the viewer) on the way...
+        assert!(!auto.resized(PhysicalSize::new(1280, 720), ms(30)));
+        // ...then the size asked for: both requests answered.
+        assert!(!auto.resized(PhysicalSize::new(800, 600), ms(60)));
+        assert!(!auto.off);
+        // Nothing pending any more: the next change is the person's.
+        assert!(auto.resized(PhysicalSize::new(900, 650), ms(90)));
+
+        // A request the system never answers stops being pending after the grace.
+        let mut auto = AutoSize::default();
+        auto.sized(PhysicalSize::new(800, 600), ms(0));
+        assert!(auto.resized(PhysicalSize::new(1000, 700), ms(1600)));
+    }
+
+    #[test]
+    fn requests_made_while_the_loop_was_busy_wait_from_then() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut auto = AutoSize::default();
+        auto.sized(PhysicalSize::new(1280, 720), ms(0));
+        // The web views took 3 s; the creation's size changes come after.
+        auto.busy_until(ms(3000));
+        assert!(!auto.resized(PhysicalSize::new(1424, 714), ms(3050)));
+        assert!(!auto.resized(PhysicalSize::new(1280, 720), ms(3051)));
+        assert!(auto.resized(PhysicalSize::new(1000, 600), ms(3100)));
+    }
+    #[test]
+    fn an_adjusted_request_stays_pending_until_its_time_is_over() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut auto = AutoSize::default();
+        // A window manager keeping a new window inside the screen.
+        auto.sized(PhysicalSize::new(1600, 900), ms(0));
+        assert!(!auto.resized(PhysicalSize::new(1600, 860), ms(200)));
+        assert!(!auto.resized(PhysicalSize::new(1600, 850), ms(400)));
+        assert!(!auto.off);
+        // The size asked for never came: after the grace, a change is the person's.
+        assert!(!auto.resized(PhysicalSize::new(1600, 850), ms(2000)));
+        assert!(auto.resized(PhysicalSize::new(1200, 700), ms(2100)));
     }
 }

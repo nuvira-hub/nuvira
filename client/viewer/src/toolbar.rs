@@ -120,6 +120,9 @@ pub enum Action {
     DrawClear,
     /// Tests: a few drawings sent (`--draw-after`).
     DrawTest,
+    /// Tests: a panic inside the running event loop (`--actions N:panic`), to see
+    /// the crash file written during a session. Never from the toolbar's page.
+    TestPanic,
 }
 
 impl Action {
