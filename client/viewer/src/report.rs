@@ -38,19 +38,24 @@ pub struct Report {
 /// A longer pause between two frames shown counts as a freeze.
 pub const FREEZE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// Samples in microseconds, as a count per value: the percentiles of the whole
-/// session as from a sorted list, in memory that stops growing once the values
-/// repeat (a list grew by 4 bytes per frame, plus the holes its reallocations
-/// left in the heap: part of review finding F1 in every `--stats-file` session).
+/// Samples in microseconds, as a count per [`Samples::STEP`]: the percentiles of
+/// the whole session as from a sorted list, in memory that stops growing once the
+/// values repeat, at most one entry per 10 µs of spread (a list grew by 4 bytes
+/// per frame, plus the holes its reallocations left in the heap: part of review
+/// finding F1 in every `--stats-file` session).
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Samples {
+    /// Count per value in steps.
     counts: std::collections::BTreeMap<u32, u64>,
     len: u64,
 }
 
 impl Samples {
+    /// Resolution, in microseconds (values are rounded down to it).
+    pub const STEP: u32 = 10;
+
     pub fn push(&mut self, us: u32) {
-        *self.counts.entry(us).or_default() += 1;
+        *self.counts.entry(us / Self::STEP).or_default() += 1;
         self.len += 1;
     }
 
@@ -69,10 +74,10 @@ impl Samples {
     fn percentile(&self, p: f64) -> Option<f64> {
         let i = ((self.len.checked_sub(1)?) as f64 * p).round() as u64;
         let mut seen = 0;
-        for (&us, &n) in &self.counts {
+        for (&step, &n) in &self.counts {
             seen += n;
             if seen > i {
-                return Some(us as f64 / 1000.0);
+                return Some(f64::from(step * Self::STEP) / 1000.0);
             }
         }
         None
@@ -225,12 +230,13 @@ mod tests {
         assert!(json.contains("\"rtt_ms_p50\": 2"), "{json}");
     }
 
-    /// The percentiles of the sorted list the report kept before (review F1).
+    /// The percentiles of the sorted list the report kept before (review F1), to
+    /// the step.
     #[test]
     fn samples_give_the_sorted_list_percentiles() {
         fn sorted_list(sorted: &[u32], p: f64) -> Option<f64> {
             let i = (sorted.len().checked_sub(1)? as f64 * p).round() as usize;
-            Some(sorted[i] as f64 / 1000.0)
+            Some(f64::from(sorted[i] / Samples::STEP * Samples::STEP) / 1000.0)
         }
         let mut seed = 0x2545_f491_u32;
         for len in [0usize, 1, 2, 3, 10, 99, 1000, 54_321] {
@@ -253,15 +259,17 @@ mod tests {
         }
     }
 
-    /// One frame's latency more no longer costs memory once the values repeat.
+    /// One frame's latency more no longer costs memory once the values repeat:
+    /// 5 ms of spread are 500 entries, whatever the number of frames.
     #[test]
     fn samples_stop_growing() {
         let mut s = Samples::default();
         for frame in 0..1_000_000u32 {
             s.push(20_000 + frame % 5_000);
         }
-        assert_eq!((s.len(), s.counts.len()), (1_000_000, 5_000));
+        assert_eq!((s.len(), s.counts.len()), (1_000_000, 500));
         assert_eq!(s.percentile(0.5), Some(22.5));
+        assert_eq!(s.percentile(1.0), Some(24.99));
     }
 
     #[test]
