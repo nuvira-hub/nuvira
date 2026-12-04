@@ -934,6 +934,11 @@ fn main() {
         .nth(1)
         .and_then(|a| SUBCOMMANDS.into_iter().find(|s| *s == a))
         .unwrap_or("app");
+    // The agent (its own process, or the app's own one without the service): the
+    // allocator's thresholds before any thread (Linux; see the function).
+    if matches!(component, "agent" | "app") {
+        nuvira_agent::fixed_allocator_thresholds();
+    }
     nuvira_crashlog::install(component, env!("CARGO_PKG_VERSION"), nuvira_transport::identity::data_dir);
     // Error reports: the computer's policies decide above the person, for every
     // program inside this one (app, agent, service).
