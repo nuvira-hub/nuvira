@@ -259,13 +259,49 @@ const TRIM_AFTER_RESIZE: Duration = Duration::from_secs(2);
 /// encoder buffers of the old size, megabytes each, scattered over the arenas
 /// of several threads, which glibc keeps: an X11 agent (Mint VM) went from 89
 /// to 294 MB resident through 3x29 changes with 52-60 MB in use all along
-/// (malloc_info); trimmed it stays at 130-185 MB. Elsewhere nothing.
+/// (malloc_info); trimmed it stays at 130-185 MB. What was left is the free top
+/// of the threads' arenas, which `malloc_trim` does not touch: see
+/// [`fixed_allocator_thresholds`]. Elsewhere nothing.
 fn release_freed_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         // SAFETY: takes the allocator's own locks; frees nothing in use.
         let released = unsafe { libc::malloc_trim(0) };
         tracing::debug!(released, "freed memory given back to the system");
+    }
+}
+
+/// Blocks from this size up get memory of their own from the system, given back
+/// when freed (glibc's `M_MMAP_THRESHOLD`).
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const MMAP_THRESHOLD: libc::c_int = 1024 * 1024;
+
+/// Linux (glibc): fixed thresholds of the allocator for a process that runs the
+/// agent, set at its start before other threads. By default glibc raises its
+/// mmap threshold to the size of each large block freed (up to 32 MiB) and the
+/// threshold for giving back the free top of a heap to twice that: after the
+/// first frames the buffers of a screen (8 MB at 1080p) come from the threads'
+/// arenas, and the free top they leave there when the resolution changes (tens
+/// of MB per arena) stays resident, since `malloc_trim` gives back the free
+/// blocks inside the arenas but not the top of the threads' arenas. X11 agent,
+/// Mint VM, 3x29 changes of resolution: anonymous memory 66 → 140 MiB with ~76
+/// MiB in use, and `malloc_trim(0)` called by hand afterwards released nothing;
+/// with the threshold fixed at 1 MiB 57 → 60 MiB, the same CPU while the screen
+/// changes and no more mmap/munmap calls (the large buffers are reused, not
+/// made at every frame). Left alone when the environment sets it
+/// (`GLIBC_TUNABLES` with `glibc.malloc.mmap_threshold`, `MALLOC_MMAP_THRESHOLD_`).
+/// Elsewhere nothing.
+pub fn fixed_allocator_thresholds() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let tunables = std::env::var("GLIBC_TUNABLES").unwrap_or_default();
+        if tunables.contains("glibc.malloc.mmap_threshold")
+            || std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_some()
+        {
+            return;
+        }
+        // SAFETY: called at the start of the process, before other threads.
+        unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, MMAP_THRESHOLD) };
     }
 }
 

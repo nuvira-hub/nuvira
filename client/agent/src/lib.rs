@@ -597,6 +597,9 @@ impl Permissions {
 /// Random 8-character password that is easy to dictate (no 0/O, 1/l/I).
 pub use nuvira_secret::random_password;
 
+/// Linux (glibc): the allocator's thresholds for a process running the agent.
+pub use pipeline::fixed_allocator_thresholds;
+
 /// Constant-time comparison (does not reveal how many leading characters are right).
 fn same_secret(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
