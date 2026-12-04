@@ -32,6 +32,9 @@ impl App {
             Action::ActualSize => {
                 self.view.actual = !self.view.actual;
                 info!("real size: {}", self.view.actual);
+                // The person's choice: the window is not sized for them any more.
+                self.auto_size.off = true;
+                self.auto_size.set_actual = false;
                 self.send_view_size();
                 if let Some(r) = self.renderer.as_mut() {
                     r.set_view(self.view);
@@ -48,6 +51,7 @@ impl App {
                 self.update_toolbar_state();
             }
             Action::Fullscreen => {
+                self.auto_size.off = true;
                 if let Some(window) = &self.window {
                     let full = window.fullscreen().is_none();
                     window.set_fullscreen(full.then_some(winit::window::Fullscreen::Borderless(None)));

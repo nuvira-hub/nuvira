@@ -83,6 +83,9 @@ impl App {
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
+                if self.auto_size.resized(size, Instant::now()) {
+                    info!("window resized by hand ({}x{}): its size is left alone", size.width, size.height);
+                }
                 if let Some(r) = self.renderer.as_mut() {
                     r.resize(size.width, size.height);
                     r.render();
@@ -102,6 +105,20 @@ impl App {
                 self.update_toolbar_state();
                 self.send_view_size();
                 self.schedule_adapt();
+            }
+            // Moved to a monitor with another scaling: a window still at real size
+            // keeps its pixels (1:1) instead of its points; the new size is the
+            // system's, not the person's.
+            WindowEvent::ScaleFactorChanged { mut inner_size_writer, scale_factor } => {
+                if !self.auto_size.off
+                    && let Some(window) = &self.window
+                {
+                    let size = window.inner_size();
+                    if self.auto_size.set_actual && inner_size_writer.request_inner_size(size).is_ok() {
+                        info!(scale_factor, "scaling changed: the window keeps its real size");
+                    }
+                    self.auto_size.sized(size, Instant::now());
+                }
             }
             WindowEvent::RedrawRequested => {
                 if let Some(r) = self.renderer.as_mut() {

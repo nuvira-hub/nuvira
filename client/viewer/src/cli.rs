@@ -432,6 +432,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
             }
         }),
         view: render::View { actual: args.actual_size, ..Default::default() },
+        auto_size: Default::default(),
         window: None,
         renderer: None,
         toolbar: None,

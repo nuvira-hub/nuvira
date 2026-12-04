@@ -5,6 +5,7 @@
 //! The window title shows frames per second, capture→display latency, RTT and
 //! bandwidth; the toolbar is at the top (`toolbar.rs`).
 
+mod autosize;
 mod camera;
 mod cli;
 mod cpu;
@@ -505,6 +506,8 @@ struct App {
     terminal_log: Option<std::fs::File>,
     /// Fit or real size, and the pan at real size.
     view: render::View,
+    /// The window at the remote screen's real size until the person resizes it.
+    auto_size: autosize::AutoSize,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     toolbar: Option<toolbar::Toolbar>,
@@ -1188,6 +1191,7 @@ impl ApplicationHandler<NetEvent> for App {
             Ok(notice) => self.notice = Some(notice),
             Err(e) => debug!("notice not available: {e:#}"),
         }
+        self.auto_size.sized(window.inner_size(), Instant::now());
         self.window = Some(window);
         self.update_toolbar_state();
         // The connection starts only once window and rendering are ready: when the
