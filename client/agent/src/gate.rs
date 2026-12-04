@@ -12,7 +12,7 @@ use tracing::{info, warn};
 
 use crate::{
     AgentEvent, CODE_MAX_WRONG, CODE_REQUIRED, CODE_WINDOW, CONFIRM_TIMEOUT, ENDED_AT_COMPUTER, NOT_ALLOWED,
-    RESTART_GIVEN_UP, Request, SessionContext, WRONG_PASSWORD, access, control, guesses, merge_limits,
+    RESTART_GIVEN_UP, Request, SessionContext, WRONG_PASSWORD, access, control, guesses, merge_limits, resume,
     same_secret, shared, stats, switches,
 };
 
@@ -85,6 +85,13 @@ pub(crate) struct Gate<'a> {
     pub(crate) signin_reconnect: AtomicBool,
     /// A direct connection on the local network without the server ([`crate::lan`]).
     pub(crate) local: Option<LocalViewer>,
+    /// The viewer's device key, as the server vouched for it (sessions through
+    /// the server): a reconnection token is bound to it ([`resume`]).
+    pub(crate) viewer_key: Option<nuvira_transport::identity::PublicKey>,
+    /// The viewer reconnects by itself after a network loss (`Hello.auto_reconnect`).
+    pub(crate) auto_reconnect: AtomicBool,
+    /// This session reopens one whose connection was lost: what it gets back.
+    pub(crate) resumed: std::sync::Mutex<Option<resume::Resumed>>,
 }
 
 /// The viewer of a direct connection without the server: its ID is what it
@@ -114,6 +121,7 @@ impl Gate<'_> {
     pub(crate) fn refuse_reopen(&self, hello: &Hello) -> Result<()> {
         self.end_reason.store(hello.end_reason, Ordering::Relaxed);
         self.signin_reconnect.store(hello.signin_reconnect, Ordering::Relaxed);
+        self.auto_reconnect.store(hello.auto_reconnect, Ordering::Relaxed);
         if hello.reopen && self.ctx.ends.refuses_reopen(&self.request.viewer_id) {
             info!(viewer = self.request.viewer_id, "automatic reopen after a normal end: refused");
             bail!(ENDED_AT_COMPUTER);
@@ -162,6 +170,20 @@ impl Gate<'_> {
         let given = auth.password.as_str();
         let confirm_always = self.policy().confirm_always;
         let set = |access: &'static str| *self.access.lock().expect("access") = access;
+        // The viewer reconnecting by itself after a network loss: with its token,
+        // the session lost; without a valid one the password as usual, but never
+        // a new question to the person at the PC.
+        let reconnecting = !auth.resume.is_empty();
+        if reconnecting {
+            if self.request.join {
+                // Only the first viewer's own session gets here (`shared` turns it
+                // away before); another viewer's session is in progress.
+                return Err("@agent.busy".into());
+            }
+            if let Some(reopened) = self.resume(auth) {
+                return reopened;
+            }
+        }
         let rules = access::AccessRules::load(&ctx.access_dir);
         if let Err(e) = &rules {
             warn!("rules of unattended access not read: {e}");
@@ -259,6 +281,9 @@ impl Gate<'_> {
             if !confirm_always {
                 return self.started();
             }
+            if reconnecting {
+                return self.reconnect_expired();
+            }
             info!("the server's rules require confirmation also with the permanent password");
         } else {
             let temporary = ctx.password.lock().expect("password").clone();
@@ -289,6 +314,9 @@ impl Gate<'_> {
             set("temporary");
             if !ctx.confirm && !confirm_always {
                 return self.started();
+            }
+            if reconnecting {
+                return self.reconnect_expired();
             }
         }
         // The credentials are right: the session is this viewer's from here.
@@ -328,6 +356,53 @@ impl Gate<'_> {
                 Err("@agent.no_answer".into())
             }
         }
+    }
+
+    /// The token of a session whose connection was lost ([`resume`]): `Some` with
+    /// the verdict when it reopens that session, `None` when it does not (the
+    /// password is then checked as usual, without asking the person at the PC).
+    fn resume(&self, auth: &Auth) -> Option<Result<(), String>> {
+        let ctx = self.ctx;
+        let set = |access: &'static str| *self.access.lock().expect("access") = access;
+        // Only through the server: its ID and key are the server's word.
+        if self.local.is_some() {
+            return None;
+        }
+        let now = Instant::now();
+        let back = match ctx.resume.take(&self.request.viewer_id, self.viewer_key.as_ref(), &auth.resume, now) {
+            Ok(back) => back,
+            Err(why) => {
+                info!(viewer = self.request.viewer_id, ?why, "reconnection token not taken: the password is checked instead");
+                return None;
+            }
+        };
+        // The rules of who may connect, as they are now.
+        let unattended = matches!(back.access, "permanent" | "profile");
+        let rules = access::AccessRules::load(&ctx.access_dir);
+        if !rules.as_ref().map_or(!unattended, |r| r.allows(&self.request.viewer_id, !unattended)) {
+            info!(viewer = self.request.viewer_id, "this computer is not among those allowed to connect");
+            set("not_allowed");
+            return Some(Err(NOT_ALLOWED.into()));
+        }
+        info!(
+            viewer = self.request.viewer_id,
+            lost_session = back.session_id,
+            was = back.access,
+            "access with the token of a session lost a moment ago: reopened without asking again"
+        );
+        self.profile_off.store(back.profile_off, Ordering::Relaxed);
+        *self.resumed.lock().expect("resumed") = Some(back);
+        set("reconnect");
+        Some(self.started())
+    }
+
+    /// A viewer reconnecting after a loss whose session would need the person at
+    /// the PC to confirm it: refused, the person is not asked (the time for a
+    /// reconnection without a question is over, or the token was not good).
+    fn reconnect_expired(&self) -> Result<(), String> {
+        info!(viewer = self.request.viewer_id, "reconnection after the loss refused: it would need a new confirmation");
+        *self.access.lock().expect("access") = "reconnect_expired";
+        Err(resume::RECONNECT_EXPIRED.into())
     }
 
     /// `given` is a permanent password: `Some(None)` the main one, `Some(Some(_))`
@@ -390,6 +465,7 @@ impl Gate<'_> {
             direct: self.direct,
             terminal: self.terminal_only.load(Ordering::Relaxed),
             no_screen: self.no_screen.load(Ordering::Relaxed),
+            reconnected: self.resumed.lock().expect("resumed").is_some(),
         });
         Ok(())
     }
@@ -418,6 +494,7 @@ mod gate_characterisation {
     const PERMANENT: &str = "the permanent one";
     const PROFILE: &str = "view only please";
     const VIEWER: &str = "111 222 333";
+    const VIEWER_KEY: [u8; 32] = [3; 32];
 
     thread_local! {
         /// PBKDF2 checks of a permanent password made on this thread (the tests'
@@ -480,6 +557,7 @@ mod gate_characterisation {
             hosts: Default::default(),
             shared: Mutex::new(None),
             handover: Mutex::new(None),
+            resume: Default::default(),
             policy: Default::default(),
             support_ticket: Mutex::new(None),
             support_request: Mutex::new(None),
@@ -551,6 +629,9 @@ mod gate_characterisation {
             end_reason: AtomicBool::new(false),
             signin_reconnect: AtomicBool::new(false),
             local: None,
+            viewer_key: Some(VIEWER_KEY),
+            auto_reconnect: AtomicBool::new(false),
+            resumed: Default::default(),
         }
     }
 

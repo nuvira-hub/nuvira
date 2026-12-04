@@ -6,7 +6,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nuvira_agent::{AgentCommand, AgentEvent};
-use nuvira_i18n::tf;
+use nuvira_i18n::{t, tf};
 use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -173,7 +173,13 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
                 ui.incoming = None;
             }
         }),
-        AgentEvent::SessionStarted { viewer_id, viewer_name, direct, terminal, no_screen } => {
+        AgentEvent::SessionStarted { viewer_id, viewer_name, direct, terminal, no_screen, reconnected } => {
+            // The technician came back by itself after a network loss: the same
+            // session, said on the strip (and the chat goes on).
+            let actions = match reconnected {
+                true => vec![SystemActionUi { text: t("session.reconnected"), at_ms: now_ms() }],
+                false => Vec::new(),
+            };
             state.update(app, |ui| {
                 ui.session = Some(SessionUi {
                     viewer_id,
@@ -181,7 +187,7 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
                     direct,
                     terminal,
                     no_screen,
-                    actions: Vec::new(),
+                    actions,
                     recording: false,
                     microphone: false,
                     microphone_muted: false,
@@ -190,8 +196,14 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
                     off: Vec::new(),
                     guests: Vec::new(),
                 });
-                ui.chat.clear();
-            })
+                if !reconnected {
+                    ui.chat.clear();
+                }
+            });
+            if reconnected {
+                info!("the technician reconnected after a network loss");
+                bring_to_front(app);
+            }
         }
         AgentEvent::FileReceived { name, path } => {
             info!("file received: {path}");

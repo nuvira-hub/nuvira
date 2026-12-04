@@ -133,6 +133,8 @@ impl App {
                 self.adapt.allowed = resolution;
                 self.adapt.sent = None;
                 self.adapt.display = 0;
+                // Back after a network loss: the next token comes with this session.
+                self.resuming = None;
                 if self.restarting.take().is_some() {
                     let rejoin = std::mem::take(&mut self.rejoin);
                     info!("connected again after {}", rejoin.after());
@@ -871,6 +873,16 @@ impl App {
                     self.switch_ended(&text);
                 }
             }
+            NetEvent::ResumeToken { token, valid_s } => {
+                // Tests of the agent's checks (another device, a late or used token):
+                // the token is also written to that file.
+                if let Some(path) = std::env::var_os("NUVIRA_TEST_RESUME_TOKEN") {
+                    let _ = std::fs::write(&path, &token);
+                    info!("reconnection token written for a test");
+                }
+                debug!(valid_s, "the session can be reopened after a network loss");
+                self.resume_token = Some(token);
+            }
             NetEvent::HandedOver(h) if h.token.is_empty() => {
                 info!(to = h.to, "session handed over");
                 self.handed_to = Some(h.to);
@@ -981,6 +993,18 @@ impl App {
                 self.drop_session();
                 self.reconnect_after(Duration::from_millis(if self.input.is_none() { 800 } else { 300 }));
             }
+            // The connection was lost: the agent keeps the session for this viewer
+            // for 2 minutes, which reopens it with its token (not asked again at the
+            // PC); the window says it is reconnecting meanwhile.
+            NetEvent::Disconnected { reason, lost: true, .. }
+                if self.restarting.is_none() && !self.restarted && !self.closing && self.resume_token.is_some() =>
+            {
+                warn!("connection lost ({reason}): reconnecting");
+                self.rejoin = Rejoin::Lost;
+                self.restarting = Some(Instant::now());
+                self.resuming = self.resume_token.take();
+                self.wait_for_restart(&reason, self.rejoin.timing().0);
+            }
             // The agent ended and another takes the same ID a moment later, with the
             // same password (`Hello.signin_reconnect`): the sign-in screen's after a
             // sign-in (the desktop's), or the agent of the person's session started
@@ -992,7 +1016,7 @@ impl App {
                 self.restarting = Some(Instant::now());
                 self.wait_for_restart(&reason, self.rejoin.timing().0);
             }
-            NetEvent::Disconnected { reason, retry }
+            NetEvent::Disconnected { reason, retry, .. }
                 if retry && self.restarting.is_some_and(|since| since.elapsed() < self.rejoin.timing().2) =>
             {
                 // A restart: the first time the computer has only just started going down.

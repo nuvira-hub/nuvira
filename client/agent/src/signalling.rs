@@ -627,6 +627,18 @@ pub(crate) fn after_session(
     if outcome.claimed || (join && outcome.joined) {
         ctx.ends.record(&request.viewer_id, reopen::Ended::of(&result));
     }
+    // A first viewer's session whose connection was lost can be reopened by its
+    // viewer for a while, with its token; any other end makes the token worthless.
+    if outcome.claimed {
+        let lost = reopen::Ended::of(&result) == reopen::Ended::Lost;
+        if ctx.resume.ended(&session_id, lost, std::time::Instant::now()) {
+            info!(
+                session_id,
+                valid_s = crate::resume::RESUME_VALID.as_secs(),
+                "connection lost: the viewer can reconnect to this session without a new confirmation for a while"
+            );
+        }
+    }
     // The counters are reset when the session is claimed: a guest's
     // transfers are none (they stay the session's), and an attempt
     // that never authenticated had none.
@@ -766,6 +778,9 @@ async fn relayed_session(
         end_reason: AtomicBool::new(false),
         signin_reconnect: AtomicBool::new(false),
         local: None,
+        viewer_key: Some(route.peer_public_key),
+        auto_reconnect: AtomicBool::new(false),
+        resumed: Default::default(),
     };
     let mut ended_by = EndedBy::Session;
     let result = {

@@ -479,6 +479,13 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         restarting: None,
         restarted: false,
         rejoin: Default::default(),
+        resume_token: None,
+        // Tests of the agent's checks (another device, a used or late token):
+        // the first connection presents the token kept in that file.
+        resuming: std::env::var_os("NUVIRA_TEST_RESUME_WITH")
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|token| token.trim().to_string())
+            .filter(|token| !token.is_empty()),
     };
     for spec in &args.tunnel {
         app.tunnels.add_spec(spec).with_context(|| format!("--tunnel {spec}"))?;

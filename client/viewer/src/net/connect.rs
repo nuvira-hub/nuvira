@@ -233,7 +233,11 @@ impl LanTry {
         // Only by ID (not an alias), for a server already known, with a password (a
         // support ticket or a hand-over token need the server).
         let password = password
-            .filter(|p| !p.starts_with(crate::SUPPORT_TICKET) && !p.starts_with(crate::HANDOVER_TOKEN))
+            .filter(|p| {
+                !p.starts_with(crate::SUPPORT_TICKET)
+                    && !p.starts_with(crate::HANDOVER_TOKEN)
+                    && !p.starts_with(crate::RESUME_TOKEN)
+            })
             .unwrap_or_default()
             .to_string();
         let usable = !tag.is_empty() && nuvira_discovery::valid_id(device_id) && !password.is_empty();
@@ -309,6 +313,28 @@ pub(super) async fn close(conn: &nuvira_transport::Connection) {
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
+/// What the viewer sends as `Auth` for `password`: a support ticket, a hand-over
+/// token, the token of a session lost with the network followed by the password
+/// ([`crate::RESUME_TOKEN`]), or the password itself.
+fn auth_of(password: &str) -> nuvira_proto::v1::Auth {
+    use nuvira_proto::v1::Auth;
+    if let Some(ticket) = password.strip_prefix(crate::SUPPORT_TICKET) {
+        Auth { support_ticket: ticket.into(), ..Default::default() }
+    } else if let Some(token) = password.strip_prefix(crate::HANDOVER_TOKEN) {
+        Auth { handover: token.into(), ..Default::default() }
+    } else if let Some(rest) = password.strip_prefix(crate::RESUME_TOKEN) {
+        let (token, password) = rest.split_once('\n').unwrap_or((rest, ""));
+        // A ticket or a hand-over token is not a password: the token alone.
+        let password = match password.starts_with('\u{1}') {
+            true => String::new(),
+            false => password.to_string(),
+        };
+        Auth { resume: token.into(), password, ..Default::default() }
+    } else {
+        Auth { password: password.into(), ..Default::default() }
+    }
+}
+
 /// From the connection to the start of the session: introductions, password (and the
 /// confirmation at the remote PC), video format, input and video channels.
 pub(super) async fn handshake(
@@ -367,6 +393,9 @@ pub(super) async fn handshake(
             // When the session in progress there is closing (its viewer vanished)
             // the window waits and asks again for a session of its own.
             waits_while_closing: !terminal_only,
+            // After a network loss it connects again by itself with the agent's
+            // token (ResumeToken), for up to 2 minutes.
+            auto_reconnect: !terminal_only,
             ..Default::default()
         })))
         .await?;
@@ -375,13 +404,7 @@ pub(super) async fn handshake(
     };
     if agent.password_required {
         let password = password.with_context(|| nuvira_i18n::t("viewer.password_required"))?;
-        let auth = if let Some(ticket) = password.strip_prefix(crate::SUPPORT_TICKET) {
-            nuvira_proto::v1::Auth { support_ticket: ticket.into(), ..Default::default() }
-        } else if let Some(token) = password.strip_prefix(crate::HANDOVER_TOKEN) {
-            nuvira_proto::v1::Auth { handover: token.into(), ..Default::default() }
-        } else {
-            nuvira_proto::v1::Auth { password, ..Default::default() }
-        };
+        let auth = auth_of(&password);
         ctrl_tx.send(&control(Msg::Auth(auth.clone()))).await?;
         let mut answer = ctrl_rx.recv().await?;
         // The password was right and the computer also wants a two-factor code.
@@ -505,4 +528,26 @@ pub(super) async fn handshake(
     };
     tracing::debug!("video channel accepted");
     Ok((ctrl_tx, ctrl_rx, Some(input_tx), video_rx, agent.audio, agent.clipboard_files))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::auth_of;
+
+    /// After a network loss the token and the password both go: the agent takes
+    /// the token, or else checks the password without asking anyone.
+    #[test]
+    fn the_token_goes_with_the_password() {
+        let auth = auth_of(&format!("{}abc\nsecret", crate::RESUME_TOKEN));
+        assert_eq!((auth.resume.as_str(), auth.password.as_str()), ("abc", "secret"));
+        let auth = auth_of(&format!("{}abc\n", crate::RESUME_TOKEN));
+        assert_eq!((auth.resume.as_str(), auth.password.as_str()), ("abc", ""));
+        // A session taken over: its hand-over token was used, it is no password.
+        let auth = auth_of(&format!("{}abc\n{}tok", crate::RESUME_TOKEN, crate::HANDOVER_TOKEN));
+        assert_eq!((auth.resume.as_str(), auth.password.as_str(), auth.handover.as_str()), ("abc", "", ""));
+        let auth = auth_of("plain");
+        assert_eq!((auth.resume.as_str(), auth.password.as_str()), ("", "plain"));
+        let auth = auth_of(&format!("{}tok", crate::HANDOVER_TOKEN));
+        assert_eq!(auth.handover, "tok");
+    }
 }

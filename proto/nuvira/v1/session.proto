@@ -74,6 +74,9 @@ message ControlMessage {
     Annotation annotation = 48;
     // Agent → viewer: the outcome of a saved credential (S6).
     CredentialState credential_state = 49;
+    // Agent → viewer (viewers with Hello.auto_reconnect): the token for
+    // reconnecting by itself after a network loss.
+    ResumeToken resume_token = 50;
   }
 }
 
@@ -240,6 +243,17 @@ message Guests {
 // without the person at the PC being asked again.
 message HandOver {
   uint64 guest = 1;
+}
+
+// From the agent, right after AuthResult (and the first Permissions), to a first
+// viewer with Hello.auto_reconnect in a session through the server: the token it
+// presents (Auth.resume) to reopen this session after a network loss. 32 random
+// bytes in hexadecimal, valid once, only from this viewer's device (its ID and
+// key), only after the agent saw the loss and for `valid_s` seconds from then.
+// Never logged by either side.
+message ResumeToken {
+  string token = 1;
+  uint32 valid_s = 2;
 }
 
 // From the agent. To the guest: the token for connecting again (valid once, for
@@ -558,6 +572,13 @@ message Auth {
   // With a permanent password, when the computer asks for it (CodeRequired) or
   // already known: the code of the two-factor check.
   string code = 4;
+  // With the password: the token of ResumeToken, after a network loss. Within
+  // its time (2 minutes after the agent saw the loss), from the same device
+  // (ID and key) and once, it reopens the session lost without asking the
+  // person at the PC again, with its permissions as they were. Otherwise the
+  // password is checked as usual, but a session that would need the person's
+  // confirmation is refused with "@agent.reconnect_expired" (no new question).
+  string resume = 5;
 }
 
 message AuthResult {
@@ -703,6 +724,12 @@ message Hello {
   // The viewer then says so on Ctrl+Alt+End and hides the button. Older agents
   // leave it false: the viewer offers Ctrl+Alt+Del towards every Windows agent.
   bool no_secure_attention = 40;
+  // From the viewer: after a network loss it connects again by itself with the
+  // token of ResumeToken (Auth.resume), for up to 2 minutes. The agent sends
+  // ResumeToken only to viewers that set it. Older viewers never set it (the
+  // session ends with the loss, as before); older agents ignore it (no token:
+  // the viewer closes at the loss as before).
+  bool auto_reconnect = 41;
 }
 
 // From the agent, after AuthResult and whenever it changes: what the viewer may do

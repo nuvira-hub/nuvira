@@ -112,6 +112,7 @@ pub(crate) fn local_hello() -> Hello {
         signin_reconnect: false,
         waits_while_closing: false,
         no_secure_attention: false,
+        auto_reconnect: false,
     }
 }
 

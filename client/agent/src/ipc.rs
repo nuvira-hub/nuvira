@@ -159,6 +159,19 @@ impl Snapshot {
                 &mut self.status
             }
             AgentEvent::Password { .. } => &mut self.password,
+            // Without the notice of a reconnection: an app opened later sees the
+            // session, not "the technician reconnected" again.
+            AgentEvent::SessionStarted { viewer_id, viewer_name, direct, terminal, no_screen, reconnected: true } => {
+                self.session = Some(AgentEvent::SessionStarted {
+                    viewer_id: viewer_id.clone(),
+                    viewer_name: viewer_name.clone(),
+                    direct: *direct,
+                    terminal: *terminal,
+                    no_screen: *no_screen,
+                    reconnected: false,
+                });
+                return;
+            }
             AgentEvent::SessionStarted { .. } => &mut self.session,
             AgentEvent::Incoming { .. } => &mut self.incoming,
             AgentEvent::Support { closed: true, .. } => {
@@ -788,6 +801,7 @@ mod tests {
             direct: false,
             terminal: true,
             no_screen: true,
+            reconnected: false,
         };
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains(r#""no_screen":true"#));
@@ -926,5 +940,28 @@ mod tests {
         let mut snapshot = Snapshot::default();
         snapshot.apply(&event);
         assert_eq!(snapshot.events().count(), 0);
+    }
+
+    /// The technician reconnected after a network loss: the app connected then is
+    /// told, one opened later sees the session only.
+    #[test]
+    fn a_reconnection_is_told_once() {
+        let event = AgentEvent::SessionStarted {
+            viewer_id: "1".into(),
+            viewer_name: "T".into(),
+            direct: true,
+            terminal: false,
+            no_screen: false,
+            reconnected: true,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains(r#""reconnected":true"#));
+        let mut snapshot = Snapshot::default();
+        snapshot.apply(&event);
+        let kept: Vec<_> = snapshot.events().collect();
+        assert!(matches!(kept.as_slice(), [AgentEvent::SessionStarted { reconnected: false, viewer_id, .. }] if viewer_id == "1"));
+        // An older app's JSON (no field): not a reconnection.
+        let old = r#"{"event":"session_started","viewer_id":"1","viewer_name":"T","direct":true}"#;
+        assert!(matches!(serde_json::from_str(old).unwrap(), AgentEvent::SessionStarted { reconnected: false, .. }));
     }
 }
