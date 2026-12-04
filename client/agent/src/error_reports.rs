@@ -63,7 +63,7 @@ impl Outbox {
     }
 
     /// The app's reports (already filtered by it), unless the rules say no.
-    pub(crate) fn from_app(&mut self, ctx: &SessionContext, reports: Vec<ErrorReportItem>) {
+    pub(crate) fn add_from_app(&mut self, ctx: &SessionContext, reports: Vec<ErrorReportItem>) {
         if !self.open || reports.is_empty() {
             return;
         }
@@ -258,14 +258,14 @@ mod tests {
             text: "t".into(),
         };
         let mut closed = Outbox::registered(&f.ctx, "nuvira.example.com", &[]);
-        closed.from_app(&f.ctx, vec![item.clone()]);
+        closed.add_from_app(&f.ctx, vec![item.clone()]);
         assert!(!closed.has_next(), "a server that does not keep them");
         let mut o = Outbox::registered(&f.ctx, "nuvira.example.com", &features());
         f.ctx.policy.lock().unwrap().error_reports = nuvira_reports::Rule::Off.to_proto();
-        o.from_app(&f.ctx, vec![item.clone()]);
+        o.add_from_app(&f.ctx, vec![item.clone()]);
         assert!(!o.has_next(), "turned off by the rules");
         f.ctx.policy.lock().unwrap().error_reports = nuvira_reports::Rule::User.to_proto();
-        o.from_app(&f.ctx, vec![item.clone()]);
+        o.add_from_app(&f.ctx, vec![item.clone()]);
         let sent = o.next().unwrap();
         assert_eq!((sent.id.as_str(), sent.text.as_str()), ("abc", "t"));
         o.stored(&f.ctx, "abc");

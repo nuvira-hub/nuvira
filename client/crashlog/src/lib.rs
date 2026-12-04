@@ -182,10 +182,11 @@ pub fn log_file(data_dir: &Path, component: &str) -> Option<PathBuf> {
         _ => return None,
     };
     let mut candidates = vec![data_dir.join(name)];
-    if cfg!(target_os = "macos") && component == "agent" {
-        if let Some(home) = std::env::var_os("HOME") {
-            candidates.push(PathBuf::from(home).join("Library/Logs/NuviraHub/agent.log"));
-        }
+    if cfg!(target_os = "macos")
+        && component == "agent"
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        candidates.push(PathBuf::from(home).join("Library/Logs/NuviraHub/agent.log"));
     }
     candidates.into_iter().find(|p| p.is_file())
 }

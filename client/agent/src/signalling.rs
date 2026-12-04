@@ -582,7 +582,7 @@ pub(crate) async fn signal_loop(
                     None
                 }
                 Some(AgentCommand::SendErrorReports { reports }) => {
-                    error_reports.from_app(ctx, reports);
+                    error_reports.add_from_app(ctx, reports);
                     None
                 }
                 Some(AgentCommand::CancelSupport) => {
