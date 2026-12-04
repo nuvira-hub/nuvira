@@ -98,6 +98,11 @@ pub struct AutoSize {
 }
 
 impl AutoSize {
+    /// The inner size the viewer last gave the window (physical pixels).
+    pub fn expected(&self) -> Option<PhysicalSize<u32>> {
+        self.expected
+    }
+
     /// The window has this size by the viewer's doing (created, or asked for).
     pub fn sized(&mut self, size: PhysicalSize<u32>, now: Instant) {
         self.expected = Some(size);
