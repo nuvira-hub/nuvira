@@ -44,6 +44,7 @@ impl From<TransportArg> for nuvira_transport::signal::TransportMode {
 #[command(version, about = "NuviraHub viewer: controls a PC running NuviraHub", after_help = COPYRIGHT)]
 struct Args {
     /// Agent ID or alias (with --server), or LAN address, e.g. 192.168.1.20[:21500].
+    /// A 9-digit ID without --server goes through NuviraHub's public server.
     agent: String,
 
     /// nuvira-server used to connect by ID (host[:port]).
@@ -288,7 +289,14 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
     // Language passed by the app (NUVIRA_LANG), else the system one.
     nuvira_i18n::init(None);
     // Empty: NuviraHub's public server, as for the agent.
-    let server = args.server.as_deref().map(|s| nuvira_transport::signal::server_or_public(s).to_string());
+    // A 9-digit ID without --server: the public server too. Otherwise the ID was taken
+    // for an address (the system's resolver reads 531455435 as the IPv4 31.173.93.203)
+    // and the session timed out after 30 s against a stranger's address.
+    let server = match args.server.as_deref() {
+        Some(s) => Some(nuvira_transport::signal::server_or_public(s).to_string()),
+        None if is_device_id(&args.agent) => Some(nuvira_transport::signal::PUBLIC_SERVER.to_string()),
+        None => None,
+    };
     let target = match &server {
         Some(server_name) => net::Target::Server {
             server: nuvira_transport::resolve_addr(server_name, nuvira_transport::signal::DEFAULT_PORT)?,
@@ -536,4 +544,27 @@ fn parse_timed_actions(text: &str) -> Result<TimedActions, String> {
         })
         .collect::<Result<_, _>>()
         .map(TimedActions)
+}
+
+/// An ID as the app shows it (9 digits, maybe grouped with spaces or "-"), which is
+/// never meant as a network address.
+fn is_device_id(typed: &str) -> bool {
+    let typed = typed.trim();
+    typed.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-'))
+        && typed.chars().filter(char::is_ascii_digit).count() == 9
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::is_device_id;
+
+    #[test]
+    fn ids_are_not_addresses() {
+        for id in ["531455435", "531 455 435", "531-455-435", " 531455435 "] {
+            assert!(is_device_id(id), "{id}");
+        }
+        for addr in ["192.168.1.20", "192.168.1.20:21500", "10.0.0.1", "pc-office", "12345678", "1234567890", "::1", "localhost"] {
+            assert!(!is_device_id(addr), "{addr}");
+        }
+    }
 }
