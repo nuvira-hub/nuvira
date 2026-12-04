@@ -220,6 +220,8 @@ fn work_area(window: &Window) -> Option<Area> {
 /// monitor less [`PANELS_MARGIN`].
 #[cfg(not(any(windows, target_os = "macos")))]
 fn work_area(window: &Window) -> Option<Area> {
+    use gtk::gdk::prelude::MonitorExt;
+
     let monitor = window.current_monitor()?;
     let (pos, size, scale) = (monitor.position(), monitor.size(), monitor.scale_factor());
     let from_gdk = window.outer_position().ok().and_then(|at| {
