@@ -148,7 +148,7 @@ the viewer's 10 s route wait is what got it through):
   never needed), so the agent also lost the server and registered again.
   Viewer on the NUC (view only, `--duration`):
   - confirmed, "File" switched off at the PC, 15 s off: the window said
-    "riconnessione in corso…" 10 s after the cut, the agent kept the token
+    "riconnessione in corso…" 12 s after the cut, the agent kept the token
     (`valid_s=120`), registered again 4 s after the adapter came back, the
     window was back 9 s after it ("access with the token … was=confirmed"), no
     question in the app, "File" still off in the app and in the viewer's
@@ -156,7 +156,7 @@ the viewer's 10 s route wait is what got it through):
   - confirmed, "File" off, 60 s off: the same, back 12 s after the adapter came
     back (the agent's server attempts run every ~18 s while the network is
     away); the app's strip showed "Il tecnico si è ricollegato" ("Modifiche (1)"),
-    no question at any moment (the app watched every second).
+    no question at any moment (the app read every 2-3 s).
   - confirmed, 130 s off: the agent was on the server again only 125 s after
     the loss, past the window's 2 minutes: the window closed at 2 minutes with
     "Non è stato possibile ripristinare la connessione con PC-LABORATORIO entro
@@ -172,4 +172,4 @@ the viewer's 10 s route wait is what got it through):
 Not tried: macOS (agent and viewer), the server fix live (needs the NAS server
 updated). With the agent's own network away, the agent's attempts to reach the
 server (every ~18 s) eat into the 2 minutes: a cut of the agent's network
-longer than about 1 min 45 s ends with "not reachable", as above.
+longer than about 100-110 s can end with "not reachable", as above.
