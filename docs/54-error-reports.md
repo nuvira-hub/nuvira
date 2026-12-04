@@ -94,13 +94,36 @@ NuviraHub's public server: the computers never send their reports to it as "thei
 
 Unit tests: the filter (paths, names, addresses, IDs, e-mails, hosts, secrets; ordinary text kept), the crash file read back and cut to 48 KB, the consent and the rules (policies above server rules above the person, the developers' copy only with sending, removal back to the person), the queue (markers, retries, claims, delete unsent, last 20), the Sentry event and a POST to a local collector, the policy keys of every system (`ErrorReports`, `error_reports`, removal `Local`), the installer's choice (`--error-reports`), the MSI's properties and command line, the agent's outbox (old server, public server, server rules on/off/user, the app's own agent, the app's reports, the answer), the local channel's messages, the open server's store (once per device, limits, retention) and signalling (kept and answered, off), the Pro console page and REST API, the Pro rules.
 
-### Not tried (to do on real machines)
+### Tried on 2026-12-04 on test machines
 
-- The app's switches, the "Set by your administrator" lock, "Show what is sent", "Delete unsent reports", the admin rules in the app's Rules page: Windows, macOS, Linux (no UI tests on the NUC).
-- The first-start question: macOS (pkg) and Linux (deb, rpm).
-- The app's own reports (app and viewer crashes) handed to its agent: the app's own agent and the service's agent through the local channel, on Windows, macOS and Linux.
-- The service's and its agent's reports from the service's data folder with the service installed: Windows (`%ProgramData%`), macOS managed deploy, Linux (person's service and managed deploy).
-- The Windows setup's boxes and options, run; the MSI with `NUVIRA_ERROR_REPORTS=1` / `NUVIRA_ERROR_REPORTS_PROJECT=1` and `0`, also over an installation with a choice made.
-- Group Policy `ErrorReports` / `ErrorReportsProject` on, off, user and removed (needs an administrator: not on the NUC), `policy.json` on Linux, the profile on macOS.
-- A licensed Pro server: the Errors page and REST with real devices, the rules on and off reaching the computers.
-- macOS and Linux: crash files and sending at all (built and tested on Windows only).
+**W11-NUVIRATEST** (Windows 11 26300, domain member, release build of the branch over the installed 0.99.6, open server of the branch on the VM at 127.0.0.1, developers' copy off with `NUVIRA_ERROR_REPORTS_DSN=off`; the VM was put back afterwards: 0.99.5 package registration, 0.99.6 program, data, ID 834 298 165, policies, GPO and central store):
+
+- Setup `/S /SERVER=… /ERRORREPORTS=1 /ERRORREPORTSPROJECT=0`: the service's copy `send` on, project off; Run key for the tray.
+- Service and agent crashes in `%ProgramData%\nuvira`: sent by the service's agent at its next start, marked.
+- App and session window crashes in `%APPDATA%\nuvira`: turning "Send error reports" on in the app (driven over WebView2's DevTools port) handed them to the service's agent, which the server kept; marked.
+- "Delete unsent reports" (button disabled with none), the count, "Show what is sent" (Explorer at `…\nuvira\crashes`); the developers' box disabled while sending is off.
+- MSI over the installed setup (major upgrade of the 0.99.5 package), `NUVIRA_ERROR_REPORTS=1 NUVIRA_ERROR_REPORTS_PROJECT=1`, then reinstalls with `0 0` and `1 1`: the service's copy followed each time, and an app with no choice of its own took it.
+- Group Policy (the domain's GPO "NuviraHub deployment", the new ADMX/ADML in the central store): `ErrorReports` off (switch locked off, "Set by your administrator", nothing sent), on (locked on, sent although the person said no), user (the person's choice; unlocked), removed (back to the person's choice; `service.log`: `no longer set by the policies: back to the local setting ErrorReports=the person's choice`); `ErrorReportsProject` DWORD 1: the developers' box locked on.
+
+Found and fixed there: the app could not read the service's copy (the folder is administrators' only), now it comes through the agent (`ErrorReportsChoice`); the MSI's and setup's choice was written after the service had started its agent; the unsent count did not include a session window's crash until the next refresh.
+
+**Fedora 44 VM** (GNOME, managed installation; rpm of the branch built on the VM, installed with `--nodeps`, see below; open server of the branch on the VM; put back afterwards: the released 0.99.8 rpm, settings, ID 462 631 005 on the public server):
+
+- `policy.json` `"error_reports"`: off (nothing sent), on (sent although the person had no choice), user (the person's choice), key removed (back to the person's choice, then sent once the person said yes). The person's agent of the managed installation sends the person's folder (`~/.config/nuvira`); reports of a Linux computer had no user or computer name.
+- The app's first-start question shown (screenshot through the capture), both boxes unchecked. The answer buttons were not clicked (no input injection there).
+
+Found and fixed there: a person's agent of a managed installation looked for crash files and the choice in the folder of its key (`/run/nuvira-session-<uid>`), not in its program's data folder.
+
+**Licensed Pro server** (MSI-UBUNTU, a copy of the "pro-webhooks" test server's data with its licence in a folder of its own, webhooks and helpdesk turned off in the copy; agent on the NUC): rule `error_reports` on with the person's choice off: the report kept; REST `GET /errors`, `GET /errors/{device}/{id}` (no names or paths in the text), console page Errors and the report's dialog (headless Edge, English and Italian); rule off: nothing sent; `DELETE /errors/{device}`.
+
+Findings not fixed (decisions for the owner):
+
+- **Backtraces of release builds have no names**: the Linux packages strip the program (`<unknown>` frames); on Windows names come only with the `.pdb`, which is not shipped. With `strip --strip-debug` the Linux program keeps its function names (measured: 59.6 → 80.3 MB). Otherwise the symbols must be kept per release and the reports symbolised later (plan 55, "symbol storage").
+- **The rpm now requires `libayatana-appindicator-gtk3`** (tray icon): `rpm -U` fails on a stock Fedora GNOME without it (`dnf install ./…rpm` pulls it).
+- **Linux and macOS managed installations**: the sign-in screen's agent (folder `/var/lib/nuvira`, `/Library/Application Support/NuviraHub`) follows only the policies: no app gives it a choice.
+
+### Not tried
+
+- The app's admin rules page (Pro, in the app), the first-start question's buttons on Linux; everything on macOS (checklist 57 A).
+- The sign-in screen's agent's reports on Linux (needs signing out), the Linux person's own (not managed) installation.
+- The NSIS setup's two boxes clicked in the wizard (tried silently only).
