@@ -44,8 +44,7 @@
       </elements>
     </policy>
     <policy name="NoTray" class="Machine" displayName="$(string.NoTray)" explainText="$(string.NoTray_Help)"
-        key="Software\Policies
-uvira" valueName="NoTray">
+        key="Software\Policies\nuvira" valueName="NoTray">
       <parentCategory ref="NuviraHub" />
       <supportedOn ref="SUPPORTED_NuviraHub_Tray" />
       <enabledValue><decimal value="1" /></enabledValue>
