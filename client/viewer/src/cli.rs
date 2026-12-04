@@ -228,7 +228,8 @@ struct Args {
 
     /// Tests: toolbar actions at given seconds after connecting, as if clicked,
     /// e.g. "5:display:1,12:privacy,20:resolution,25:display:65535,30:screenshot"
-    /// (the toolbar's action names; 65535 is "All").
+    /// (the toolbar's action names; 65535 is "All"; "panic" panics inside the
+    /// event loop, to check the crash file).
     #[arg(long, hide = true, value_name = "SECONDS:ACTION,...", value_parser = parse_timed_actions)]
     actions: Option<TimedActions>,
 
@@ -539,7 +540,12 @@ fn parse_timed_actions(text: &str) -> Result<TimedActions, String> {
         .map(|item| {
             let (secs, name) = item.trim().split_once(':').ok_or_else(|| format!("{item}: expected SECONDS:ACTION"))?;
             let secs = secs.parse().map_err(|_| format!("{item}: bad seconds"))?;
-            let action = crate::toolbar::Action::parse(name).ok_or_else(|| format!("{item}: unknown action"))?;
+            // Only here, not in `Action::parse`: the toolbar's page cannot ask for it.
+            let action = match name {
+                "panic" => Some(crate::toolbar::Action::TestPanic),
+                _ => crate::toolbar::Action::parse(name),
+            }
+            .ok_or_else(|| format!("{item}: unknown action"))?;
             Ok((secs, action))
         })
         .collect::<Result<_, _>>()
@@ -554,6 +560,20 @@ fn is_device_id(typed: &str) -> bool {
         && typed.chars().filter(char::is_ascii_digit).count() == 9
 }
 
+#[cfg(test)]
+mod timed_actions_tests {
+    use super::parse_timed_actions;
+    use crate::toolbar::Action;
+
+    #[test]
+    fn panic_is_a_test_action_only() {
+        let parsed = parse_timed_actions("5:display:1,8:panic").unwrap().0;
+        assert_eq!(parsed, vec![(5, Action::Display(1)), (8, Action::TestPanic)]);
+        // The toolbar's page cannot ask for it.
+        assert_eq!(Action::parse("panic"), None);
+        assert!(parse_timed_actions("8:nothing").is_err());
+    }
+}
 #[cfg(test)]
 mod id_tests {
     use super::is_device_id;
