@@ -41,13 +41,14 @@ A Group Policy software installation cannot pass properties to a package: the se
 | Server | `Server`, `ServerKey` | Server (and fingerprint) of the service and of the app; in the app the field is read-only, with "The server is set by your organisation's policies". | **The last value stays** (server and fingerprint, as a pair). |
 | Permanent password | `PasswordHash` | Permanent password of unattended access. Only its hash: every user of the PC can read the policies. `nuvira.exe service password-hash` makes it (it asks for the password); use a long random one, since whoever reads the hash can try passwords against it offline. | **The last value stays.** |
 | Customised installer profile (Pro) | `Profile` | Code of a customised installer profile of the Pro server: wins over the `PROFILE` of the installation. | The local setting comes back: the `PROFILE` of the installation, or none. |
+| Hide the icon in the notification area | `NoTray` (DWORD, 1) | The app shows no tray icon, except while a technician is connected; closing its window quits it. Read by the app every minute; the service is not started again for it ([53](53-tray-icon.md)). | The local setting comes back: the icon is shown again. |
 
 The service applies the policies when it starts and checks them every minute: when they change it ends and the service manager starts it again within 5 seconds (its failure actions), with the new settings in place.
 
 **Removing a policy** (decision of 2026-12-04):
 
 - **Server (with its fingerprint) and Permanent password keep the last value on the PC**: removing the policy keeps the last value, otherwise the PC would no longer be reachable by the technicians. They are saved in `service.json` over the PC's own settings, and `service.log` says so once, e.g. `no longer set by the policies: keeping Server=nuvira.example.com`. To change them, set a new value in the policy (e.g. another server and key), or remove the policy and set the value with the service's own command (`nuvira service install --server HOST --server-key FINGERPRINT` as administrator) or a new MSI with that server.
-- **Every other policy** (Customised installer profile, and those to come) works as a classic Group Policy: removing it brings back the local setting, the one the PC had before or would have without the policy. Its value is never saved over the PC's own (the `PROFILE` of the installation stays in `service.json`); `service.log` says e.g. `no longer set by the policies: back to the local setting Profile=(none)`.
+- **Every other policy** (Customised installer profile, Hide the icon in the notification area, and those to come) works as a classic Group Policy: removing it brings back the local setting, the one the PC had before or would have without the policy. Its value is never saved over the PC's own (the `PROFILE` of the installation stays in `service.json`); `service.log` says e.g. `no longer set by the policies: back to the local setting Profile=(none)`.
 
 ## Customised installers through the package (NuviraHub Pro)
 

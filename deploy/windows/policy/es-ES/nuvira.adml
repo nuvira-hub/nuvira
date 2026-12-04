@@ -19,6 +19,11 @@ IMPORTANTE: si quitas esta directiva, el PC mantiene el último valor, de lo con
       <string id="Profile_Help">NuviraHub Pro: el código de un perfil de instalador personalizado de tu servidor (consola web, Instaladores). Los PC toman del servidor el logotipo, los colores, los contactos y el idioma de ese perfil.
 
 Si quitas esta directiva vuelve el ajuste local: el perfil con el que se instaló el PC (PROFILE=), o ninguno.</string>
+      <string id="SUPPORTED_NuviraHub_Tray">Una versión de NuviraHub con el icono en el área de notificación o posterior</string>
+      <string id="NoTray">Ocultar el icono en el área de notificación</string>
+      <string id="NoTray_Help">La aplicación NuviraHub no muestra su icono en el área de notificación de la barra de tareas. Mientras un técnico está conectado, el icono se muestra igualmente, para que la persona del PC lo vea y pueda terminar la sesión. Cerrar la ventana cierra entonces la aplicación, como en las versiones sin icono; el servicio (acceso desatendido) sigue activo.
+
+Si quitas esta directiva vuelve el ajuste local: el icono se muestra de nuevo.</string>
     </stringTable>
     <presentationTable>
       <presentation id="Server">

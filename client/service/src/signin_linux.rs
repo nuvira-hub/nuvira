@@ -781,7 +781,7 @@ pub fn run() -> Result<()> {
         }
         if settings.managed && Instant::now() >= next_policy_check {
             next_policy_check = Instant::now() + Duration::from_secs(60);
-            if crate::policy::read() != policy {
+            if !crate::policy::read().same_for_service(&policy) {
                 // Started again by systemd within 5 s, with the new settings.
                 info!("the organisation's policies changed: starting again with them");
                 stop(&mut agent);

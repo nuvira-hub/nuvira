@@ -45,11 +45,21 @@ pub struct Policy {
     /// ([`OnRemoval::Local`]): taken away, the agent goes back to the local setting
     /// (its own `NUVIRA_MAC_KEYBOARD`, otherwise what macOS reports).
     pub keyboard: Option<String>,
+    /// No icon of the app in the notification area / menu bar / top bar (the app's
+    /// tray icon): during a session it is shown anyway. Windows: DWORD `NoTray` = 1;
+    /// Linux: `"no_tray": true`; macOS: `NoTray` true.
+    pub no_tray: bool,
 }
 
 impl Policy {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The same for the service and its agent: `no_tray` concerns only the app, which
+    /// reads it by itself, so changing it does not start the service again.
+    pub fn same_for_service(&self, other: &Policy) -> bool {
+        Policy { no_tray: false, ..self.clone() } == Policy { no_tray: false, ..other.clone() }
     }
 
     /// Empty values count as not set; a password that is not a usable hash (a
@@ -65,6 +75,7 @@ impl Policy {
             keyboard: set(self.keyboard)
                 .map(|k| k.to_ascii_lowercase())
                 .filter(|k| matches!(k.as_str(), "iso" | "ansi")),
+            no_tray: self.no_tray,
         }
     }
 }
@@ -193,8 +204,32 @@ pub fn read() -> Policy {
         password_hash: windows_value("PasswordHash"),
         profile: windows_value("Profile"),
         keyboard: None,
+        no_tray: windows_flag("NoTray"),
     }
     .cleaned()
+}
+
+/// A DWORD policy set to something other than 0.
+#[cfg(windows)]
+fn windows_flag(name: &str) -> bool {
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::{HSTRING, w};
+
+    let mut value = 0u32;
+    let mut len = 4u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Policies\\nuvira"),
+            &HSTRING::from(name),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut len),
+        )
+    }
+    .ok()
+    .is_ok_and(|_| value != 0)
 }
 
 #[cfg(windows)]
@@ -244,6 +279,8 @@ fn read_file(path: &std::path::Path) -> Policy {
         server_key: Option<String>,
         password_hash: Option<String>,
         profile: Option<String>,
+        #[serde(default)]
+        no_tray: bool,
     }
     if !root_only(path) {
         return Policy::default();
@@ -256,6 +293,7 @@ fn read_file(path: &std::path::Path) -> Policy {
             password_hash: f.password_hash,
             profile: f.profile,
             keyboard: None,
+            no_tray: f.no_tray,
         }
         .cleaned(),
         Err(e) => {
@@ -307,6 +345,7 @@ pub fn read() -> Policy {
         password_hash: managed.password_hash.or(local.password_hash),
         profile: managed.profile.or(local.profile),
         keyboard: managed.keyboard.or(local.keyboard),
+        no_tray: managed.no_tray || local.no_tray,
     }
 }
 
@@ -337,6 +376,7 @@ fn from_keys(value: &serde_json::Value) -> Policy {
         password_hash: text("PasswordHash"),
         profile: text("Profile"),
         keyboard: text("Keyboard"),
+        no_tray: value.get("NoTray").and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0))).unwrap_or(false),
     }
     .cleaned()
 }
@@ -351,6 +391,21 @@ mod tests {
         let p = from_keys(&value);
         assert_eq!(p.server.as_deref(), Some("nuvira.example.com"));
         assert_eq!(p.server_key, None);
+    }
+
+    #[test]
+    fn no_tray_does_not_restart_the_service() {
+        let a = Policy { server: Some("a.example.com".into()), ..Default::default() };
+        assert!(a.same_for_service(&Policy { no_tray: true, ..a.clone() }));
+        assert!(!a.same_for_service(&Policy { server: Some("b.example.com".into()), ..a.clone() }));
+    }
+
+    #[test]
+    fn no_tray_key() {
+        assert!(from_keys(&serde_json::json!({ "NoTray": true })).no_tray);
+        assert!(from_keys(&serde_json::json!({ "NoTray": 1 })).no_tray);
+        assert!(!from_keys(&serde_json::json!({ "NoTray": false })).no_tray);
+        assert!(!from_keys(&serde_json::json!({})).no_tray);
     }
 
     #[test]
@@ -379,6 +434,7 @@ mod tests {
             password_hash: Some(hash.clone()),
             profile: Some("p1".into()),
             keyboard: None,
+            no_tray: false,
         };
         let name = |k: Key| k.name().to_string();
         assert_eq!(all.set_keys(), Key::ALL.map(name).to_vec());

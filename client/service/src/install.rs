@@ -324,6 +324,12 @@ pub fn install(opts: InstallOptions) -> Result<Installed> {
 /// Key of the entry in Windows' installed apps.
 const UNINSTALL_KEY: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\nuvira";
 
+/// The app started hidden at every sign-in, for every user (its tray icon, D2 of
+/// docs/internal 54): `nuvira.exe --hidden`. Without the service installed the app
+/// started this way closes at once.
+const RUN_KEY: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "NuviraHub";
+
 fn start_menu_shortcut() -> std::path::PathBuf {
     std::env::var_os("ProgramData")
         .map(std::path::PathBuf::from)
@@ -363,6 +369,12 @@ fn register_app(program: &Path, msi_product: Option<&str>) -> Result<()> {
     let shortcut = start_menu_shortcut();
     if !shortcut.exists() {
         create_shortcut(&shortcut, program).context("Start menu shortcut")?;
+    }
+    // Not fatal: the app can still be opened from the Start menu.
+    let start = format!("\"{program_s}\" --hidden");
+    match run(hidden("reg").args(["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &start, "/f"])) {
+        Ok(()) => step("app started at sign-in (tray icon)"),
+        Err(e) => step(&format!("app not started at sign-in: {e:#}")),
     }
     Ok(())
 }
@@ -756,6 +768,8 @@ pub fn uninstall(remove_program: bool, from_msi: bool) -> Result<()> {
     // starts again): without the service it would keep running cmd.exe as SYSTEM
     // for its hour, then stay in Task Scheduler for ever (APP-18).
     remove_rescue();
+    // Without the service the app is not started at sign-in any more.
+    let _ = run(hidden("reg").args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]));
     let _ =
         run(hidden("netsh")
             .raw_arg(format!("advfirewall firewall delete rule name=\"{FIREWALL_RULE}\"")));
