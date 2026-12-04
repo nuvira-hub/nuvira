@@ -66,9 +66,11 @@ pub fn to_stereo(input: &[f32], from: usize) -> Vec<f32> {
 pub fn from_stereo(input: &[f32], to: usize) -> Vec<f32> {
     match to {
         2 => input.to_vec(),
-        1 => input.chunks_exact(2).map(|f| (f[0] + f[1]) * 0.5).collect(),
+        1 => input.as_chunks::<2>().0.iter().map(|f| (f[0] + f[1]) * 0.5).collect(),
         _ => input
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|f| {
                 let mut frame = vec![0.0; to];
                 frame[0] = f[0];

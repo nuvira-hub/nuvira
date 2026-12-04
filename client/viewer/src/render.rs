@@ -1051,7 +1051,7 @@ impl GpuRenderer {
 /// The drawing method chosen for this window.
 pub enum Renderer {
     Gpu(Box<GpuRenderer>),
-    Cpu(crate::cpu::CpuRenderer),
+    Cpu(Box<crate::cpu::CpuRenderer>),
 }
 
 impl Renderer {
@@ -1073,7 +1073,7 @@ impl Renderer {
             }
         }
         let cpu = crate::cpu::CpuRenderer::new(window)?;
-        Ok((Renderer::Cpu(cpu), "CPU (softbuffer)".into()))
+        Ok((Renderer::Cpu(Box::new(cpu)), "CPU (softbuffer)".into()))
     }
 
     pub fn upload(&mut self, frame: &YuvFrame) {

@@ -250,7 +250,7 @@ fn open(_gaps: Arc<AtomicU64>) -> Result<Source> {
 fn mac_samples(sample: &screencapturekit::cm::CMSampleBuffer) -> Option<Vec<f32>> {
     let list = sample.audio_buffer_list().ok()?;
     let floats = |b: &screencapturekit::cm::AudioBuffer| -> Vec<f32> {
-        b.data().chunks_exact(4).map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect()
+        b.data().as_chunks::<4>().0.iter().map(|c| f32::from_ne_bytes(*c)).collect()
     };
     match list.num_buffers() {
         0 => None,

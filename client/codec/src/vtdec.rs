@@ -257,7 +257,7 @@ fn read_nv12(image: CVImageBufferRef, f: &mut YuvFrame) -> bool {
         }
         for row in 0..ch {
             let uv = std::slice::from_raw_parts(uv_base.add(row * uv_stride), cw * 2);
-            for pair in uv.chunks_exact(2) {
+            for pair in uv.as_chunks::<2>().0 {
                 f.u.push(pair[0]);
                 f.v.push(pair[1]);
             }
@@ -395,7 +395,7 @@ impl VideoDecoder for VtDecoder {
         }
         // The picture's NAL units in AVCC form.
         let mut avcc = Vec::with_capacity(data.len() + 16);
-        for n in units.iter().filter(|n| !matches!(n[0] & 0x1F, 7 | 8 | 9)) {
+        for n in units.iter().filter(|n| !matches!(n[0] & 0x1F, 7..=9)) {
             avcc.extend_from_slice(&(n.len() as u32).to_be_bytes());
             avcc.extend_from_slice(n);
         }
