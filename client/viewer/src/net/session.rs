@@ -81,6 +81,12 @@ async fn run_session(
         // An older agent, or one that cannot capture its sound.
         player = None;
     }
+    // The agent ends the session when nothing has arrived from here for 10 s:
+    // the same here, instead of QUIC's 30 s with the picture frozen, so that
+    // after a network loss the window can reconnect by itself in time (the
+    // agent's token is good for 2 minutes from its end). Closed with the
+    // watch's code, which the agent reads as a loss.
+    let watch = nuvira_transport::liveness::watch(&conn, nuvira_transport::liveness::PEER_SILENCE_LIMIT);
     let player = player.map(Arc::new);
     // Decoding happens on a separate thread so as not to block the network.
     let (key_tx, mut key_rx) = mpsc::unbounded_channel::<()>();
@@ -564,6 +570,10 @@ async fn run_session(
                     Some(ControlMessage { msg: Some(Msg::HandedOver(h)) }) => {
                         let _ = proxy.send_event(NetEvent::HandedOver(h));
                     }
+                    Some(ControlMessage { msg: Some(Msg::ResumeToken(r)) }) => {
+                        debug!(valid_s = r.valid_s, "token for reconnecting after a network loss");
+                        let _ = proxy.send_event(NetEvent::ResumeToken { token: r.token, valid_s: r.valid_s });
+                    }
                     Some(ControlMessage { msg: Some(Msg::SwitchSides(s)) }) => {
                         if !s.on {
                             reverse.stop();
@@ -770,6 +780,9 @@ async fn run_session(
         r = camera => r,
         r = tunnels => r,
     };
+    // Nothing arrived from the agent for 10 s: "timed out" (a loss).
+    let result = watch.result(result);
+    drop(watch);
     // The agent ended the session with a reason ("@key"): e.g. a time without activity.
     let result = match agent_reason(&conn).await {
         Some(reason) => Err(anyhow::anyhow!(reason)),

@@ -133,6 +133,12 @@ type pending struct {
 	viewer  *client
 	agentID string
 	created time.Time
+	// The agent's connection the request went to, and what it said: a
+	// connection replaced before it answered (the agent registered again after
+	// a network cut, the old one dead) gets the request sent again on the new
+	// one ([Server.resendPending]); one gone answers the viewer at once.
+	agent    *client
+	incoming *pb.Incoming
 }
 
 type Server struct {
@@ -511,9 +517,14 @@ func (s *Server) setOnline(c *client) {
 			_ = old.conn.CloseWithError(0, "replaced by a new connection")
 		}()
 	}
+	var moved []*pending
+	if old := s.online[c.device.ID]; old != nil {
+		moved = s.pendingOf(old, c)
+	}
 	s.online[c.device.ID] = c
 	ended := s.agentBack(c, time.Now())
 	s.mu.Unlock()
+	s.resendPending(c, moved)
 	for _, ev := range ended {
 		s.log.Info("session ended without report: agent back as a new process", "session", ev.ID, "estimated_end", ev.End.Format(time.RFC3339))
 		s.event(ev)
@@ -529,11 +540,21 @@ func (s *Server) setOnline(c *client) {
 func (s *Server) setOffline(c *client) {
 	s.mu.Lock()
 	gone := s.online[c.device.ID] == c
+	var lost []*pending
 	if gone {
 		delete(s.online, c.device.ID)
 		s.agentGone(c.device.ID, time.Now())
+		lost = s.pendingOf(c, nil)
+		for _, p := range lost {
+			delete(s.sessions, p.id)
+		}
 	}
 	s.mu.Unlock()
+	// Requests it never answered: the viewer hears it now, not after pendingTimeout.
+	for _, p := range lost {
+		_ = p.viewer.send(errorMsg("@server.unreachable", p.id))
+		s.event(ext.SessionEvent{ID: p.id, Kind: ext.SessionExpired, AgentID: p.agentID})
+	}
 	// Outside s.mu: the database write can wait behind other queries (one pool
 	// connection), and every connect, take and presence call needs s.mu.
 	_ = s.store.Touch(c.device.ID)
@@ -688,13 +709,17 @@ func (s *Server) connect(viewer *client, typed, accountToken string) {
 		return
 	}
 	s.log.Info("connection request", "session", p.id, "from", viewer.device.ID, "to", target, "limited", limits != nil)
-	err := agent.send(&pb.ServerMessage{Msg: &pb.ServerMessage_Incoming{Incoming: &pb.Incoming{
+	incoming := &pb.Incoming{
 		SessionId:       p.id,
 		ViewerId:        viewer.device.ID,
 		ViewerName:      viewer.device.Name,
 		ViewerPublicKey: viewer.device.PublicKey,
 		Limits:          limits,
-	}}})
+	}
+	s.mu.Lock()
+	p.agent, p.incoming = agent, incoming
+	s.mu.Unlock()
+	err := agent.send(&pb.ServerMessage{Msg: &pb.ServerMessage_Incoming{Incoming: incoming}})
 	if err != nil {
 		s.dropSession(p.id)
 		_ = viewer.send(errorMsg("@server.unreachable", p.id))
@@ -702,6 +727,35 @@ func (s *Server) connect(viewer *client, typed, accountToken string) {
 	}
 	s.event(ext.SessionEvent{ID: p.id, Kind: ext.SessionRequested, ViewerID: viewer.device.ID, ViewerName: viewer.device.Name,
 		AgentID: agent.device.ID, AgentName: agent.device.Name, ViewerToken: accountToken})
+}
+
+// pendingOf returns the requests sent to the agent's connection old and not
+// answered yet; with to set, they now belong to that connection. Called with s.mu.
+func (s *Server) pendingOf(old, to *client) []*pending {
+	var list []*pending
+	for _, p := range s.sessions {
+		if p.agent == old && p.incoming != nil {
+			if to != nil {
+				p.agent = to
+			}
+			list = append(list, p)
+		}
+	}
+	return list
+}
+
+// resendPending sends the requests of the agent's replaced connection on its new
+// one c: the old one died with the network before the agent saw them (a viewer
+// reconnecting after the same cut, docs/55-reconnection.md), and nobody would
+// answer them until pendingTimeout.
+func (s *Server) resendPending(c *client, moved []*pending) {
+	for _, p := range moved {
+		s.log.Info("connection request sent again: the agent's connection was replaced", "session", p.id, "to", c.device.ID)
+		if err := c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_Incoming{Incoming: p.incoming}}); err != nil {
+			s.dropSession(p.id)
+			_ = p.viewer.send(errorMsg("@server.unreachable", p.id))
+		}
+	}
 }
 
 // take removes the session from the pending requests, if it belongs to this agent.

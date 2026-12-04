@@ -319,6 +319,13 @@ pub async fn guest_session(
     let answer = Hello { password_required: true, text: input, audio, cursor, cursor_cache, ..local_hello() };
     ctrl_tx.send(&control(Msg::Hello(answer))).await?;
     let given = crate::read_auth(&mut ctrl_rx).await?;
+    // The first viewer reconnecting after a loss its agent has not seen yet (its
+    // session still runs here): told to wait like a newcomer, it asks again and
+    // reopens its session once this one has ended (`resume`).
+    if !given.resume.is_empty() && gate.ctx.resume.still_running(&gate.request.viewer_id) {
+        info!(viewer = gate.request.viewer_id, "its own session is still ending here: refused for now, {closing}");
+        bail!(closing);
+    }
     // Only the first viewer has a terminal; a recording required by the rules cannot
     // be made by a guest.
     let refused = if hello.terminal_only {

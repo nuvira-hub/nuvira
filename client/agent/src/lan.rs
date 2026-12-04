@@ -336,6 +336,10 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
             end_reason: AtomicBool::new(false),
             signin_reconnect: AtomicBool::new(false),
             local: Some(LocalViewer { guess_key: guess_key.clone(), verified }),
+            // No reconnection token without the server (`resume`).
+            viewer_key: None,
+            auto_reconnect: AtomicBool::new(false),
+            resumed: Default::default(),
         };
         let mut ended_by = EndedBy::Session;
         let result = {

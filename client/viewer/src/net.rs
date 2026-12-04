@@ -261,11 +261,17 @@ pub enum NetEvent {
         offset_us: i64,
     },
     /// The session ended, with the reason; `retry` when the computer may only be
-    /// unreachable for now (e.g. restarting), not when the agent refused the access.
+    /// unreachable for now (e.g. restarting), not when the agent refused the access;
+    /// `lost` when the connection was lost (nothing from the agent for 10 s, a
+    /// reset), not ended by either side.
     Disconnected {
         reason: String,
         retry: bool,
+        lost: bool,
     },
+    /// The agent's token for reopening this session after a network loss (never
+    /// logged), valid for `valid_s` seconds from the loss.
+    ResumeToken { token: String, valid_s: u32 },
     /// Time to try again to reach a computer that was restarting.
     Reconnect,
     /// The duration set with `--duration` is over.
@@ -504,28 +510,57 @@ pub fn start(
                 Ok(rt) => rt,
                 Err(e) => {
                     let reason = format!("cannot start the network runtime: {e}");
-                    let _ = proxy.send_event(NetEvent::Disconnected { reason, retry: false });
+                    let _ = proxy.send_event(NetEvent::Disconnected { reason, retry: false, lost: false });
                     return;
                 }
             };
             let channels = (input_rx, control_rx, files_rx, session_downloads, (terminals_rx, tunnels_rx, systools_rx, camera_rx));
             let mode = (terminal_only, no_screen);
-            let (reason, retry) = match rt.block_on(session(target, password, proxy.clone(), (slot, recording), channels, mode)) {
-                Ok(()) => ("session ended".to_string(), true),
+            let (reason, retry, lost) = match rt.block_on(session(target, password, proxy.clone(), (slot, recording), channels, mode)) {
+                Ok(()) => ("session ended".to_string(), true, false),
                 // A computer still restarting refuses with "@agent.restarting": it will be back.
                 Err(e) => {
                     let retry = e.downcast_ref::<Denied>().is_none_or(|d| d.0 == "@agent.restarting");
-                    (format!("{e:#}"), retry)
+                    (format!("{e:#}"), retry, connection_lost(&e))
                 }
             };
-            let _ = proxy.send_event(NetEvent::Disconnected { reason, retry });
+            let _ = proxy.send_event(NetEvent::Disconnected { reason, retry, lost });
         })
         .map_err(|e| {
             let reason = format!("cannot start the network thread: {e}");
-            let _ = failed.send_event(NetEvent::Disconnected { reason, retry: false });
+            let _ = failed.send_event(NetEvent::Disconnected { reason, retry: false, lost: false });
         })
         .ok();
     Session { input: input_tx, control: control_tx, files: files_tx, downloads, terminals: terminals_tx, tunnels: tunnels_tx, systools: systools_tx, camera: camera_tx, thread }
+}
+
+/// The connection with the agent was lost, not closed by either side: nothing
+/// arrived for 10 s (this side's `liveness` watch, or QUIC's idle timeout), it
+/// was reset (the agent no longer knows it, a stateless reset), or the agent
+/// closed it because nothing had arrived from here (its own watch).
+pub(crate) fn connection_lost(e: &anyhow::Error) -> bool {
+    use quinn::ConnectionError as C;
+    let lost = |c: &C| match c {
+        C::TimedOut | C::Reset => true,
+        C::ApplicationClosed(a) => {
+            a.error_code == quinn::VarInt::from_u32(nuvira_transport::liveness::SILENT_PEER_CODE)
+        }
+        _ => false,
+    };
+    e.chain().any(|cause| {
+        cause.downcast_ref::<C>().is_some_and(lost)
+            || cause.downcast_ref::<quinn::ReadError>().is_some_and(|r| matches!(r, quinn::ReadError::ConnectionLost(c) if lost(c)))
+            || cause.downcast_ref::<quinn::WriteError>().is_some_and(|w| matches!(w, quinn::WriteError::ConnectionLost(c) if lost(c)))
+            || cause
+                .downcast_ref::<quinn::ReadExactError>()
+                .is_some_and(|r| matches!(r, quinn::ReadExactError::ReadError(quinn::ReadError::ConnectionLost(c)) if lost(c)))
+            || cause.downcast_ref::<quinn::SendDatagramError>().is_some_and(|d| matches!(d, quinn::SendDatagramError::ConnectionLost(c) if lost(c)))
+            || cause
+                .downcast_ref::<std::io::Error>()
+                .and_then(|io| io.get_ref())
+                .and_then(|inner| inner.downcast_ref::<quinn::ReadError>())
+                .is_some_and(|r| matches!(r, quinn::ReadError::ConnectionLost(c) if lost(c)))
+    })
 }
 
 /// The agent refused the access, with its reason ("@key" or text).

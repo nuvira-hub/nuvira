@@ -1,0 +1,140 @@
+# Reconnection after a network loss
+
+[← Index](README.md)
+
+When the network between the technician and the controlled computer goes away
+for more than a few seconds (a Wi-Fi that drops, a router restarted, a mobile
+connection between two cells), the session window does not close: it says
+"Connection to … lost: reconnecting…" and gets the same session back as soon
+as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
+
+## How it looks
+
+- **Technician.** The picture stays as it was, with the message in the middle
+  and the title "NuviraHub — PC-B: reconnecting…". Back in time: "Reconnected to
+  PC-B", and everything goes on as after a remote restart (video, toolbar,
+  terminal windows with a new shell, tunnels listening again on the same ports,
+  the recording in a new file). After 2 minutes the window closes with "The
+  connection to PC-B could not be restored within 2 minutes. Connect again: if
+  the person at the computer accepted the session, they will be asked to confirm
+  it again."
+- **Person at the computer.** The session ends when the agent sees the loss (10 s
+  without news), as before; when the technician comes back the session strip of
+  the app says "The technician reconnected" (it is not asked again), and the
+  chat goes on.
+- Short cuts (under about 10 s) never needed any of this: the session simply
+  goes on.
+
+## The rules
+
+- **Unattended access** (permanent password, or an access profile's): the
+  window comes back without asking anyone, with the same limits.
+- **Confirmed by the person at the computer** (temporary password, support
+  ticket, or the rule "confirm always"): back without a new confirmation only
+  within the 2 minutes, only into the same session (the same technician's
+  device, once). After that the person must accept again: the window does not
+  try any more and says why.
+- What the person at the computer had switched off during the session stays
+  off; the access profile's limits stay. Privacy mode, the remote resolution,
+  the hidden wallpaper and the lock at the end are asked again by the window as
+  after a restart. Lock on end: the computer is locked at the loss (the session
+  ended), so with that option on the technician finds the lock screen.
+- **Recording required by the server's rules:** the session goes on recorded,
+  in a new file; with NuviraHub Pro the second file goes to the server with the
+  new session.
+- **Report on the server (NuviraHub Pro):** the lost session ends with the error
+  "connection lost", and the reconnection is a session of its own from the same
+  technician with access "reconnect" ("reconnected after a network loss" in the
+  console), as a session handed over is reported with access "handover".
+
+## How it works
+
+- At the start of a session through the server, the agent gives the window a
+  token (`ResumeToken`: 32 random bytes, never written in a log) when the window
+  says it reconnects by itself (`Hello.auto_reconnect`).
+- Both sides end the session after 10 s without anything from the other
+  (`nuvira_transport::liveness`; the window closes with the code the agent reads
+  as a loss). The agent then keeps the token for 2 minutes (`client/agent/src/resume.rs`).
+- The window connects again every 2 s with the token and its password
+  (`Auth.resume`, `Rejoin::Lost` in `client/viewer/src/lib.rs`). A request the
+  server hands to the agent's old connection (dead with the cut, not yet
+  replaced) gets no answer: the window asks again after 10 s, and the server
+  (from this version) sends such a request again on the agent's new connection
+  and answers at once when the agent's connection goes away. The agent takes
+  the token once, only from the same device (its ID and key as the server vouched
+  for them) and only within the 2 minutes: then the session starts with access
+  `reconnect`, the person's switches as they were, no question. An agent that
+  has not seen the loss yet answers "the previous session is still closing" and
+  the window asks again. Without a valid token the password is checked as usual,
+  and a session that would need the person's confirmation is refused with
+  "@agent.reconnect_expired" (nobody is asked).
+- Not offered: sessions on the local network without the server (no server to
+  vouch for the device: the window closes at the loss as before), terminal-only
+  sessions, guests of a shared session, the web client (see
+  [28-web-client.md](28-web-client.md)), agents and viewers older than this.
+
+See [11-protocol.md](11-protocol.md) (section 6, 2026-12-04).
+
+## Tests (2026-12-04)
+
+Unit tests: `resume::tests` (256-bit token, a new one per session, only after
+the loss, once, expiry at 2 minutes, another ID or key or none refused and the
+token kept for the right one, a normal end or a newer session leaves nothing),
+`gate_characterisation::reconnection_tokens` (attended session back without a
+question with the profile's and the person's switches; used, late, another
+viewer, another key: refused with `@agent.reconnect_expired` and nobody asked;
+a guest's request busy; the permanent password without a valid token as usual),
+`ipc::tests::a_reconnection_is_told_once`, the viewer's `what_a_lost_connection_is`,
+`a_lost_connection_is_waited_for_two_minutes`, `the_token_goes_with_the_password`,
+and on the server `TestPendingRequestFollowsTheAgentsNewConnection` (fails
+without the fix).
+
+Live, branch `fix/auto-reconnect`, viewer on the NUC (Windows 11, `--duration`,
+view only) through the NAS server (the released server, without the server fix:
+the viewer's 10 s route wait is what got it through):
+
+- **Agent on the Ubuntu 26.04 VM (GNOME Wayland)**, the branch's agent with
+  `--ipc` and a permanent password, its own ID; the network cut with an
+  nftables rule on the VM dropping UDP to and from the server and the NUC (SSH
+  untouched), removed after the cut:
+  - unattended: 5 s, the session simply went on; 15 s, the window said
+    "riconnessione in corso…" 9.3 s after the cut and was back 11 s after the
+    network returned (one 10 s wait for a route the old connection swallowed),
+    access `reconnect` (was `permanent`), the app told `reconnected: true`;
+    60 s with the window resized by hand before the cut, back 4 s after the
+    network returned, the window kept the size given by hand (984x661);
+    130 s: the agent refused the token (`Expired`) and the window's last attempt,
+    still within its own 2 minutes, got in with the permanent password (no
+    question needed for unattended access).
+  - confirmed at the computer (temporary password; first a stand-in for the app
+    on the agent's socket answering the question, "files" switched off during
+    the session): 15 s and 60 s back with no new question, "files" still off
+    after the 15 s one; 130 s: `@agent.reconnect_expired`, nobody asked, the
+    window closed with "Non è stato possibile ripristinare la connessione con
+    VM-Ubuntu-NuviraHub entro 2 minuti. Ricollegati: se la sessione era stata
+    accettata da chi è al computer, servirà una nuova conferma. (accesso
+    negato: è passato troppo tempo dalla perdita della connessione: …)".
+  - the branch's own app on the VM's desktop in place of the stand-in: "Accetta"
+    clicked in its question, 15 s cut, back 10 s after the network returned
+    without a question, and the session strip said "Il tecnico si è
+    ricollegato" with "Modifiche (1)".
+  - another device: viewer A's token kept with `NUVIRA_TEST_RESUME_TOKEN`, A
+    killed (its session lost); viewer B (another key, another ID) presenting it
+    with the right temporary password was refused (`WrongViewer`, then
+    `@agent.reconnect_expired`, nobody asked); A presenting it got the session
+    back without a question; A presenting it again was refused (used).
+  - recording on (`--record`): one file before the loss and one after.
+  - the token never appeared in the agent's, the viewer's or the app's logs.
+- **Agent on PC-LABORATORIO (Windows 10)**, the branch's CLI agent in mrbla's
+  session (permanent password): Windows' firewall applies a new rule only to
+  new flows, so a rule (by program or by address) did not cut the session in
+  progress; the loss was made by freezing the viewer process on the NUC
+  (NtSuspendProcess) for the time of the cut, which the agent sees exactly as
+  a network loss (its signalling to the server stays up, so this does not test
+  the agent's own reconnection to the server): 15 s, 60 s back 2 s after the
+  viewer woke with the token; 130 s, token `Expired`, in with the permanent
+  password.
+
+Not tried: macOS (agent and viewer), a confirmed session with a Windows agent
+and its app, the server fix live (needs the NAS server updated), a cut of the
+Windows agent's own network.

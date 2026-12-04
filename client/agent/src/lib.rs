@@ -40,6 +40,7 @@ mod printer;
 mod pty;
 mod reopen;
 mod restart;
+mod resume;
 pub mod reverse;
 mod session_stats;
 mod shared;
@@ -241,6 +242,10 @@ pub enum AgentEvent {
         /// A session without the screen with the system tools (with `terminal`).
         #[serde(default)]
         no_screen: bool,
+        /// The technician reconnected by itself after a network loss: the same
+        /// session as the one that ended a moment before (not asked again).
+        #[serde(default)]
+        reconnected: bool,
     },
     SessionEnded {
         error: Option<String>,
@@ -777,6 +782,7 @@ pub async fn serve_via_server(
         hosts: Default::default(),
         shared: Mutex::new(None),
         handover: Mutex::new(None),
+        resume: Default::default(),
         policy: Default::default(),
         support_ticket: Mutex::new(None),
         support_request: Mutex::new(None),
@@ -945,6 +951,9 @@ struct SessionContext {
     shared: Mutex<Option<Arc<shared::Shared>>>,
     /// The last session was handed over to a guest, who connects again with this.
     handover: Mutex<Option<shared::Handover>>,
+    /// The token of the session in progress, then of a session whose connection
+    /// was lost, for reconnecting without asking again ([`resume`]).
+    resume: resume::Resumes,
     /// The person at the PC wants it locked when a session ends ([`AgentCommand::LockOnEnd`]).
     lock_on_end: AtomicBool,
     /// The viewer of the session in progress asked for the lock at the end (`SetLockOnEnd`).

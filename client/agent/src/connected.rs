@@ -382,6 +382,15 @@ pub(crate) async fn run_session(
             offered &= !profile_off;
             switches.set_offered(offered);
         }
+        // A session reopened after a network loss: what the person at the PC had
+        // switched off stays off (they can switch it back on).
+        if let Some(back) = gate.resumed.lock().expect("resumed").clone() {
+            for (bit, _) in switches::ALL {
+                if back.off & bit != 0 {
+                    switches.set(bit, false);
+                }
+            }
+        }
         if no_screen {
             gate.ctx.usage.no_screen();
         }
@@ -509,6 +518,21 @@ pub(crate) async fn run_session(
     }
     // After the video format: older viewers want it right after AuthResult.
     ctrl_tx.send(&tell_permissions(off.mask())).await?;
+    // The token for reconnecting by itself after a network loss: to a first
+    // viewer that does (Hello.auto_reconnect), in sessions through the server
+    // (its ID and key are the server's word), see `resume`.
+    if let Some(g) = gate.filter(|g| !g.request.join && g.local.is_none() && g.auto_reconnect.load(Ordering::Relaxed))
+        && let Some(key) = g.viewer_key
+    {
+        // A reopened session keeps how the first one was let in.
+        let resumed = g.resumed.lock().expect("resumed").as_ref().map(|b| b.access);
+        let access = resumed.unwrap_or_else(|| *g.access.lock().expect("access"));
+        let profile_off = g.profile_off.load(Ordering::Relaxed);
+        let token = g.ctx.resume.issue(g.session_id, &g.request.viewer_id, key, access, profile_off, off.clone());
+        let valid_s = crate::resume::RESUME_VALID.as_secs() as u32;
+        ctrl_tx.send(&control(Msg::ResumeToken(nuvira_proto::v1::ResumeToken { token, valid_s }))).await?;
+        tracing::debug!("reconnection token sent");
+    }
     // Whether the computer will be locked at the end (after VideoFormat: the viewer
     // reads that first).
     if let Some(g) = gate.filter(|g| !g.request.join && lock::available()) {

@@ -93,6 +93,13 @@ pub static REVERSE_HOST: std::sync::OnceLock<ReverseHost> = std::sync::OnceLock:
 
 /// In place of the password: the token of a session handed over to this viewer.
 pub const HANDOVER_TOKEN: &str = "\u{1}handover:";
+/// Before the password: the token of a session lost with the network
+/// (`ResumeToken`), then a newline and the password; the viewer sends it as
+/// `Auth.resume` with `Auth.password`.
+pub const RESUME_TOKEN: &str = "\u{1}resume:";
+/// How long after a network loss the viewer tries to get its session back (the
+/// agent keeps the token as long, from when it saw the loss).
+const LOST_WAIT: Duration = Duration::from_secs(120);
 /// How long a viewer a session was handed over to keeps trying to take it.
 const TAKEOVER_WAIT: Duration = Duration::from_secs(30);
 
@@ -123,6 +130,11 @@ enum Rejoin {
     /// within 10 s; then this viewer gets a session of its own instead of joining
     /// the dead one (`Hello.waits_while_closing`).
     Closing,
+    /// The connection was lost (nothing from the agent for 10 s, a reset): the
+    /// agent keeps the session for this viewer for 2 minutes, which it reopens
+    /// with its token (`ResumeToken`, `Auth.resume`) without the person at the PC
+    /// being asked again.
+    Lost,
 }
 
 impl Rejoin {
@@ -152,6 +164,10 @@ impl Rejoin {
             // The agent refuses only while that session's viewer has been silent
             // for 3 s and ends it at 10 s: the 10 s and a margin.
             Rejoin::Closing => (Duration::from_secs(1), Duration::from_secs(1), CLOSING_WAIT),
+            // The agent may not have seen the loss yet (it ends the session at 10 s
+            // without packets): it says so ("@agent.previous_closing"), and the
+            // viewer asks again.
+            Rejoin::Lost => (Duration::from_secs(1), Duration::from_secs(2), LOST_WAIT),
         }
     }
 
@@ -171,6 +187,7 @@ impl Rejoin {
             Rejoin::Closing => {
                 ["viewer.waiting_closing", "viewer.title_closing", "viewer.closing_back", "viewer.closing_not_back"]
             }
+            Rejoin::Lost => ["viewer.waiting_lost", "viewer.title_lost", "viewer.lost_back", "viewer.lost_not_back"],
         }
     }
 
@@ -181,6 +198,7 @@ impl Rejoin {
             Rejoin::SignIn => "the sign-in",
             Rejoin::Agent => "the agent's restart",
             Rejoin::Closing => "the end of the previous session",
+            Rejoin::Lost => "the network loss",
         }
     }
 }
@@ -549,6 +567,11 @@ struct App {
     restarted: bool,
     /// What the wait in `restarting` is for.
     rejoin: Rejoin,
+    /// The agent's token for reopening this session after a network loss
+    /// (`ResumeToken`); never logged.
+    resume_token: Option<String>,
+    /// Reconnecting after a loss with this token (`Rejoin::Lost`).
+    resuming: Option<String>,
 }
 
 impl App {
@@ -662,6 +685,11 @@ impl App {
     /// Connects to the agent (again, after a restart) with the window already open.
     fn start_session(&mut self) {
         let Some((target, password)) = self.connect.clone() else { return };
+        // After a network loss: the token, then the password.
+        let password = match &self.resuming {
+            Some(token) => Some(format!("{RESUME_TOKEN}{token}\n{}", password.unwrap_or_default())),
+            None => password,
+        };
         let session = net::start(
             target,
             password,
@@ -1297,5 +1325,41 @@ mod tests {
             assert_ne!(t(key), key, "{key} exists");
         }
         assert!(tf(Rejoin::Closing.texts()[0], &[("agent", "pc-1")]).contains("pc-1"));
+    }
+
+    /// A network loss: the window says it is reconnecting and tries for the 2
+    /// minutes the agent keeps the session, with texts of its own in every
+    /// language; the token goes before the password, which follows it.
+    #[test]
+    fn a_lost_connection_is_waited_for_two_minutes() {
+        let (first, retry, wait) = Rejoin::Lost.timing();
+        assert!(first <= Duration::from_secs(2) && retry <= Duration::from_secs(2));
+        assert_eq!(wait, Duration::from_secs(120));
+        for key in Rejoin::Lost.texts() {
+            assert_ne!(t(key), key, "{key} exists");
+        }
+        assert!(tf(Rejoin::Lost.texts()[3], &[("agent", "pc-1"), ("reason", "x")]).contains("pc-1"));
+        assert_ne!(t("agent.reconnect_expired"), "agent.reconnect_expired");
+        assert_eq!(Rejoin::of_reason(&nuvira_i18n::message("@agent.reconnect_expired")), None, "an end");
+    }
+
+    /// Only a lost connection reconnects: a timeout (this side's watch or QUIC's),
+    /// a reset, the agent's own watch; not an end by either side.
+    #[test]
+    fn what_a_lost_connection_is() {
+        use quinn::{ApplicationClose, ConnectionError, VarInt};
+        let lost = |e: ConnectionError| net::connection_lost(&anyhow::Error::new(e).context("receiving video"));
+        assert!(lost(ConnectionError::TimedOut));
+        assert!(lost(ConnectionError::Reset));
+        let closed = |code: u32| ConnectionError::ApplicationClosed(ApplicationClose {
+            error_code: VarInt::from_u32(code),
+            reason: Default::default(),
+        });
+        assert!(lost(closed(nuvira_transport::liveness::SILENT_PEER_CODE)));
+        assert!(!lost(closed(0)), "a normal end");
+        assert!(!lost(ConnectionError::LocallyClosed));
+        let read = anyhow::Error::new(quinn::ReadError::ConnectionLost(ConnectionError::TimedOut));
+        assert!(net::connection_lost(&read));
+        assert!(!net::connection_lost(&anyhow::anyhow!("the session was ended at the remote computer")));
     }
 }

@@ -119,7 +119,11 @@ message SessionReport {
   // Direct connection between the two devices, or through the relay.
   bool direct = 3;
   // "permanent", "temporary", "confirmed" (password and person at the PC),
-  // "wrong_password", "not_accepted", "no_answer", or "" (never got that far).
+  // "wrong_password", "not_accepted", "no_answer", or "" (never got that far);
+  // also "profile", "support", "handover", "not_allowed", "wrong_code",
+  // "code_locked", and "reconnect" (the same viewer back after a network loss
+  // with its token, docs/55-reconnection.md) or "reconnect_expired" (back too
+  // late: it would have needed a new confirmation).
   string access = 4;
   // Files received by the agent's PC and sent from it, with their bytes.
   uint32 files_in = 5;

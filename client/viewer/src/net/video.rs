@@ -144,6 +144,7 @@ pub(super) fn decode_loop(
             let _ = proxy.send_event(NetEvent::Disconnected {
                 reason: format!("decoder not available: {e:#}"),
                 retry: false,
+                lost: false,
             });
             return;
         }
