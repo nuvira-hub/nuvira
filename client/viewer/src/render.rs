@@ -240,6 +240,122 @@ pub fn fit(fw: u32, fh: u32, sw: u32, sh: u32) -> Viewport {
 /// Size of the shader's `Params`: six f32 and two u32.
 const PARAMS_SIZE: u64 = 64;
 
+/// Size of the staging buffers of `params`.
+const STAGING_CHUNK: u64 = 4 * 1024;
+
+/// Bytes per row of a `width`-byte plane row in a staging buffer: rows copied
+/// to a texture start at multiples of 256 bytes.
+fn padded_row(width: u32) -> u32 {
+    width.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
+/// Bytes of staging buffer one `width`x`height` I420 frame takes: three planes,
+/// each starting at a multiple of 512 bytes (Direct3D 12's placement alignment).
+fn staged_size(width: u32, height: u32) -> u64 {
+    let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+    let plane = |w: u32, h: u32| (u64::from(padded_row(w)) * u64::from(h)).next_multiple_of(STAGING_ALIGN);
+    plane(width, height) + 2 * plane(cw, ch)
+}
+
+/// The shader's `Params` for the image drawn in `vp` (its texture coordinates
+/// `uv0`..`uv1`), `taps` samples per side, with the remote pointer if any.
+fn params_bytes(
+    vp: Viewport,
+    uv0: [f32; 2],
+    uv1: [f32; 2],
+    taps: u32,
+    nv12: bool,
+    cursor: Option<&CursorOverlay>,
+) -> [u8; PARAMS_SIZE as usize] {
+    let pixel = [(uv1[0] - uv0[0]) / vp.width, (uv1[1] - uv0[1]) / vp.height];
+    let (on, c) = match cursor {
+        Some(c) => (1u32, {
+            let [x, y, w, h] = c.rect;
+            let side = CURSOR_TEXTURE as f32;
+            [x, y, x + w, y + h, c.shape.width as f32 / side, c.shape.height as f32 / side]
+        }),
+        None => (0, [0.0, 0.0, 1.0, 1.0, 1.0, 1.0]),
+    };
+    let words = [uv0[0], uv0[1], uv1[0], uv1[1], pixel[0], pixel[1]]
+        .map(f32::to_bits)
+        .into_iter()
+        .chain([taps, u32::from(nv12)])
+        .chain(c.map(f32::to_bits))
+        .chain([on, 0]);
+    let mut data = [0u8; PARAMS_SIZE as usize];
+    for (to, word) in data.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        to.copy_from_slice(&word.to_le_bytes());
+    }
+    data
+}
+
+/// Alignment of each plane in the staging buffers.
+const STAGING_ALIGN: u64 = 512;
+
+/// Copies a `width`x`height` plane (`width` bytes per row) with rows `stride`
+/// bytes apart: `write(offset, row)` for each row.
+fn copy_rows(src: &[u8], width: usize, height: usize, stride: usize, mut write: impl FnMut(usize, &[u8])) {
+    for (i, row) in src.chunks_exact(width).take(height).enumerate() {
+        write(i * stride, row);
+    }
+}
+
+/// Staging buffers kept for whole frames (see [`FrameStaging`]).
+const STAGING_BUFFERS: usize = 3;
+
+/// Reused staging buffers, one whole frame each, at most [`STAGING_BUFFERS`].
+/// `Queue::write_texture` creates and destroys a staging buffer at every call,
+/// and on an Intel UHD (Direct3D 12) each costs the graphics driver memory it
+/// never gives back: ~100-200 bytes per call, ~400 per 1080p frame, +65-75 MB
+/// an hour at 60 frames a second. wgpu's `StagingBelt` reuses them too but
+/// adds buffers whenever the GPU lags and never drops them (+3.3 MB each time
+/// the NUC got busy).
+struct FrameStaging {
+    size: u64,
+    /// Each buffer with whether it is mapped and free.
+    slots: Vec<(wgpu::Buffer, Arc<std::sync::atomic::AtomicBool>)>,
+}
+
+impl FrameStaging {
+    fn new(size: u64) -> Self {
+        Self { size, slots: Vec::new() }
+    }
+
+    /// A mapped buffer for one frame: a free one, a new one while there are
+    /// fewer than [`STAGING_BUFFERS`], else one freed within a second of
+    /// waiting for the GPU. `None`: none came free.
+    fn take(&mut self, device: &wgpu::Device) -> Option<(wgpu::Buffer, Arc<std::sync::atomic::AtomicBool>)> {
+        use std::sync::atomic::Ordering;
+        let free = |slots: &[(wgpu::Buffer, Arc<std::sync::atomic::AtomicBool>)]| {
+            slots.iter().position(|(_, ready)| ready.load(Ordering::Acquire))
+        };
+        let mut found = free(&self.slots);
+        if found.is_none() && self.slots.len() < STAGING_BUFFERS && self.size > 0 {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("frame staging"),
+                size: self.size,
+                usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: true,
+            });
+            self.slots.push((buffer, Arc::new(std::sync::atomic::AtomicBool::new(true))));
+            found = Some(self.slots.len() - 1);
+        }
+        if found.is_none() {
+            let wait = wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(1)),
+            };
+            if let Err(e) = device.poll(wait) {
+                tracing::debug!("no staging buffer free: {e}");
+            }
+            found = free(&self.slots);
+        }
+        let (buffer, ready) = self.slots[found?].clone();
+        ready.store(false, Ordering::Release);
+        Some((buffer, ready))
+    }
+}
+
 struct Planes {
     width: u32,
     height: u32,
@@ -267,6 +383,13 @@ pub struct GpuRenderer {
     sampler: wgpu::Sampler,
     /// `Params` of the shader.
     params: wgpu::Buffer,
+    /// What `params` holds: rewritten only when it changes, through small
+    /// reused staging buffers (`Queue::write_buffer` would make one each time,
+    /// see [`FrameStaging`]).
+    params_data: Option<[u8; PARAMS_SIZE as usize]>,
+    params_belt: wgpu::util::StagingBelt,
+    /// The planes' staging buffers.
+    staging: FrameStaging,
     /// The remote pointer: its texture, the serial uploaded, where it goes.
     cursor_texture: wgpu::Texture,
     cursor_serial: Option<u32>,
@@ -279,9 +402,10 @@ pub struct GpuRenderer {
     /// shared textures (Windows).
     #[cfg(windows)]
     shared_luid: Option<(u32, i32)>,
-    /// The decoder's shared textures opened here, by their handle.
+    /// The decoder's shared textures opened here, by their handle, with their
+    /// bind group (made once, not at every frame).
     #[cfg(windows)]
-    opened: std::collections::HashMap<isize, wgpu::Texture>,
+    opened: std::collections::HashMap<isize, (wgpu::Texture, wgpu::BindGroup)>,
 }
 
 impl GpuRenderer {
@@ -466,6 +590,7 @@ impl GpuRenderer {
             view_formats: &[],
         });
 
+        let params_belt = wgpu::util::StagingBelt::new(device.clone(), STAGING_CHUNK);
         Ok(Self {
             surface,
             device,
@@ -475,6 +600,9 @@ impl GpuRenderer {
             layout,
             sampler,
             params,
+            params_data: None,
+            params_belt,
+            staging: FrameStaging::new(0),
             cursor_texture,
             cursor_serial: None,
             cursor: None,
@@ -621,13 +749,27 @@ impl GpuRenderer {
             if self.opened.len() > 8 {
                 self.opened.clear();
             }
-            self.opened.insert(key, texture);
+            let planes = self.planes_of(
+                shared.width,
+                shared.height,
+                texture.clone(),
+                texture.clone(),
+                texture.clone(),
+                true,
+            );
+            self.opened.insert(key, (texture, planes.bind_group));
         }
-        let texture = self.opened[&key].clone();
-        let mut planes =
-            self.planes_of(shared.width, shared.height, texture.clone(), texture.clone(), texture, true);
-        planes._shared = Some(shared.clone());
-        self.planes = Some(planes);
+        let (texture, bind_group) = self.opened[&key].clone();
+        self.planes = Some(Planes {
+            width: shared.width,
+            height: shared.height,
+            y: texture.clone(),
+            u: texture.clone(),
+            v: texture,
+            bind_group,
+            nv12: true,
+            _shared: Some(shared.clone()),
+        });
         true
     }
 
@@ -734,21 +876,81 @@ impl GpuRenderer {
             .is_some_and(|p| p.width == frame.width && p.height == frame.height && !p.nv12);
         if !fits {
             self.planes = Some(self.create_planes(frame.width, frame.height));
+            // Staging buffers of the new size: those of the old one are dropped
+            // (once the GPU is done with them).
+            self.staging = FrameStaging::new(staged_size(frame.width, frame.height));
         }
         let planes = self.planes.as_ref().expect("planes created");
         let (cw, ch) = (frame.width.div_ceil(2), frame.height.div_ceil(2));
-        for (texture, data, w, h) in [
+        let list = [
             (&planes.y, &frame.y, frame.width, frame.height),
             (&planes.u, &frame.u, cw, ch),
             (&planes.v, &frame.v, cw, ch),
-        ] {
-            self.queue.write_texture(
+        ];
+        if let Some((w, h, len)) =
+            list.iter().find_map(|&(_, d, w, h)| (d.len() < (w * h) as usize).then_some((w, h, d.len())))
+        {
+            tracing::debug!(len, w, h, "plane shorter than its size: frame not drawn");
+            return;
+        }
+        let staged = self.staging.take(&self.device).and_then(|(buffer, ready)| {
+            let mut copies = Vec::with_capacity(list.len());
+            {
+                let mut view = buffer.slice(..).get_mapped_range_mut().ok()?;
+                let mut offset = 0u64;
+                for &(texture, data, w, h) in &list {
+                    let stride = padded_row(w);
+                    let base = offset as usize;
+                    copy_rows(data, w as usize, h as usize, stride as usize, |at, row| {
+                        view.slice(base + at..base + at + row.len()).copy_from_slice(row)
+                    });
+                    copies.push((texture, offset, stride, w, h));
+                    offset = (offset + u64::from(stride) * u64::from(h)).next_multiple_of(STAGING_ALIGN);
+                }
+            }
+            buffer.unmap();
+            Some((buffer, ready, copies))
+        });
+        let Some((buffer, ready, copies)) = staged else {
+            // No staging buffer came free (the GPU is stuck): the frame goes the
+            // way that costs driver memory rather than being lost.
+            for (texture, data, w, h) in list {
+                self.queue.write_texture(
+                    texture.as_image_copy(),
+                    data,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(w),
+                        rows_per_image: Some(h),
+                    },
+                    wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                );
+            }
+            return;
+        };
+        let mut encoder =
+            self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("upload") });
+        for (texture, offset, stride, w, h) in copies {
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset,
+                        bytes_per_row: Some(stride),
+                        rows_per_image: Some(h),
+                    },
+                },
                 texture.as_image_copy(),
-                data,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
                 wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
         }
+        // Mapped again for the next frame once the GPU has copied it.
+        encoder.map_buffer_on_submit(&buffer, wgpu::MapMode::Write, .., move |result| {
+            if result.is_ok() {
+                ready.store(true, std::sync::atomic::Ordering::Release);
+            }
+        });
+        self.queue.submit([encoder.finish()]);
     }
 
     /// Where the image ends up in the window.
@@ -801,6 +1003,21 @@ impl GpuRenderer {
         };
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        // Where the image goes and the shader's parameters, written to the GPU
+        // only when they change (they seldom do: window, view or remote pointer).
+        let draw = self.planes.as_ref().and_then(|planes| {
+            let (vp, uv0, uv1) = self.viewport().visible(self.config.width, self.config.height)?;
+            let n = taps(planes.width, self.viewport().width);
+            Some((vp, params_bytes(vp, uv0, uv1, n, planes.nv12, self.cursor.as_ref())))
+        });
+        if let Some((_, data)) = &draw
+            && self.params_data.as_ref() != Some(data)
+        {
+            let size = wgpu::BufferSize::new(PARAMS_SIZE).expect("non-zero");
+            self.params_belt.write_buffer(&mut encoder, &self.params, 0, size).copy_from_slice(data);
+            self.params_data = Some(*data);
+        }
+        self.params_belt.finish_and_recall_on_submit(&encoder);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("frame"),
@@ -816,30 +1033,8 @@ impl GpuRenderer {
                 ..Default::default()
             });
             if let Some(planes) = &self.planes
-                && let Some((vp, uv0, uv1)) = self.viewport().visible(self.config.width, self.config.height)
+                && let Some((vp, _)) = draw
             {
-                let n = taps(planes.width, self.viewport().width);
-                let pixel = [(uv1[0] - uv0[0]) / vp.width, (uv1[1] - uv0[1]) / vp.height];
-                let mut data = Vec::with_capacity(PARAMS_SIZE as usize);
-                for f in [uv0[0], uv0[1], uv1[0], uv1[1], pixel[0], pixel[1]] {
-                    data.extend_from_slice(&f.to_le_bytes());
-                }
-                data.extend_from_slice(&n.to_le_bytes());
-                data.extend_from_slice(&u32::from(planes.nv12).to_le_bytes());
-                let (on, c) = match &self.cursor {
-                    Some(c) => (1u32, {
-                        let [x, y, w, h] = c.rect;
-                        let side = CURSOR_TEXTURE as f32;
-                        [x, y, x + w, y + h, c.shape.width as f32 / side, c.shape.height as f32 / side]
-                    }),
-                    None => (0, [0.0, 0.0, 1.0, 1.0, 1.0, 1.0]),
-                };
-                for f in c {
-                    data.extend_from_slice(&f.to_le_bytes());
-                }
-                data.extend_from_slice(&on.to_le_bytes());
-                data.extend_from_slice(&0u32.to_le_bytes());
-                self.queue.write_buffer(&self.params, 0, &data);
                 pass.set_viewport(vp.x, vp.y, vp.width, vp.height, 0.0, 1.0);
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &planes.bind_group, &[]);
@@ -982,5 +1177,52 @@ mod tests {
         assert_eq!(taps(1280, fitted.width), 2);
         assert_eq!(taps(1280, 1280.0), 1);
         assert_eq!(taps(3840, 640.0), 4);
+    }
+
+    #[test]
+    fn planes_fit_the_staging_buffers_with_aligned_rows() {
+        // 1920 is not a multiple of 256: rows padded to 2048, chroma 960 to 1024.
+        assert_eq!(padded_row(1920), 2048);
+        assert_eq!(padded_row(960), 1024);
+        assert_eq!(padded_row(1024), 1024);
+        assert_eq!(staged_size(1920, 1080), 2048 * 1080 + 2 * 1024 * 540);
+        // Odd sizes: chroma rounded up, every plane starting at 512 bytes.
+        let odd = staged_size(1366, 767);
+        assert_eq!(odd, (1536 * 767u64).next_multiple_of(512) + 2 * (768 * 384u64).next_multiple_of(512));
+        // A frame staged as `upload` does fits in one buffer of that size.
+        let mut used = 0u64;
+        for (w, h) in [(1366u32, 767u32), (683, 384), (683, 384)] {
+            used = used.next_multiple_of(STAGING_ALIGN) + u64::from(padded_row(w)) * u64::from(h);
+        }
+        assert!(used <= odd);
+    }
+
+    #[test]
+    fn rows_land_at_their_stride() {
+        let (w, h, stride) = (3usize, 2usize, 8usize);
+        let src = [1u8, 2, 3, 4, 5, 6];
+        let mut dst = vec![0u8; stride * h];
+        copy_rows(&src, w, h, stride, |at, row| dst[at..at + row.len()].copy_from_slice(row));
+        assert_eq!(dst, [1, 2, 3, 0, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn params_change_only_with_what_is_drawn() {
+        let vp = Viewport { x: 0.0, y: 0.0, width: 960.0, height: 540.0 };
+        let a = params_bytes(vp, [0.0, 0.0], [1.0, 1.0], 2, false, None);
+        // The same picture: the same bytes, so the buffer is not written again.
+        assert_eq!(a, params_bytes(vp, [0.0, 0.0], [1.0, 1.0], 2, false, None));
+        let word = |d: &[u8; 64], i: usize| u32::from_le_bytes(d[i * 4..i * 4 + 4].try_into().unwrap());
+        assert_eq!(f32::from_bits(word(&a, 2)), 1.0);
+        assert_eq!(f32::from_bits(word(&a, 4)), 1.0 / 960.0);
+        assert_eq!((word(&a, 6), word(&a, 7), word(&a, 14)), (2, 0, 0));
+        let shape =
+            CursorShape { serial: 1, width: 32, height: 16, hot_x: 0, hot_y: 0, rgba: Arc::new(Vec::new()) };
+        let cursor = CursorOverlay { shape, rect: [0.25, 0.5, 0.01, 0.02] };
+        let b = params_bytes(vp, [0.0, 0.0], [1.0, 1.0], 2, true, Some(&cursor));
+        assert_ne!(a, b);
+        assert_eq!((word(&b, 7), word(&b, 14)), (1, 1));
+        assert_eq!(f32::from_bits(word(&b, 8)), 0.25);
+        assert_eq!(f32::from_bits(word(&b, 12)), 32.0 / 256.0);
     }
 }
