@@ -21,6 +21,7 @@ impl App {
             Action::DrawUndo => self.undo_drawing(),
             Action::DrawClear => self.clear_drawings(),
             Action::DrawTest => self.draw_test(),
+            Action::TestPanic => panic!("test panic asked with --actions (inside the event loop)"),
             Action::ViewOnly => {
                 if !self.view_only {
                     // Before stopping sending, whatever is pressed is released.
