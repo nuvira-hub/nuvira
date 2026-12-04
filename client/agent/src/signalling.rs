@@ -577,8 +577,8 @@ pub(crate) async fn signal_loop(
                     }
                     None
                 }
-                Some(AgentCommand::ErrorReportsChoice { send, project }) => {
-                    crate::error_reports::keep_choice(ctx, send, project);
+                Some(AgentCommand::ErrorReportsChoice { send, project, stored }) => {
+                    crate::error_reports::keep_choice(ctx, send, project, stored);
                     None
                 }
                 Some(AgentCommand::SendErrorReports { reports }) => {
