@@ -48,6 +48,10 @@ struct Shared {
     stop: AtomicBool,
     captured: AtomicU64,
     skipped: AtomicU64,
+    /// Size of the first and of the latest image captured ([`pack_view`] packing):
+    /// they differ after the screen's resolution changed under the capture.
+    first_size: AtomicU64,
+    last_size: AtomicU64,
 }
 
 impl Shared {
@@ -142,6 +146,26 @@ impl Pipeline {
     }
 }
 
+impl Pipeline {
+    /// The captured images' size when it is no longer the one this capture started
+    /// with (the screen's resolution was changed at the computer, not by the session).
+    pub fn size_changed(&self) -> Option<(u32, u32)> {
+        size_changed(&self.shared)
+    }
+}
+
+fn size_changed(shared: &Shared) -> Option<(u32, u32)> {
+    let (first, last) = (shared.first_size.load(Ordering::Relaxed), shared.last_size.load(Ordering::Relaxed));
+    (first != 0 && last != first).then_some(((last >> 32) as u32, last as u32))
+}
+
+/// Notes the size of a captured image (see [`Pipeline::size_changed`]).
+fn note_size(shared: &Shared, width: u32, height: u32) {
+    let size = pack_view(width, height);
+    let _ = shared.first_size.compare_exchange(0, size, Ordering::Relaxed, Ordering::Relaxed);
+    shared.last_size.store(size, Ordering::Relaxed);
+}
+
 impl Drop for Pipeline {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
@@ -197,6 +221,7 @@ fn capture_loop(
             pixel_buffer: frame.pixel_buffer.clone(),
         };
         shared.captured.fetch_add(1, Ordering::Relaxed);
+        note_size(shared, captured.width, captured.height);
         if let Some(stats) = stats {
             stats.frames_captured.fetch_add(1, Ordering::Relaxed);
             stats.capture.record_us(nuvira_proto::now_us().saturating_sub(captured.captured_us));
@@ -657,6 +682,23 @@ mod tests {
     use anyhow::Context;
 
     use super::*;
+
+    /// The resolution changed at the computer (seen on Windows: the capture goes on
+    /// at the new size and nobody told the viewer): told once the size differs from
+    /// the first image's, however many images came before.
+    #[test]
+    fn a_new_screen_size_is_noticed() {
+        let shared = Shared::default();
+        assert_eq!(size_changed(&shared), None);
+        note_size(&shared, 1366, 768);
+        note_size(&shared, 1366, 768);
+        assert_eq!(size_changed(&shared), None);
+        note_size(&shared, 1024, 768);
+        assert_eq!(size_changed(&shared), Some((1024, 768)));
+        // Back to the size it started with: nothing to tell.
+        note_size(&shared, 1366, 768);
+        assert_eq!(size_changed(&shared), None);
+    }
 
     #[test]
     fn sizes() {

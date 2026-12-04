@@ -858,6 +858,11 @@ pub(crate) async fn run_session(
         let mut pointer_tick = tokio::time::interval(Duration::from_millis(16));
         pointer_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut changes = off.clone();
+        // The screen's resolution changed at the computer (not by this session):
+        // checked twice a second, acted on once the new size has stayed for a check.
+        let mut size_tick = tokio::time::interval(Duration::from_millis(500));
+        size_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut new_size: Option<(u32, u32)> = None;
         // Lock state last told to the viewer (macOS only: elsewhere always false).
         let mut screen_locked = false;
         // Who joined the session, told to this viewer (none in LAN sessions).
@@ -914,6 +919,29 @@ pub(crate) async fn run_session(
                         let over = nuvira_proto::v1::IdleWarning { seconds: 0 };
                         ctrl_tx.send(&control(Msg::IdleWarning(over))).await?;
                     }
+                    continue;
+                }
+                _ = size_tick.tick(), if config.synthetic.is_none() => {
+                    // The capture goes on at the new size, but the viewer, the input
+                    // and the guests still had the old one (seen on Windows,
+                    // 2026-12-04: the viewer never heard of 800x600 → 1024x768).
+                    let now = pipeline.lock().expect("pipeline").as_ref().and_then(|p| p.size_changed());
+                    let previous = std::mem::replace(&mut new_size, now);
+                    if now.is_none() || now != previous {
+                        continue;
+                    }
+                    new_size = None;
+                    let before = (display.width, display.height);
+                    info!(from = ?before, to = ?now, "the screen's resolution changed");
+                    display = reopen(&source, &pipeline, display.index, display.index).await?;
+                    ctrl_tx.send(&video_format(&display)).await?;
+                    if let Some(shared) = &shared {
+                        shared.set_display(&display);
+                    }
+                    if let Some(msg) = displays_message(config, &display) {
+                        ctrl_tx.send(&msg).await?;
+                    }
+                    let _ = screen_tx.send(screen_rect(&display));
                     continue;
                 }
                 _ = pointer_tick.tick(), if cursor_offered => {
