@@ -1002,6 +1002,69 @@ mod gate_characterisation {
         assert_eq!(authorize(&f.ctx, &req, &auth).await.result, Err(WRONG_PASSWORD.into()));
     }
 
+    /// After a network loss (2026-12-04): the token of the lost session lets the
+    /// same viewer (ID and key) back once within 2 minutes without asking the
+    /// person at the PC, with the profile's switches; otherwise the password as
+    /// usual, but never a new question: what would need one is refused.
+    #[tokio::test]
+    async fn reconnection_tokens() {
+        let mut f = fixture("resume", true, true, None);
+        let lost = |f: &Fixture, access: &'static str, profile_off: u16, age: Duration| {
+            let (switches, off) = switches::channel();
+            switches.set_offered(switches::INPUT | switches::FILES);
+            switches.set(switches::FILES, false);
+            let token = f.ctx.resume.issue("s0", VIEWER, VIEWER_KEY, access, profile_off, off);
+            assert!(f.ctx.resume.ended("s0", true, Instant::now().checked_sub(age).unwrap()));
+            token
+        };
+        let with = |token: &str, password: &str| Auth { resume: token.into(), password: password.into(), ..Default::default() };
+        let req = request(VIEWER, false);
+        // Confirmed by the person (ctx.confirm): back without a question, once.
+        let token = lost(&f, "confirmed", switches::TERMINAL, Duration::from_secs(60));
+        let access = std::sync::Mutex::new("");
+        let g = gate(&f.ctx, &req, &access, "s1");
+        assert_eq!(g.authorize(&with(&token, ""), None).await, Ok(()));
+        assert_eq!(*access.lock().unwrap(), "reconnect");
+        assert_eq!(g.profile_off.load(Ordering::Relaxed), switches::TERMINAL);
+        let back = g.resumed.lock().unwrap().clone().expect("resumed");
+        assert_eq!((back.access, back.off, back.session_id.as_str()), ("confirmed", switches::FILES, "s0"));
+        drop(g);
+        let started = f.events.try_recv().expect("session started");
+        assert!(matches!(started, AgentEvent::SessionStarted { reconnected: true, .. }));
+        assert!(f.events.try_recv().is_err(), "nobody asked");
+        // Used: the temporary password with it would need a question, refused.
+        let v = authorize(&f.ctx, &req, &with(&token, TEMPORARY)).await;
+        assert_eq!((v.result, v.access), (Err(resume::RECONNECT_EXPIRED.into()), "reconnect_expired"));
+        assert!(drain(&mut f).is_empty(), "the person at the PC is not asked");
+        // Too late (2 minutes), another viewer's ID, the same ID with another key:
+        // refused the same way, the person never asked.
+        let token = lost(&f, "confirmed", 0, resume::RESUME_VALID);
+        let v = authorize(&f.ctx, &req, &with(&token, TEMPORARY)).await;
+        assert_eq!(v.result, Err(resume::RECONNECT_EXPIRED.into()));
+        let token = lost(&f, "confirmed", 0, Duration::ZERO);
+        let v = authorize(&f.ctx, &request("999888777", false), &with(&token, TEMPORARY)).await;
+        assert_eq!(v.result, Err(resume::RECONNECT_EXPIRED.into()));
+        let access = std::sync::Mutex::new("");
+        let mut other = gate(&f.ctx, &req, &access, "s2");
+        other.viewer_key = Some([9; 32]);
+        assert_eq!(other.authorize(&with(&token, TEMPORARY), None).await, Err(resume::RECONNECT_EXPIRED.into()));
+        drop(other);
+        assert!(drain(&mut f).is_empty());
+        // Still good for the right device after those attempts.
+        assert_eq!(authorize(&f.ctx, &req, &with(&token, "")).await.access, "reconnect");
+        // A guest's request (another session in progress) is busy.
+        let token = lost(&f, "confirmed", 0, Duration::ZERO);
+        let v = authorize(&f.ctx, &request(VIEWER, true), &with(&token, "")).await;
+        assert_eq!(v.result, Err("@agent.busy".into()));
+        // Unattended: without a valid token the permanent password lets it in as usual.
+        let v = authorize(&f.ctx, &req, &with("wrong", PERMANENT)).await;
+        assert_eq!((v.result, v.access), (Ok(()), "permanent"));
+        let _ = drain(&mut f);
+        // A wrong password is a wrong password.
+        let v = authorize(&f.ctx, &req, &with("wrong", "nope")).await;
+        assert_eq!(v.result, Err(WRONG_PASSWORD.into()));
+    }
+
     #[tokio::test]
     async fn hand_over_and_ticket_follow_allow_attended() {
         let f = fixture(

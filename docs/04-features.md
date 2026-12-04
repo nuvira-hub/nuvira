@@ -17,6 +17,7 @@ Priority legend: **M** = MVP, **1** = version 1.0, **2** = later versions.
 | Several technicians on the same session | 1 |
 | Wake-on-LAN through another device on the same LAN | 1 |
 | Automatic reconnection after the remote PC restarts | M |
+| Automatic reconnection after a network loss (2 minutes, no new confirmation at the PC) | 1 |
 
 ### 4.2 Remote control
 | Feature | Priority |
