@@ -219,7 +219,7 @@ impl Control {
         }
     }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))] // used on Windows and Linux
+#[cfg_attr(not(windows), allow(dead_code))] // used on Windows
     fn message(self) -> CameraControl {
         let kind = match self {
             Control::Device(device) => camera_control::Kind::Device(device),
@@ -535,7 +535,7 @@ pub(crate) fn read_msg(r: &mut impl Read) -> std::io::Result<Option<(u8, Vec<u8>
     Ok(Some((head[0], body)))
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))] // used on Windows and Linux
+#[cfg_attr(not(windows), allow(dead_code))] // used on Windows
 fn invalid(e: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
 }
@@ -548,7 +548,7 @@ pub(crate) fn write_out(w: &mut impl Write, out: &Out) -> std::io::Result<()> {
 }
 
 /// An answer or a picture from the helper, `None` when it ended.
-#[cfg_attr(target_os = "macos", allow(dead_code))] // used on Windows and Linux
+#[cfg_attr(not(windows), allow(dead_code))] // used on Windows
 pub(crate) fn read_out(r: &mut impl Read) -> std::io::Result<Option<Out>> {
     match read_msg(r)? {
         None => Ok(None),
@@ -558,7 +558,7 @@ pub(crate) fn read_out(r: &mut impl Read) -> std::io::Result<Option<Out>> {
     }
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))] // used on Windows and Linux
+#[cfg_attr(not(windows), allow(dead_code))] // used on Windows
 pub(crate) fn write_control(w: &mut impl Write, control: Control) -> std::io::Result<()> {
     write_msg(w, PIPE_CONTROL, &control.message())
 }
