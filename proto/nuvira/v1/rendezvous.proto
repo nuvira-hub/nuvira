@@ -211,6 +211,10 @@ message Policy {
   bool no_camera = 20;
   // No saved credentials typed in sessions (S6).
   bool no_credentials = 21;
+  // No icon of the app in the notification area / menu bar / top bar: a rule of
+  // the computer, not of a session; while a session is in progress the icon is
+  // shown anyway.
+  bool no_tray = 22;
 }
 
 // ---------------------------------------------------------------------------

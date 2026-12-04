@@ -19,6 +19,11 @@ WICHTIG: Wenn du diese Richtlinie entfernst, behält der PC den letzten Wert, so
       <string id="Profile_Help">NuviraHub Pro: der Code eines Profils für angepasste Installationsprogramme deines Servers (Webkonsole, Installationsprogramme). Die PCs übernehmen Logo, Farben, Kontakte und Sprache dieses Profils vom Server.
 
 Wenn du diese Richtlinie entfernst, gilt wieder die lokale Einstellung: das Profil, mit dem der PC installiert wurde (PROFILE=), oder keines.</string>
+      <string id="SUPPORTED_NuviraHub_Tray">Eine NuviraHub-Version mit dem Symbol im Infobereich oder neuer</string>
+      <string id="NoTray">Symbol im Infobereich ausblenden</string>
+      <string id="NoTray_Help">Die NuviraHub-App zeigt kein Symbol im Infobereich der Taskleiste. Solange ein Techniker verbunden ist, wird das Symbol trotzdem angezeigt, damit die Person am PC es sieht und die Sitzung beenden kann. Das Schließen des Fensters beendet dann die App wie in Versionen ohne Symbol; der Dienst (unbeaufsichtigter Zugriff) läuft weiter.
+
+Wenn du diese Richtlinie entfernst, gilt wieder die lokale Einstellung: das Symbol wird wieder angezeigt.</string>
     </stringTable>
     <presentationTable>
       <presentation id="Server">

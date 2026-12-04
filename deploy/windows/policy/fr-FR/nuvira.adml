@@ -19,6 +19,11 @@ IMPORTANT : si tu retires cette stratégie, le PC garde la dernière valeur, sin
       <string id="Profile_Help">NuviraHub Pro : le code d'un profil de programme d'installation personnalisé de ton serveur (console web, Programmes d'installation). Les PC reçoivent du serveur le logo, les couleurs, les contacts et la langue de ce profil.
 
 Si tu retires cette stratégie, le réglage local revient : le profil avec lequel le PC a été installé (PROFILE=), ou aucun.</string>
+      <string id="SUPPORTED_NuviraHub_Tray">Une version de NuviraHub avec l'icône dans la zone de notification ou ultérieure</string>
+      <string id="NoTray">Masquer l'icône dans la zone de notification</string>
+      <string id="NoTray_Help">L'application NuviraHub n'affiche pas son icône dans la zone de notification de la barre des tâches. Pendant qu'un technicien est connecté, l'icône est affichée quand même, pour que la personne au PC la voie et puisse terminer la session. Fermer la fenêtre quitte alors l'application, comme dans les versions sans icône ; le service (accès sans surveillance) reste actif.
+
+Si tu retires cette stratégie, le réglage local revient : l'icône est de nouveau affichée.</string>
     </stringTable>
     <presentationTable>
       <presentation id="Server">

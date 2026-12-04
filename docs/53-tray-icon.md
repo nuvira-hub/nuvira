@@ -1,0 +1,200 @@
+# NuviraHub — Tray icon
+
+[← Index](README.md)
+
+The app has an icon in the **notification area** of the Windows taskbar, in the
+**menu bar** on macOS and in the **top bar or panel** on Linux (a
+StatusNotifierItem). It shows at a glance whether this computer can be reached and
+whether a technician is connected now, and its menu does the common things
+without the main window. The service's agent (unattended access) has no desktop
+and no icon: the icon is the app's, in the person's session. Plan and the
+owner's decisions: nuvira-pro `docs/internal/54-tray-icon.md`.
+
+## The icon and its menu
+
+| State | Icon | Second line of the menu |
+|---|---|---|
+| Registered on the server | the NuviraHub icon | Ready |
+| A technician is connected | with a green dot (on macOS a dot in the shape) | Session with *name* since *HH:MM* |
+| Not registered, service stopped, link with the service lost | grey and faded | Not reachable |
+
+With a customised program (NuviraHub Pro installer, [18](18-installer.md)) the
+icon is the customisation's logo and the menu uses its name. On macOS the
+standard icon is a monochrome *template* image, which follows the light or dark
+menu bar (a customised logo keeps its colours).
+
+The menu: a header with the name and the ID (not clickable), the state, then
+**Copy ID**, **Open NuviraHub**; during a session **End session** and **Chat**
+(opens the chat of the window); **Ask for support** with a NuviraHub Pro server
+that has the support queue, while the computer is reachable and no session is in
+progress (opens the window on the request form); **Quit NuviraHub**. With the
+service installed it reads "Quit NuviraHub (unattended access stays on)":
+quitting closes the app only, the service's agent keeps running and the computer
+stays reachable. Without the service the app's own agent ends with the app.
+
+Windows: a left click opens the window, a right click the menu. The icon of a new
+program sits in the overflow area (the `^`) until the person drags it next to the
+clock. macOS: a click opens the menu. Linux: the menu only (the desktops give the
+program no click of its own).
+
+The icon follows the app's state: it changes within a second of a session
+starting or ending, and within a few seconds of the service stopping or the
+server going away.
+
+## Closing the window
+
+While the icon is shown, the window's close button hides the window and the app
+keeps running (as AnyDesk and TeamViewer do). The first time, the window says so
+("NuviraHub keeps running after you close the window: its icon is in the
+notification area…") and hides after OK; this is remembered in the app's data
+folder (`tray-notice-shown`). Where no icon can be seen (the policy below, Linux
+without a StatusNotifierItem host) closing quits the app as before.
+
+## Start at sign-in
+
+On computers with unattended access installed the app starts hidden at every
+sign-in (`nuvira --hidden`: only the icon), so that the icon is always there.
+Started with `--hidden` on a computer **without** the service, the app closes at
+once (the portable use and a run-once program are never started at sign-in), and
+an app already open is left as it is.
+
+- **Windows**: `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`, value
+  `NuviraHub` = `"C:\Program Files\nuvira\nuvira.exe" --hidden`, for every user.
+  Written by `nuvira service install` (the MSI, the setup, the app's Install, and
+  every automatic update, so installations made before this version get it at
+  their next update) and removed by `service uninstall`.
+- **macOS**: the system LaunchAgent `io.github.nuvira-hub.nuvira.app-at-login`
+  (`/Library/LaunchAgents`, `RunAtLoad`, not kept alive: Quit lasts until the next
+  login), written by `nuvira service deploy` (the `.pkg`) from the next login on
+  and removed by `service deploy --remove`.
+- **Linux**: `/etc/xdg/autostart/io.github.nuvira-hub.nuvira.desktop`
+  (`Exec=/usr/bin/nuvira --hidden`) in the `.deb` and `.rpm` packages, removed
+  with them. The `tar.gz` installs no autostart entry.
+
+## Hiding the icon (organisations)
+
+The icon can be turned off for managed computers; **while a session is in
+progress it is shown anyway**, so that the person at the computer sees that
+somebody is connected and can end the session.
+
+- Local policy, read by the app every minute (a change does not restart the
+  service):
+  - Windows: Group Policy / Intune "Hide the icon in the notification area"
+    (`deploy/windows/policy`), DWORD `NoTray` = 1 under
+    `HKLM\SOFTWARE\Policies\nuvira` ([30](30-msi-deployment.md#policies-group-policy-intune));
+  - Linux: `"no_tray": true` in `/etc/nuvira/policy.json` ([34](34-linux-deployment.md#policies));
+  - macOS: key `NoTray` (boolean) in the managed preferences of
+    `io.github.nuvira-hub.nuvira` ([35](35-macos-deployment.md)).
+
+  Removing the policy brings back the local setting (the icon is shown again):
+  the app reads the value live and never saves it, as for every policy other
+  than the server and the permanent password.
+- NuviraHub Pro rule "No NuviraHub icon in the notification area" (`Policy.no_tray`,
+  field 22), a rule of the computers like `no_lan_discovery`: web console and the
+  app's administration, sent by the server with the other rules
+  (`AgentEvent::Rules.no_tray` to the app).
+
+## Linux: desktops without a host
+
+The icon needs a StatusNotifierItem host on the desktop (D-Bus
+`org.kde.StatusNotifierWatcher`): KDE Plasma, Cinnamon, XFCE, MATE, Budgie and
+Ubuntu's GNOME (its AppIndicator extension) have one. **Fedora and other stock
+GNOME desktops have none** unless the person installs the extension
+"AppIndicator and KStatusNotifierItem Support" (Fedora:
+`gnome-shell-extension-appindicator`, enabled from the next login). Without a host
+there is no icon and nothing replaces it: the app works as before (requests and
+the session strip still open the window), closing the window quits it, and its log
+says once `no StatusNotifierItem host on this desktop (stock GNOME without the
+AppIndicator extension?)`. The app checks again every 10 seconds.
+
+The icon is drawn by `libayatana-appindicator3` (loaded at run time): the `.deb`
+depends on `libayatana-appindicator3-1`, the `.rpm` on
+`libayatana-appindicator-gtk3`. The `tar.gz` starts without it: no icon, and the log
+says `no status icon: libayatana-appindicator3 is not installed`.
+
+## Code
+
+- `client/app/src/tray.rs`: the icon (Tauri `tray-icon`), its images (made at
+  start from `icons/128x128.png` or the customisation's logo), the menu, the
+  close-to-icon, `--hidden`, the policy and the Pro rule, the Linux host check.
+  `NuviraApp::update` hands it every new state; a 2 s timer looks at the language,
+  the policy (every minute) and the Linux host.
+- `client/app/ui/tray.js` and the `tray-notice` dialog in `index.html`: Chat, Ask
+  for support and the first close notice.
+- `client/service/src/policy.rs` (`no_tray`, `same_for_service`),
+  `install.rs` (Run key), `managed_mac.rs` (LaunchAgent),
+  `client/app/linux/nuvira-autostart.desktop` and `nfpm.yaml`.
+
+## Tried
+
+2026-12-04, branch `feature/tray-icon` over 0.99.8, sessions opened from the NUC
+with `nuvira viewer <ID> --view-only --duration N`. Every machine was put back to
+the official 0.99.8 afterwards.
+
+- **Windows 10, PC-LABORATORIO** (the branch's `service install` over its 0.99.8
+  service, NAS server; Italian): the icon in the overflow area; menu "NuviraHub —
+  ID 260 905 122 / Pronto / Copia ID / Apri NuviraHub / Chiedi assistenza (Pro
+  server with the queue) / Esci da NuviraHub (l'accesso non presidiato resta
+  attivo)". Session: state "Sessione con PC-STUDIO-NUC dalle 12:30" and the green
+  dot within a second of the viewer connecting, Termina sessione and Chat in the
+  menu, Chiedi assistenza gone; **End session** closed the viewer ("closed by the
+  remote computer" 35 s into a 180 s session); **Chat** opened the chat with the
+  field focused; **Ask for support** opened the form with the name field focused;
+  **Copy ID** put `260905122` on the clipboard; a left click opened the window;
+  **Quit** closed the app with `service run` and the agent still running. Service
+  stopped: grey icon and "Non raggiungibile" at once, Ready again 2 s after it
+  started. Close button: the notice once (text checked through WebView2's DevTools),
+  OK hid the window (process still running), Open from the menu brought it back, a
+  second close hid it without the notice. `--hidden`: window hidden, icon there; a
+  second `--hidden` start left it hidden and closed. Run key written by
+  `service install` and removed by `service uninstall`; `--hidden` without the
+  service: closed at once ("started hidden without the service installed").
+  Policy `NoTray` = 1: icon hidden within the minute, shown during a session and
+  hidden again at its end, closing the window quit the app; setting and removing it
+  did not restart the service. Customisation (a `branding.json` with an orange logo
+  and name "Rossi IT"): the logo as the icon, "Rossi IT — Pronto" as the tooltip,
+  "Apri Rossi IT", "Esci da Rossi IT…".
+- **Windows 11, PC-LENOVO-ALE** (the branch's `service install` over its 0.99.8
+  service, NAS server; Italian; 1366x768 at 100 % and 125 %, the panel's maximum):
+  the app started with `--hidden` (no window) and its icon in the overflow area;
+  pinned next to the clock as well. Light and dark taskbar at 100 % and 125 %:
+  normal, green-dot and grey icons all legible (screenshots); the menu follows the
+  apps' light or dark mode. Menu "NuviraHub — ID 741 252 830 / Pronto / Copia ID /
+  Apri NuviraHub / Chiedi assistenza / Esci da NuviraHub (l'accesso non presidiato
+  resta attivo)"; tooltip "NuviraHub — Pronto". Session from the NUC: "Sessione con
+  PC-STUDIO-NUC dalle 13:44" and the green dot within 2 s of accepting, Termina
+  sessione and Chat in the menu; **Chat** opened the chat with the field focused;
+  **End session** closed the viewer ("closed by the remote computer"); the icon
+  back to Ready within a second of the session ending (from the menu or from the
+  viewer). Service stopped: grey and "Non raggiungibile" within a few seconds,
+  Ready again 2 s after the start. **Copy ID** put `741252830` on the clipboard; a
+  left click and **Open** showed the window; **Ask for support** opened the form
+  with the name field focused. Close button: the notice once, OK hid the window, a
+  second close hid it without the notice. **Quit** closed the app with the
+  service's agent running. `NoTray` = 1: icon gone in about a minute (also from the
+  overflow area), shown with the green dot during a session and hidden again after
+  it, closing the window quit the app, the service's process unchanged; removing
+  the policy brought the icon back within a minute. As with other programs'
+  icons (WireGuard checked), Windows 11 may draw the icon's tooltip over its open
+  menu while the pointer stays on the icon.
+- **Fedora 44 GNOME (stock), VM .49** (the branch's `.rpm`, managed installation on
+  the public server): the package pulled `libayatana-appindicator-gtk3`; no icon
+  and the log line `no StatusNotifierItem host on this desktop…`, the app connected
+  to the service as usual. With `gnome-shell-extension-appindicator` installed and
+  enabled and a restart (automatic login): the app started by the autostart entry
+  (`/usr/bin/nuvira --hidden`), "status icon shown", the item registered with the
+  watcher; menu read over D-Bus (dbusmenu) in every state; a session from the NUC
+  showed "Sessione con PC-STUDIO-NUC dalle 12:49" with End session and Chat; End
+  session clicked through dbusmenu closed the viewer; Quit left the agent running.
+  Extension and libraries removed again, official 0.99.8 back (`rpm -qa` identical).
+  The `tar.gz` program without libayatana: no icon, the log line, no crash.
+- **Kubuntu 26.04 KDE Plasma Wayland, VM .187** (the branch's `.deb`, managed on the
+  NAS server): after a restart the icon in the panel (screenshot), window hidden,
+  menu with "Chiedi assistenza". `policy.json` with `no_tray`: icon gone from the
+  panel (item Passive), back with the green dot during a session, hidden again
+  after End session from the menu; removing `no_tray` alone brought it back without
+  restarting the service. Quit left the agent running.
+
+Also tried on 2026-12-04: **Ubuntu 26.04 GNOME Wayland** (the AppIndicator extension Ubuntu ships): icon in the top bar, menu, session state, close notice, `--hidden` started by the autostart entry after a reboot with automatic login, `no_tray` in `/etc/nuvira/policy.json` (hidden in 45 s without restarting the agent, shown during a session, back 34 s after the file was removed), also with the managed installation; the **Pro rule `no_tray` end to end** with a Pro server built from main: hidden within a second, shown during a session, back when the rule is off, no agent restart. GNOME Shell logs "unable to update icon: GdkPixbuf.PixbufError" at each icon change (Ubuntu's extension; the right icon is shown).
+
+Not tried: **macOS** (no Mac available: template icon, menu bar, the pkg's LaunchAgent and `NoTray` are untested); a real sign-out and sign-in on Windows (the Run key was checked and `--hidden` started by hand: PC-LABORATORIO is in use by its owner, and the Lenovo's account is a Microsoft account signed in with Windows Hello only); 150 % scale (the Lenovo's panel stops at 125 %); Mint Cinnamon (the Mint VM was in use by other tests).

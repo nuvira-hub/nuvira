@@ -297,6 +297,9 @@ pub enum AgentEvent {
         /// The computer is never announced on the local network.
         #[serde(default)]
         lan_off: bool,
+        /// The app shows no tray icon (except during a session).
+        #[serde(default)]
+        no_tray: bool,
     },
     /// State of this device's support request (support queue, NuviraHub Pro):
     /// its place in the queue, who took it, or closed.

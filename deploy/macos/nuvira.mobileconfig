@@ -49,6 +49,9 @@
 			     (Mac mini, Mac Studio) used with an Italian, German, French... layout -->
 			<key>Keyboard</key>
 			<string>auto</string>
+			<!-- true: no menu bar icon of the app, except during a session -->
+			<key>NoTray</key>
+			<false/>
 		</dict>
 		<dict>
 			<key>PayloadType</key>

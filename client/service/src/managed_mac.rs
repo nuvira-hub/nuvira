@@ -46,6 +46,8 @@ pub const PUBLIC_DIR: &str = "/Library/Application Support/io.github.nuvira-hub.
 pub const STATE_FILE: &str = "/Library/Application Support/io.github.nuvira-hub.nuvira/managed.json";
 pub const DAEMON_LABEL: &str = "io.github.nuvira-hub.nuvira.managed";
 pub const AGENT_LABEL: &str = "io.github.nuvira-hub.nuvira.managed-agent";
+/// The app started hidden at every login, for its menu bar icon (tray icon).
+pub const APP_LABEL: &str = "io.github.nuvira-hub.nuvira.app-at-login";
 const BUNDLE_ID: &str = "io.github.nuvira-hub.nuvira";
 const LOG: &str = "/Library/Logs/NuviraHub/managed.log";
 const SESSION_PREFIX: &str = "nuvira-session-";
@@ -57,6 +59,42 @@ fn daemon_plist() -> PathBuf {
 
 fn agent_plist() -> PathBuf {
     PathBuf::from(format!("/Library/LaunchAgents/{AGENT_LABEL}.plist"))
+}
+
+fn app_plist() -> PathBuf {
+    PathBuf::from(format!("/Library/LaunchAgents/{APP_LABEL}.plist"))
+}
+
+/// The app, hidden (`--hidden`: only its menu bar icon), at every person's login.
+/// Not kept alive: Quit in the icon's menu quits it until the next login.
+fn app_definition(exe: &Path) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+         <plist version=\"1.0\">
+<dict>
+         	<key>Label</key>
+	<string>{APP_LABEL}</string>
+         	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>{BUNDLE_ID}</string>
+	</array>
+         	<key>ProgramArguments</key>
+	<array>
+		<string>{exe}</string>
+		<string>--hidden</string>
+	</array>
+         	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+         	<key>ProcessType</key>
+	<string>Interactive</string>
+         	<key>RunAtLoad</key>
+	<true/>
+         </dict>
+</plist>
+",
+        exe = xml(&exe.display().to_string()),
+    )
 }
 
 pub fn installed() -> bool {
@@ -255,6 +293,10 @@ pub fn deploy(opts: DeployOptions) -> Result<Deployed> {
         warn!("virtual keyboard for the lock screen not installed: {e:#}");
     }
     write_public(&agent_plist(), &agent_definition(&exe))?;
+    // From the next login (not started now: the person may have the app open).
+    if let Err(e) = write_public(&app_plist(), &app_definition(&exe)) {
+        warn!("app not started at login: {e:#}");
+    }
     write_public(&daemon_plist(), &daemon_definition(&exe))?;
     // The daemon last: it hands the ID to whoever is in front of the Mac.
     let _ = launchctl(&["bootout", &format!("system/{DAEMON_LABEL}")]);
@@ -280,7 +322,7 @@ pub fn remove() -> Result<()> {
     if let Err(e) = signin::remove(true) {
         errors.push(format!("sign-in screen: {e:#}"));
     }
-    let files = [daemon_plist(), agent_plist(), PathBuf::from(STATE_FILE)];
+    let files = [daemon_plist(), agent_plist(), app_plist(), PathBuf::from(STATE_FILE)];
     for path in files.into_iter().chain(crate::branding::installed_files()) {
         match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => errors.push(format!("{}: {e}", path.display())),
@@ -486,7 +528,7 @@ pub fn run() -> Result<()> {
         }
         if Instant::now() >= next_policy_check {
             next_policy_check = Instant::now() + Duration::from_secs(60);
-            if crate::policy::read() != policy {
+            if !crate::policy::read().same_for_service(&policy) {
                 // Started again by launchd within 5 s, with the new settings.
                 info!("the organisation's profile changed: starting again with it");
                 return Ok(());

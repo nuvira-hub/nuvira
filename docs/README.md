@@ -49,3 +49,4 @@
 | 50 | [Drawing on the remote screen](50-drawing.md) | The technician's pen: pen, highlighter, arrow, shapes, text, eraser, shown on the controlled screen on top of everything (Windows, macOS, X11, Wayland), fading unless kept |
 | 51 | [Remote camera](51-remote-camera.md) | The technician sees the controlled computer's camera (view only), after the person there allows it every time; capture per OS, switch, setting, Pro rule |
 | 52 | [Saved credentials](52-saved-credentials.md) | NuviraHub Pro: a password kept by the server typed by the agent into the sign-in screen or a UAC prompt without the technician seeing it; Windows only, the checks before typing (UI Automation), switch, Pro rule |
+| 53 | [Tray icon](53-tray-icon.md) | The app's icon in the notification area, menu bar or top bar: state, session, menu (End session, Chat, Quit), close to the icon, start hidden at sign-in, policy and Pro rule `no_tray`, Linux without a StatusNotifierItem host |
