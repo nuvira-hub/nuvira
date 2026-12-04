@@ -1,6 +1,8 @@
 //! nuvira-agent: the controlled device from the command line (see `nuvira_agent::cli`).
 
 fn main() -> anyhow::Result<()> {
+    // Started by the service, `NUVIRA_DATA_DIR` is its data folder (ProgramData on Windows).
+    nuvira_crashlog::install("agent", env!("CARGO_PKG_VERSION"), nuvira_transport::identity::data_dir);
     // macOS: the black screens of privacy mode are this program started again.
     nuvira_input::privacy::overlay_if_asked();
     // macOS: the wallpaper's helper (see nuvira_capture::wallpaper).

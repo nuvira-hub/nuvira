@@ -96,6 +96,10 @@ struct Args {
     #[arg(long)]
     actual_size: bool,
 
+    /// Tests: the session window's size when it opens, in points (default 1280x720).
+    #[arg(long, hide = true, value_name = "WxH", value_parser = parse_window_size)]
+    window_size: Option<(f64, f64)>,
+
     /// Turns on privacy mode as soon as connected, when the agent has it (also from the toolbar).
     #[arg(long)]
     privacy: bool,
@@ -432,6 +436,8 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
             }
         }),
         view: render::View { actual: args.actual_size, ..Default::default() },
+        auto_size: Default::default(),
+        window_size: args.window_size.unwrap_or((1280.0, 720.0)),
         window: None,
         renderer: None,
         toolbar: None,
@@ -506,6 +512,13 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
     drop(app.window.take());
     drop(app);
     Ok(())
+}
+
+/// `--window-size`: WxH in points.
+fn parse_window_size(text: &str) -> Result<(f64, f64), String> {
+    let (w, h) = text.split_once('x').ok_or("expected WxH")?;
+    let parse = |v: &str| v.trim().parse::<f64>().ok().filter(|v| *v >= 100.0).ok_or("bad size");
+    Ok((parse(w)?, parse(h)?))
 }
 
 /// `--actions`: toolbar actions with the second they are sent at.

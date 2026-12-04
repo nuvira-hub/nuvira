@@ -2,6 +2,9 @@
 
 #[cfg(windows)]
 fn main() -> anyhow::Result<()> {
+    // As a service `NUVIRA_DATA_DIR` is set to ProgramData\nuvira before it does
+    // anything else; the folder is asked for at the time of the panic.
+    nuvira_crashlog::install("service", env!("CARGO_PKG_VERSION"), nuvira_transport::identity::data_dir);
     nuvira_service::run(std::env::args_os())
 }
 
