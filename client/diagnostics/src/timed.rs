@@ -66,6 +66,7 @@ pub(crate) fn ole_date_to_unix(date: f64) -> i64 {
 
 /// Unix seconds of a file's modification time (0 when it cannot be read).
 #[cfg(unix)]
+#[cfg_attr(target_os = "macos", allow(dead_code))] // used on Windows and Linux
 pub(crate) fn mtime(path: &str) -> i64 {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
