@@ -103,3 +103,11 @@ Then, on 2026-11-28, from 0.99.3 to 0.99.5 on the same client:
   - The client registered again with the same ID 447 327 309.
   - From the web client, a wrong password was refused and the policy's password opened a session.
   - Since the program was already 0.99.5, this only checked that the package's registration moved on, as with the 0.99.2 test package.
+
+## Tests of 2026-12-04 (removing a policy)
+
+On the test domain (W11-NUVIRATEST in the GPO "NuviraHub deployment"), with a debug build of the branch over the installed 0.99.6, a local profile in `service.json` (as `PROFILE=`), a customised installer's `branding.json` ("Installer Own") and two profiles on the NAS Pro server ("Local", "GPO"):
+
+- **Group Policy.** The GPO set Server, ServerKey, a new PasswordHash and Profile, `gpupdate /target:computer /force`: within a minute the service started again with the GPO's server, key and hash in `service.json`, its own profile left as it was, the GPO profile's customisation in `branding.json` and the installer's in `branding.local.json`. Profile removed from the GPO: `back to the local setting Profile=<local>`, the local profile's customisation fetched. Server, ServerKey and PasswordHash removed from the GPO: the registry values gone, `keeping Server=… / ServerKey=… / PasswordHash=…` in the log and in `service.json`; from another PC of the domain a viewer got in with the GPO's password ("access with the permanent password"), a wrong one did not.
+- **Plain registry values** (`reg add` / `reg delete` under `HKLM\SOFTWARE\Policies\nuvira`), with no local profile: all four applied (another server string drops the remembered key, the policy's key then put); all four deleted: server, key and hash kept, `back to the local setting Profile=(none)`, and the installer's own customisation back in `branding.json`.
+- Afterwards the GPO, the registry, the program (0.99.6), `service.json` and the ID put back as they were.

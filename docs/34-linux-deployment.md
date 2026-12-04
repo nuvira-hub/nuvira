@@ -115,3 +115,7 @@ Seen on the way, not about this: a viewer started on Kubuntu after a restart wai
 
 - Macs: the same through a `.pkg` and a `.mobileconfig` profile (see nuvira-pro/docs/internal/30-platform-parity.md).
 - The device key in `/var/lib/nuvira` is protected with systemd-creds (TPM 2.0 when present, plus the host key); the copies handed to the sessions are plain files of that person only ([36](36-device-key.md)).
+
+## Test of 2026-12-04 (removing a key of policy.json)
+
+Ubuntu 26.04 VM, debug build of the branch, `deploy --server <NAS>:21116`, NAS Pro server with two profiles ("Local", "GPO"). `policy.json` with server, key, hash and profile: applied within a minute, the GPO profile's customisation fetched, `signin.json` without the policy's profile. `profile` removed with no local profile: `back to the local setting profile=(none)`, `branding.json` gone. `deploy --profile <local>`, then the policy's profile again: the policy's wins; removed: the local one and its customisation back. The file deleted: `keeping server / server_key / password_hash`, the values in `signin.json`, `service.env`, `managed.json` and in the agent's copy; the local profile back. Afterwards removed and the person's own installation put back.
