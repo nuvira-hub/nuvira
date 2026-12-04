@@ -12,8 +12,8 @@ use tracing::{info, warn};
 
 use crate::{
     AgentEvent, CODE_MAX_WRONG, CODE_REQUIRED, CODE_WINDOW, CONFIRM_TIMEOUT, ENDED_AT_COMPUTER, NOT_ALLOWED,
-    RESTART_GIVEN_UP, Request, SessionContext, WRONG_PASSWORD, access, control, guesses, merge_limits, resume,
-    same_secret, shared, stats, switches,
+    RESTART_GIVEN_UP, Request, SessionContext, WRONG_PASSWORD, access, control, guesses, merge_limits,
+    resume, same_secret, shared, stats, switches,
 };
 
 /// Checks the viewer's `Auth`. When the computer also wants a two-factor code and
@@ -369,10 +369,15 @@ impl Gate<'_> {
             return None;
         }
         let now = Instant::now();
-        let back = match ctx.resume.take(&self.request.viewer_id, self.viewer_key.as_ref(), &auth.resume, now) {
+        let back = match ctx.resume.take(&self.request.viewer_id, self.viewer_key.as_ref(), &auth.resume, now)
+        {
             Ok(back) => back,
             Err(why) => {
-                info!(viewer = self.request.viewer_id, ?why, "reconnection token not taken: the password is checked instead");
+                info!(
+                    viewer = self.request.viewer_id,
+                    ?why,
+                    "reconnection token not taken: the password is checked instead"
+                );
                 return None;
             }
         };
@@ -400,7 +405,10 @@ impl Gate<'_> {
     /// the PC to confirm it: refused, the person is not asked (the time for a
     /// reconnection without a question is over, or the token was not good).
     fn reconnect_expired(&self) -> Result<(), String> {
-        info!(viewer = self.request.viewer_id, "reconnection after the loss refused: it would need a new confirmation");
+        info!(
+            viewer = self.request.viewer_id,
+            "reconnection after the loss refused: it would need a new confirmation"
+        );
         *self.access.lock().expect("access") = "reconnect_expired";
         Err(resume::RECONNECT_EXPIRED.into())
     }
@@ -1017,7 +1025,11 @@ mod gate_characterisation {
             assert!(f.ctx.resume.ended("s0", true, Instant::now().checked_sub(age).unwrap()));
             token
         };
-        let with = |token: &str, password: &str| Auth { resume: token.into(), password: password.into(), ..Default::default() };
+        let with = |token: &str, password: &str| Auth {
+            resume: token.into(),
+            password: password.into(),
+            ..Default::default()
+        };
         let req = request(VIEWER, false);
         // Confirmed by the person (ctx.confirm): back without a question, once.
         let token = lost(&f, "confirmed", switches::TERMINAL, Duration::from_secs(60));
@@ -1047,7 +1059,10 @@ mod gate_characterisation {
         let access = std::sync::Mutex::new("");
         let mut other = gate(&f.ctx, &req, &access, "s2");
         other.viewer_key = Some([9; 32]);
-        assert_eq!(other.authorize(&with(&token, TEMPORARY), None).await, Err(resume::RECONNECT_EXPIRED.into()));
+        assert_eq!(
+            other.authorize(&with(&token, TEMPORARY), None).await,
+            Err(resume::RECONNECT_EXPIRED.into())
+        );
         drop(other);
         assert!(drain(&mut f).is_empty());
         // Still good for the right device after those attempts.

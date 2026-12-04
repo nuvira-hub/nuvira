@@ -56,7 +56,11 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   (`nuvira_transport::liveness`; the window closes with the code the agent reads
   as a loss). The agent then keeps the token for 2 minutes (`client/agent/src/resume.rs`).
 - The window connects again every 2 s with the token and its password
-  (`Auth.resume`, `Rejoin::Lost` in `client/viewer/src/lib.rs`). The agent takes
+  (`Auth.resume`, `Rejoin::Lost` in `client/viewer/src/lib.rs`). A request the
+  server hands to the agent's old connection (dead with the cut, not yet
+  replaced) gets no answer: the window asks again after 10 s, and the server
+  (from this version) sends such a request again on the agent's new connection
+  and answers at once when the agent's connection goes away. The agent takes
   the token once, only from the same device (its ID and key as the server vouched
   for them) and only within the 2 minutes: then the session starts with access
   `reconnect`, the person's switches as they were, no question. An agent that
@@ -71,6 +75,66 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
 
 See [11-protocol.md](11-protocol.md) (section 6, 2026-12-04).
 
-## Tests
+## Tests (2026-12-04)
 
-See below (live tests of 2026-12-04).
+Unit tests: `resume::tests` (256-bit token, a new one per session, only after
+the loss, once, expiry at 2 minutes, another ID or key or none refused and the
+token kept for the right one, a normal end or a newer session leaves nothing),
+`gate_characterisation::reconnection_tokens` (attended session back without a
+question with the profile's and the person's switches; used, late, another
+viewer, another key: refused with `@agent.reconnect_expired` and nobody asked;
+a guest's request busy; the permanent password without a valid token as usual),
+`ipc::tests::a_reconnection_is_told_once`, the viewer's `what_a_lost_connection_is`,
+`a_lost_connection_is_waited_for_two_minutes`, `the_token_goes_with_the_password`,
+and on the server `TestPendingRequestFollowsTheAgentsNewConnection` (fails
+without the fix).
+
+Live, branch `fix/auto-reconnect`, viewer on the NUC (Windows 11, `--duration`,
+view only) through the NAS server (the released server, without the server fix:
+the viewer's 10 s route wait is what got it through):
+
+- **Agent on the Ubuntu 26.04 VM (GNOME Wayland)**, the branch's agent with
+  `--ipc` and a permanent password, its own ID; the network cut with an
+  nftables rule on the VM dropping UDP to and from the server and the NUC (SSH
+  untouched), removed after the cut:
+  - unattended: 5 s, the session simply went on; 15 s, the window said
+    "riconnessione in corso…" 9.3 s after the cut and was back 11 s after the
+    network returned (one 10 s wait for a route the old connection swallowed),
+    access `reconnect` (was `permanent`), the app told `reconnected: true`;
+    60 s with the window resized by hand before the cut, back 4 s after the
+    network returned, the window kept the size given by hand (984x661);
+    130 s: the agent refused the token (`Expired`) and the window's last attempt,
+    still within its own 2 minutes, got in with the permanent password (no
+    question needed for unattended access).
+  - confirmed at the computer (temporary password; first a stand-in for the app
+    on the agent's socket answering the question, "files" switched off during
+    the session): 15 s and 60 s back with no new question, "files" still off
+    after the 15 s one; 130 s: `@agent.reconnect_expired`, nobody asked, the
+    window closed with "Non è stato possibile ripristinare la connessione con
+    VM-Ubuntu-NuviraHub entro 2 minuti. Ricollegati: se la sessione era stata
+    accettata da chi è al computer, servirà una nuova conferma. (accesso
+    negato: è passato troppo tempo dalla perdita della connessione: …)".
+  - the branch's own app on the VM's desktop in place of the stand-in: "Accetta"
+    clicked in its question, 15 s cut, back 10 s after the network returned
+    without a question, and the session strip said "Il tecnico si è
+    ricollegato" with "Modifiche (1)".
+  - another device: viewer A's token kept with `NUVIRA_TEST_RESUME_TOKEN`, A
+    killed (its session lost); viewer B (another key, another ID) presenting it
+    with the right temporary password was refused (`WrongViewer`, then
+    `@agent.reconnect_expired`, nobody asked); A presenting it got the session
+    back without a question; A presenting it again was refused (used).
+  - recording on (`--record`): one file before the loss and one after.
+  - the token never appeared in the agent's, the viewer's or the app's logs.
+- **Agent on PC-LABORATORIO (Windows 10)**, the branch's CLI agent in mrbla's
+  session (permanent password): Windows' firewall applies a new rule only to
+  new flows, so a rule (by program or by address) did not cut the session in
+  progress; the loss was made by freezing the viewer process on the NUC
+  (NtSuspendProcess) for the time of the cut, which the agent sees exactly as
+  a network loss (its signalling to the server stays up, so this does not test
+  the agent's own reconnection to the server): 15 s, 60 s back 2 s after the
+  viewer woke with the token; 130 s, token `Expired`, in with the permanent
+  password.
+
+Not tried: macOS (agent and viewer), a confirmed session with a Windows agent
+and its app, the server fix live (needs the NAS server updated), a cut of the
+Windows agent's own network.

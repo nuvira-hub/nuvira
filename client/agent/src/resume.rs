@@ -123,7 +123,11 @@ impl Resumes {
     /// Whether `viewer_id`'s own session is the one in progress, its end not
     /// seen yet: the viewer came back before the agent noticed the loss.
     pub(crate) fn still_running(&self, viewer_id: &str) -> bool {
-        self.slot.lock().expect("resume").as_ref().is_some_and(|e| e.lost.is_none() && e.viewer_id == viewer_id)
+        self.slot
+            .lock()
+            .expect("resume")
+            .as_ref()
+            .is_some_and(|e| e.lost.is_none() && e.viewer_id == viewer_id)
     }
 
     /// The token presented by `viewer_id` with key `viewer_key`: the session it
@@ -145,12 +149,19 @@ impl Resumes {
             *slot = None;
             return Err(Refused::Expired);
         }
-        let same_key = viewer_key.is_some_and(|k| crate::same_secret(&nuvira_secret::hex(k), &nuvira_secret::hex(&entry.viewer_key)));
+        let same_key = viewer_key.is_some_and(|k| {
+            crate::same_secret(&nuvira_secret::hex(k), &nuvira_secret::hex(&entry.viewer_key))
+        });
         if entry.viewer_id != viewer_id || !same_key {
             return Err(Refused::WrongViewer);
         }
         let entry = slot.take().expect("checked above");
-        Ok(Resumed { access: entry.access, profile_off: entry.profile_off, off, session_id: entry.session_id })
+        Ok(Resumed {
+            access: entry.access,
+            profile_off: entry.profile_off,
+            off,
+            session_id: entry.session_id,
+        })
     }
 }
 
@@ -193,8 +204,15 @@ mod tests {
         drop(switches);
         assert!(!r.still_running("111"));
         let back = r.take("111", Some(&KEY), &token, t0 + Duration::from_secs(60)).expect("reopened");
-        assert_eq!(back, Resumed { access: "confirmed", profile_off: 0, off: switches::FILES, session_id: "s1".into() });
-        assert_eq!(r.take("111", Some(&KEY), &token, t0 + Duration::from_secs(61)), Err(Refused::Unknown), "used");
+        assert_eq!(
+            back,
+            Resumed { access: "confirmed", profile_off: 0, off: switches::FILES, session_id: "s1".into() }
+        );
+        assert_eq!(
+            r.take("111", Some(&KEY), &token, t0 + Duration::from_secs(61)),
+            Err(Refused::Unknown),
+            "used"
+        );
     }
 
     /// Two minutes after the loss it is worthless, also from the right viewer.
