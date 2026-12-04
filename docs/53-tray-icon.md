@@ -150,6 +150,29 @@ the official 0.99.8 afterwards.
   did not restart the service. Customisation (a `branding.json` with an orange logo
   and name "Rossi IT"): the logo as the icon, "Rossi IT — Pronto" as the tooltip,
   "Apri Rossi IT", "Esci da Rossi IT…".
+- **Windows 11, PC-LENOVO-ALE** (the branch's `service install` over its 0.99.8
+  service, NAS server; Italian; 1366x768 at 100 % and 125 %, the panel's maximum):
+  the app started with `--hidden` (no window) and its icon in the overflow area;
+  pinned next to the clock as well. Light and dark taskbar at 100 % and 125 %:
+  normal, green-dot and grey icons all legible (screenshots); the menu follows the
+  apps' light or dark mode. Menu "NuviraHub — ID 741 252 830 / Pronto / Copia ID /
+  Apri NuviraHub / Chiedi assistenza / Esci da NuviraHub (l'accesso non presidiato
+  resta attivo)"; tooltip "NuviraHub — Pronto". Session from the NUC: "Sessione con
+  PC-STUDIO-NUC dalle 13:44" and the green dot within 2 s of accepting, Termina
+  sessione and Chat in the menu; **Chat** opened the chat with the field focused;
+  **End session** closed the viewer ("closed by the remote computer"); the icon
+  back to Ready within a second of the session ending (from the menu or from the
+  viewer). Service stopped: grey and "Non raggiungibile" within a few seconds,
+  Ready again 2 s after the start. **Copy ID** put `741252830` on the clipboard; a
+  left click and **Open** showed the window; **Ask for support** opened the form
+  with the name field focused. Close button: the notice once, OK hid the window, a
+  second close hid it without the notice. **Quit** closed the app with the
+  service's agent running. `NoTray` = 1: icon gone in about a minute (also from the
+  overflow area), shown with the green dot during a session and hidden again after
+  it, closing the window quit the app, the service's process unchanged; removing
+  the policy brought the icon back within a minute. As with other programs'
+  icons (WireGuard checked), Windows 11 may draw the icon's tooltip over its open
+  menu while the pointer stays on the icon.
 - **Fedora 44 GNOME (stock), VM .49** (the branch's `.rpm`, managed installation on
   the public server): the package pulled `libayatana-appindicator-gtk3`; no icon
   and the log line `no StatusNotifierItem host on this desktop…`, the app connected
@@ -171,7 +194,9 @@ the official 0.99.8 afterwards.
 Not tried: **macOS** (no Mac available: template icon, menu bar, the pkg's
 LaunchAgent and `NoTray` are untested); a real sign-out and sign-in on Windows (the
 Run key was checked and `--hidden` started by hand: PC-LABORATORIO is in use by its
-owner); the Pro rule `no_tray` end to end (the NAS Pro server runs the released
-version; the console and storage are covered by the Pro tests, the app's handling
-by the same code as the local policy); Windows 11, 150 % scale and dark/light
-taskbar; Mint Cinnamon and Ubuntu GNOME (.197 and .41 were in use by other tests).
+owner, and the Lenovo's account is a Microsoft account signed in with Windows Hello
+only, so a test could not sign in again after signing out); the Pro rule `no_tray`
+end to end (the NAS Pro server runs the released version; the console and storage
+are covered by the Pro tests, the app's handling by the same code as the local
+policy); 150 % scale (the Lenovo's panel stops at 125 %); Mint Cinnamon and Ubuntu
+GNOME (.197 and .41 were in use by other tests).
