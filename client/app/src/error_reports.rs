@@ -96,20 +96,26 @@ pub(crate) fn set_server_rules(app: &AppHandle, rules: Rules) {
 
 /// The choice kept by the agent: the service's copy (written by the setup or
 /// the MSI) when the person has made none yet, or when it is the installation's
-/// (`installer`: the boxes of a setup run after the person's choice). The
-/// service's data folder is readable only by administrators, so it comes
-/// through the agent.
-pub(crate) fn agents_choice(app: &AppHandle, send: bool, project: bool, installer: bool) {
+/// (`installer`: the boxes of a setup run after the person's choice); and its
+/// installation ID while both send, so that the app's reports and the service's
+/// are one installation. The service's data folder is readable only by
+/// administrators, so it comes through the agent.
+pub(crate) fn agents_choice(
+    app: &AppHandle,
+    send: bool,
+    project: bool,
+    installer: bool,
+    installation: String,
+) {
     let own = Choice::load(&data_dir());
-    match &own {
-        Some(_) if !installer => return,
-        Some(c) if c.send == send && c.project == (project && send) => return,
-        _ => {}
-    }
-    let base = own.unwrap_or_default();
-    let c = Choice { asked: base.asked, ..base.with(send, project) };
+    let agent = Choice { send, project: project && send, asked: true, installation, installer };
+    let Some(c) = Choice::from_agent(own.as_ref(), &agent) else { return };
+    let taken = own.as_ref().is_none_or(|o| o.send != c.send || o.project != c.project);
     match c.save(&data_dir()) {
-        Ok(()) => info!(send = c.send, project = c.project, "error reports: the installation's choice taken"),
+        Ok(()) if taken => {
+            info!(send = c.send, project = c.project, "error reports: the installation's choice taken")
+        }
+        Ok(()) => info!("error reports: the installation ID of the agent's choice taken"),
         Err(e) => warn!("error reports' choice not saved: {e}"),
     }
     refresh(app);
@@ -118,7 +124,12 @@ pub(crate) fn agents_choice(app: &AppHandle, send: bool, project: bool, installe
 /// The choice for the agent (kept in its data folder: the service's copy).
 pub(crate) fn send_choice(commands: &tokio::sync::mpsc::UnboundedSender<AgentCommand>) {
     if let Some(c) = choice() {
-        let stored = AgentCommand::ErrorReportsChoice { send: c.send, project: c.project, stored: true };
+        let stored = AgentCommand::ErrorReportsChoice {
+            send: c.send,
+            project: c.project,
+            stored: true,
+            installation: String::new(),
+        };
         let _ = commands.send(stored);
     }
 }
@@ -135,7 +146,14 @@ pub(crate) fn set_error_reports(
     let new = current.with(send, project);
     new.save(&data_dir()).map_err(|e| e.to_string())?;
     info!(send = new.send, project = new.project, "error reports chosen in the app");
-    state.send(AgentCommand::ErrorReportsChoice { send: new.send, project: new.project, stored: false });
+    // With its installation ID: the service's agent keeps the same one, so that
+    // a report sent at once already has the computer's one ID.
+    state.send(AgentCommand::ErrorReportsChoice {
+        send: new.send,
+        project: new.project,
+        stored: false,
+        installation: new.installation.clone(),
+    });
     refresh(&app);
     if effective().send || effective().project {
         let app = app.clone();

@@ -36,7 +36,8 @@ pub struct Choice {
     #[serde(default)]
     pub asked: bool,
     /// Random, to group the reports of one installation at the developers only;
-    /// a new one each time sending is turned on again.
+    /// a new one each time sending is turned on again. One per computer: with a
+    /// service, the app takes the service's ([`Choice::from_agent`]).
     #[serde(default)]
     pub installation: String,
     /// Written by the installation (the Windows setup's boxes, the MSI's
@@ -71,6 +72,30 @@ impl Choice {
         };
         Choice { send, project: project && send, asked: true, installation, installer: false }
     }
+
+    /// The app's choice after the one kept by its agent (`agent`; for the
+    /// service's agent the service's copy, which the person cannot read): taken
+    /// when the app has none of its own or when it is the installation's
+    /// (`installer`); and while both send, the agent's installation ID, so that
+    /// the app and the service are one installation at the developers. `None`:
+    /// nothing to change.
+    pub fn from_agent(own: Option<&Choice>, agent: &Choice) -> Option<Choice> {
+        let mut c = match own {
+            Some(c) if !agent.installer => c.clone(),
+            Some(c) if c.send == agent.send && c.project == (agent.project && agent.send) => c.clone(),
+            Some(c) => Choice { asked: c.asked, ..c.with(agent.send, agent.project) },
+            None => Choice { asked: false, ..Choice::default().with(agent.send, agent.project) },
+        };
+        if c.send && agent.send && !agent.installation.is_empty() {
+            c.installation = agent.installation.clone();
+        }
+        (own != Some(&c)).then_some(c)
+    }
+}
+
+/// An installation ID as [`new_installation_id`] makes them (32 hex digits).
+pub fn is_installation_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// 128 random bits in hex.
@@ -277,6 +302,48 @@ mod tests {
         let on_again = off_again.with(true, false);
         assert_ne!(on_again.installation, on.installation);
         assert_eq!(on_again.installation.len(), 32);
+        assert!(is_installation_id(&on_again.installation));
+        assert!(!is_installation_id("") && !is_installation_id("123456789"));
+        assert!(!is_installation_id(&"g".repeat(32)));
+    }
+
+    /// One installation ID per computer: the app takes the service's.
+    #[test]
+    fn the_app_takes_the_services_installation_id() {
+        let service = Choice::default().with(true, true);
+        // No choice of its own yet: the service's, with its ID.
+        let c = Choice::from_agent(None, &service).unwrap();
+        assert!(c.send && c.project && !c.installer);
+        assert_eq!(c.installation, service.installation);
+        // Its own choice, sending, another ID: the choice stays, the ID is the service's.
+        let own = Choice::default().with(true, false);
+        let c = Choice::from_agent(Some(&own), &service).unwrap();
+        assert!(c.send && !c.project);
+        assert_eq!(c.installation, service.installation);
+        // Already the same: nothing to change.
+        assert_eq!(Choice::from_agent(Some(&c), &service), None);
+        // Turned off and on in the app: the service makes a new ID, the app takes it.
+        let off = c.with(false, false);
+        let on = off.with(true, false);
+        let service_on = service.with(false, false).with(true, false);
+        assert_ne!(on.installation, service_on.installation);
+        let c = Choice::from_agent(Some(&on), &service_on).unwrap();
+        assert_eq!(c.installation, service_on.installation);
+        assert_ne!(c.installation, service.installation);
+        // The service not sending (or an older agent, no ID): the app keeps its own.
+        assert_eq!(Choice::from_agent(Some(&on), &Choice::default()), None);
+        let older = Choice { installation: String::new(), ..service_on.clone() };
+        assert_eq!(Choice::from_agent(Some(&on), &older), None);
+        // The app not sending: nothing to group, nothing taken.
+        assert_eq!(Choice::from_agent(Some(&off), &service_on), None);
+        // The installation's choice: taken over the app's, with its ID.
+        let installed = Choice { installer: true, ..Choice::default().with(true, true) };
+        let c = Choice::from_agent(Some(&off), &installed).unwrap();
+        assert!(c.send && c.project && !c.installer && c.asked);
+        assert_eq!(c.installation, installed.installation);
+        let installed_off = Choice { installer: true, ..Choice::default() };
+        let c = Choice::from_agent(Some(&on), &installed_off).unwrap();
+        assert!(!c.send && c.installation.is_empty());
     }
 
     #[test]
