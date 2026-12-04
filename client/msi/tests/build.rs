@@ -221,7 +221,9 @@ fn package_contents() {
     assert_eq!(db.property("MsiHiddenProperties").as_deref(), Some("PASSWORD"));
     assert_eq!(
         db.property("SecureCustomProperties").as_deref(),
-        Some("NEWERFOUND;OLDERFOUND;SERVER;KEY;PASSWORD;PROFILE")
+        Some(
+            "NEWERFOUND;OLDERFOUND;SERVER;KEY;PASSWORD;PROFILE;NUVIRA_ERROR_REPORTS;NUVIRA_ERROR_REPORTS_PROJECT"
+        )
     );
 
     // The program, byte for byte.
@@ -237,7 +239,7 @@ fn package_contents() {
     assert_eq!(
         install[3].as_deref(),
         Some(
-            "service install --msi-product [ProductCode] --server \"[SERVER]\" --server-key \"[KEY]\" --password \"[PASSWORD]\" --profile \"[PROFILE]\""
+            "service install --msi-product [ProductCode] --server \"[SERVER]\" --server-key \"[KEY]\" --password \"[PASSWORD]\" --profile \"[PROFILE]\" --error-reports \"[NUVIRA_ERROR_REPORTS]\" --error-reports-project \"[NUVIRA_ERROR_REPORTS_PROJECT]\""
         )
     );
     let uninstall = find("NuviraUninstall");

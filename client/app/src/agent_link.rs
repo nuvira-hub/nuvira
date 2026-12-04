@@ -138,6 +138,7 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
                 ui.error = None;
             });
             invite::try_send(app);
+            crate::error_reports::on_online(app);
         }
         AgentEvent::Offline { reason } => state.update(app, |ui| {
             ui.status = "offline".into();
@@ -275,6 +276,7 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
                 }
             });
         }
+        AgentEvent::ErrorReportStored { id } => crate::error_reports::stored(app, &id),
         AgentEvent::CredentialTyped { viewer_name, account, name, ok } => {
             info!(name, ok, "saved credential typed by the controlling side");
             let action =
@@ -300,8 +302,16 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
             }
         }
         AgentEvent::Access { view } => state.update(app, |ui| ui.access = Some(view)),
-        AgentEvent::Rules { recording_required, lock_required, idle_minutes, lan_off, no_tray } => {
+        AgentEvent::Rules {
+            recording_required,
+            lock_required,
+            idle_minutes,
+            lan_off,
+            no_tray,
+            error_rules,
+        } => {
             crate::tray::set_rule(app, no_tray);
+            crate::error_reports::set_server_rules(app, error_rules);
             state.update(app, |ui| {
                 ui.recording_required = recording_required;
                 ui.lock_required = lock_required;
@@ -390,6 +400,7 @@ pub(crate) fn send_permissions(commands: &mpsc::UnboundedSender<AgentCommand>) {
     let _ = commands.send(AgentCommand::LockOnEnd { on: settings.lock_on_end });
     let _ = commands.send(AgentCommand::IdleMinutes { minutes: settings.idle_minutes });
     let _ = commands.send(AgentCommand::LanVisible { visible: !settings.lan_hidden });
+    crate::error_reports::send_choice(commands);
     // The rules of unattended access as they are now (the agent's first report may
     // be older than the last change).
     let _ = commands.send(AgentCommand::GetAccess);

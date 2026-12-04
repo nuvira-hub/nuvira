@@ -192,7 +192,8 @@ impl Snapshot {
             AgentEvent::Chat { .. }
             | AgentEvent::FileReceived { .. }
             | AgentEvent::SystemAction { .. }
-            | AgentEvent::CredentialTyped { .. } => return,
+            | AgentEvent::CredentialTyped { .. }
+            | AgentEvent::ErrorReportStored { .. } => return,
             // Repeated with the session (an app opened during it still shows the notice).
             AgentEvent::Recording { .. } => &mut self.recording,
             AgentEvent::Microphone { .. } => &mut self.microphone,

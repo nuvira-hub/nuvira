@@ -76,6 +76,13 @@ pub fn service_identity_path() -> std::path::PathBuf {
     config::identity_path()
 }
 
+/// The service's data folder (ProgramData): its copy of the error reports'
+/// choice, written by the setup and the MSI, is the app's first choice.
+#[cfg(windows)]
+pub fn service_data_dir() -> std::path::PathBuf {
+    config::data_dir()
+}
+
 /// The program installed with the service (in Program Files).
 #[cfg(windows)]
 pub fn installed_program() -> std::path::PathBuf {
@@ -139,6 +146,15 @@ enum Cmd {
         /// that profile's logo, colours, contacts and language from the server.
         #[arg(long, value_name = "CODE")]
         profile: Option<String>,
+        /// Error reports of this computer's programs sent to its server: `1`/`on`
+        /// (the setup's checkbox, the MSI's NUVIRA_ERROR_REPORTS=1), `0`/`off`;
+        /// empty: the choice in place. The person can change it in the app.
+        #[arg(long, value_name = "1|0")]
+        error_reports: Option<String>,
+        /// Also to the NuviraHub developers (NUVIRA_ERROR_REPORTS_PROJECT=1): only
+        /// together with `--error-reports 1`.
+        #[arg(long, value_name = "1|0")]
+        error_reports_project: Option<String>,
     },
     /// Stops and removes the service (data and ID remain). Asks for administrator
     /// rights by itself when they are missing.
@@ -188,7 +204,19 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> anyhow::Result
 
     let args = Args::parse_from(args);
     match args.command {
-        Cmd::Install { server, password, server_key, transport, server_ws, password_file, report, msi_product, profile } => {
+        Cmd::Install {
+            server,
+            password,
+            server_key,
+            transport,
+            server_ws,
+            password_file,
+            report,
+            msi_product,
+            profile,
+            error_reports,
+            error_reports_project,
+        } => {
             println!("{COPYRIGHT}");
             let password = match password_file {
                 Some(file) => {
@@ -211,6 +239,9 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> anyhow::Result
                 msi_product: given(msi_product),
                 profile: given(profile),
             });
+            if result.is_ok() {
+                set_error_reports(&config::data_dir(), given(error_reports), given(error_reports_project));
+            }
             // The password only when generated: shown once, then only its hash exists.
             write_report(
                 report,
@@ -231,6 +262,26 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> anyhow::Result
         Cmd::Printer { remove: true } => printer::uninstall().map(|()| println!("NuviraHub printer removed")),
         Cmd::Run => run_service(),
         Cmd::Update => install::update(),
+    }
+}
+
+/// The installer's choice about error reports, as the service's copy of the
+/// person's choice (`nuvira_reports::consent`): `send` and `project` are `1`/`on`
+/// or `0`/`off`; not given: the choice in place stays.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn set_error_reports(dir: &std::path::Path, send: Option<String>, project: Option<String>) {
+    use nuvira_reports::{Choice, Rule};
+    let on = |v: &Option<String>| v.as_deref().and_then(Rule::parse).map(|r| r == Rule::On);
+    let (send, project) = (on(&send), on(&project));
+    if send.is_none() && project.is_none() {
+        return;
+    }
+    let current = Choice::load(dir).unwrap_or_default();
+    let send = send.unwrap_or(current.send);
+    let choice = Choice { asked: current.asked, ..current.with(send, project.unwrap_or(current.project)) };
+    match choice.save(dir) {
+        Ok(()) => tracing::info!(send = choice.send, project = choice.project, "error reports set by the installation"),
+        Err(e) => tracing::warn!("error reports' choice not saved: {e}"),
     }
 }
 
@@ -445,3 +496,26 @@ fn password_hash_command() -> anyhow::Result<()> {
 
 /// Random 8-character password that is easy to dictate, like the agent's.
 pub use nuvira_secret::random_password;
+
+#[cfg(test)]
+mod error_report_tests {
+    #[test]
+    fn the_installers_choice() {
+        let dir = std::env::temp_dir().join(format!("nuvira-install-reports-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Nothing given: nothing written.
+        super::set_error_reports(&dir, None, None);
+        assert!(nuvira_reports::Choice::load(&dir).is_none());
+        super::set_error_reports(&dir, Some("1".into()), Some("0".into()));
+        let c = nuvira_reports::Choice::load(&dir).unwrap();
+        assert!(c.send && !c.project && !c.asked && c.installation.len() == 32);
+        super::set_error_reports(&dir, None, Some("1".into()));
+        let c = nuvira_reports::Choice::load(&dir).unwrap();
+        assert!(c.send && c.project);
+        // The developers' copy alone is not possible.
+        super::set_error_reports(&dir, Some("off".into()), Some("on".into()));
+        let c = nuvira_reports::Choice::load(&dir).unwrap();
+        assert!(!c.send && !c.project);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

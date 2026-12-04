@@ -143,6 +143,13 @@ func (s *Server) pruneLoop(ctx context.Context) {
 			return
 		case now := <-t.C:
 			s.pruneDevices(ctx, now)
+			if s.reports != nil {
+				if n, err := s.reports.Prune(now); err != nil {
+					s.log.Warn("old error reports not removed", "err", err)
+				} else if n > 0 {
+					s.log.Info("old error reports removed", "count", n)
+				}
+			}
 			t.Reset(pruneEvery)
 		}
 	}

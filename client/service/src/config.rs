@@ -94,6 +94,7 @@ impl ServiceConfig {
             Key::Server => Some(self.server.clone()),
             Key::ServerKey => self.server_key.clone(),
             Key::Profile => self.profile.clone(),
+            Key::ErrorReports | Key::ErrorReportsProject => Some("the person's choice".to_string()),
             Key::PasswordHash => None,
         };
         for line in crate::policy::no_longer_set(&self.policy_keys, policy, value) {

@@ -4,6 +4,7 @@
 //! ```text
 //! nuvira-msi --program target/release/nuvira.exe --version 0.17.0 --out dist/nuvira.msi
 //! msiexec /i nuvira.msi /qn SERVER=nuvira.example.com KEY=<fingerprint> PASSWORD=<permanent>
+//! msiexec /i nuvira.msi /qn NUVIRA_ERROR_REPORTS=1 NUVIRA_ERROR_REPORTS_PROJECT=1
 //! ```
 //!
 //! Like the NSIS setup it is a wrapper around the installation the program already does
@@ -186,7 +187,8 @@ fn build(out: &Path, program: &Path, version: &str, product_code: &str, package_
             .with_context(|| format!("table {name}"))?;
     }
 
-    let secure = "NEWERFOUND;OLDERFOUND;SERVER;KEY;PASSWORD;PROFILE";
+    let secure =
+        "NEWERFOUND;OLDERFOUND;SERVER;KEY;PASSWORD;PROFILE;NUVIRA_ERROR_REPORTS;NUVIRA_ERROR_REPORTS_PROJECT";
     for (k, v) in [
         ("ProductName", "NuviraHub"),
         ("ProductVersion", version),
@@ -240,8 +242,11 @@ fn build(out: &Path, program: &Path, version: &str, product_code: &str, package_
     db.insert("Binary", &[S("NuviraExe"), V::File(program)])?;
     db.insert("Media", &[I(1), I(0), N, N, N, N])?;
 
+    // Error reports (off unless set): NUVIRA_ERROR_REPORTS=1 sends them to the
+    // computer's server, NUVIRA_ERROR_REPORTS_PROJECT=1 also to the developers.
     let install = "service install --msi-product [ProductCode] --server \"[SERVER]\" --server-key \"[KEY]\" \
-                   --password \"[PASSWORD]\" --profile \"[PROFILE]\"";
+                   --password \"[PASSWORD]\" --profile \"[PROFILE]\" \
+                   --error-reports \"[NUVIRA_ERROR_REPORTS]\" --error-reports-project \"[NUVIRA_ERROR_REPORTS_PROJECT]\"";
     let deferred = CA_DEFERRED | CA_NO_IMPERSONATE;
     db.insert(
         "CustomAction",

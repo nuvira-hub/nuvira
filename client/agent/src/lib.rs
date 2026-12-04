@@ -21,6 +21,7 @@ mod display_awake;
 #[cfg(windows)]
 pub mod clip_user;
 mod ending;
+mod error_reports;
 mod files;
 mod fsops;
 mod gate;
@@ -300,6 +301,15 @@ pub enum AgentEvent {
         /// The app shows no tray icon (except during a session).
         #[serde(default)]
         no_tray: bool,
+        /// The server's rules about error reports (the app shows its switches
+        /// locked when they are not left to the person).
+        #[serde(default)]
+        error_rules: nuvira_reports::Rules,
+    },
+    /// The server kept an error report the app handed over
+    /// ([`AgentCommand::SendErrorReports`]).
+    ErrorReportStored {
+        id: String,
     },
     /// State of this device's support request (support queue, NuviraHub Pro):
     /// its place in the queue, who took it, or closed.
@@ -456,6 +466,32 @@ pub enum AgentCommand {
         name: String,
         on: bool,
     },
+    /// The person's choice about error reports, kept in the agent's data folder
+    /// (for the service's agent: the copy its own crash files follow).
+    ErrorReportsChoice {
+        send: bool,
+        #[serde(default)]
+        project: bool,
+    },
+    /// The app's crash reports, filtered, for the device's server (answer:
+    /// [`AgentEvent::ErrorReportStored`] for each one the server kept).
+    SendErrorReports {
+        reports: Vec<ErrorReportItem>,
+    },
+}
+
+/// A crash report of the app for the device's server (as `ErrorReport` of the
+/// signalling protocol), already filtered by the app.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ErrorReportItem {
+    pub id: String,
+    pub component: String,
+    pub version: String,
+    pub os: String,
+    pub time: i64,
+    pub message: String,
+    pub location: String,
+    pub text: String,
 }
 
 /// Choices of the person at the PC kept by the agent (`permissions.json` in its
@@ -773,6 +809,11 @@ pub async fn serve_via_server(
     let known = opts.server_key.or_else(|| nuvira_transport::signal::known_server::get(&opts.server_name));
     lan::restore(&ctx, known.as_ref().map(|f| f.as_slice()));
     tokio::spawn(lan::run(ctx.clone(), identity.clone()));
+    // The service's agent sends its folder's crash reports to the developers (the
+    // app does it for its own folder).
+    if opts.unattended {
+        error_reports::spawn_project_sender(ctx.clone());
+    }
     let current = ctx.password.lock().expect("password").clone();
     let _ = ctx.events.send(AgentEvent::Password { password: current });
     let _ = ctx.events.send(AgentEvent::Access { view: access::View::of(&ctx.access_dir) });

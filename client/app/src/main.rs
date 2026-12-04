@@ -16,6 +16,7 @@ mod agent_link;
 mod app_update;
 mod book_csv;
 mod branding;
+mod error_reports;
 mod invite;
 #[cfg(target_os = "macos")]
 mod mac_links;
@@ -205,6 +206,9 @@ struct UiState {
     gnome_sign_in_again: bool,
     /// The server is set by the organisation's policies: the field is read-only.
     server_managed: bool,
+    /// Error reports: the switches, whether an administrator set them, the
+    /// question at the first start (macOS, Linux).
+    error_reports: error_reports::ErrorReportsUi,
 }
 
 /// A change made with the system tools on this PC, for the strip.
@@ -929,6 +933,9 @@ fn main() {
         .and_then(|a| SUBCOMMANDS.into_iter().find(|s| *s == a))
         .unwrap_or("app");
     nuvira_crashlog::install(component, env!("CARGO_PKG_VERSION"), nuvira_transport::identity::data_dir);
+    // Error reports: the computer's policies decide above the person, for every
+    // program inside this one (app, agent, service).
+    nuvira_reports::consent::set_os_rules(|| nuvira_service::policy::read().error_rules());
     // This program is both: the agent can open a viewer (switch sides), the viewer
     // can serve this computer's screen.
     nuvira_agent::reverse::set_viewer_available();
@@ -1127,7 +1134,10 @@ fn main() {
             settings_ui::i18n,
             settings_ui::set_language,
             tray::tray_hide,
-            tray::tray_notice
+            tray::tray_notice,
+            error_reports::set_error_reports,
+            error_reports::open_crash_folder,
+            error_reports::delete_unsent_reports
         ])
         .setup(move |app| {
             if let Some(b) = branding::get().filter(|b| !b.name.is_empty())
@@ -1137,6 +1147,7 @@ fn main() {
             }
             tray::init(app.handle());
             start_update_checks(app.handle());
+            error_reports::start(app.handle());
             start_agent(app.handle());
             start_links(app.handle(), started_invite.clone());
             address_book::restore(app.handle());

@@ -62,6 +62,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	"github.com/nuvira-hub/nuvira/server/internal/errreports"
 	"github.com/nuvira-hub/nuvira/server/internal/ext"
 	"github.com/nuvira-hub/nuvira/server/internal/limits"
 	"github.com/nuvira-hub/nuvira/server/internal/proxytrust"
@@ -197,6 +198,20 @@ func run() error {
 	tr := &quic.Transport{Conn: conn}
 
 	srv := nuvirasignal.New(st, rl, log)
+	reportDays, err := errreports.DaysFromEnv(os.Getenv(errreports.EnvVar))
+	if err != nil {
+		return err
+	}
+	reports, err := errreports.Open(st.DB(), reportDays)
+	if err != nil {
+		return err
+	}
+	srv.SetErrorReports(reports)
+	if reportDays > 0 {
+		log.Info("error reports of the devices kept", "days", reportDays)
+	} else {
+		log.Info("error reports of the devices not kept (" + errreports.EnvVar + "=0)")
+	}
 	limitMode := rateLimitMode(os.Getenv("NUVIRA_RATE_LIMITS"), log)
 	srv.SetLimitMode(limitMode)
 	modules, err := ext.Open(ext.Env{DB: st.DB(), DataDir: dataDir, Log: log, Host: srv})

@@ -13,6 +13,11 @@
 ;
 ;   nuvira-setup.exe                                  wizard
 ;   nuvira-setup.exe /S [/SERVER=host[:port]] [/PASSWORD=...] [/KEY=fingerprint]
+;                    [/ERRORREPORTS=1 [/ERRORREPORTSPROJECT=1]]
+;
+; Error reports are off unless the two boxes of the settings page (unchecked)
+; or the options say otherwise; the person can change them in the app. Left
+; unchecked, the setup does not touch a choice already made (an update).
 ;
 ; Built by tools/build-setup.sh: makensis -DPROGRAM=... -DVERSION=... -DOUTFILE=...
 
@@ -58,6 +63,10 @@ Var Password2
 Var ServerField
 Var PasswordField
 Var Password2Field
+Var ErrorReports
+Var ErrorReportsProject
+Var ErrorReportsBox
+Var ErrorReportsProjectBox
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\..\LICENSE"
@@ -116,6 +125,18 @@ LangString PasswordShort ${LANG_ITALIAN} "La password permanente deve avere alme
 LangString PasswordShort ${LANG_FRENCH} "Le mot de passe permanent doit comporter au moins 8 caractères."
 LangString PasswordShort ${LANG_GERMAN} "Das dauerhafte Passwort muss mindestens 8 Zeichen haben."
 LangString PasswordShort ${LANG_SPANISH} "La contraseña permanente debe tener al menos 8 caracteres."
+
+LangString ErrorReportsLabel ${LANG_ENGLISH} "Send error reports when NuviraHub crashes (to your NuviraHub server)"
+LangString ErrorReportsLabel ${LANG_ITALIAN} "Invia le segnalazioni di errore quando NuviraHub si blocca (al tuo server NuviraHub)"
+LangString ErrorReportsLabel ${LANG_FRENCH} "Envoyer les rapports d'erreur quand NuviraHub plante (à ton serveur NuviraHub)"
+LangString ErrorReportsLabel ${LANG_GERMAN} "Fehlerberichte senden, wenn NuviraHub abstürzt (an deinen NuviraHub-Server)"
+LangString ErrorReportsLabel ${LANG_SPANISH} "Enviar informes de errores cuando NuviraHub falle (a tu servidor NuviraHub)"
+
+LangString ErrorReportsProjectLabel ${LANG_ENGLISH} "Also send them to the NuviraHub developers, to help improve NuviraHub"
+LangString ErrorReportsProjectLabel ${LANG_ITALIAN} "Inviale anche agli sviluppatori di NuviraHub, per aiutare a migliorarlo"
+LangString ErrorReportsProjectLabel ${LANG_FRENCH} "Les envoyer aussi aux développeurs de NuviraHub, pour aider à l'améliorer"
+LangString ErrorReportsProjectLabel ${LANG_GERMAN} "Auch an die NuviraHub-Entwickler senden, um NuviraHub zu verbessern"
+LangString ErrorReportsProjectLabel ${LANG_SPANISH} "Enviarlos también a los desarrolladores de NuviraHub, para ayudar a mejorarlo"
 
 LangString Installing ${LANG_ENGLISH} "Installing NuviraHub and its service (up to a minute)..."
 LangString Installing ${LANG_ITALIAN} "Installazione di NuviraHub e del servizio (fino a un minuto)..."
@@ -259,6 +280,20 @@ Function .onInit
     StrCpy $Password ""
   ${EndIf}
   StrCpy $Password2 $Password
+  ; Error reports: off unless asked.
+  ClearErrors
+  ${GetOptions} $R9 "/ERRORREPORTS=" $ErrorReports
+  ${If} ${Errors}
+  ${OrIf} $ErrorReports != "1"
+    StrCpy $ErrorReports "0"
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R9 "/ERRORREPORTSPROJECT=" $ErrorReportsProject
+  ${If} ${Errors}
+  ${OrIf} $ErrorReportsProject != "1"
+  ${OrIf} $ErrorReports != "1"
+    StrCpy $ErrorReportsProject "0"
+  ${EndIf}
 FunctionEnd
 
 ; --- settings page --------------------------------------------------------------
@@ -276,6 +311,16 @@ Function SettingsPage
   ${NSD_CreateLabel} 0 72u 100% 12u "$(Password2Label)"
   ${NSD_CreatePassword} 0 85u 100% 13u $Password2
   Pop $Password2Field
+  ${NSD_CreateCheckbox} 0 106u 100% 12u "$(ErrorReportsLabel)"
+  Pop $ErrorReportsBox
+  ${If} $ErrorReports == "1"
+    ${NSD_Check} $ErrorReportsBox
+  ${EndIf}
+  ${NSD_CreateCheckbox} 10u 120u -10u 12u "$(ErrorReportsProjectLabel)"
+  Pop $ErrorReportsProjectBox
+  ${If} $ErrorReportsProject == "1"
+    ${NSD_Check} $ErrorReportsProjectBox
+  ${EndIf}
   nsDialogs::Show
 FunctionEnd
 
@@ -283,6 +328,17 @@ Function SettingsLeave
   ${NSD_GetText} $ServerField $Server
   ${NSD_GetText} $PasswordField $Password
   ${NSD_GetText} $Password2Field $Password2
+  ${NSD_GetState} $ErrorReportsBox $0
+  ${NSD_GetState} $ErrorReportsProjectBox $1
+  StrCpy $ErrorReports "0"
+  StrCpy $ErrorReportsProject "0"
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $ErrorReports "1"
+    ; The developers' copy only together with the first box.
+    ${If} $1 == ${BST_CHECKED}
+      StrCpy $ErrorReportsProject "1"
+    ${EndIf}
+  ${EndIf}
   ${If} $Password != $Password2
     MessageBox MB_ICONEXCLAMATION "$(PasswordMismatch)"
     Abort
@@ -311,6 +367,10 @@ Section "NuviraHub"
   DetailPrint "$(Installing)"
 
   StrCpy $0 'service install --server "$Server" --report "$PLUGINSDIR\report.json"'
+  ; Only a "yes" is passed: unchecked keeps the choice made in the app (an update).
+  ${If} $ErrorReports == "1"
+    StrCpy $0 '$0 --error-reports 1 --error-reports-project $ErrorReportsProject'
+  ${EndIf}
   ${If} $ServerKey != ""
     StrCpy $0 '$0 --server-key $ServerKey'
   ${EndIf}

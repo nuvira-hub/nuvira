@@ -24,6 +24,18 @@ Wenn du diese Richtlinie entfernst, gilt wieder die lokale Einstellung: das Prof
       <string id="NoTray_Help">Die NuviraHub-App zeigt kein Symbol im Infobereich der Taskleiste. Solange ein Techniker verbunden ist, wird das Symbol trotzdem angezeigt, damit die Person am PC es sieht und die Sitzung beenden kann. Das Schließen des Fensters beendet dann die App wie in Versionen ohne Symbol; der Dienst (unbeaufsichtigter Zugriff) läuft weiter.
 
 Wenn du diese Richtlinie entfernst, gilt wieder die lokale Einstellung: das Symbol wird wieder angezeigt.</string>
+      <string id="SUPPORTED_NuviraHub_ErrorReports">Eine NuviraHub-Version mit Fehlerberichten oder neuer</string>
+      <string id="ErrorReports">Fehlerberichte</string>
+      <string id="ErrorReports_Help">Ob die NuviraHub-Programme der PCs einen Bericht senden, wenn sie abstürzen (Meldung, Stelle im Code, die letzten Zeilen des Protokolls, gefiltert: keine Benutzer- oder Computernamen, keine Pfade der Benutzerordner, keine Dateinamen, Adressen oder IDs), und zwar an den NuviraHub-Server, den der PC verwendet. Ein: immer gesendet. Aus: nie. Die Person entscheiden lassen: der Schalter in den Einstellungen der App (aus, bis sie ihn einschaltet). Mit Ein oder Aus zeigt die App den Schalter gesperrt, vom Administrator festgelegt. An den öffentlichen NuviraHub-Server geht nichts als „Server des PCs“.
+
+Wenn du diese Richtlinie entfernst, gilt wieder die lokale Einstellung: die Wahl der Person in der App.</string>
+      <string id="ErrorReportsProject">Fehlerberichte an die NuviraHub-Entwickler</string>
+      <string id="ErrorReportsProject_Help">Ob dieselben Berichte auch an die NuviraHub-Entwickler gehen (der Fehlersammler des Projekts, errors.nuvirahub.dev, 90 Tage aufbewahrt), um die Abstürze zu beheben. Ein: gesendet, auch wenn die Person nicht zugestimmt hat (deine Organisation ist für diese Wahl verantwortlich; die App zeigt, dass der Administrator sie festgelegt hat). Aus: nie. Die Person entscheiden lassen: der zweite Schalter der App, der nur bei eingeschalteten Fehlerberichten zählt.
+
+Wenn du diese Richtlinie entfernst, gilt wieder die lokale Einstellung: die Wahl der Person in der App.</string>
+      <string id="ErrorReports_On">Ein: senden</string>
+      <string id="ErrorReports_Off">Aus: nie senden</string>
+      <string id="ErrorReports_User">Die Person in der App entscheiden lassen</string>
     </stringTable>
     <presentationTable>
       <presentation id="Server">
@@ -35,6 +47,12 @@ Wenn du diese Richtlinie entfernst, gilt wieder die lokale Einstellung: das Symb
       </presentation>
       <presentation id="Profile">
         <textBox refId="Profile"><label>Profilcode:</label></textBox>
+      </presentation>
+      <presentation id="ErrorReports">
+        <dropdownList refId="ErrorReports" defaultItem="2" noSort="true">Fehlerberichte:</dropdownList>
+      </presentation>
+      <presentation id="ErrorReportsProject">
+        <dropdownList refId="ErrorReportsProject" defaultItem="2" noSort="true">Fehlerberichte:</dropdownList>
       </presentation>
     </presentationTable>
   </resources>

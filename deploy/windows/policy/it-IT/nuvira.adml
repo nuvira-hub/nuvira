@@ -24,6 +24,18 @@ Se togli questo criterio torna l'impostazione locale: il profilo con cui il PC �
       <string id="NoTray_Help">L'app NuviraHub non mostra la sua icona nell'area di notifica della barra delle applicazioni. Mentre un tecnico è collegato l'icona è mostrata comunque, così la persona al PC lo vede e può terminare la sessione. Chiudere la finestra chiude l'app, come nelle versioni senza icona; il servizio (accesso non presidiato) resta attivo.
 
 Se togli questo criterio torna l'impostazione locale: l'icona viene di nuovo mostrata.</string>
+      <string id="SUPPORTED_NuviraHub_ErrorReports">Una versione di NuviraHub con le segnalazioni di errore o successiva</string>
+      <string id="ErrorReports">Segnalazioni di errore</string>
+      <string id="ErrorReports_Help">Se i programmi NuviraHub dei PC inviano una segnalazione quando si bloccano (messaggio, punto del codice, le ultime righe del registro, filtrate: niente nomi di utenti o computer, percorsi delle cartelle dell'utente, nomi di file, indirizzi o ID) al server NuviraHub che il PC usa. Attivo: inviate sempre. Disattivo: mai. Decide la persona: l'interruttore nelle impostazioni dell'app (spento finché non lo accende). Con Attivo o Disattivo l'app mostra l'interruttore bloccato, impostato dall'amministratore. Al server pubblico di NuviraHub non va nulla come "server del PC".
+
+Togliendo questo criterio torna l'impostazione locale: la scelta della persona nell'app.</string>
+      <string id="ErrorReportsProject">Segnalazioni di errore agli sviluppatori di NuviraHub</string>
+      <string id="ErrorReportsProject_Help">Se le stesse segnalazioni vanno anche agli sviluppatori di NuviraHub (il raccoglitore di errori del progetto, errors.nuvirahub.dev, conservate 90 giorni), per correggere i blocchi. Attivo: inviate anche se la persona non ha acconsentito (la scelta è responsabilità della tua organizzazione; l'app dice che è impostata dall'amministratore). Disattivo: mai. Decide la persona: il secondo interruttore dell'app, che conta solo con le segnalazioni attive.
+
+Togliendo questo criterio torna l'impostazione locale: la scelta della persona nell'app.</string>
+      <string id="ErrorReports_On">Attivo: invia</string>
+      <string id="ErrorReports_Off">Disattivo: non inviare mai</string>
+      <string id="ErrorReports_User">Decide la persona nell'app</string>
     </stringTable>
     <presentationTable>
       <presentation id="Server">
@@ -35,6 +47,12 @@ Se togli questo criterio torna l'impostazione locale: l'icona viene di nuovo mos
       </presentation>
       <presentation id="Profile">
         <textBox refId="Profile"><label>Codice del profilo:</label></textBox>
+      </presentation>
+      <presentation id="ErrorReports">
+        <dropdownList refId="ErrorReports" defaultItem="2" noSort="true">Segnalazioni di errore:</dropdownList>
+      </presentation>
+      <presentation id="ErrorReportsProject">
+        <dropdownList refId="ErrorReportsProject" defaultItem="2" noSort="true">Segnalazioni di errore:</dropdownList>
       </presentation>
     </presentationTable>
   </resources>

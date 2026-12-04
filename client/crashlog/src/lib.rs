@@ -1,10 +1,12 @@
 //! A panic written to a local crash file (layer 1 of nuvira-pro
 //! docs/internal/55-error-reports.md): message, location, full backtrace,
-//! program version, OS, component, time, in a `crashes` folder next to the
-//! program's logs and data; the last [`KEEP`] files are kept. Nothing is sent
-//! anywhere. A viewer started from the app has nobody reading its standard
-//! error, and Windows' event log does not see a Rust panic: before this a crash
-//! left no trace.
+//! program version, OS, component, time and the last [`LOG_LINES`] lines of the
+//! program's log, in a `crashes` folder next to the program's logs and data; the
+//! last [`KEEP`] files are kept. Nothing is sent from here: the crate
+//! `nuvira-reports` sends the files, filtered, only when error reports are on
+//! (layers 2 and 3). A viewer started from the app has nobody reading its
+//! standard error, and Windows' event log does not see a Rust panic: before this
+//! a crash left no trace.
 //!
 //! Only the standard library, and nothing here may panic: a panic inside the
 //! hook aborts the process. The hook that was there before (Rust's message on
@@ -22,6 +24,10 @@ pub const KEEP: usize = 20;
 pub const TEST_VAR: &str = "NUVIRA_TEST_PANIC";
 /// Name of the folder, inside the data folder.
 pub const FOLDER: &str = "crashes";
+/// Lines of the program's log copied into the crash file (the last ones).
+pub const LOG_LINES: usize = 50;
+/// Title of the section with the log's lines in a crash file.
+pub const LOG_SECTION: &str = "log (last lines):";
 
 struct Installed {
     component: &'static str,
@@ -52,6 +58,8 @@ pub fn install(component: &'static str, version: &'static str, data_dir: fn() ->
             let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
             let backtrace = std::backtrace::Backtrace::force_capture().to_string();
             let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+            let data_dir = (installed.data_dir)();
+            let log = log_tail(&data_dir, installed.component, LOG_LINES);
             let crash = Crash {
                 component: installed.component,
                 version: installed.version,
@@ -63,8 +71,9 @@ pub fn install(component: &'static str, version: &'static str, data_dir: fn() ->
                 message,
                 location,
                 backtrace,
+                log,
             };
-            let dir = (installed.data_dir)().join(FOLDER);
+            let dir = data_dir.join(FOLDER);
             match write(&dir, &crash) {
                 Ok(path) => eprintln!("crash report written to {}", path.display()),
                 Err(e) => eprintln!("crash report not written in {}: {e}", dir.display()),
@@ -91,13 +100,18 @@ pub struct Crash {
     pub message: String,
     pub location: Option<String>,
     pub backtrace: String,
+    /// The last lines of the program's log (none: no log file of its own).
+    pub log: Vec<String>,
 }
 
 impl Crash {
     /// The file's text.
     pub fn text(&self) -> String {
         let mut s = String::new();
-        let _ = writeln!(s, "NuviraHub crash report (kept on this computer, not sent)");
+        let _ = writeln!(
+            s,
+            "NuviraHub crash report (kept on this computer; sent only when error reports are on)"
+        );
         let _ = writeln!(s, "component: {}", self.component);
         let _ = writeln!(s, "version: {}", self.version);
         let _ = writeln!(s, "os: {}", self.os);
@@ -108,6 +122,12 @@ impl Crash {
         let _ = writeln!(s, "message: {}", self.message);
         let _ = writeln!(s, "location: {}", self.location.as_deref().unwrap_or("unknown"));
         let _ = writeln!(s, "\nbacktrace:\n{}", self.backtrace);
+        if !self.log.is_empty() {
+            let _ = writeln!(s, "\n{LOG_SECTION}");
+            for line in &self.log {
+                let _ = writeln!(s, "{line}");
+            }
+        }
         s
     }
 
@@ -149,6 +169,51 @@ pub fn rotate(dir: &Path, keep: usize) {
     for name in &names[..extra] {
         let _ = std::fs::remove_file(dir.join(name));
     }
+}
+
+/// The log file of `component` in `data_dir`, if it has one: the app's, the
+/// service's and the agent's (the service's agent and, on macOS, a person's
+/// agent in `~/Library/Logs/NuviraHub`).
+pub fn log_file(data_dir: &Path, component: &str) -> Option<PathBuf> {
+    let name = match component {
+        "app" => "nuvira-app.log",
+        "service" => "service.log",
+        "agent" => "agent.log",
+        _ => return None,
+    };
+    let mut candidates = vec![data_dir.join(name)];
+    if cfg!(target_os = "macos") && component == "agent" {
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(PathBuf::from(home).join("Library/Logs/NuviraHub/agent.log"));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// The last `lines` lines of the log of `component` (read from the last 64 KB of
+/// the file; nothing if it has none). Called inside the panic hook: no panic.
+pub fn log_tail(data_dir: &Path, component: &str, lines: usize) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 64 << 10;
+    let Some(path) = log_file(data_dir, component) else { return Vec::new() };
+    let Ok(mut file) = std::fs::File::open(&path) else { return Vec::new() };
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = size.saturating_sub(TAIL);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut bytes = Vec::new();
+    if file.take(TAIL).read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut all: Vec<&str> = text.lines().collect();
+    // Cut in the middle of a line: the first one is not whole.
+    if start > 0 && !all.is_empty() {
+        all.remove(0);
+    }
+    let first = all.len().saturating_sub(lines);
+    all[first..].iter().map(|l| l.trim_end().to_string()).collect()
 }
 
 fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
@@ -262,6 +327,7 @@ mod tests {
             message: "index out of bounds".into(),
             location: Some("client/viewer/src/cpu.rs:173:30".into()),
             backtrace: "   0: std::backtrace::Backtrace::force_capture\n   1: nuvira_viewer::cpu".into(),
+            log: vec!["2026-12-04T10:15:29Z  INFO nuvira_viewer: frame".into()],
         }
     }
 
@@ -298,6 +364,7 @@ mod tests {
             "message: index out of bounds",
             "location: client/viewer/src/cpu.rs:173:30",
             "backtrace:\n   0: std::backtrace::Backtrace::force_capture",
+            "log (last lines):\n2026-12-04T10:15:29Z  INFO nuvira_viewer: frame",
         ] {
             assert!(text.contains(line), "{line:?} missing in:\n{text}");
         }
@@ -360,6 +427,27 @@ mod tests {
         assert!(text.contains("crashlog") && text.contains("lib.rs:"), "{text}");
         assert!(text.contains("backtrace:\n") && text.lines().count() > 15, "{text}");
         std::fs::remove_dir_all(hook_dir()).unwrap();
+    }
+
+    #[test]
+    fn the_log_tail() {
+        let dir = temp_dir("log");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(log_tail(&dir, "app", 50).is_empty());
+        assert!(log_tail(&dir, "viewer", 50).is_empty());
+        let text: String = (0..80).map(|i| format!("line {i}\r\n")).collect();
+        std::fs::write(dir.join("nuvira-app.log"), &text).unwrap();
+        let tail = log_tail(&dir, "app", 50);
+        assert_eq!(tail.len(), 50);
+        assert_eq!(tail[0], "line 30");
+        assert_eq!(tail[49], "line 79");
+        // A long log: only its end is read, the first line (cut) is dropped.
+        let long: String = (0..20_000).map(|i| format!("a longer line of the log number {i}\n")).collect();
+        std::fs::write(dir.join("service.log"), &long).unwrap();
+        let tail = log_tail(&dir, "service", 50);
+        assert_eq!(tail.len(), 50);
+        assert_eq!(tail[49], "a longer line of the log number 19999");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

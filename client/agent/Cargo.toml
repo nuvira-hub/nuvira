@@ -33,6 +33,7 @@ nuvira-systools.workspace = true
 nuvira-camera.workspace = true
 nuvira-transport.workspace = true
 nuvira-crashlog.workspace = true
+nuvira-reports.workspace = true
 nuvira-update = { path = "../update" }
 prost.workspace = true
 quinn.workspace = true
