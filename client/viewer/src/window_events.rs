@@ -113,7 +113,11 @@ impl App {
                 if !self.auto_size.off
                     && let Some(window) = &self.window
                 {
-                    let size = window.inner_size();
+                    // The size the viewer gave it, in pixels: on macOS the window's
+                    // inner size already has the new scale here (its points times
+                    // the new factor), so asking for it changed nothing and a
+                    // 1x -> Retina switch doubled the picture (rented Mac, 2026-12-04).
+                    let size = self.auto_size.expected().unwrap_or_else(|| window.inner_size());
                     if self.auto_size.set_actual && inner_size_writer.request_inner_size(size).is_ok() {
                         info!(scale_factor, "scaling changed: the window keeps its real size");
                     }
