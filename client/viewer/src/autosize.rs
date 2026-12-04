@@ -111,17 +111,25 @@ impl App {
             return;
         }
         let Some(window) = self.window.clone() else { return };
-        if window.fullscreen().is_some() || window.is_maximized() || window.is_minimized() == Some(true) {
+        if window.fullscreen().is_some() || window.is_minimized() == Some(true) {
             return;
         }
+        // Maximised by the system, not by the person (that would have turned this
+        // off): GNOME maximises a new window larger than its work area (seen on a
+        // 1280x800 VM, 2026-12-04).
+        let maximized = window.is_maximized();
         let (inner, outer) = (window.inner_size(), window.outer_size());
         let frame = (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height));
         let work = work_area(&window);
         let fit = work.is_some_and(|work| fits((width, height), frame, work));
-        info!(width, height, frame = ?frame, work = ?work, fit, "window at real size?");
+        info!(width, height, frame = ?frame, work = ?work, fit, maximized, "window at real size?");
         if fit && let Some(work) = work {
             let size = PhysicalSize::new(width, height);
-            if inner != size {
+            if maximized {
+                self.auto_size.sized(inner, Instant::now());
+                window.set_maximized(false);
+            }
+            if inner != size || maximized {
                 self.auto_size.sized(size, Instant::now());
                 if let Some(now) = window.request_inner_size(size) {
                     self.auto_size.sized(now, Instant::now());
