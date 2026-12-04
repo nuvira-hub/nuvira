@@ -142,8 +142,8 @@ pub(crate) fn spawn_project_sender(ctx: Arc<SessionContext>) {
         loop {
             let effective = effective(&ctx);
             if effective.project {
-                let installation = Choice::load(&folder(ctx)).map(|c| c.installation).unwrap_or_default();
-                nuvira_reports::send_to_project(&folder(ctx), &effective, &installation).await;
+                let installation = Choice::load(&folder(&ctx)).map(|c| c.installation).unwrap_or_default();
+                nuvira_reports::send_to_project(&folder(&ctx), &effective, &installation).await;
             }
             tokio::time::sleep(Duration::from_secs(10 * 60)).await;
         }
