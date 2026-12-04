@@ -24,6 +24,18 @@ Si quitas esta directiva vuelve el ajuste local: el perfil con el que se instal�
       <string id="NoTray_Help">La aplicación NuviraHub no muestra su icono en el área de notificación de la barra de tareas. Mientras un técnico está conectado, el icono se muestra igualmente, para que la persona del PC lo vea y pueda terminar la sesión. Cerrar la ventana cierra entonces la aplicación, como en las versiones sin icono; el servicio (acceso desatendido) sigue activo.
 
 Si quitas esta directiva vuelve el ajuste local: el icono se muestra de nuevo.</string>
+      <string id="SUPPORTED_NuviraHub_ErrorReports">Una versión de NuviraHub con informes de errores o posterior</string>
+      <string id="ErrorReports">Informes de errores</string>
+      <string id="ErrorReports_Help">Si los programas NuviraHub de los PC envían un informe cuando fallan (mensaje, lugar del código, las últimas líneas del registro, filtradas: sin nombres de usuario ni de equipo, sin rutas de las carpetas del usuario, sin nombres de archivo, direcciones ni ID) al servidor NuviraHub que usa el PC. Activado: se envían siempre. Desactivado: nunca. Dejar decidir a la persona: el interruptor de los ajustes de la aplicación (apagado mientras no lo active). Con Activado o Desactivado la aplicación muestra el interruptor bloqueado, fijado por el administrador. Al servidor público de NuviraHub no va nada como «servidor del PC».
+
+Si quitas esta directiva vuelve el ajuste local: la elección de la persona en la aplicación.</string>
+      <string id="ErrorReportsProject">Informes de errores a los desarrolladores de NuviraHub</string>
+      <string id="ErrorReportsProject_Help">Si los mismos informes van también a los desarrolladores de NuviraHub (el recopilador de errores del proyecto, errors.nuvirahub.dev, conservados 90 días), para corregir los fallos. Activado: se envían aunque la persona no haya aceptado (tu organización es responsable de esa elección; la aplicación indica que la fijó el administrador). Desactivado: nunca. Dejar decidir a la persona: el segundo interruptor de la aplicación, que solo cuenta con los informes de errores activados.
+
+Si quitas esta directiva vuelve el ajuste local: la elección de la persona en la aplicación.</string>
+      <string id="ErrorReports_On">Activado: enviar</string>
+      <string id="ErrorReports_Off">Desactivado: no enviar nunca</string>
+      <string id="ErrorReports_User">Dejar decidir a la persona en la aplicación</string>
     </stringTable>
     <presentationTable>
       <presentation id="Server">
@@ -35,6 +47,12 @@ Si quitas esta directiva vuelve el ajuste local: el icono se muestra de nuevo.</
       </presentation>
       <presentation id="Profile">
         <textBox refId="Profile"><label>Código del perfil:</label></textBox>
+      </presentation>
+      <presentation id="ErrorReports">
+        <dropdownList refId="ErrorReports" defaultItem="2" noSort="true">Informes de errores:</dropdownList>
+      </presentation>
+      <presentation id="ErrorReportsProject">
+        <dropdownList refId="ErrorReportsProject" defaultItem="2" noSort="true">Informes de errores:</dropdownList>
       </presentation>
     </presentationTable>
   </resources>

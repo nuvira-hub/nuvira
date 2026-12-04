@@ -35,6 +35,11 @@ message ClientMessage {
     SoftwareInventory software = 12;
     // Saved credentials (S6, NuviraHub Pro): the outcome of a ServerMessage.credential.
     CredentialResult credential_result = 13;
+    // A crash report of this device (error reports, only when they are on: the
+    // person's or the administrator's choice). Answered with
+    // ServerMessage.error_report_stored. Sent only to a server that announces
+    // the feature "error_reports" in Registered.features.
+    ErrorReport error_report = 14;
   }
 }
 
@@ -61,7 +66,34 @@ message ServerMessage {
     // signalling connection, never on an API-only one; answered with
     // ClientMessage.credential_result.
     Credential credential = 12;
+    // Answer to ClientMessage.error_report: the report is kept (or was already).
+    ErrorReportStored error_report_stored = 13;
   }
+}
+
+// A crash of a NuviraHub program of this device, already filtered by the
+// client (no user names, paths of the user's folders, addresses, IDs). The
+// server keeps it for its administrator; nothing here identifies the person.
+message ErrorReport {
+  // Chosen by the client, the same at every attempt for the same crash: the
+  // server keeps one report per device and id.
+  string id = 1;
+  // "app", "viewer", "agent", "service".
+  string component = 2;
+  string version = 3;
+  // System, version and CPU architecture.
+  string os = 4;
+  // When it happened (Unix seconds).
+  int64 time = 5;
+  // The panic's message and where it happened in the code.
+  string message = 6;
+  string location = 7;
+  // The whole report as the client filtered it (backtrace, last lines of the log).
+  string text = 8;
+}
+
+message ErrorReportStored {
+  string id = 1;
 }
 
 // A readable name for this device on its server, typed instead of its ID
@@ -90,7 +122,7 @@ message SessionReport {
   // "wrong_password", "not_accepted", "no_answer", or "" (never got that far);
   // also "profile", "support", "handover", "not_allowed", "wrong_code",
   // "code_locked", and "reconnect" (the same viewer back after a network loss
-  // with its token, docs/54-reconnection.md) or "reconnect_expired" (back too
+  // with its token, docs/55-reconnection.md) or "reconnect_expired" (back too
   // late: it would have needed a new confirmation).
   string access = 4;
   // Files received by the agent's PC and sent from it, with their bytes.
@@ -219,6 +251,19 @@ message Policy {
   // the computer, not of a session; while a session is in progress the icon is
   // shown anyway.
   bool no_tray = 22;
+  // Error reports (crash reports) of the computers: ERROR_REPORTS_USER lets the
+  // person choose in the app; ON sends them to this server, OFF sends nothing.
+  // A rule of the computer, not of a session.
+  ErrorReportsRule error_reports = 23;
+  // The same for the copy sent to the NuviraHub developers (the project's
+  // collector): ON sends it even if the person did not agree there.
+  ErrorReportsRule error_reports_project = 24;
+}
+
+enum ErrorReportsRule {
+  ERROR_REPORTS_USER = 0;
+  ERROR_REPORTS_ON = 1;
+  ERROR_REPORTS_OFF = 2;
 }
 
 // ---------------------------------------------------------------------------

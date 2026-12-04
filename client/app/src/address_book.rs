@@ -807,6 +807,12 @@ pub struct PolicyUi {
     /// No tray icon of the app (a rule of the computer; shown during a session).
     #[serde(default)]
     pub no_tray: bool,
+    /// Error reports of the computers: "user", "on", "off".
+    #[serde(default)]
+    pub error_reports: nuvira_reports::Rule,
+    /// The same for the copy to the NuviraHub developers.
+    #[serde(default)]
+    pub error_reports_project: nuvira_reports::Rule,
 }
 
 impl From<pb::Policy> for PolicyUi {
@@ -834,6 +840,8 @@ impl From<pb::Policy> for PolicyUi {
             no_camera: p.no_camera,
             no_credentials: p.no_credentials,
             no_tray: p.no_tray,
+            error_reports: nuvira_reports::Rule::from_proto(p.error_reports),
+            error_reports_project: nuvira_reports::Rule::from_proto(p.error_reports_project),
         }
     }
 }
@@ -863,6 +871,8 @@ impl From<PolicyUi> for pb::Policy {
             no_camera: p.no_camera,
             no_credentials: p.no_credentials,
             no_tray: p.no_tray,
+            error_reports: p.error_reports.to_proto(),
+            error_reports_project: p.error_reports_project.to_proto(),
         }
     }
 }

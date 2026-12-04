@@ -150,6 +150,8 @@ struct Snapshot {
     camera_request: Option<AgentEvent>,
     /// The technician sees the camera.
     camera: Option<AgentEvent>,
+    /// The error reports' choice kept in the service's data folder.
+    error_choice: Option<AgentEvent>,
 }
 
 impl Snapshot {
@@ -205,7 +207,8 @@ impl Snapshot {
             AgentEvent::Chat { .. }
             | AgentEvent::FileReceived { .. }
             | AgentEvent::SystemAction { .. }
-            | AgentEvent::CredentialTyped { .. } => return,
+            | AgentEvent::CredentialTyped { .. }
+            | AgentEvent::ErrorReportStored { .. } => return,
             // Repeated with the session (an app opened during it still shows the notice).
             AgentEvent::Recording { .. } => &mut self.recording,
             AgentEvent::Microphone { .. } => &mut self.microphone,
@@ -215,6 +218,7 @@ impl Snapshot {
             AgentEvent::Rules { .. } => &mut self.rules,
             AgentEvent::Access { .. } => &mut self.access,
             AgentEvent::Alias { .. } => &mut self.alias,
+            AgentEvent::ErrorReportsChoice { .. } => &mut self.error_choice,
         };
         *slot = Some(event.clone());
     }
@@ -225,6 +229,7 @@ impl Snapshot {
             &self.rules,
             &self.access,
             &self.alias,
+            &self.error_choice,
             &self.password,
             &self.session,
             &self.recording,
@@ -963,5 +968,46 @@ mod tests {
         // An older app's JSON (no field): not a reconnection.
         let old = r#"{"event":"session_started","viewer_id":"1","viewer_name":"T","direct":true}"#;
         assert!(matches!(serde_json::from_str(old).unwrap(), AgentEvent::SessionStarted { reconnected: false, .. }));
+    }
+}
+
+#[cfg(test)]
+mod error_report_messages {
+    use crate::{AgentCommand, AgentEvent, ErrorReportItem};
+
+    /// Error reports through the local channel: the app's choice and reports to
+    /// the service's agent, its answer back; an older agent only warns about them.
+    #[test]
+    fn through_the_local_channel() {
+        let json = serde_json::to_string(&AgentCommand::ErrorReportsChoice { send: true, project: false }).unwrap();
+        assert_eq!(json, r#"{"command":"error_reports_choice","send":true,"project":false}"#);
+        let item = ErrorReportItem {
+            id: "abc".into(),
+            component: "viewer".into(),
+            version: "0.99.9".into(),
+            os: "Windows 10.0.26300 x86_64".into(),
+            time: 1_796_379_330,
+            message: "m".into(),
+            location: "l".into(),
+            text: "t".into(),
+        };
+        let json = serde_json::to_string(&AgentCommand::SendErrorReports { reports: vec![item.clone()] }).unwrap();
+        match serde_json::from_str(&json).unwrap() {
+            AgentCommand::SendErrorReports { reports } => assert_eq!(reports, vec![item]),
+            other => panic!("{other:?}"),
+        }
+        // A choice without "project" (an older app would never send one, but a hand-made line).
+        let c: AgentCommand = serde_json::from_str(r#"{"command":"error_reports_choice","send":true}"#).unwrap();
+        assert!(matches!(c, AgentCommand::ErrorReportsChoice { send: true, project: false }));
+        let json = serde_json::to_string(&AgentEvent::ErrorReportStored { id: "abc".into() }).unwrap();
+        assert!(matches!(serde_json::from_str(&json).unwrap(), AgentEvent::ErrorReportStored { id } if id == "abc"));
+        let json = serde_json::to_string(&AgentEvent::ErrorReportsChoice { send: true, project: false }).unwrap();
+        assert_eq!(json, r#"{"event":"error_reports_choice","send":true,"project":false}"#);
+        // The rules of an older agent (no error_rules): the person decides.
+        let old = r#"{"event":"rules","recording_required":false}"#;
+        match serde_json::from_str(old).unwrap() {
+            AgentEvent::Rules { error_rules, .. } => assert_eq!(error_rules, nuvira_reports::Rules::default()),
+            other => panic!("{other:?}"),
+        }
     }
 }

@@ -10,7 +10,7 @@ import (
 // A request sent to an agent's connection that died with the network (the agent
 // registers again on a new one after the cut) is sent again on the new one, so
 // the viewer reconnecting after that cut gets its route instead of waiting for
-// pendingTimeout (docs/54-reconnection.md); a request to an agent that goes
+// pendingTimeout (docs/55-reconnection.md); a request to an agent that goes
 // offline is answered at once.
 func TestPendingRequestFollowsTheAgentsNewConnection(t *testing.T) {
 	ts := startServer(t)

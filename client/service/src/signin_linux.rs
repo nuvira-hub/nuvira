@@ -363,11 +363,20 @@ pub(crate) fn password_hash() -> Result<String> {
 }
 
 /// A data folder the greeter's user can read (the Wayland agent runs as that
-/// user): a copy in `/run`, which is not kept across restarts.
+/// user): a copy in `/run`, which is not kept across restarts. Its crash files
+/// (`crashes`, error reports) are kept when the agent starts again (after a
+/// crash, for instance), so that the next agent can send them.
 fn greeter_data(uid: u32, gid: u32) -> Result<PathBuf> {
     let dir = PathBuf::from(format!("/run/nuvira-greeter-{uid}"));
+    let crashes = dir.join(nuvira_crashlog::FOLDER);
+    let aside = PathBuf::from(format!("/run/nuvira-greeter-{uid}.crashes"));
+    let _ = std::fs::remove_dir_all(&aside);
+    let kept = crashes.is_dir() && std::fs::rename(&crashes, &aside).is_ok();
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
+    if kept && let Err(e) = std::fs::rename(&aside, &crashes) {
+        warn!("crash files of the sign-in screen's agent not kept: {e}");
+    }
     for name in COPIED {
         let from = Path::new(SYSTEM_DIR).join(name);
         if from.exists() {

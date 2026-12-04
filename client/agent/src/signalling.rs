@@ -176,6 +176,9 @@ pub(crate) async fn signal_loop(
     // Light RMM: the inventory goes only to a server that asks for it.
     let send_inventory = signal.features.iter().any(|f| f == "pro.inventory");
     *ctx.features.lock().expect("features") = signal.features.clone();
+    // Error reports: to a server that keeps them, one at a time between the rest.
+    let mut error_reports =
+        crate::error_reports::Outbox::registered(ctx, &opts.server_name, &signal.features);
     let mut inventory_tick = tokio::time::interval(inventory::INTERVAL);
     // The inventory is collected in a task of its own (the disks' health may
     // take a second): the loop never waits for it.
@@ -230,6 +233,9 @@ pub(crate) async fn signal_loop(
             Some(report) = reports.recv() => Some(client_message::Msg::SessionReport(report)),
             Some(result) = credential_results.recv() => Some(client_message::Msg::CredentialResult(result)),
             Some(scan) = scan_rx.recv() => Some(client_message::Msg::NetworkScan(scan)),
+            _ = std::future::ready(()), if error_reports.has_next() => {
+                error_reports.next().map(client_message::Msg::ErrorReport)
+            }
             _ = udp_recheck.tick(), if recheck_udp => {
                 let busy = || !quiet(ctx, &accepted, scanning.as_ref().is_some_and(|s| !s.is_finished()));
                 if busy() {
@@ -423,6 +429,10 @@ pub(crate) async fn signal_loop(
                     }
                     refused.map(client_message::Msg::CredentialResult)
                 }
+                Some(server_message::Msg::ErrorReportStored(stored)) => {
+                    error_reports.stored(ctx, &stored.id);
+                    None
+                }
                 Some(server_message::Msg::Error(e)) => {
                     warn!("nuvira-server: {}", e.message);
                     None
@@ -565,6 +575,14 @@ pub(crate) async fn signal_loop(
                         }
                         _ => warn!(name, "nothing to switch in this session"),
                     }
+                    None
+                }
+                Some(AgentCommand::ErrorReportsChoice { send, project }) => {
+                    crate::error_reports::keep_choice(ctx, send, project);
+                    None
+                }
+                Some(AgentCommand::SendErrorReports { reports }) => {
+                    error_reports.add_from_app(ctx, reports);
                     None
                 }
                 Some(AgentCommand::CancelSupport) => {

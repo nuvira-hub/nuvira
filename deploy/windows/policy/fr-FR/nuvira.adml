@@ -24,6 +24,18 @@ Si tu retires cette stratégie, le réglage local revient : le profil avec leque
       <string id="NoTray_Help">L'application NuviraHub n'affiche pas son icône dans la zone de notification de la barre des tâches. Pendant qu'un technicien est connecté, l'icône est affichée quand même, pour que la personne au PC la voie et puisse terminer la session. Fermer la fenêtre quitte alors l'application, comme dans les versions sans icône ; le service (accès sans surveillance) reste actif.
 
 Si tu retires cette stratégie, le réglage local revient : l'icône est de nouveau affichée.</string>
+      <string id="SUPPORTED_NuviraHub_ErrorReports">Une version de NuviraHub avec les rapports d'erreur ou ultérieure</string>
+      <string id="ErrorReports">Rapports d'erreur</string>
+      <string id="ErrorReports_Help">Si les programmes NuviraHub des PC envoient un rapport quand ils plantent (message, endroit du code, les dernières lignes du journal, filtrées : aucun nom d'utilisateur ou d'ordinateur, aucun chemin des dossiers de l'utilisateur, aucun nom de fichier, adresse ou ID) au serveur NuviraHub qu'utilise le PC. Activé : toujours envoyés. Désactivé : jamais. Laisser la personne décider : l'interrupteur des paramètres de l'application (désactivé tant qu'elle ne l'active pas). Avec Activé ou Désactivé, l'application affiche l'interrupteur verrouillé, défini par l'administrateur. Rien ne va au serveur public de NuviraHub comme « serveur du PC ».
+
+Si tu retires cette stratégie, le réglage local revient : le choix de la personne dans l'application.</string>
+      <string id="ErrorReportsProject">Rapports d'erreur aux développeurs de NuviraHub</string>
+      <string id="ErrorReportsProject_Help">Si les mêmes rapports vont aussi aux développeurs de NuviraHub (le collecteur d'erreurs du projet, errors.nuvirahub.dev, conservés 90 jours), pour corriger les plantages. Activé : envoyés même si la personne n'a pas accepté (ton organisation est responsable de ce choix ; l'application indique qu'il est défini par l'administrateur). Désactivé : jamais. Laisser la personne décider : le deuxième interrupteur de l'application, qui ne compte qu'avec les rapports d'erreur activés.
+
+Si tu retires cette stratégie, le réglage local revient : le choix de la personne dans l'application.</string>
+      <string id="ErrorReports_On">Activé : envoyer</string>
+      <string id="ErrorReports_Off">Désactivé : ne jamais envoyer</string>
+      <string id="ErrorReports_User">Laisser la personne décider dans l'application</string>
     </stringTable>
     <presentationTable>
       <presentation id="Server">
@@ -35,6 +47,12 @@ Si tu retires cette stratégie, le réglage local revient : l'icône est de nouv
       </presentation>
       <presentation id="Profile">
         <textBox refId="Profile"><label>Code du profil :</label></textBox>
+      </presentation>
+      <presentation id="ErrorReports">
+        <dropdownList refId="ErrorReports" defaultItem="2" noSort="true">Rapports d'erreur :</dropdownList>
+      </presentation>
+      <presentation id="ErrorReportsProject">
+        <dropdownList refId="ErrorReportsProject" defaultItem="2" noSort="true">Rapports d'erreur :</dropdownList>
       </presentation>
     </presentationTable>
   </resources>

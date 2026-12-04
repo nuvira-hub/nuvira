@@ -25,6 +25,8 @@ pub(crate) fn set_policy(ctx: &SessionContext, policy: nuvira_proto::v1::Policy)
         no_camera = policy.no_camera,
         no_credentials = policy.no_credentials,
         no_tray = policy.no_tray,
+        error_reports = policy.error_reports,
+        error_reports_project = policy.error_reports_project,
         "rules of the server"
     );
     // The app shows the setting of the recordings locked when the rules want them.
@@ -34,6 +36,7 @@ pub(crate) fn set_policy(ctx: &SessionContext, policy: nuvira_proto::v1::Policy)
         idle_minutes: policy.idle_minutes,
         lan_off: policy.no_lan_discovery,
         no_tray: policy.no_tray,
+        error_rules: nuvira_reports::Rules::of_policy(&policy),
     });
     crate::lan::keep_policy(ctx, &policy);
     *ctx.policy.lock().expect("policy") = policy;
@@ -69,6 +72,8 @@ pub(crate) fn merge_limits(
         no_lan_discovery: a.no_lan_discovery,
         no_lan_direct: a.no_lan_direct,
         no_tray: a.no_tray,
+        error_reports: a.error_reports,
+        error_reports_project: a.error_reports_project,
     }
 }
 
