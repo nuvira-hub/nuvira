@@ -70,8 +70,10 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   "@agent.reconnect_expired" (nobody is asked).
 - Not offered: sessions on the local network without the server (no server to
   vouch for the device: the window closes at the loss as before), terminal-only
-  sessions, guests of a shared session, the web client (see
-  [28-web-client.md](28-web-client.md)), agents and viewers older than this.
+  sessions, guests of a shared session, agents and viewers older than this.
+- **The web client** (NuviraHub Pro) does the same since 2026-12-04: token kept
+  in its WebAssembly, its own 10 s watch, attempts every 2 s for 2 minutes, the
+  notice in the page ([28-web-client.md](28-web-client.md)).
 
 See [11-protocol.md](11-protocol.md) (section 6, 2026-12-04).
 
@@ -134,6 +136,27 @@ the viewer's 10 s route wait is what got it through):
   the agent's own reconnection to the server): 15 s, 60 s back 2 s after the
   viewer woke with the token; 130 s, token `Expired`, in with the permanent
   password.
+
+- **Web client** (2026-12-04, headless Chromium on the NUC, the page served by
+  a Pro server of the branch on the Ubuntu VM; an agent of nuvira main on the
+  same VM with a data folder, ID and local socket of its own and the synthetic
+  source, reaching the server on 127.0.0.1; the cut an nftables table dropping
+  UDP and TCP of the server's port on the loopback interface only, so the
+  page's WebSocket went on; a stand-in for the app on the agent's socket
+  accepting the question): unattended 15 s, 60 s, 130 s and confirmed 15 s,
+  60 s: "Connessione con … persa: riconnessione in corso…" 10.3 to 10.9 s
+  after the cut, frames again 2.7 to 5.1 s after the network returned, access
+  with the token (`was="permanent"` / `"confirmed"`), the app told
+  `reconnected: true`, no new question at the PC; unattended 130 s still in with
+  the token on the page's last attempts; confirmed 130 s: the token `Expired`,
+  "@agent.reconnect_expired", nobody asked, the page home with "Non è stato
+  possibile ripristinare la connessione … entro 2 minuti …". The token never
+  appeared in the agent's log or the page's console.
+  On the NUC alone (Pro `tests/web-e2e/outage.mjs`, a Windows agent through a
+  UDP proxy dropping everything, two outages per run): 8 s, 15 s and 60 s
+  outages all recovered (frames again 0.05 to 8 s after); an agent killed: the
+  page tries for 2 minutes and goes home after 131 s with "could not be restored
+  within 2 minutes … (the device is not reachable)".
 
 Not tried: macOS (agent and viewer), a confirmed session with a Windows agent
 and its app, the server fix live (needs the NAS server updated), a cut of the
