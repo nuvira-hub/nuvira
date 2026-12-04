@@ -195,12 +195,6 @@ the official 0.99.8 afterwards.
   after End session from the menu; removing `no_tray` alone brought it back without
   restarting the service. Quit left the agent running.
 
-Not tried: **macOS** (no Mac available: template icon, menu bar, the pkg's
-LaunchAgent and `NoTray` are untested); a real sign-out and sign-in on Windows (the
-Run key was checked and `--hidden` started by hand: PC-LABORATORIO is in use by its
-owner, and the Lenovo's account is a Microsoft account signed in with Windows Hello
-only, so a test could not sign in again after signing out); the Pro rule `no_tray`
-end to end (the NAS Pro server runs the released version; the console and storage
-are covered by the Pro tests, the app's handling by the same code as the local
-policy); 150 % scale (the Lenovo's panel stops at 125 %); Mint Cinnamon and Ubuntu
-GNOME (.197 and .41 were in use by other tests).
+Also tried on 2026-12-04: **Ubuntu 26.04 GNOME Wayland** (the AppIndicator extension Ubuntu ships): icon in the top bar, menu, session state, close notice, `--hidden` started by the autostart entry after a reboot with automatic login, `no_tray` in `/etc/nuvira/policy.json` (hidden in 45 s without restarting the agent, shown during a session, back 34 s after the file was removed), also with the managed installation; the **Pro rule `no_tray` end to end** with a Pro server built from main: hidden within a second, shown during a session, back when the rule is off, no agent restart. GNOME Shell logs "unable to update icon: GdkPixbuf.PixbufError" at each icon change (Ubuntu's extension; the right icon is shown).
+
+Not tried: **macOS** (no Mac available: template icon, menu bar, the pkg's LaunchAgent and `NoTray` are untested); a real sign-out and sign-in on Windows (the Run key was checked and `--hidden` started by hand: PC-LABORATORIO is in use by its owner, and the Lenovo's account is a Microsoft account signed in with Windows Hello only); 150 % scale (the Lenovo's panel stops at 125 %); Mint Cinnamon (the Mint VM was in use by other tests).
