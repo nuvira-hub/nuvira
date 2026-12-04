@@ -23,10 +23,10 @@ contents:
   - src: nuvira-viewer.desktop
     dst: /usr/share/applications/nuvira-viewer.desktop
   # The app started hidden at sign-in, for its status icon (tray icon); it closes
-  # at once where unattended access is not installed.
+  # at once where unattended access is not installed. Not a conffile: removing
+  # the package (or going back to a version without it) removes it too.
   - src: nuvira-autostart.desktop
     dst: /etc/xdg/autostart/io.github.nuvira-hub.nuvira.desktop
-    type: config
   # The text of the administrator prompt (pkexec) for unattended access.
   - src: io.github.nuvira-hub.nuvira.policy
     dst: /usr/share/polkit-1/actions/io.github.nuvira-hub.nuvira.policy

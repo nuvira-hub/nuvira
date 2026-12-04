@@ -50,9 +50,12 @@ The settings can come from a file instead, also for computers already installed:
   "server": "nuvira.example.com",
   "server_key": "ab12…",
   "password_hash": "$argon2id$…",
-  "profile": "K7Q2M9X4P1RT"
+  "profile": "K7Q2M9X4P1RT",
+  "no_tray": false
 }
 ```
+
+`no_tray: true` hides the app's status icon except during a session ([53](53-tray-icon.md)); the app reads it every minute and the service is not started again for it.
 
 All keys optional. They win over the command's options and the settings in place. The system service reads them when it starts and checks them every minute: when they change it starts again (systemd, within 5 seconds) with the new settings, and the person's agent with it. Removing a key does not bring the earlier value back (as on Windows): the value set by the policy is saved in `/var/lib/nuvira/signin.json` and `/etc/nuvira/managed.json` and stays after the key is removed or the file deleted; the service's journal (`journalctl -u nuvira-signin`) says so once, e.g. `no longer set by the policies: keeping server=nuvira.example.com`. To change it put the new value in `policy.json` (e.g. another `server` and `server_key`), or remove the keys and run `sudo nuvira service deploy --server HOST --server-key FINGERPRINT`; `sudo nuvira service deploy --remove` ends the managed install. The app reads the same file: the server field is fixed, with "set by your organisation's policies".
 

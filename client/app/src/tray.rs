@@ -542,9 +542,11 @@ fn decode(png: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     buffer.truncate(frame.buffer_size());
     let rgba = match frame.color_type {
         png::ColorType::Rgba => buffer,
-        png::ColorType::Rgb => buffer.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::Rgb => {
+            buffer.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect()
+        }
         png::ColorType::GrayscaleAlpha => {
-            buffer.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect()
+            buffer.as_chunks::<2>().0.iter().flat_map(|&[g, a]| [g, g, g, a]).collect()
         }
         png::ColorType::Grayscale => buffer.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         png::ColorType::Indexed => return None,
@@ -578,12 +580,10 @@ fn resize(src: &[u8], w: usize, h: usize, size: usize) -> Vec<u8> {
                 }
             }
             let o = &mut out[((oy + y) * size + ox + x) * 4..][..4];
-            if acc[3] > 0 {
-                for c in 0..3 {
-                    o[c] = (acc[c] / acc[3]) as u8;
-                }
-                o[3] = (acc[3] / n.max(1)) as u8;
+            for c in 0..3 {
+                o[c] = acc[c].checked_div(acc[3]).unwrap_or(0) as u8;
             }
+            o[3] = (acc[3] / n.max(1)) as u8;
         }
     }
     out
@@ -591,7 +591,7 @@ fn resize(src: &[u8], w: usize, h: usize, size: usize) -> Vec<u8> {
 
 /// macOS template: black, the light parts of the icon cut out (the "N").
 fn to_template(rgba: &mut [u8]) {
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         let light = p[0].min(p[1]).min(p[2]) as u32;
         p[3] = (p[3] as u32 * (255 - light) / 255) as u8;
         p[0] = 0;
@@ -625,7 +625,7 @@ fn badge(rgba: &mut [u8], size: usize, template: bool) {
 
 /// Not reachable: grey and faded.
 fn grey(rgba: &mut [u8]) {
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         let l = ((p[0] as u32 * 30 + p[1] as u32 * 59 + p[2] as u32 * 11) / 100) as u8;
         let l = 96 + l / 2;
         p[0] = l;
