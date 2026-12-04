@@ -158,6 +158,50 @@ the viewer's 10 s route wait is what got it through):
   page tries for 2 minutes and goes home after 131 s with "could not be restored
   within 2 minutes … (the device is not reachable)".
 
+- **Web client on real phones, the phone's own network cut** (2026-12-04
+  evening; a Pro server of main and an agent of nuvira main with the synthetic
+  source on the MSI (Ubuntu 26.10), the page over the home Wi-Fi through a TLS
+  forwarder with a self-signed certificate for 192.168.178.51 (phones need
+  https for WebCodecs); a stand-in for the app accepting the question):
+  - **Android 16 (Realme RMX5131), Chrome 158**, driven over adb DevTools; the
+    cut `svc wifi disable` + `svc data disable` (the phone has a SIM), both
+    switched on again after the cut: unattended 15 s and 60 s, confirmed 15 s
+    and 60 s: "Connessione con … persa: riconnessione in corso…" 0.3 to 0.7 s
+    after the cut (the phone's browser closes the page's WebSocket at once, so
+    the page does not wait for its 10 s watch), frames again 5.5 to 6.5 s after
+    Wi-Fi was switched on (Android's own reconnection to the access point takes
+    most of it), access with the token (`was="permanent"` / `"confirmed"`), the
+    app told `reconnected: true`, no new question. 130 s, unattended and
+    confirmed: the page home 2 minutes after the loss, nobody asked. Unlike the
+    desktop runs, unattended 130 s does not get in with the password: the page's
+    2 minutes start at the cut (seen at once), and the network is still away
+    when they end. The start page said "… (WebSocket connection to
+    wss://…/nuvira refused)": English and wrong (nothing refused; the phone had no
+    network, and Chrome's `navigator.onLine` stayed true). Fixed (Pro
+    `fix/web-lost-offline-reason`): a WebSocket that does not open is now "il
+    server non è raggiungibile (questo dispositivo è senza rete o il server è
+    spento)", tried again on the phone.
+  - **iPhone 12 (iOS 26.7.1), Safari**: the owner switched Wi-Fi off and on
+    from Control Center (no SIM); the page observed through the Web Inspector
+    protocol (pymobiledevice3), the session started through it. Unattended 15 s:
+    the notice, back 1 s after Wi-Fi returned with the token; confirmed 60 s:
+    the same 0.5 s after, `was="confirmed"`, no question; confirmed 130 s (the
+    session reopened after the 60 s one): the start page at 2 minutes with "Non è
+    stato possibile ripristinare la connessione … entro 2 minuti. Ricollegati: …
+    (il server non è raggiungibile (questo dispositivo è senza rete o il server è
+    spento))", nobody asked, nothing tried after Wi-Fi returned. Safari to the
+    home screen for about 30 s (Wi-Fi on): iOS suspends the page, the agent saw
+    the loss 12 s later and kept the token; back in Safari the page showed the
+    notice and got the session back with the token (`was="permanent"`) by itself.
+  - The token never appeared in either phone's console or storage (only
+    `nuvira-web-key`).
+  - Test notes: Safari's Remote Automation (WebDriver) locks the whole iPhone
+    (no Control Center), so the cuts need the page opened by hand and the Web
+    Inspector without automation; iOS refuses a self-signed certificate without
+    the "server authentication" extended key usage even after "Visit Website"
+    (the page stays blank). Firefox 161 for Android still has no WebCodecs
+    (the page says so; only terminal-only sessions, which do not reconnect).
+
 - **Agent and app on PC-LABORATORIO (Windows 10), confirmed sessions and the
   agent's own network cut** (main of 2026-12-04, release build; 2026-12-04
   evening): main's agent (`nuvira.exe agent --ipc`, permanent password, its own
