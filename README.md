@@ -29,7 +29,11 @@
   - Unattended access on all three, also at the sign-in screen after a restart; on Windows including administrator prompts (UAC), the lock screen and Ctrl+Alt+Del; the locked screen on GNOME, and on macOS by typing the password.
   - Signed program (Certum on Windows, Developer ID and notarization on macOS) and signed automatic updates.
   - Installation on many computers: MSI and Group Policy or Intune on Windows, a package and an MDM profile on macOS, `.deb`/`.rpm` and one command on Linux.
-- **Everything a session needs.** Multiple screens, the remote resolution adapted to the window, clipboard with text, images and files, chat, a file manager with resumable transfers, remote audio and the technician's microphone, remote terminal, printing on the technician's printer, session recording (always announced to the person at the computer), privacy mode, remote restart, several technicians in one session, switch sides, and a local address book with names instead of IDs.
+- **On the local network too.** The app lists the NuviraHub computers of your network, to connect without typing the ID, and connects to them directly when the server cannot be reached, with the same ID and password checked on both sides (SPAKE2).
+- **Everything a session needs.** Multiple screens, a window that opens at real size (1:1) when the remote screen fits, the remote resolution adapted to the window, clipboard with text, images and files, chat, a file manager with drag and drop and resumable transfers, drawing on the remote screen, remote audio and the technician's microphone, remote terminal, processes, services and system logs, the remote camera (view only, allowed by the person every time), printing on the technician's printer, session recording with its events (always announced to the person at the computer), privacy mode, remote restart, several technicians in one session, switch sides, and a local address book with names instead of IDs.
+- **Comes back by itself.** After a network loss the session reconnects for up to 2 minutes, without asking the person at the computer again.
+- **An icon in the tray**, the Mac menu bar or the Linux panel: whether the computer can be reached, who is connected, and End session.
+- **Error reports only if you want them**: off by default, sent to your own server and, with a second consent, to the developers, with paths, names and addresses filtered out.
 - **The person at the computer stays in charge.** They can switch off keyboard and mouse, clipboard, files and the rest for the session; unattended access can be limited to allowed computers, a two-factor code or access profiles; the computer can lock itself when the session ends, and sessions left without activity end.
 - **Five languages**: English, Italian, French, German, Spanish.
 - **Free software** under the AGPL.
@@ -103,11 +107,15 @@ Some modules are part of NuviraHub Pro: a separate server image that needs a lic
 - web console;
 - two-factor authentication;
 - single sign-on;
-- session log, with the recordings kept on the server;
+- session log, with the recordings kept on the server and their events on the player's timeline;
 - custom installers;
 - allowed addresses and alarms about failed attempts;
 - support queue, invitation links and support time reports;
-- inventory and health of the computers;
+- helpdesk: tickets in Zammad, Freshdesk or Zendesk with a note for each session, and signed webhooks;
+- saved credentials, typed by the agent into the Windows sign-in screen or a UAC prompt without the technician seeing them;
+- inventory, health and diagnostics of the computers (disks, pending updates, recent errors, installed software), and a scan of their local network;
+- the computers' error reports in the console;
+- client updates published from the console, and import of address books from RustDesk and AnyDesk;
 - web client (control computers from a browser);
 - TCP tunnels to the remote computer's network;
 - REST API.
