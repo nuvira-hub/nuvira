@@ -158,6 +158,31 @@ the viewer's 10 s route wait is what got it through):
   page tries for 2 minutes and goes home after 131 s with "could not be restored
   within 2 minutes … (the device is not reachable)".
 
+- **Web client, the page in the background** (Pro `fix/web-reconnect-confirmed`,
+  2026-12-05). Found on a rented Mac on 2026-12-04: Safari through a local
+  proxy that stopped forwarding (the loss on the page's side), confirmed
+  sessions only: the agent saw the loss and kept the token, but the page never
+  said "reconnecting", kept its last picture and frozen toolbar line, and never
+  asked again. The likely cause (the evidence fits, not yet seen on the Mac):
+  after the person at the PC accepted in the NuviraHub app, Safari's window was
+  behind the app's, so the page was hidden, and a page lost
+  while hidden waited to be in front before reopening (the unattended runs had
+  Safari in front). Reproduced in headless Chromium on the NUC (Pro
+  `tests/web-e2e/reconnect-live.mjs --cut-side page --hidden`: the page's own
+  forwarder stops forwarding, `document.hidden` from the cut to 30 s after it,
+  server and agent of main on the Ubuntu VM): the page's watch saw the loss at
+  10 s and the page then did nothing until made visible. Fixed: the page reopens
+  at once, hidden or not; only when the 2 minutes run out with the page still
+  hidden does it wait to be in front and reopen with the password. After the
+  fix, hidden: confirmed 15 s and 60 s back with the token 2.3 s and 5.5 s after
+  the network returned (still hidden), no question; confirmed 130 s home with
+  "@agent.reconnect_expired", nobody asked; unattended 15 s, 60 s, 130 s back
+  with the token 2.2 to 5.5 s after the network returned. Not hidden:
+  confirmed and unattended 15 s, 60 s, 130 s back 2.2 to 5.4 s after
+  the network returned (unattended 130 s with the permanent password, the
+  token's time over), each confirmed run with its first question only.
+  Not tried again: Safari on a Mac (to be re-run there).
+
 - **Web client on real phones, the phone's own network cut** (2026-12-04
   evening; a Pro server of main and an agent of nuvira main with the synthetic
   source on the MSI (Ubuntu 26.10), the page over the home Wi-Fi through a TLS
