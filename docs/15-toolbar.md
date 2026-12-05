@@ -115,3 +115,6 @@ A viewer killed abruptly left the agent "busy" until the QUIC timeout (20 s). Th
 
 ## To do
 
+## Real size on macOS: tests of 2026-12-05 (rented Mac mini M1, macOS 27.2.1, main of 2026-12-05)
+
+The macOS work area (`visibleFrame`) code built and ran. At 1x a 1280x800 remote screen opened at 1280x800 (window content and snapshot), a larger one was fitted, a 1900x900 one opened at real size placed inside the work area above the Dock (and fitted with the Dock on the left, where it no longer fits). On a Retina mode 1:1 is in pixels (640x400 points for 1280x800). Switching the Mac between a normal and a Retina mode during the session kept the window's pixels after a fix (on macOS the window's size already had the new scale when the change was announced, so it kept its points and the picture doubled). Resizing by hand and full screen stop the automatic sizing.
