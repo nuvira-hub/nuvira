@@ -55,6 +55,10 @@ define_class!(
         /// asks its delegate).
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn should_handle_reopen(&self, _app: &AnyObject, _visible: Bool) -> Bool {
+            if !reopen_due(std::time::Instant::now()) {
+                tracing::info!("another \"reopen\" right after the first: the app is already starting");
+                return Bool::NO;
+            }
             tracing::info!("NuviraHub opened while only the agent runs: starting the app");
             start_app(None);
             Bool::NO
@@ -77,6 +81,26 @@ define_class!(
         }
     }
 );
+
+/// After a "reopen" has started the app, further ones are left alone for this long.
+/// macOS's "Quit & Reopen" sends one for every NuviraHub process it quit (the app
+/// and the agent): two `open -n` at the same moment both found no app to hand over
+/// to (the single-instance check is not atomic) and two apps ran, the one in front
+/// without the agent, its questions never seen (rented Mac, 2026-12-05).
+const REOPEN_QUIET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// When the last "reopen" started the app.
+static LAST_REOPEN: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Whether a "reopen" at `now` should start the app (and records it if so).
+fn reopen_due(now: std::time::Instant) -> bool {
+    let mut last = LAST_REOPEN.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|at| now.saturating_duration_since(at) < REOPEN_QUIET) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
 
 /// Starts the app, with the link if any: a new start, which hands over to the
 /// running app if there is one (one app at a time).
@@ -147,5 +171,20 @@ pub fn agent_with_links(work: impl FnOnce() -> i32 + Send + 'static) -> ! {
     // `run` returns only if something stops the loop: the agent goes on.
     loop {
         std::thread::park();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_second_reopen_right_after_the_first_starts_nothing() {
+        let t = Instant::now();
+        assert!(reopen_due(t));
+        assert!(!reopen_due(t + Duration::from_millis(5)));
+        assert!(!reopen_due(t + Duration::from_secs(4)));
+        assert!(reopen_due(t + Duration::from_secs(6)));
     }
 }
