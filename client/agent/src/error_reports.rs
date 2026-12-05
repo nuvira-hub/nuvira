@@ -31,9 +31,26 @@ pub(crate) fn effective(ctx: &SessionContext) -> Effective {
     consent::effective(Choice::load(&folder(ctx)).as_ref(), consent::os_rules(), server)
 }
 
+/// The crash files the root part of a managed Linux or macOS installation put
+/// next to this agent's key (its daemon's own, which it cannot send: no server
+/// connection; rented Mac, 2026-12-05): `crashes` in the folder of the key it
+/// handed over. Each goes once: removed when the server kept it.
+fn handed_reports(ctx: &SessionContext) -> Vec<(std::path::PathBuf, nuvira_reports::Report)> {
+    if ctx.access_dir == folder(ctx) {
+        return Vec::new();
+    }
+    let scrub = nuvira_reports::filter::Scrub::here();
+    queue::crash_files(&ctx.access_dir.join("crashes"))
+        .into_iter()
+        .filter_map(|path| nuvira_reports::Report::read(&path).map(|r| (path, r.filtered(&scrub))))
+        .collect()
+}
+
 enum Source {
     /// A crash file of this agent's folder, by name.
     Own(String),
+    /// A crash file of the system's parts handed to this agent (its path).
+    Handed(std::path::PathBuf),
     /// Handed over by the app: it is told when the server kept it.
     App,
 }
@@ -66,6 +83,14 @@ impl Outbox {
         }
         for (name, report) in reports {
             outbox.pending.insert(report.id.clone(), Source::Own(name));
+            outbox.queue.push_back(report.to_proto());
+        }
+        let handed = handed_reports(ctx);
+        if !handed.is_empty() {
+            info!(count = handed.len(), "error reports of the computer's service to the server");
+        }
+        for (path, report) in handed {
+            outbox.pending.insert(report.id.clone(), Source::Handed(path));
             outbox.queue.push_back(report.to_proto());
         }
         outbox
@@ -105,6 +130,10 @@ impl Outbox {
             Some(Source::Own(name)) => {
                 info!(file = name, "error report kept by the server");
                 queue::mark_sent(&nuvira_reports::crash_dir(&folder(ctx)), &name, queue::Leg::Server);
+            }
+            Some(Source::Handed(path)) => {
+                info!(file = %path.display(), "error report of the computer's service kept by the server");
+                let _ = std::fs::remove_file(path);
             }
             Some(Source::App) => {
                 let _ = ctx.events.send(AgentEvent::ErrorReportStored { id: id.to_string() });
