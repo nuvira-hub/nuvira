@@ -454,6 +454,10 @@ fn hand_over(uid: u32, settings: &Settings, hash: &str, keyboard: Option<&str>) 
     let key = dir.join("device.key");
     nuvira_transport::identity::hand_over(&Path::new(SYSTEM_DIR).join("device.key"), &key).context("device.key")?;
     write_private(&dir.join("agent.json"), &serde_json::to_string(&session_agent_for(settings, hash, keyboard))?)?;
+    // Before the folder is the person's: the daemon's crash files, for their agent to send.
+    if let Err(e) = crate::unix_shared::hand_crash_files(Path::new(SYSTEM_DIR), &dir, uid, gid) {
+        tracing::warn!("crash files of the service not handed over: {e:#}");
+    }
     for path in [&key, &dir.join("agent.json"), &dir] {
         std::os::unix::fs::chown(path, Some(uid), Some(gid))?;
     }
