@@ -236,7 +236,17 @@ the viewer's 10 s route wait is what got it through):
   - unattended (permanent password), 60 s off: back 13 s after the adapter came
     back, without asking, access `reconnect` (was `permanent`).
 
-Not tried: macOS (agent and viewer), the server fix live (needs the NAS server
+Not tried then: macOS (tried on 2026-12-05, below), the server fix live (needs the NAS server
 updated). With the agent's own network away, the agent's attempts to reach the
 server (every ~18 s) eat into the 2 minutes: a cut of the agent's network
 longer than about 100-110 s can end with "not reachable", as above.
+
+## Tried on macOS on 2026-12-05 (rented Mac mini M1, macOS 27.2.1, main of 2026-12-05)
+
+Cuts made with a pf rule on the Mac (both ways, the other side's address) of 15 s, 60 s and 130 s:
+
+- **Mac agent** (the person's unattended installation, a LaunchAgent) with a Windows window: back with the token after 15 s and 60 s (ScreenCaptureKit started again), after 130 s "token not taken: Expired" then the permanent password. Confirmed by the person (temporary password): back without a new question, a switch turned off at the Mac stayed off, the app's strip said the technician reconnected; after 130 s refused, nobody asked, the window said a new confirmation is needed.
+- **Mac window** towards a Windows agent: the title "…: reconnecting…", back after 15 s and 60 s. After 130 s through the server's public address it first failed: the window asked every 2 s, and the server, which allows an address 10 connection requests a minute (15 at once), refused the late attempts as "too many requests", the one with the permanent password included. Fixed: every 2 s for the first 20 s, then every 6 s, 7 s after such a refusal (also the web page); afterwards the same cut came back (28 requests, none refused).
+- **The web page in Safari** (the loss on Safari's side through a local proxy that stops forwarding): unattended 15, 60 and 130 s, also with Safari hidden, back by itself. **Open**: in a session confirmed by the person, the page did not notice the loss (it kept its last picture) although the agent did; under investigation.
+
+Not tried on macOS: a Mac window in a confirmed session (the question at the other computer needs a click there).

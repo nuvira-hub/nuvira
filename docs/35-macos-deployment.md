@@ -94,3 +94,7 @@ The Mac was enrolled in its provider's MDM (Scaleway's MicroMDM), which we could
 - `deploy --remove` as before (the Mac keeps its ID and settings).
 
 Still not tried: a real MDM (PPPC, the driver extension allowed beforehand, background items), fast user switching with both people signed in, the Pro profile.
+
+## Test of 2026-12-05 (package of main, rented Mac mini M1, macOS 27.2.1, main of 2026-12-05)
+
+Managed preferences written with `sudo defaults write /Library/Preferences/io.github.nuvira-hub.nuvira …`, then the package: the person's own installation removed, the daemons, the managed agent and the LaunchAgent `app-at-login` in place; after a restart with automatic login the app started hidden. Keys removed one by one (the mixed rule): `Server`, `ServerKey`, `PasswordHash` kept on the Mac (the old password still worked), `Profile` (customisation taken away), `Keyboard` (`NUVIRA_MAC_KEYBOARD` gone from the agent) and `NoTray` (icon back) back to the local setting within a minute; `ErrorReports` and `ErrorReportsProject` as in [54](54-error-reports.md). `nuvira service deploy --password-hash` changed the password (the old one refused). `deploy --remove` kept the ID and the settings. Not tried: the same with the settings payload installed by hand.
