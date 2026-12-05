@@ -210,7 +210,8 @@ fn daemon_definition(exe: &Path) -> String {
 
 /// The agent of every person's desktop session. Not started again after a clean
 /// exit: `session-agent` ends at once in a session without the copy (not the one
-/// in front), and the daemon starts it when it is.
+/// in front), and the daemon starts it when it is (and again when the agent of the
+/// person in front ends by itself, see `run`).
 fn agent_definition(exe: &Path) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -483,6 +484,12 @@ fn release(uid: u32) {
     let _ = launchctl(&["kill", "SIGTERM", &format!("gui/{uid}/{AGENT_LABEL}")]);
 }
 
+/// Whether `launchctl print` of a job says it runs now (its own `state` line;
+/// the nested ones, of its sockets and the like, say `active`).
+fn job_running(print: &str) -> bool {
+    print.lines().any(|line| line.trim() == "state = running")
+}
+
 /// `nuvira service managed-run`, the LaunchDaemon: the organisation's profile,
 /// the Pro customisation and the ID for the person in front of the Mac.
 pub fn run() -> Result<()> {
@@ -499,6 +506,8 @@ pub fn run() -> Result<()> {
     let mut current: Option<u32> = None;
     let mut retry_at = Instant::now();
     let mut next_policy_check = Instant::now() + Duration::from_secs(60);
+    let mut next_agent_check = Instant::now() + Duration::from_secs(5);
+    let mut agent_down = false;
     loop {
         let wanted = signin::console_uid();
         for uid in std::mem::take(&mut leftovers) {
@@ -527,6 +536,35 @@ pub fn run() -> Result<()> {
                         release(uid);
                         retry_at = Instant::now() + Duration::from_secs(10);
                     }
+                }
+            }
+        }
+        // The agent of the person in front ended by itself (a quit from Activity
+        // Monitor or `kill` is a clean exit, which its job does not start again):
+        // started again, as systemd's Restart=always does on Linux. Seen down twice
+        // in a row, so that a sign-out in progress is not fought.
+        if let Some(uid) = current
+            && Instant::now() >= next_agent_check
+        {
+            next_agent_check = Instant::now() + Duration::from_secs(5);
+            let job = format!("gui/{uid}/{AGENT_LABEL}");
+            let running = launchctl(&["print", &job])
+                .is_ok_and(|out| out.status.success() && job_running(&String::from_utf8_lossy(&out.stdout)));
+            if running {
+                agent_down = false;
+            } else if !agent_down {
+                agent_down = true;
+            } else if session_dir(uid).join("agent.json").exists() {
+                agent_down = false;
+                match launchctl(&["kickstart", &job]) {
+                    Ok(out) if out.status.success() => {
+                        info!(uid, "the agent of the person in front had ended: started again");
+                    }
+                    Ok(out) => {
+                        let why = String::from_utf8_lossy(&out.stderr);
+                        warn!(uid, "agent of the person in front not started again: {}", why.trim());
+                    }
+                    Err(e) => warn!(uid, "agent of the person in front not started again: {e:#}"),
                 }
             }
         }
@@ -645,6 +683,15 @@ pub fn session_agent() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job_state_is_read_from_launchctl_print() {
+        let down = "gui/501/x = {\n\tstate = not running\n\truns = 2\n\tlast exit code = 0\n\tendpoints = {\n\t\tstate = active\n\t}\n}\n";
+        let up = "gui/501/x = {\n\tstate = running\n\tpid = 5044\n\tendpoints = {\n\t\tstate = active\n\t}\n}\n";
+        assert!(!job_running(down));
+        assert!(job_running(up));
+        assert!(!job_running(""));
+    }
 
     #[test]
     fn agent_job_is_not_started_again_after_a_clean_exit() {
