@@ -924,6 +924,20 @@ fn reverse_host(
     })
 }
 
+/// Where a panic's crash file goes: the program's data folder, or, for a part
+/// running as root on Linux and macOS without one set (the managed daemon started
+/// by launchd or systemd has no home: its crash file was "not written in
+/// ./nuvira/crashes: Read-only file system", rented Mac 2026-12-05), the system's
+/// NuviraHub folder.
+fn crash_data_dir() -> std::path::PathBuf {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    // SAFETY: geteuid has no preconditions.
+    if std::env::var_os("NUVIRA_DATA_DIR").is_none() && unsafe { libc::geteuid() } == 0 {
+        return nuvira_service::system_data_dir();
+    }
+    nuvira_transport::identity::data_dir()
+}
+
 fn main() {
     // A panic leaves a crash file next to the logs (a viewer started by the app
     // has nobody reading its standard error). As a service, `NUVIRA_DATA_DIR` is
@@ -939,7 +953,7 @@ fn main() {
     if matches!(component, "agent" | "app") {
         nuvira_agent::fixed_allocator_thresholds();
     }
-    nuvira_crashlog::install(component, env!("CARGO_PKG_VERSION"), nuvira_transport::identity::data_dir);
+    nuvira_crashlog::install(component, env!("CARGO_PKG_VERSION"), crash_data_dir);
     // Error reports: the computer's policies decide above the person, for every
     // program inside this one (app, agent, service).
     nuvira_reports::consent::set_os_rules(|| nuvira_service::policy::read().error_rules());
