@@ -213,9 +213,77 @@ func TestWarningMemoryBounded(t *testing.T) {
 		ClientIP("10.1."+strconv.Itoa(i/256)+"."+strconv.Itoa(i%256)+":1", http.Header{"X-Forwarded-For": {"1.1.1.1"}})
 	}
 	logMu.Lock()
-	n := len(warned)
+	n := len(peers)
 	logMu.Unlock()
 	if n > warnPeers {
 		t.Fatalf("%d peers remembered", n)
+	}
+}
+
+// UntrustedProxy explains a refusal only for a local peer, not trusted, that
+// sent a forwarding header; Recent lists those seen in the last hour.
+func TestUntrustedProxyAndRecent(t *testing.T) {
+	configure(t, "172.18.0.0/16")
+	clock := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = time.Now })
+	proto := http.Header{"X-Forwarded-Proto": {"https"}}
+	fwd := http.Header{"X-Forwarded-For": {"203.0.113.9"}}
+	cases := []struct {
+		peer string
+		h    http.Header
+		want bool
+	}{
+		{"192.168.1.7:443", proto, true},
+		{"192.168.1.7:443", fwd, true},
+		{"[fd00::7]:443", proto, true},
+		{"100.64.1.2:1", proto, true},
+		{"192.168.1.7:443", http.Header{}, false}, // no header: a LAN client
+		{"172.18.0.3:1", proto, false},            // trusted
+		{"127.0.0.1:1", proto, false},             // loopback, always trusted
+		{"203.0.113.5:1", proto, false},           // public: not a proxy to advise on
+		{"not-an-ip", proto, false},
+	}
+	for _, c := range cases {
+		if got := UntrustedProxy(c.peer, c.h); got != c.want {
+			t.Errorf("UntrustedProxy(%s, %v) = %v, want %v", c.peer, c.h, got, c.want)
+		}
+	}
+	if got := Recent(); len(got) != 0 {
+		t.Fatalf("UntrustedProxy alone must not remember peers: %v", got)
+	}
+	ForwardedHTTPS("192.168.1.7:443", proto)
+	clock = clock.Add(time.Minute)
+	ClientIP("10.0.0.9:1", fwd)
+	ForwardedHTTPS("203.0.113.5:1", proto)
+	ClientIP("172.18.0.3:1", fwd)
+	if got := strings.Join(Recent(), ","); got != "10.0.0.9,192.168.1.7" {
+		t.Fatalf("Recent = %s", got)
+	}
+	// Seen again after its warning: still listed, the newest first.
+	clock = clock.Add(30 * time.Minute)
+	ClientIP("192.168.1.7:443", fwd)
+	if got := strings.Join(Recent(), ","); got != "192.168.1.7,10.0.0.9" {
+		t.Fatalf("Recent = %s", got)
+	}
+	clock = clock.Add(45 * time.Minute)
+	if got := strings.Join(Recent(), ","); got != "192.168.1.7" {
+		t.Fatalf("Recent after an hour = %s", got)
+	}
+}
+
+// The start-up line says what to do when the setting is empty, and the value
+// when it is set.
+func TestStartupHint(t *testing.T) {
+	var buf strings.Builder
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	StartupHint(log, " ")
+	if !strings.Contains(buf.String(), "NUVIRA_TRUSTED_PROXIES not set") || !strings.Contains(buf.String(), "level=INFO") {
+		t.Fatalf("empty: %s", buf.String())
+	}
+	buf.Reset()
+	StartupHint(log, "192.168.1.7")
+	if !strings.Contains(buf.String(), "proxies=192.168.1.7") {
+		t.Fatalf("set: %s", buf.String())
 	}
 }

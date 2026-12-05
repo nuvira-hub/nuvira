@@ -134,6 +134,7 @@ func run() error {
 	if err := proxytrust.Configure(os.Getenv(proxytrust.EnvVar), log); err != nil {
 		return err
 	}
+	proxytrust.StartupHint(log, os.Getenv(proxytrust.EnvVar))
 
 	dataDir := env("NUVIRA_DATA_DIR", "./data")
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {

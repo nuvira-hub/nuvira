@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,9 +35,13 @@ var (
 
 	logMu  sync.Mutex
 	logger *slog.Logger
-	warned = map[netip.Addr]time.Time{}
+	peers  = map[netip.Addr]*peerState{}
 	now    = time.Now
 )
+
+// peerState is what is remembered of a local peer whose forwarding headers
+// were ignored: when it was last warned about and last seen.
+type peerState struct{ warned, seen time.Time }
 
 // Parse reads a list of IP addresses and networks (CIDR) separated by commas,
 // e.g. "172.18.0.0/16, 192.168.1.20". Empty: no proxy besides loopback.
@@ -78,7 +83,7 @@ func Configure(value string, log *slog.Logger) error {
 	SetTrusted(list)
 	logMu.Lock()
 	logger = log
-	warned = map[netip.Addr]time.Time{}
+	peers = map[netip.Addr]*peerState{}
 	logMu.Unlock()
 	return nil
 }
@@ -164,6 +169,51 @@ func ForwardedHTTPS(peer string, h http.Header) bool {
 	return strings.EqualFold(strings.TrimSpace(proto), "https")
 }
 
+// UntrustedProxy tells whether a request from peer carries forwarding headers
+// (X-Forwarded-For, X-Forwarded-Proto) that are ignored because peer, an address
+// of the local network, is not a trusted proxy: most likely a reverse proxy on
+// another host or in another container that NUVIRA_TRUSTED_PROXIES does not
+// list yet. It only explains a refusal (the headers count for nothing either
+// way) and logs nothing.
+func UntrustedProxy(peer string, h http.Header) bool {
+	if len(h.Values("X-Forwarded-For")) == 0 && len(h.Values("X-Forwarded-Proto")) == 0 {
+		return false
+	}
+	ip, ok := parseHost(peer)
+	return ok && !trustedAddr(ip) && local(ip)
+}
+
+// Recent lists the local peers whose forwarding headers were ignored in the
+// last hour, the most recent first: the addresses to consider for
+// NUVIRA_TRUSTED_PROXIES. Internal addresses: only for administrators on the
+// local network.
+func Recent() []string {
+	logMu.Lock()
+	t := now()
+	type entry struct {
+		ip   netip.Addr
+		seen time.Time
+	}
+	var list []entry
+	for ip, p := range peers {
+		if t.Sub(p.seen) < warnEvery {
+			list = append(list, entry{ip, p.seen})
+		}
+	}
+	logMu.Unlock()
+	slices.SortFunc(list, func(a, b entry) int {
+		if c := b.seen.Compare(a.seen); c != 0 {
+			return c
+		}
+		return a.ip.Compare(b.ip)
+	})
+	out := make([]string, len(list))
+	for i, e := range list {
+		out[i] = e.ip.String()
+	}
+	return out
+}
+
 // warn logs that a peer sent a forwarding header that is ignored, at most once
 // per peer per hour: a reverse proxy on another host or in a container must be
 // listed in NUVIRA_TRUSTED_PROXIES. A public peer is logged at debug level only.
@@ -184,30 +234,49 @@ func warn(peer netip.Addr, header string) {
 	}
 	logMu.Lock()
 	t := now()
-	if last, ok := warned[peer]; ok && t.Sub(last) < warnEvery {
+	p := peers[peer]
+	if p == nil {
+		if len(peers) >= warnPeers {
+			for a, old := range peers {
+				if t.Sub(old.seen) >= warnEvery {
+					delete(peers, a)
+				}
+			}
+			if len(peers) >= warnPeers {
+				logMu.Unlock()
+				return
+			}
+		}
+		p = &peerState{}
+		peers[peer] = p
+	}
+	p.seen = t
+	if !p.warned.IsZero() && t.Sub(p.warned) < warnEvery {
 		logMu.Unlock()
 		return
 	}
-	if len(warned) >= warnPeers {
-		for a, last := range warned {
-			if t.Sub(last) >= warnEvery {
-				delete(warned, a)
-			}
-		}
-		if len(warned) >= warnPeers {
-			logMu.Unlock()
-			return
-		}
-	}
-	warned[peer] = t
+	p.warned = t
 	log := logger
 	logMu.Unlock()
 	if log == nil {
 		log = slog.Default()
 	}
 	log.Warn("forwarding header from a peer that is not a trusted proxy: ignored, the peer's address is used; "+
-		"if this peer is your reverse proxy, set "+EnvVar+" to its address or network",
+		"if this peer is your reverse proxy, set "+EnvVar+" to its address or network "+
+		"(until then the server takes the proxy for the client, and NuviraHub Pro refuses sign-in from the Internet through it)",
 		"header", header, "peer", peer.String(), "example", EnvVar+"="+peer.String())
+}
+
+// StartupHint is the line logged at start-up about NUVIRA_TRUSTED_PROXIES
+// (its value as read from the environment).
+func StartupHint(log *slog.Logger, value string) {
+	if strings.TrimSpace(value) == "" {
+		log.Info(EnvVar + " not set: reverse-proxy headers (X-Forwarded-For, X-Forwarded-Proto) are believed only from this machine; " +
+			"behind a reverse proxy on another host or in another container, set it to the proxy's address or network " +
+			"(a warning with the value to set is logged at the first request through such a proxy)")
+		return
+	}
+	log.Info("trusted reverse proxies", "proxies", value)
 }
 
 // cgnat is the shared address space of RFC 6598 (carrier-grade NAT, Tailscale).
