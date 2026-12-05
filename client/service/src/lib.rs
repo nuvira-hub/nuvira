@@ -83,6 +83,13 @@ pub fn service_data_dir() -> std::path::PathBuf {
     config::data_dir()
 }
 
+/// The data folder of the parts that run as root on Linux and macOS (the sign-in
+/// screen's agent, the managed installation's daemon): their crash files go there.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn system_data_dir() -> std::path::PathBuf {
+    signin::SYSTEM_DIR.into()
+}
+
 /// The program installed with the service (in Program Files).
 #[cfg(windows)]
 pub fn installed_program() -> std::path::PathBuf {

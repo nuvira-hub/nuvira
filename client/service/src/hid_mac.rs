@@ -110,7 +110,7 @@ fn read_frames(
             break;
         }
         if matches!(body[0], FRAME_REQUEST | FRAME_RESPONSE) && body.len() >= 9 {
-            if body[9..].chunks_exact(2).any(|pair| pair[0] == RESP_KEYBOARD_READY && pair[1] != 0) {
+            if body[9..].as_chunks::<2>().0.iter().any(|pair| pair[0] == RESP_KEYBOARD_READY && pair[1] != 0) {
                 let _ = ready.send(());
             }
             if body[0] == FRAME_REQUEST {
