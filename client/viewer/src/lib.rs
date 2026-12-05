@@ -100,6 +100,17 @@ pub const RESUME_TOKEN: &str = "\u{1}resume:";
 /// How long after a network loss the viewer tries to get its session back (the
 /// agent keeps the token as long, from when it saw the loss).
 const LOST_WAIT: Duration = Duration::from_secs(120);
+/// After this long without the network, the reconnection is tried every
+/// [`LOST_SLOW_RETRY`] instead of every 2 s: a server lets an address ask for 10
+/// connections a minute (15 at once), and 2 minutes at 2 s ran out of them, so the
+/// attempts that mattered, when the network came back, were refused ("too many
+/// requests"; rented Mac through a public address, 2026-12-05).
+const LOST_FAST: Duration = Duration::from_secs(20);
+const LOST_SLOW_RETRY: Duration = Duration::from_secs(6);
+/// The pause after the server refused the request as too many from this address:
+/// one request's worth of its allowance (10 a minute).
+const RATE_LIMITED_RETRY: Duration = Duration::from_secs(7);
+
 /// How long a viewer a session was handed over to keeps trying to take it.
 const TAKEOVER_WAIT: Duration = Duration::from_secs(30);
 
@@ -169,6 +180,21 @@ impl Rejoin {
             // viewer asks again.
             Rejoin::Lost => (Duration::from_secs(1), Duration::from_secs(2), LOST_WAIT),
         }
+    }
+
+    /// The pause before the next attempt: `first` or not (see [`Rejoin::timing`]),
+    /// slower after [`LOST_FAST`] of a lost connection, and never under
+    /// [`RATE_LIMITED_RETRY`] after the server said too many requests.
+    fn pause(self, first: bool, waited: Duration, rate_limited: bool) -> Duration {
+        let (first_try, retry, _) = self.timing();
+        let mut pause = if first { first_try } else { retry };
+        if self == Rejoin::Lost && waited >= LOST_FAST {
+            pause = pause.max(LOST_SLOW_RETRY);
+        }
+        if rate_limited {
+            pause = pause.max(RATE_LIMITED_RETRY);
+        }
+        pause
     }
 
     /// The keys of: the notice while waiting, the window's title, the notice once
@@ -1294,6 +1320,30 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lost connection is asked for every 2 s for 20 s, then every 6 s: 2
+    /// minutes stay within a server's 10 requests a minute (15 at once); a
+    /// refusal for too many requests waits 7 s whatever the kind of wait.
+    #[test]
+    fn reconnection_pace_stays_within_the_server_allowance() {
+        let s = Duration::from_secs;
+        assert_eq!(Rejoin::Lost.pause(true, s(0), false), s(1));
+        assert_eq!(Rejoin::Lost.pause(false, s(10), false), s(2));
+        assert_eq!(Rejoin::Lost.pause(false, s(25), false), s(6));
+        assert_eq!(Rejoin::Lost.pause(false, s(5), true), s(7));
+        assert_eq!(Rejoin::Restart.pause(false, s(300), false), s(5));
+        assert_eq!(Rejoin::Restart.pause(false, s(300), true), s(7));
+        // The attempts of 2 minutes against a bucket of 15, 10 a minute.
+        let (mut t, mut tokens, mut refused) = (0.0f64, 15.0f64, 0);
+        let mut last = 0.0;
+        while t < 120.0 {
+            tokens = (tokens + (t - last) / 6.0).min(15.0);
+            last = t;
+            if tokens >= 1.0 { tokens -= 1.0 } else { refused += 1 }
+            t += Rejoin::Lost.pause(t == 0.0, Duration::from_secs_f64(t), false).as_secs_f64();
+        }
+        assert_eq!(refused, 0);
+    }
 
     /// The person at the PC ended the session (Phase 7 F-END-MSG): the window and
     /// the app say only that, as the web page does; any other end "Session
