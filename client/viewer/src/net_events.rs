@@ -1021,8 +1021,9 @@ impl App {
             {
                 // A restart: the first time the computer has only just started going down.
                 let first = self.input.is_some() && self.notice.is_none();
-                let (first_try, retry, _) = self.rejoin.timing();
-                self.wait_for_restart(&reason, if first { first_try } else { retry });
+                let waited = self.restarting.map_or(Duration::ZERO, |since| since.elapsed());
+                let rate_limited = reason == t("server.rate_limited");
+                self.wait_for_restart(&reason, self.rejoin.pause(first, waited, rate_limited));
             }
             NetEvent::Disconnected { reason, .. } if self.restarting.is_some() || self.restarted => {
                 let after = self.rejoin.after();
