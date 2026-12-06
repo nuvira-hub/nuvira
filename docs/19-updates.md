@@ -93,6 +93,8 @@ The app checks at start-up and every 6 hours. A bar shows "NuviraHub X is availa
 3. Copy the contents of `dist/update/` into `updates` in the server's data (on Unraid `/mnt/user/appdata/nuvira-server/updates`).
 4. The apt and dnf repositories (docs/20, "Package repositories"): `tools/publish-repo.sh VERSION FOLDER` on a Linux host, with the private key of the packages, then the folder copied to `/srv/nuvira/repo` on the server of the website (VPS). Copy the contents into the existing folder (`rsync -a --delete NEW/ /srv/nuvira/repo/`), do not replace the folder: Caddy's container mounts that folder, and after a `mv` it keeps serving the old, deleted one (0.27.0: `/apt` and `/rpm` answered 404 until `docker compose restart caddy`).
 5. winget (Windows Package Manager, see "winget" below): after the GitHub release, `tools/winget-manifests.sh VERSION` writes the package's three manifests into `dist/winget/manifests/n/NuviraHub/NuviraHub/VERSION`; check them with `winget validate --manifest DIR`, then send them to `microsoft/winget-pkgs` as a pull request (one version per pull request).
+6. AUR (Arch Linux, see "AUR" below): `tools/aur-package.sh VERSION` writes `PKGBUILD`, `nuvirahub-bin.install` and `.SRCINFO` into `dist/aur`; copy them into a clone of `ssh://aur@aur.archlinux.org/nuvirahub-bin.git`, commit and push (the owner's AUR account and SSH key). Only for versions with the Linux app (not "server only" releases).
+7. Homebrew (macOS, see "Homebrew" below): `tools/homebrew-cask.sh VERSION TAP_DIR` with a clone of `github.com/nuvira-hub/homebrew-tap` as TAP_DIR, then commit and push. Only for versions with the Mac app.
 
 ## winget
 
@@ -101,6 +103,20 @@ The app checks at start-up and every 6 hours. A bar shows "NuviraHub X is availa
 - Identifier `NuviraHub.NuviraHub`, scope machine, the setup asks for administrator rights itself (`ElevationRequirement: elevatesSelf`), `ProductCode: nuvira` = the installed apps entry, so `winget list` and `winget uninstall` find an installation made with the setup or the app too. The program updates itself from its server (`UpgradeBehavior: install`: a newer manifest installs over it, as the setup does).
 - `winget uninstall` runs the entry's `nuvira.exe service uninstall --remove-program`: service, program folder, shortcut and entry go, `%ProgramData%\nuvira` (ID and settings) stays.
 - Tried on 2026-11-27 on a Windows Server 2025 VM (winget 1.29.380) with the manifests of 0.99.3 from a local folder (`winget settings --enable LocalManifestFiles`, `winget install --manifest`, run in the signed-in administrator's session: winget is an app package and does not run over SSH): manifest valid, setup downloaded and its hash checked, installed silently (exit 0), service running, 0.99.3 signed, entry and shortcut there; `winget list --name NuviraHub` finds it; `winget uninstall --manifest` removed it (exit 0), data kept. Not tried: from the winget-pkgs catalogue (needs the pull request merged), `winget upgrade` across two published versions.
+
+## AUR
+
+`yay -S nuvirahub-bin` (or any AUR helper, or `makepkg -si` in a clone) installs on Arch Linux and its derivatives (Manjaro, EndeavourOS, CachyOS) the files of the release's `.deb`, repacked by makepkg: the program in `/usr/bin/nuvira`, the CUPS backend, the `.desktop` files, the icons, the autostart entry of the status icon and the polkit text of unattended access. The `.deb`'s automatic update timer is left out: pacman updates the package, and the program does not update itself (in `/usr/bin` and installed neither by dpkg nor by rpm, it is `Install::ReadOnly`, `client/update/src/unix.rs`). `nuvirahub-bin.install` runs what the `.deb`'s scripts run, without the timer: the NuviraHub printer after installing, the sign-in screen's agent or the installation for the whole computer again after an update, their removal before removing.
+
+- Tried on 2026-12-06 with 0.99.9 in an `archlinux:latest` container (VM .41): `makepkg --printsrcinfo` equal to the written `.SRCINFO`, `makepkg -s` and `pacman -U` fine, `namcap` only warnings about libraries pulled in by the listed ones, `ldd` nothing missing, `nuvira --version` 0.99.9; `nuvira agent --synthetic 1280x720@30` from the package on a 0.99.10 server, and viewer sessions from MSI-UBUNTU at 30 fps through the relay and the WebSocket (the "direct" attempt also ended on the relay: the container, not checked further).
+- Not tried: a real Arch desktop (the GUI, the status icon, unattended access with polkit, the printer), an update between two AUR versions.
+
+## Homebrew
+
+`brew install --cask nuvira-hub/tap/nuvirahub` installs the release's signed and notarized `nuvira-macos.dmg` (our tap, `github.com/nuvira-hub/homebrew-tap`; the official cask list asks for a popular repository: later). `auto_updates true`: in `/Applications` the app updates itself from its server, as when installed by hand. `brew uninstall` quits the app and unloads the user's unattended access agent (`io.github.nuvira-hub.nuvira.agent`); the root parts for the sign-in screen are removed by Remove in the app (the cask's caveat says so); `--zap` deletes `~/Library/Application Support/nuvira` (ID and settings), the logs and the paste cache.
+
+- Checked on 2026-12-06 with Homebrew 7.0.19 on Linux (VM .41): `brew style` clean, `brew livecheck` finds the release, `brew audit --cask --new --online` downloads the `.dmg` and checks its SHA-256 (it stops at `hdiutil`, macOS only); `brew tap nuvira-hub/tap` from GitHub works.
+- Not tried: install, update and uninstall on a Mac (in nuvira-pro docs/internal/57-mac-pending-tests.md).
 
 ## Version numbers
 
