@@ -21,7 +21,7 @@
 
 ## Why NuviraHub
 
-- **Your server, one container.** Signalling, relay and app updates in a single Docker image on one port (21116, UDP and TCP), for a NAS, a home server or a small VPS. Listed in Unraid Community Applications and in the TrueNAS apps catalog. Without a server of your own, the app uses the free public one.
+- **Your server, one container.** Signalling, relay and app updates in a single Docker image on one port (21116, UDP and TCP), for a NAS, a home server, a Raspberry Pi or a small VPS. Listed in Unraid Community Applications and in the TrueNAS apps catalog. Without a server of your own, the app uses the free public one.
 - **End-to-end encrypted.** Sessions are QUIC/TLS between the two devices, authenticated with their Ed25519 keys, which the system protects where it can (DPAPI on Windows, the Keychain on macOS, Secret Service or systemd-creds on Linux). The server never sees the screen, the input, the clipboard or the files, not even when it relays the traffic.
 - **Fast.** The two devices connect directly whenever the network allows it, over IPv4 or IPv6, and through the server's relay otherwise; on networks that block UDP, over WebSocket. Capture and H.264 encoding stay on the graphics card. On a local network at 1920×1080: 16 ms median latency from capture to display with an NVIDIA RTX 4060 Ti, 27 ms with Intel Quick Sync ([how it was measured](https://nuvirahub.dev/en/features/)).
 - **Windows, Linux and macOS.**
@@ -70,7 +70,7 @@ From the **[latest release](https://github.com/nuvira-hub/nuvira/releases/latest
   - `nuvira-linux-x64.deb`: `sudo apt install ./nuvira-linux-x64.deb`.
   - `nuvira-linux-x64.rpm`: `sudo dnf install ./nuvira-linux-x64.rpm`.
   - `nuvira-linux-x64.tar.gz`: extract it and run `./install.sh`, which installs for your user only and needs no sudo.
-- **Server**: `ghcr.io/nuvira-hub/nuvira-server` (linux/amd64, linux/arm64).
+- **Server**: `ghcr.io/nuvira-hub/nuvira-server` (linux/amd64, linux/arm64, also for a Raspberry Pi with a 64-bit system).
 
 With no server set, the app uses the free NuviraHub public server `connect.nuvirahub.dev` ([terms](https://nuvirahub.dev/en/terms/), [privacy](https://nuvirahub.dev/en/privacy/)).
 
@@ -113,7 +113,7 @@ Some modules are part of NuviraHub Pro: a separate server image that needs a lic
 - support queue, invitation links and support time reports;
 - helpdesk: tickets in Zammad, Freshdesk or Zendesk with a note for each session, and signed webhooks;
 - saved credentials, typed by the agent into the Windows sign-in screen or a UAC prompt without the technician seeing them;
-- inventory, health and diagnostics of the computers (disks, pending updates, recent errors, installed software), and a scan of their local network;
+- inventory, health and diagnostics of the computers (disks, pending updates, recent errors, installed software), a scan of their local network, and Wake-on-LAN, sent by the server itself when it is on their network;
 - the computers' error reports in the console;
 - client updates published from the console, and import of address books from RustDesk and AnyDesk;
 - web client (control computers from a browser);

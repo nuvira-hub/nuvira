@@ -8,6 +8,8 @@ ghcr.io/nuvira-hub/nuvira-server:latest     # also :sha-<commit> and :<version> 
 
 Images for `linux/amd64` and `linux/arm64`, built `FROM scratch` (only the static binary).
 
+**Raspberry Pi.** The arm64 image runs on a Raspberry Pi with a 64-bit system (Raspberry Pi OS 64-bit or another arm64 Linux; Pi 3, 4 or 5) with the same compose file; a 32-bit system (`armv7`) is not supported. Tried on 2026-12-06 on a Raspberry Pi 3 Model B (905 MB of memory, Debian 13 arm64, Docker 26 from Debian): the published `nuvira-server` and `nuvira-server-pro` images pulled in 12 s (17 and 24 MB), started in about 2 s and reported healthy; during a 30 s session at 1920×1080 and 30 fps relayed by the Pi over WebSocket the server used 32-36 MB of memory and 5-7% of one core.
+
 ## Container settings
 
 | Kind | Name | Value | Notes |
