@@ -23,7 +23,7 @@
   "rmm.memory_low": "wenig freier Arbeitsspeicher",
   "rmm.uptime_long": "seit mehr als 30 Tagen ohne Neustart eingeschaltet",
   "rmm.no_mac": "die Netzwerkadresse (MAC) des Computers ist noch nicht bekannt: Sie wird gelernt, während er eingeschaltet ist",
-  "rmm.no_relay": "kein anderer Computer im selben Netzwerk ist eingeschaltet, um das Weckpaket zu senden",
+  "rmm.no_relay": "der Server ist nicht im Netzwerk des Computers und kein anderer Computer dieses Netzwerks ist eingeschaltet, um das Weckpaket zu senden",
   "rmm.offline": "der Computer ist nicht online",
   "rmm.scan_update": "die NuviraHub-Version dieses Computers kann das Netzwerk nicht durchsuchen: aktualisiere sie",
   "rmm.scan_busy": "eine Durchsuchung des Netzwerks dieses Computers läuft bereits",

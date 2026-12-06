@@ -23,7 +23,7 @@
   "rmm.memory_low": "peu de mémoire libre",
   "rmm.uptime_long": "allumé depuis plus de 30 jours sans redémarrage",
   "rmm.no_mac": "l'adresse réseau (MAC) de l'ordinateur n'est pas encore connue : elle est apprise pendant qu'il est allumé",
-  "rmm.no_relay": "aucun autre ordinateur du même réseau n'est allumé pour envoyer le paquet de réveil",
+  "rmm.no_relay": "le serveur n'est pas sur le réseau de l'ordinateur et aucun autre ordinateur de ce réseau n'est allumé pour envoyer le paquet de réveil",
   "rmm.offline": "l'ordinateur n'est pas en ligne",
   "rmm.scan_update": "la version de NuviraHub de cet ordinateur ne peut pas analyser le réseau : mets-la à jour",
   "rmm.scan_busy": "une analyse du réseau de cet ordinateur est déjà en cours",
