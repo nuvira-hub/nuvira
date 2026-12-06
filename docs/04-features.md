@@ -15,7 +15,7 @@ Priority legend: **M** = MVP, **1** = version 1.0, **2** = later versions.
 | Technician account with 2FA (TOTP), passkey/FIDO2 | 1 |
 | OIDC SSO (Google, Microsoft Entra, Authentik, Keycloak) | 2 |
 | Several technicians on the same session | 1 |
-| Wake-on-LAN through another device on the same LAN | 1 |
+| Wake-on-LAN from the server when it is on the same LAN, or through another device on the same LAN | 1 |
 | Automatic reconnection after the remote PC restarts | M |
 | Automatic reconnection after a network loss (2 minutes, no new confirmation at the PC) | 1 |
 

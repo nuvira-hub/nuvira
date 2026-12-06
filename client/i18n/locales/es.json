@@ -23,7 +23,7 @@
   "rmm.memory_low": "poca memoria libre",
   "rmm.uptime_long": "encendido desde hace más de 30 días sin reiniciar",
   "rmm.no_mac": "la dirección de red (MAC) del ordenador aún no se conoce: se aprende mientras está encendido",
-  "rmm.no_relay": "ningún otro ordenador de la misma red está encendido para enviar el paquete de encendido",
+  "rmm.no_relay": "el servidor no está en la red del equipo y ningún otro equipo de esa red está encendido para enviar el paquete de encendido",
   "rmm.offline": "el equipo no está en línea",
   "rmm.scan_update": "la versión de NuviraHub de este equipo no puede analizar la red: actualízala",
   "rmm.scan_busy": "ya hay un análisis de la red de este equipo en curso",
