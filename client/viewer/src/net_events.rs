@@ -237,6 +237,7 @@ impl App {
                     }
                 }
                 self.sent_view_size = None;
+                self.pointer.screen = (width, height);
                 // Before telling the agent the view: at real size it sends the whole screen.
                 self.auto_real_size(width, height);
                 self.send_view_size();
@@ -796,6 +797,8 @@ impl App {
                 // Another screen or resolution there: the window follows while the
                 // person has not resized it.
                 self.auto_real_size(width, height);
+                // A fitted view asks for the whole screen or a reduced one by its size.
+                self.send_view_size();
             }
             NetEvent::CursorShape { serial, width, height, hot_x, hot_y, rgba } => {
                 // As this computer's pointer while it controls (not when only watching).
