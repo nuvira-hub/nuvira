@@ -54,6 +54,27 @@ use crate::report::Report;
 
 pub use cli::run;
 
+/// Smallest reduction (window / remote screen) at which the agent still sends its
+/// whole screen in a fitted view: at most ~2.25 times the pixels of the window.
+const WHOLE_SCREEN_FROM: f64 = 2.0 / 3.0;
+
+/// The area to tell the agent for a fitted `window` showing a remote `screen`
+/// (0x0 = unknown). A screen only somewhat larger than the window is asked whole
+/// (0x0) and reduced here: the agents' video scalers (D3D11 video processor and the
+/// like) drop and smear the strokes of small text, while the renderer averages
+/// several samples per pixel (`render::taps`). Seen 2026-12-07 with a 1920x1080
+/// screen in a maximised 1794x1008 window: mail text barely legible, sharp when the
+/// same frame came whole. Much smaller windows keep the reduced picture, which saves
+/// the agent's encoder and the network.
+fn view_size_to_ask(window: (u32, u32), screen: (u32, u32)) -> (u32, u32) {
+    let (sw, sh) = screen;
+    if sw == 0 || sh == 0 || window.0 == 0 || window.1 == 0 {
+        return window;
+    }
+    let scale = (f64::from(window.0) / f64::from(sw)).min(f64::from(window.1) / f64::from(sh));
+    if scale < 1.0 && scale >= WHOLE_SCREEN_FROM { (0, 0) } else { window }
+}
+
 /// The remote pointer as this viewer knows it (see `update_pointer`).
 #[derive(Default)]
 struct Pointer {
@@ -650,7 +671,7 @@ impl App {
             (0, 0)
         } else {
             let s = window.inner_size();
-            (s.width, s.height)
+            view_size_to_ask((s.width, s.height), self.pointer.screen)
         };
         if size.0 > 0 && size.1 == 0 || self.sent_view_size == Some(size) {
             return;
@@ -1320,6 +1341,19 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_size_asks_whole_screen_when_little_larger() {
+        // 1920x1080 in a maximised 1920x1008 area: whole screen, reduced here.
+        assert_eq!(view_size_to_ask((1920, 1008), (1920, 1080)), (0, 0));
+        // 2560x1440 in the same area (0.70): still whole.
+        assert_eq!(view_size_to_ask((1920, 1008), (2560, 1440)), (0, 0));
+        // 3840x2160 (0.47): the agent reduces it.
+        assert_eq!(view_size_to_ask((1920, 1008), (3840, 2160)), (1920, 1008));
+        // The window holds the screen, or the screen is not known yet: as before.
+        assert_eq!(view_size_to_ask((1920, 1080), (1280, 720)), (1920, 1080));
+        assert_eq!(view_size_to_ask((1794, 1008), (0, 0)), (1794, 1008));
+    }
 
     /// A lost connection is asked for every 2 s for 20 s, then every 6 s: 2
     /// minutes stay within a server's 10 requests a minute (15 at once); a
