@@ -21,13 +21,27 @@
 It handles signalling, the relay for devices that cannot connect directly, and the signed updates of the apps. Sessions are end-to-end encrypted between the two devices: the server never sees screen, input, clipboard or files.[br][br]
 In the NuviraHub app, enter this server's address in Settings → Server. A single port, 21116 UDP (plus TCP for the WebSocket fallback). Server address books, accounts, web console and the other team features are in the Pro edition (NuviraHub-Pro).</Overview>
   <Category>Network:Other Tools:</Category>
-  <WebUI/>
+  <WebUI>http://[IP]:[PORT:21116]/</WebUI>
   <Icon>https://raw.githubusercontent.com/nuvira-hub/.github/main/assets/nuvira-server.png</Icon>
   <!-- Unraid appdata belongs to nobody:users; the image's default user (65532) could not write there. -->
   <ExtraParams>--user 99:100 --restart unless-stopped</ExtraParams>
   <PostArgs/>
   <Requires>Forward port 21116 UDP (and TCP for the WebSocket fallback) from the router to Unraid, to reach the server from outside your network. Back up the Data folder: it holds the server's identity, which the apps pin.</Requires>
   <Changes>
+### 0.99.13 (2026-12-08)
+- The same server as 0.99.12 under a new number (a release for the Pro server): nothing to do.
+### 0.99.12 (2026-12-08)
+- Apps 0.99.12: sharp text when the session window is a little smaller than the remote screen; a clearer Wake-on-LAN message. The server is unchanged: extract the new update zip into the updates folder.
+### 0.99.10 (2026-12-05)
+- At start-up the log says whether Trusted proxies is set, and what to set behind a reverse proxy.
+### 0.99.9 (2026-12-05)
+- Behind a reverse proxy (e.g. Nginx Proxy Manager) set Trusted proxies to its address: the forwarding headers are believed only from it. Faster registrations on a busy disk (Database sync, 2 s). Apps: error reports (off unless turned on), diagnostics, Ctrl+Alt+Del, new rules. Notes: https://github.com/nuvira-hub/nuvira/releases
+### 0.99.4 – 0.99.8 (2026-11-27 – 2026-11-29)
+- Apps: network scan and computers "On this network", connection on the local network without the server, drawing on the remote screen, drag and drop in the file manager, import from RustDesk and AnyDesk, back to UDP by itself. Extract each new update zip into the updates folder.
+### 0.99.0 – 0.99.3 (2026-11-24 – 2026-11-27)
+- After a full review of the code: faster, more reliable, more secure. Server: a status page at http://SERVER:21116/ (the WebUI button) with the address to enter in the apps, the port to forward and what to back up. Apps: Windows Group Policy, show the password.
+### 0.23.0 – 0.28.0 (2026-11-12 – 2026-11-16)
+- Apps: the remote computer's sound, the technician's microphone, up to four technicians in one session, hand-over to a colleague, switch sides, copy and paste of files, several screens on macOS and Linux, computer names (need the 0.28 server image), signed apt and dnf repositories.
 ### 0.22.6 (2026-11-11)
 - Apps 0.22: remote resolution adapted to the technician's window; hardware encoding on Linux (NVIDIA NVENC, VA-API); KDE Plasma's sign-in screen on Wayland; Windows unattended access that survives user switching; the permanent password changed from the app; Macs installed with the package update themselves; French, German and Spanish address the user informally. The server is unchanged since 0.22.0: extract the new update zip into the updates folder. Notes: https://github.com/nuvira-hub/nuvira/releases
 ### 0.21.1 (2026-11-09)
@@ -53,5 +67,6 @@ In the NuviraHub app, enter this server's address in Settings → Server. A sing
   <Config Name="Log level" Target="NUVIRA_LOG" Default="info" Mode="" Description="debug, info or warn." Type="Variable" Display="advanced" Required="false" Mask="false">info</Config>
   <Config Name="WebSocket listen" Target="NUVIRA_WS_LISTEN" Default=":21116" Mode="" Description="TCP address of the WebSocket fallback; off to disable it." Type="Variable" Display="advanced" Required="false" Mask="false">:21116</Config>
   <Config Name="Trusted proxies" Target="NUVIRA_TRUSTED_PROXIES" Default="" Mode="" Description="Behind a reverse proxy (e.g. Nginx Proxy Manager): its IP address or network, e.g. 192.168.1.7 or 172.18.0.0/16; several separated by commas. Only these and the server's own machine may tell the client's address (X-Forwarded-For). Not sure? The log names the value to set (search it for NUVIRA_TRUSTED_PROXIES). Empty: none." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Database sync" Target="NUVIRA_DB_SYNC" Default="2s" Mode="" Description="How often the database's log is written to the disk when it changed: about the most changes a power cut can lose (a device registered just then registers again by itself). 0 leaves it to SQLite and the system." Type="Variable" Display="advanced" Required="false" Mask="false">2s</Config>
   <Config Name="Limits per address" Target="NUVIRA_RATE_LIMITS" Default="on" Mode="" Description="Limits per address (registrations, connections, presence, WebSocket): on = public addresses only (local addresses exempt); all = local addresses too (behind a userland UDP proxy); off = none." Type="Variable" Display="advanced" Required="false" Mask="false">on</Config>
 </Container>
