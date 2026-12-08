@@ -95,6 +95,7 @@ The app checks at start-up and every 6 hours. A bar shows "NuviraHub X is availa
 5. winget (Windows Package Manager, see "winget" below): after the GitHub release, `tools/winget-manifests.sh VERSION` writes the package's three manifests into `dist/winget/manifests/n/NuviraHub/NuviraHub/VERSION`; check them with `winget validate --manifest DIR`, then send them to `microsoft/winget-pkgs` as a pull request (one version per pull request).
 6. AUR (Arch Linux, see "AUR" below): `tools/aur-package.sh VERSION` writes `PKGBUILD`, `nuvirahub-bin.install` and `.SRCINFO` into `dist/aur`; copy them into a clone of `ssh://aur@aur.archlinux.org/nuvirahub-bin.git`, commit and push (the owner's AUR account and SSH key). Only for versions with the Linux app (not "server only" releases).
 7. Homebrew (macOS, see "Homebrew" below): `tools/homebrew-cask.sh VERSION TAP_DIR` with a clone of `github.com/nuvira-hub/homebrew-tap` as TAP_DIR, then commit and push. Only for versions with the Mac app.
+8. Unraid templates (every release, server only too): add the version on top of `<Changes>` in `deploy/unraid/nuvira-server.xml` and in nuvira-pro's `deploy/unraid/nuvira-server-pro.xml` (what changed for that image and its apps, in one or two lines), and a `<Config>` for each new user-facing `NUVIRA_*` variable; then copy both files into a clone of `github.com/alexbn71/unraid-templates` (`NuviraHub/`), commit and push: Community Applications reads them from there. The copies must stay identical.
 
 ## winget
 
