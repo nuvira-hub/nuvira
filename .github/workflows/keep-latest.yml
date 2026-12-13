@@ -1,0 +1,54 @@
+# Keeps "Latest" on the newest release that carries the apps.
+#
+# The website and the README link to releases/latest/download/<file>. A
+# server-only release has no files, so if it becomes "Latest" every download
+# link answers 404 (it happened with 0.99.10, 0.99.11 and 0.99.13). This
+# workflow moves "Latest" back to the newest release with nuvira-setup.exe
+# after any release change, and checks again every 6 hours.
+name: keep-latest
+
+on:
+  release:
+    types: [published, edited, released, deleted]
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: keep-latest
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Let asset uploads finish
+        if: github.event_name == 'release'
+        run: sleep 120
+      - name: Point Latest at the newest release with the apps
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          want=$(gh api "repos/$REPO/releases?per_page=100" --paginate \
+            --jq '.[] | select(.draft|not) | select(.prerelease|not)
+                  | select(any(.assets[]; .name == "nuvira-setup.exe"))
+                  | .tag_name' \
+            | sort -V | tail -n 1)
+          if [ -z "$want" ]; then
+            echo "::error::no release carries nuvira-setup.exe"; exit 1
+          fi
+          have=$(gh api "repos/$REPO/releases/latest" --jq .tag_name || true)
+          echo "latest now: $have, should be: $want"
+          if [ "$have" != "$want" ]; then
+            gh release edit "$want" -R "$REPO" --latest
+            echo "::warning::Latest moved from $have to $want"
+          fi
+          code=$(curl -s -o /dev/null -w '%{http_code}' -L \
+            "https://github.com/$REPO/releases/latest/download/nuvira-setup.exe" -r 0-0)
+          echo "latest/download/nuvira-setup.exe -> HTTP $code"
+          case "$code" in 200|206) ;; *) echo "::error::download link broken ($code)"; exit 1;; esac
