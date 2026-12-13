@@ -28,6 +28,8 @@ In the NuviraHub app, enter this server's address in Settings → Server. A sing
   <PostArgs/>
   <Requires>Forward port 21116 UDP (and TCP for the WebSocket fallback) from the router to Unraid, to reach the server from outside your network. Back up the Data folder: it holds the server's identity, which the apps pin.</Requires>
   <Changes>
+### 0.99.14 (2026-12-14)
+- Apps and server back on the same number: the apps are the same as 0.99.12 under a new number, the server is unchanged. Extract the new update zip into the updates folder.
 ### 0.99.13 (2026-12-08)
 - The same server as 0.99.12 under a new number (a release for the Pro server): nothing to do.
 ### 0.99.12 (2026-12-08)
