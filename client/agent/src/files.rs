@@ -35,6 +35,11 @@ pub async fn receive(
             let (dir, part) = (dir.clone(), part.clone());
             as_user(move || {
                 std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+                // A `.part` that is a link would send the bytes to whatever it points
+                // to (as in the file manager, `fsops`).
+                if std::fs::symlink_metadata(&part).is_ok_and(|m| m.file_type().is_symlink()) {
+                    bail!("{} is a link", part.display());
+                }
                 std::fs::File::create(&part).with_context(|| format!("creating {}", part.display()))
             })
             .await?
