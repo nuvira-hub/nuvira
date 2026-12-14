@@ -488,6 +488,7 @@
   "install.done": "NuviraHub est installé : cet ordinateur est accessible avec le mot de passe permanent que tu as choisi.",
   "install.managed": "l'accès sans surveillance est installé par ton organisation pour tout l'ordinateur : seul un administrateur peut le modifier",
   "install.removed": "Accès sans surveillance supprimé : cet ordinateur n'est accessible que lorsque l'app est ouverte, avec le mot de passe temporaire.",
+  "install.removed_system_kept": "Accès sans surveillance supprimé pour ton compte, mais sa partie pour tout l'ordinateur (écran de connexion, imprimante) est toujours installée : le mot de passe administrateur n'a pas été donné. Appuie de nouveau sur « Supprimer l'accès sans surveillance » pour l'enlever.",
   "install.done_password": "NuviraHub est installé. Mot de passe permanent : {password} (note-le : il n'est affiché que maintenant).",
   "install.no_printer_cancelled": "L'imprimante NuviraHub (impression à distance) et l'accès à l'écran de connexion n'ont pas été installés : le mot de passe administrateur n'a pas été saisi. Installe à nouveau l'accès sans surveillance pour les ajouter.",
   "install.hid_allow_mac": "Encore une étape pour l'écran de verrouillage : dans Réglages Système → Général → Ouverture et extensions → Extensions de pilote, active Karabiner-DriverKit-VirtualHIDDevice (la page est ouverte). Cela permet au technicien de taper le mot de passe quand ce Mac est verrouillé.",

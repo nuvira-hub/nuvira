@@ -419,7 +419,10 @@ impl GpuRenderer {
         };
         let mut found = None;
         for &backends in attempts {
-            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+            // OpenGL (EGL) presents only on the window system's display: without its
+            // handle EGL goes surfaceless and finds no adapter for the window.
+            let mut desc =
+                wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(window.clone()));
             desc.backends = backends;
             let instance = wgpu::Instance::new(desc);
             let surface = match instance.create_surface(window.clone()) {

@@ -37,7 +37,9 @@ pub const PART_PACE: Duration = Duration::from_millis(100);
 /// (inventory module, minChanged).
 pub const FOLLOWUP_GAP: Duration = Duration::from_secs(35);
 /// The last `Updates` (carries `security_since` and `reboot_since` across
-/// restarts), protobuf, in the agent's data folder.
+/// restarts), protobuf, in the agent's data folder: its program's own
+/// (`error_reports::folder`), not the key's, which for a managed Linux or macOS
+/// installation is a copy in `/run` that a restart wipes.
 const UPDATES_FILE: &str = "updates.state";
 
 /// The installed software as last listed.
@@ -66,9 +68,9 @@ struct Shared {
 static SHARED: OnceLock<Shared> = OnceLock::new();
 
 /// Starts the background refresh once per process (with the folder where
-/// [`UPDATES_FILE`] is kept); further calls just return a new receiver of
-/// its changes.
-pub fn changes(dir: &Path) -> tokio::sync::watch::Receiver<u64> {
+/// [`UPDATES_FILE`] is kept, and `old`, the key's folder, where earlier
+/// versions kept it); further calls just return a new receiver of its changes.
+pub fn changes(dir: &Path, old: &Path) -> tokio::sync::watch::Receiver<u64> {
     let mut first = false;
     let shared = SHARED.get_or_init(|| {
         first = true;
@@ -76,7 +78,7 @@ pub fn changes(dir: &Path) -> tokio::sync::watch::Receiver<u64> {
     });
     let rx = shared.changed.subscribe();
     if first {
-        tokio::spawn(refresh(dir.to_path_buf()));
+        tokio::spawn(refresh(state_path(dir, old)));
     }
     rx
 }
@@ -122,9 +124,24 @@ fn due(last: Option<Instant>, every: Duration, now: Instant) -> bool {
     last.is_none_or(|t| now.saturating_duration_since(t) >= every)
 }
 
-async fn refresh(dir: PathBuf) {
-    let shared = SHARED.get().expect("started by changes");
+/// [`UPDATES_FILE`] in `dir`, moved there from `old` if only that one has it.
+fn state_path(dir: &Path, old: &Path) -> PathBuf {
     let path = dir.join(UPDATES_FILE);
+    let old = old.join(UPDATES_FILE);
+    if old != path && !path.exists() && old.exists() {
+        let moved = std::fs::create_dir_all(dir).and_then(|()| std::fs::copy(&old, &path));
+        match moved {
+            Ok(_) => {
+                let _ = std::fs::remove_file(&old);
+            }
+            Err(e) => debug!(error = %e, "updates state not moved"),
+        }
+    }
+    path
+}
+
+async fn refresh(path: PathBuf) {
+    let shared = SHARED.get().expect("started by changes");
     let mut previous = read_updates(&path);
     let mut schedule = Schedule::default();
     let mut first_round = true;
@@ -184,6 +201,9 @@ fn read_updates(path: &Path) -> Option<Updates> {
 fn write_updates(path: &Path, updates: &Updates) {
     // Only what is carried forward: not the titles.
     let keep = Updates { titles: Vec::new(), ..updates.clone() };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     if let Err(e) = std::fs::write(path, keep.encode_to_vec()) {
         debug!(error = %e, "updates state not kept");
     }
@@ -323,5 +343,25 @@ mod tests {
         std::fs::write(&path, b"\xff\xff\xff").unwrap();
         assert!(read_updates(&path).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn updates_state_moves_to_the_data_folder() {
+        let base = std::env::temp_dir().join(format!("nuvira-diag-move-{}", std::process::id()));
+        let (old, data) = (base.join("run"), base.join("data"));
+        std::fs::create_dir_all(&old).unwrap();
+        let u = Updates { source: "apt".into(), security_since: 1_700_000_000, ..Default::default() };
+        write_updates(&old.join(UPDATES_FILE), &u);
+        // Moved (the data folder made), then read from there.
+        let path = state_path(&data, &old);
+        assert_eq!(path, data.join(UPDATES_FILE));
+        assert_eq!(read_updates(&path), Some(u.clone()));
+        assert!(!old.join(UPDATES_FILE).exists());
+        // One there already wins over an older copy.
+        write_updates(&old.join(UPDATES_FILE), &Updates { source: "old".into(), ..Default::default() });
+        assert_eq!(read_updates(&state_path(&data, &old)), Some(u.clone()));
+        // The same folder: left as it is.
+        assert_eq!(read_updates(&state_path(&data, &data)), Some(u));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

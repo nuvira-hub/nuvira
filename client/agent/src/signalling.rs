@@ -194,7 +194,8 @@ pub(crate) async fn signal_loop(
     // Diagnostics (S3): refreshed in the background; an inventory goes at once
     // when their first round is done and when the software changes. The
     // software list follows the inventory in parts, one every PART_PACE.
-    let mut diagnostics_changed = send_inventory.then(|| crate::diagnostics::changes(&ctx.access_dir));
+    let mut diagnostics_changed = send_inventory
+        .then(|| crate::diagnostics::changes(&crate::error_reports::folder(&ctx), &ctx.access_dir));
     let mut software = crate::diagnostics::Sending::default();
     let mut part_tick = tokio::time::interval(crate::diagnostics::PART_PACE);
     part_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

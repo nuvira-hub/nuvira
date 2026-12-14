@@ -412,7 +412,11 @@ function render(state) {
   $("unattended-hint").textContent = t(
     linux ? "settings.unattended_hint_linux" : mac ? "settings.unattended_hint_mac" : "settings.unattended_hint",
   );
-  $("uninstall-row").classList.toggle("hidden", !((linux || mac) && state.service && !state.service_managed));
+  // Also while the system's part is left (its administrator prompt dismissed at Remove).
+  $("uninstall-row").classList.toggle(
+    "hidden",
+    !((linux || mac) && (state.service || state.system_installed) && !state.service_managed),
+  );
   // Installed by the organisation: nothing to install from here either.
   if (state.service_managed) $("install-off").classList.add("hidden");
   // Installed from here (not by the organisation, whose password comes from its policy).

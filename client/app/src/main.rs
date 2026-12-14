@@ -116,6 +116,10 @@ struct UiState {
     /// Unattended access installed for the whole computer by the organisation
     /// (Linux: `nuvira service deploy`): no Install or Remove here.
     service_managed: bool,
+    /// Linux and macOS: the system's part of unattended access (sign-in screen,
+    /// printer) is installed, maybe left behind by a Remove whose administrator
+    /// prompt was dismissed: Remove stays offered to take it away.
+    system_installed: bool,
     /// The organisation's policies set the permanent password: not changed here
     /// (the service would put the policy's back).
     password_managed: bool,
@@ -1028,6 +1032,7 @@ fn main() {
             record_dir: recordings,
             server_managed: policy_server().is_some(),
             service_managed: service_managed(),
+            system_installed: system_installed(),
             password_managed: password_managed(),
             ..Default::default()
         }),
@@ -1341,6 +1346,8 @@ async fn install_service(app: AppHandle, password: String, change: Option<bool>)
         // Not brought up to date (no administrator password, or an error): said plainly.
         let hid_note = t("install.hid_allow_mac");
         let note = note.map(|n| if signin_before && n != hid_note { t("settings.pw_signin_old") } else { n });
+        let left = system_installed();
+        app.state::<NuviraApp>().update(&app, |ui| ui.system_installed = left);
         Ok(match note {
             Some(note) => format!("{done} {note}"),
             None => done,
@@ -1450,6 +1457,14 @@ async fn repair_service() -> Result<(), String> {
     }
 }
 
+/// See [`UiState::system_installed`].
+fn system_installed() -> bool {
+    #[cfg(unix)]
+    return nuvira_service::system::installed();
+    #[cfg(not(unix))]
+    false
+}
+
 /// Removes the user service (Linux and macOS; on Windows NuviraHub is removed
 /// from the installed apps of the system settings). The app runs its own agent again.
 #[tauri::command]
@@ -1459,7 +1474,7 @@ async fn uninstall_service(app: AppHandle) -> Result<String, String> {
     }
     #[cfg(unix)]
     {
-        tauri::async_runtime::spawn_blocking(|| {
+        let removed = tauri::async_runtime::spawn_blocking(|| {
             nuvira_service::user::uninstall()?;
             // Installed with unattended access, removed with it (the .deb and .rpm
             // packages keep their printer until they are removed).
@@ -1473,17 +1488,28 @@ async fn uninstall_service(app: AppHandle) -> Result<String, String> {
                     Err(e) => warn!("system part not removed: {e:#}"),
                 }
             }
-            anyhow::Ok(())
+            anyhow::Ok(system::installed())
         })
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| format!("{e:#}"))?;
+        .map_err(|e| format!("{e:#}"));
+        let kept = match removed {
+            Ok(kept) => kept,
+            Err(e) => {
+                // The user service may be gone while its removal failed later on.
+                let left = system_installed();
+                app.state::<NuviraApp>().update(&app, |ui| ui.system_installed = left);
+                return Err(e);
+            }
+        };
         app.state::<NuviraApp>().update(&app, |ui| {
             ui.service = false;
             ui.service_stopped = false;
+            ui.system_installed = kept;
         });
         start_agent(&app);
-        Ok(t("install.removed"))
+        // Shown as a warning: the person presses Remove again to finish.
+        if kept { Err(t("install.removed_system_kept")) } else { Ok(t("install.removed")) }
     }
     #[cfg(not(unix))]
     {
@@ -1545,7 +1571,8 @@ fn run_subcommand(sub: &str, rest: &[std::ffi::OsString]) -> i32 {
     match result {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("error: {e:#}");
+            // "@key" messages (as `@install.managed`) are shown translated.
+            eprintln!("error: {}", nuvira_i18n::message(&format!("{e:#}")));
             1
         }
     }

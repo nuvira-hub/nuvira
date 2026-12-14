@@ -3972,6 +3972,7 @@ dependencies = [
  "tokio",
  "tracing",
  "wayland-client",
+ "wayland-protocols",
  "wayland-protocols-plasma",
 ]
 

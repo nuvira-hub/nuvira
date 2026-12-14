@@ -22,6 +22,10 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1 as XdgOutputManager;
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::{
+    self as xdg_output, ZxdgOutputV1 as XdgOutput,
+};
 use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput as FakeInput;
 use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_stream_unstable_v1::{
     self as stream, ZkdeScreencastStreamUnstableV1 as Stream,
@@ -48,6 +52,11 @@ struct State {
     position: (i32, i32),
     mode: (i32, i32),
     scale: i32,
+    /// The output's place in the compositor space (xdg-output): with a
+    /// fractional scale the mode divided by the whole `scale` is wrong.
+    xdg_manager: Option<XdgOutputManager>,
+    logical_position: Option<(i32, i32)>,
+    logical_size: Option<(i32, i32)>,
     screencast: Option<Screencast>,
     fake: Option<(FakeInput, u32)>,
     node: Option<u32>,
@@ -75,6 +84,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
             "wl_output" if state.output.is_none() => {
                 state.output = Some(registry.bind(name, version.min(4), qh, ()));
             }
+            "zxdg_output_manager_v1" => {
+                state.xdg_manager = Some(registry.bind(name, version.min(3), qh, ()));
+            }
             "zkde_screencast_unstable_v1" => {
                 state.screencast = Some(registry.bind(name, version.min(5), qh, ()));
             }
@@ -100,6 +112,35 @@ impl Dispatch<wl_output::WlOutput, ()> for State {
             wl_output::Event::Geometry { x, y, .. } => state.position = (x, y),
             wl_output::Event::Mode { width, height, .. } => state.mode = (width, height),
             wl_output::Event::Scale { factor } => state.scale = factor,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<XdgOutputManager, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &XdgOutputManager,
+        _: <XdgOutputManager as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<XdgOutput, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &XdgOutput,
+        event: xdg_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            xdg_output::Event::LogicalPosition { x, y } => state.logical_position = Some((x, y)),
+            xdg_output::Event::LogicalSize { width, height } => state.logical_size = Some((width, height)),
             _ => {}
         }
     }
@@ -186,6 +227,12 @@ fn open() -> Result<Opened> {
     };
     let qh = queue.handle();
     let output = state.output.clone().context("no screen")?;
+    // The logical size and position of the output, as fake_input's absolute
+    // positions use them (683x512 for 1024x768 at scale 1.5).
+    let xdg_output = state.xdg_manager.as_ref().map(|manager| manager.get_xdg_output(&output, &qh, ()));
+    if xdg_output.is_some() {
+        queue.roundtrip(&mut state)?;
+    }
     let metadata = crate::cursor::wanted();
     crate::cursor::set_active(metadata);
     let stream =
@@ -202,14 +249,13 @@ fn open() -> Result<Opened> {
         bail!("KWin's screen stream failed: {error}");
     }
     let node_id = state.node.context("KWin closed the screen stream")?;
+    if let Some(xdg_output) = xdg_output {
+        xdg_output.destroy();
+    }
     let scale = state.scale.max(1);
-    let screen = Screen {
-        node_id,
-        left: state.position.0,
-        top: state.position.1,
-        width: (state.mode.0 / scale).max(0) as u32,
-        height: (state.mode.1 / scale).max(0) as u32,
-    };
+    let (left, top) = state.logical_position.unwrap_or(state.position);
+    let (width, height) = state.logical_size.unwrap_or((state.mode.0 / scale, state.mode.1 / scale));
+    let screen = Screen { node_id, left, top, width: width.max(0) as u32, height: height.max(0) as u32 };
     if let Some((fake, _)) = &state.fake {
         fake.authenticate("NuviraHub".into(), "Remote control of the sign-in screen".into());
         // SDDM's Breeze theme hides the sign-in form after a while with no input,

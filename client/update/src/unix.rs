@@ -60,7 +60,8 @@ impl PackageKind {
     /// The package NuviraHub is installed from, if any.
     pub fn installed() -> Option<Self> {
         let ok = |program: &str, args: &[&str], expect: &str| {
-            Command::new(system_tool(program))
+            let Some(program) = system_tool(program) else { return false };
+            Command::new(program)
                 .args(args)
                 .env("LC_ALL", "C")
                 .output()
@@ -274,14 +275,13 @@ fn requirement(bundle: &Path) -> Option<String> {
 
 /// A package tool by its absolute path, like the package managers above: root
 /// runs these (the update timer, pkexec, sudo), and a fixed folder does not
-/// depend on whatever PATH it was given. The bare name only where none of the
-/// usual folders has it.
-fn system_tool(name: &str) -> PathBuf {
+/// depend on whatever PATH it was given. None where none of the usual folders
+/// has it (never looked up in PATH).
+fn system_tool(name: &str) -> Option<PathBuf> {
     ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
         .iter()
         .map(|dir| Path::new(dir).join(name))
         .find(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// Installs a downloaded, verified package (root, Linux).
@@ -301,7 +301,7 @@ pub fn install_package(kind: PackageKind, file: &Path) -> Result<()> {
             c
         }
         PackageKind::Deb => {
-            let mut c = Command::new(system_tool("dpkg"));
+            let mut c = Command::new(system_tool("dpkg").context("dpkg not found")?);
             c.arg("-i");
             c
         }
@@ -319,7 +319,7 @@ pub fn install_package(kind: PackageKind, file: &Path) -> Result<()> {
             c
         }
         PackageKind::Rpm => {
-            let mut c = Command::new(system_tool("rpm"));
+            let mut c = Command::new(system_tool("rpm").context("rpm not found")?);
             c.arg("-U");
             c
         }
@@ -518,9 +518,9 @@ mod tests {
     /// APP-12: the package tools root runs are found in the system folders.
     #[test]
     fn package_tools_by_absolute_path() {
-        let sh = system_tool("sh");
+        let sh = system_tool("sh").unwrap();
         assert!(sh.is_absolute() && sh.is_file(), "{}", sh.display());
-        assert_eq!(system_tool("nuvira-no-such-tool"), PathBuf::from("nuvira-no-such-tool"));
+        assert_eq!(system_tool("nuvira-no-such-tool"), None);
     }
 
     #[test]
