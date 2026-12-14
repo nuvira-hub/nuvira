@@ -376,6 +376,62 @@ const BUSY_RETRY: Duration = Duration::from_secs(300);
 /// which the Linux session unit keeps for "not handed over" (no restart).
 pub const RESTART_EXIT: i32 = 3;
 
+/// What an agent writes in its `busy` file while a session is in progress: its
+/// process id and, on Linux, its start time (clock ticks after boot, field 22 of
+/// `/proc/<pid>/stat`), e.g. "4242 1234567". Root's update timer tells by it a
+/// session in progress from a flag left behind by an agent that is gone (killed,
+/// the computer switched off during a session), see [`busy_holds`]: before, such
+/// a flag held every update back until that user's agent started again.
+pub fn busy_mark() -> String {
+    let pid = std::process::id();
+    match process_start(Path::new("/proc"), pid) {
+        Some(start) => format!("{pid} {start}\n"),
+        None => format!("{pid}\n"),
+    }
+}
+
+/// How long a `busy` file without a mark (written by an agent older than
+/// [`busy_mark`]: empty) holds the updates back after it was written: its process
+/// cannot be checked.
+pub const UNMARKED_BUSY_HOLDS: Duration = Duration::from_secs(12 * 3600);
+
+/// The start time of process `pid` (field 22 of `<proc>/<pid>/stat`, after the
+/// name in brackets, which may hold spaces).
+fn process_start(proc: &Path, pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(proc.join(pid.to_string()).join("stat")).ok()?;
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// Whether a `busy` file with `text`, owned by `uid` and written `age` ago, still
+/// means a session in progress: the process of its mark ([`busy_mark`]) still
+/// runs, as `uid`, is a NuviraHub program and started when the mark says (not
+/// another process that got the same id later). A flag without a mark (an older
+/// agent) holds for [`UNMARKED_BUSY_HOLDS`]; an unreadable mark does not hold.
+/// `proc` is `/proc` (another folder in the tests).
+#[cfg(target_os = "linux")]
+pub fn busy_holds(text: &str, uid: u32, age: Duration, proc: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut fields = text.split_whitespace();
+    let Some(pid) = fields.next() else { return age < UNMARKED_BUSY_HOLDS };
+    let Ok(pid) = pid.parse::<u32>() else { return false };
+    let start = match fields.next().map(str::parse::<u64>) {
+        Some(Ok(start)) => Some(start),
+        Some(Err(_)) => return false,
+        None => None,
+    };
+    let dir = proc.join(pid.to_string());
+    // /proc/<pid> belongs to the process's user.
+    if !std::fs::metadata(&dir).is_ok_and(|m| m.uid() == uid) {
+        return false;
+    }
+    let comm = std::fs::read_to_string(dir.join("comm")).unwrap_or_default();
+    if !comm.trim_end().starts_with("nuvira") {
+        return false;
+    }
+    start.is_none_or(|start| process_start(proc, pid) == Some(start))
+}
+
 /// The unattended agent (user service): checks its server 2 minutes after start
 /// and every 6 hours, installs what this user can install, and ends the process
 /// when its program was replaced and no session is in progress (`busy` is the
@@ -504,6 +560,53 @@ pub fn spawn_root_bundle_updates(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `busy` flag holds while its agent runs: the real process, then a fake
+    /// `/proc` for the agent gone, its id taken by another process or another
+    /// user's, and the flags of older agents (empty).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_busy_flag_holds_only_while_its_agent_runs() {
+        use std::os::unix::fs::MetadataExt;
+
+        let uid = std::fs::metadata("/proc/self").unwrap().uid();
+        let fresh = Duration::from_secs(60);
+        let mark = busy_mark();
+        let (pid, start) = mark.trim().split_once(' ').expect("pid and start time on Linux");
+        assert_eq!(pid, std::process::id().to_string());
+        // This test is not a NuviraHub program: in its own /proc it does not hold...
+        let proc = Path::new("/proc");
+        let comm = std::fs::read_to_string(proc.join("self/comm")).unwrap();
+        assert_eq!(busy_holds(&mark, uid, fresh, proc), comm.starts_with("nuvira"));
+
+        // ...so a /proc of our own: a process 4242 of this user named nuvira.
+        let dir = std::env::temp_dir().join(format!("nuvira-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let agent = dir.join("4242");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::write(agent.join("comm"), "nuvira\n").unwrap();
+        let stat = format!("4242 (nuvira (agent)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 {start} 20 21\n");
+        std::fs::write(agent.join("stat"), stat).unwrap();
+        assert_eq!(process_start(&dir, 4242).map(|s| s.to_string()).as_deref(), Some(start));
+        assert!(busy_holds(&format!("4242 {start}\n"), uid, fresh, &dir), "the agent runs");
+        assert!(busy_holds("4242\n", uid, fresh, &dir), "no start time (macOS' mark)");
+        // Old or not, a marked flag holds as long as its agent runs.
+        assert!(busy_holds(&format!("4242 {start}"), uid, Duration::from_secs(30 * 24 * 3600), &dir));
+        assert!(!busy_holds("4242 1", uid, fresh, &dir), "the id taken by a process started later");
+        assert!(!busy_holds(&format!("4242 {start}"), uid + 1, fresh, &dir), "another user's process");
+        assert!(!busy_holds(&format!("4343 {start}"), uid, fresh, &dir), "the agent is gone");
+        std::fs::write(agent.join("comm"), "bash\n").unwrap();
+        assert!(!busy_holds(&format!("4242 {start}"), uid, fresh, &dir), "not a NuviraHub program");
+        assert!(!busy_holds("x y", uid, fresh, &dir), "not a mark");
+        assert!(!busy_holds("4242 y", uid, fresh, &dir), "not a mark");
+
+        // Older agents write an empty flag: it holds for some hours, then not.
+        assert!(busy_holds("", uid, fresh, &dir));
+        assert!(busy_holds(" \n", uid, UNMARKED_BUSY_HOLDS - Duration::from_secs(1), &dir));
+        assert!(!busy_holds("", uid, UNMARKED_BUSY_HOLDS, &dir));
+        assert!(!busy_holds("", uid, Duration::from_secs(16 * 24 * 3600), &dir), "a flag of 2026-11-28");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn bundle_of_the_program() {
