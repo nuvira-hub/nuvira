@@ -67,12 +67,16 @@ fn lower_limit(current: SizeLimit, refused: (u32, u32)) -> Option<SizeLimit> {
         .find(|step| step.area < area && step.area < current.area)
 }
 
-/// Did Media Foundation refuse the media types (MF_E_INVALIDMEDIATYPE, what a
-/// hardware MFT answers to a size beyond its limit)?
+/// MF_E_UNSUPPORTED_D3D_TYPE: NVIDIA's MFT answers this, not
+/// MF_E_INVALIDMEDIATYPE, to a size beyond its limit (4112x2160, PC-RTX).
+const MF_E_UNSUPPORTED_D3D_TYPE: windows::core::HRESULT = windows::core::HRESULT(0xC00D6D76_u32 as i32);
+
+/// Did Media Foundation refuse the media types (MF_E_INVALIDMEDIATYPE or
+/// MF_E_UNSUPPORTED_D3D_TYPE, what hardware MFTs answer to a size beyond their limit)?
 fn types_refused(e: &anyhow::Error) -> bool {
     e.chain()
         .filter_map(|c| c.downcast_ref::<windows::core::Error>())
-        .any(|e| e.code() == MF_E_INVALIDMEDIATYPE)
+        .any(|e| e.code() == MF_E_INVALIDMEDIATYPE || e.code() == MF_E_UNSUPPORTED_D3D_TYPE)
 }
 
 pub(crate) fn startup() -> Result<()> {
@@ -641,7 +645,8 @@ impl MfEncoder {
             started: Instant::now(),
             next_mark: None,
             next_use: None,
-            limit: SizeLimit::DEFAULT,
+            // The MFT picks the level itself: kept within 5.2 at the session's rate.
+            limit: SizeLimit::DEFAULT.at_fps(settings.max_fps),
             open_failures: 0,
             fallback: None,
             reader: TextureReader::default(),
@@ -971,7 +976,7 @@ mod tests {
         for i in 1..OPEN_FAILURES {
             enc.open_failed(&anyhow!("broken"), (1920, 1080)).unwrap();
             assert!(enc.fallback.is_none(), "after {i} failures");
-            assert_eq!(enc.max_size(), SizeLimit::DEFAULT);
+            assert_eq!(enc.max_size(), SizeLimit::DEFAULT.at_fps(60));
         }
         // A size refusal with a step left does not count.
         let refused = anyhow::Error::from(windows::core::Error::from(MF_E_INVALIDMEDIATYPE));
@@ -1059,9 +1064,11 @@ mod tests {
     /// refused at every frame. Needs a hardware MFT.
     #[test]
     fn largest_pictures_decode_with_openh264() {
-        for (sw, sh) in [(3840u32, 3240u32), (3360, 2808), (5120, 2880), (2880, 5120)] {
-            let (w, h) = crate::encoded_size(sw, sh, (0, 0), SizeLimit::DEFAULT);
+        for (sw, sh) in
+            [(3840u32, 3240u32), (3360, 2808), (5120, 2880), (2880, 5120), (3840, 2400), (4096, 2304)]
+        {
             let settings = EncoderSettings { max_fps: 60, ..EncoderSettings::default() };
+            let (w, h) = crate::encoded_size(sw, sh, (0, 0), SizeLimit::DEFAULT.at_fps(settings.max_fps));
             let mut enc = match MfEncoder::new(settings) {
                 Ok(enc) => enc,
                 Err(e) => {

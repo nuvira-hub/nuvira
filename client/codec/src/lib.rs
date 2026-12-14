@@ -176,6 +176,12 @@ pub struct SizeLimit {
 /// decoded (Media Foundation on Intel UHD, 2026-12-03).
 pub const LEVEL_5_MACROBLOCKS: u32 = 36_864;
 
+/// Macroblocks per second of H.264 level 5.2 (MaxMBPS). A hardware encoder that
+/// picks the level itself goes to 6.0 above it, which OpenH264 does not decode:
+/// NVIDIA's Media Foundation encoder wrote level 6.0 for 3840x2400 at 60 fps and
+/// the viewer got no picture at all (PC-RTX, 2026-12-14).
+pub const LEVEL_5_2_MACROBLOCKS_PER_SECOND: u32 = 2_073_600;
+
 /// Macroblocks of a `width` x `height` picture.
 pub fn macroblocks(width: u32, height: u32) -> u32 {
     width.div_ceil(16) * height.div_ceil(16)
@@ -211,6 +217,13 @@ impl SizeLimit {
 
     const fn with_macroblocks(self, macroblocks: u32) -> Self {
         Self { macroblocks, ..self }
+    }
+
+    /// This limit for `fps` frames per second: no more macroblocks than level 5.2
+    /// allows at that rate (34,560 at 60 fps, which is 4096x2160; unchanged at 30).
+    pub fn at_fps(self, fps: u32) -> Self {
+        let macroblocks = (LEVEL_5_2_MACROBLOCKS_PER_SECOND / fps.max(1)).min(self.macroblocks);
+        Self { macroblocks, area: self.area.min(u64::from(macroblocks) * 256), ..self }
     }
 
     /// Does a `width` x `height` picture fit?
@@ -514,4 +527,26 @@ pub fn best_decoder() -> anyhow::Result<Box<dyn VideoDecoder>> {
 /// OpenH264, also the fallback when the hardware decoder fails during a session.
 pub fn software_decoder() -> anyhow::Result<Box<dyn VideoDecoder>> {
     Ok(Box::new(OpenH264Decoder::new()?))
+}
+
+#[cfg(test)]
+mod size_limit_tests {
+    use super::*;
+
+    /// At 60 fps level 5.2 allows 4096x2160 at most (NVIDIA's MFT wrote level 6.0
+    /// for 3840x2400 there); at 30 fps the plain limit stays.
+    #[test]
+    fn the_limit_follows_the_frame_rate() {
+        let at60 = SizeLimit::DEFAULT.at_fps(60);
+        assert_eq!(at60.macroblocks, 34_560);
+        assert!(at60.fits(4096, 2160));
+        assert!(at60.fits(3840, 2160));
+        assert!(!at60.fits(3840, 2400));
+        assert!(!at60.fits(4096, 2304));
+        assert_eq!(SizeLimit::DEFAULT.at_fps(30), SizeLimit::DEFAULT);
+        assert_eq!(SizeLimit::DEFAULT.at_fps(0).macroblocks, LEVEL_5_MACROBLOCKS);
+        let (w, h) = encoded_size(3840, 2400, (0, 0), at60);
+        assert!(at60.fits(w, h), "{w}x{h}");
+        assert!(macroblocks(w, h) * 60 <= LEVEL_5_2_MACROBLOCKS_PER_SECOND);
+    }
 }
