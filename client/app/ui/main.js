@@ -721,6 +721,8 @@ $("install-form").addEventListener("submit", async (e) => {
     message.textContent = msg(text);
     message.classList.toggle("ok", ok);
     message.classList.remove("hidden");
+    // Below the card's last box: the generated password was out of sight (Linux, 2026-12-14).
+    message.scrollIntoView({ block: "nearest" });
   };
   const password = $("install-pw").value;
   if (password !== $("install-pw2").value) return show(t("settings.pw_mismatch"), false);
