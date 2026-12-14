@@ -57,6 +57,8 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "© 2026 Alessandro Blason · AGPL-3.0"
 !define MUI_ABORTWARNING
 
 Var Server
+; "1" when a service is already installed (service.json found): a reinstall.
+Var Installed
 Var ServerKey
 Var Password
 Var Password2
@@ -107,6 +109,12 @@ LangString PasswordLabel ${LANG_ITALIAN} "Password permanente (vuota: viene gene
 LangString PasswordLabel ${LANG_FRENCH} "Mot de passe permanent (vide : il est généré et affiché à la fin) :"
 LangString PasswordLabel ${LANG_GERMAN} "Dauerhaftes Passwort (leer: wird erzeugt und am Ende angezeigt):"
 LangString PasswordLabel ${LANG_SPANISH} "Contraseña permanente (vacía: se genera y se muestra al final):"
+
+LangString PasswordKeptLabel ${LANG_ENGLISH} "Permanent password (empty: the current one is kept):"
+LangString PasswordKeptLabel ${LANG_ITALIAN} "Password permanente (vuota: resta quella attuale):"
+LangString PasswordKeptLabel ${LANG_FRENCH} "Mot de passe permanent (vide : l'actuel est conservé) :"
+LangString PasswordKeptLabel ${LANG_GERMAN} "Dauerhaftes Passwort (leer: das aktuelle bleibt):"
+LangString PasswordKeptLabel ${LANG_SPANISH} "Contraseña permanente (vacía: se mantiene la actual):"
 
 LangString Password2Label ${LANG_ENGLISH} "Repeat the password:"
 LangString Password2Label ${LANG_ITALIAN} "Ripeti la password:"
@@ -261,13 +269,60 @@ Function TrimCopySuffix
   Exch $0
 FunctionEnd
 
+; The installed service's server and key ("server": "..." lines of the pretty
+; service.json): a reinstall keeps them unless the command line or the file name
+; gives others. Before, an empty field meant the public server, so setup.exe moved a
+; self-hosted PC to it and dropped its key (PC-LABORATORIO, 2026-12-14).
+Function ServerFromInstalled
+  ReadEnvStr $2 PROGRAMDATA
+  ClearErrors
+  FileOpen $2 "$2\nuvira\service.json" r
+  ${If} ${Errors}
+    Return
+  ${EndIf}
+  StrCpy $3 ""
+  StrCpy $4 ""
+  ${Do}
+    ClearErrors
+    FileRead $2 $R0
+    ${If} ${Errors}
+      ${Break}
+    ${EndIf}
+    !insertmacro After `"server": "`
+    ${If} $R1 != ""
+      !insertmacro CutAt `"`
+      StrCpy $3 $R1
+    ${EndIf}
+    !insertmacro After `"server_key": "`
+    ${If} $R1 != ""
+      !insertmacro CutAt `"`
+      StrCpy $4 $R1
+    ${EndIf}
+  ${Loop}
+  FileClose $2
+  StrCpy $Server $3
+  ${If} $ServerKey == ""
+    StrCpy $ServerKey $4
+  ${EndIf}
+FunctionEnd
+
 Function .onInit
+  ; A reinstall (the password label says the current one is kept), also when the
+  ; server comes from the command line or the file name.
+  ReadEnvStr $2 PROGRAMDATA
+  StrCpy $Installed "0"
+  ${If} ${FileExists} "$2\nuvira\service.json"
+    StrCpy $Installed "1"
+  ${EndIf}
   ${GetParameters} $R9
   ClearErrors
   ${GetOptions} $R9 "/SERVER=" $Server
   ${If} ${Errors}
     StrCpy $Server ""
     Call ServerFromFileName
+    ${If} $Server == ""
+      Call ServerFromInstalled
+    ${EndIf}
   ${EndIf}
   ClearErrors
   ${GetOptions} $R9 "/KEY=" $R1
@@ -305,7 +360,11 @@ Function SettingsPage
   ${NSD_CreateLabel} 0 0 100% 12u "$(ServerLabel)"
   ${NSD_CreateText} 0 13u 100% 13u $Server
   Pop $ServerField
-  ${NSD_CreateLabel} 0 38u 100% 12u "$(PasswordLabel)"
+  ${If} $Installed == "1"
+    ${NSD_CreateLabel} 0 38u 100% 12u "$(PasswordKeptLabel)"
+  ${Else}
+    ${NSD_CreateLabel} 0 38u 100% 12u "$(PasswordLabel)"
+  ${EndIf}
   ${NSD_CreatePassword} 0 51u 100% 13u $Password
   Pop $PasswordField
   ${NSD_CreateLabel} 0 72u 100% 12u "$(Password2Label)"

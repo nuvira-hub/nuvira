@@ -230,7 +230,17 @@ pub fn install(opts: InstallOptions) -> Result<Installed> {
             opts.server_key.clone().or_else(|| previous.server_key.clone()),
             opts.server_ws.clone().or_else(|| previous.server_ws.clone()),
         ),
-        _ => (opts.server.clone(), opts.server_key.clone(), opts.server_ws.clone()),
+        // Otherwise the server given is used, and on the same server as before its key
+        // and WebSocket address stay when not given again (setup.exe has no option for
+        // the WebSocket address, and an older setup passed no key on a reinstall).
+        _ => {
+            let same = previous.as_ref().filter(|p| p.server.eq_ignore_ascii_case(&opts.server));
+            (
+                opts.server.clone(),
+                opts.server_key.clone().or_else(|| same.and_then(|p| p.server_key.clone())),
+                opts.server_ws.clone().or_else(|| same.and_then(|p| p.server_ws.clone())),
+            )
+        }
     };
     // Installed again without the package (setup, app): its ProductCode stays while the
     // package is still registered, so that the installed apps entry keeps removing it.
