@@ -187,8 +187,12 @@ mod tests {
         let unit = dir.join("unit");
         std::fs::write(&unit, "ExecStart=/x agent --ipc --server \"a.example\"\n").unwrap();
         assert_eq!(read_user_file(&unit).as_deref().and_then(server_of_unit).as_deref(), Some("a.example"));
-        // A flag just written without a mark (an older agent): a session in progress.
-        assert!(session_in_progress(&unit));
+        // A flag just written without a mark (an older agent): a session in
+        // progress; a file with something else in it is no flag.
+        let empty = dir.join("empty");
+        std::fs::write(&empty, "").unwrap();
+        assert!(session_in_progress(&empty));
+        assert!(!session_in_progress(&unit));
 
         // A link (to a readable file, or to /dev/zero that never ends).
         let link = dir.join("link");
