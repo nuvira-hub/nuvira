@@ -87,6 +87,9 @@ pub struct AutoSize {
     pending: Vec<(PhysicalSize<u32>, Instant)>,
     /// The inner size the viewer last gave the window.
     expected: Option<PhysicalSize<u32>>,
+    /// When the window was created (or the event loop was busy right after it):
+    /// for [`OWN_RESIZE_GRACE`] the desktop may still fit it into the work area.
+    created: Option<Instant>,
     /// Real size was turned on by this, not by the person: a later remote screen
     /// that does not fit puts the fit back.
     pub set_actual: bool,
@@ -111,6 +114,12 @@ impl AutoSize {
         }
     }
 
+    /// The window was created with this size (see [`AutoSize::sized`]).
+    pub fn created(&mut self, size: PhysicalSize<u32>, now: Instant) {
+        self.created = Some(now);
+        self.sized(size, now);
+    }
+
     /// The event loop was busy (the toolbar's web views being created, which can
     /// take more than [`OWN_RESIZE_GRACE`] on a slow PC): the size changes for the
     /// pending requests have not been seen yet, so their time starts now.
@@ -118,6 +127,30 @@ impl AutoSize {
         for (_, at) in &mut self.pending {
             *at = now;
         }
+        if let Some(created) = &mut self.created {
+            *created = now;
+        }
+    }
+
+    /// [`AutoSize::resized`], for a window whose new size is not the person's
+    /// when `by_system` says so: within [`OWN_RESIZE_GRACE`] of its creation, a
+    /// window maximised or filling the work area on a side was fitted there by
+    /// the desktop. GNOME (Mutter) narrows a new 1280x720 window to the work area
+    /// of a 1280x800 screen with the dock (1213x720) about 0.4 s after it was
+    /// made, after the size it was made with was seen: taken for the person's, it
+    /// kept the window from real size (Ubuntu VM, 2026-12-14).
+    pub fn resized_by(&mut self, size: PhysicalSize<u32>, now: Instant, by_system: impl FnOnce() -> bool) -> bool {
+        let new_window = self.created.is_some_and(|at| now.saturating_duration_since(at) < OWN_RESIZE_GRACE);
+        if !self.resized(size, now) {
+            return false;
+        }
+        if new_window && by_system() {
+            self.off = false;
+            self.expected = Some(size);
+            debug!(width = size.width, height = size.height, "a new window fitted by the desktop");
+            return false;
+        }
+        true
     }
     /// A size change of the window: true when it is the person's (the first one
     /// turns this off). Minimised windows (0x0), a size the viewer asked for and,
@@ -268,6 +301,17 @@ impl App {
         self.send_view_size();
         self.update_toolbar_state();
     }
+}
+
+/// Whether the window looks sized by the desktop rather than by the person: it is
+/// maximised, or its outer size reaches the work area on a side (the window
+/// manager fitting a new window there; 2 pixels of slack for rounding).
+pub(crate) fn fitted_by_system(window: &Window) -> bool {
+    if window.is_maximized() {
+        return true;
+    }
+    let outer = window.outer_size();
+    work_area(window).is_some_and(|work| outer.width + 2 >= work.width || outer.height + 2 >= work.height)
 }
 
 /// The work area of the monitor the window is on (Windows: without the taskbar).
@@ -461,6 +505,31 @@ mod tests {
         assert!(auto.off);
         auto.sized(PhysicalSize::new(1024, 768), later);
         assert!(!auto.resized(PhysicalSize::new(800, 600), later + Duration::from_secs(5)));
+        assert!(auto.off);
+    }
+
+    #[test]
+    fn a_new_window_fitted_into_the_work_area_by_the_desktop_is_not_the_persons() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut auto = AutoSize::default();
+        // GNOME on a 1280x800 VM with the dock: made at 1280x720, seen, then
+        // narrowed to the work area 0.4 s later (2026-12-14).
+        auto.created(PhysicalSize::new(1280, 720), ms(0));
+        auto.busy_until(ms(300));
+        assert!(!auto.resized_by(PhysicalSize::new(1280, 720), ms(320), || true));
+        assert!(!auto.resized_by(PhysicalSize::new(1213, 720), ms(700), || true));
+        assert!(!auto.off);
+        assert_eq!(auto.expected(), Some(PhysicalSize::new(1213, 720)));
+        // A size of the person's own, even then, is theirs.
+        assert!(auto.resized_by(PhysicalSize::new(1000, 650), ms(800), || false));
+        assert!(auto.off);
+
+        // After the grace the same change is the person's (maximised by hand).
+        let mut auto = AutoSize::default();
+        auto.created(PhysicalSize::new(1280, 720), ms(0));
+        assert!(!auto.resized_by(PhysicalSize::new(1280, 720), ms(20), || true));
+        assert!(auto.resized_by(PhysicalSize::new(1213, 720), ms(1600), || panic!("not asked after the grace")));
         assert!(auto.off);
     }
 
