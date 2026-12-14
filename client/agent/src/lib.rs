@@ -696,6 +696,25 @@ impl LeaveSignal {
 pub(crate) static LEAVE: LeaveSignal =
     LeaveSignal { asked: Notify::const_new(), key: std::sync::OnceLock::new(), done: Notify::const_new() };
 
+/// The agent was started for the sign-in screen (`--signin-screen`: Linux greeter,
+/// macOS LoginWindow). Nobody is signed in there, and the agent runs as root (an
+/// X11 greeter, macOS) or as the greeter's own account (GDM): it serves the screen
+/// to sign in, nothing beyond it. Files (sending, receiving, the file manager, the
+/// files of the clipboard), the terminal, tunnels, switch sides and the system
+/// tools are refused as on Windows without a user signed in (`@agent.no_user`),
+/// and not offered in the `Hello`.
+static SIGNIN_SCREEN: AtomicBool = AtomicBool::new(false);
+
+/// See [`SIGNIN_SCREEN`]; set once, before the agent serves anything.
+pub(crate) fn set_signin_screen() {
+    SIGNIN_SCREEN.store(true, Ordering::Relaxed);
+}
+
+/// See [`SIGNIN_SCREEN`].
+pub(crate) fn at_signin_screen() -> bool {
+    SIGNIN_SCREEN.load(Ordering::Relaxed)
+}
+
 /// The exit code of an agent that left ([`LEAVE`]): 0 after its service's SIGTERM,
 /// the restart code when the leave came from [`leave_and_restart`].
 pub(crate) static LEAVE_EXIT: AtomicI32 = AtomicI32::new(0);
@@ -1140,6 +1159,42 @@ mod tests {
         assert!(same_secret(&p, &p.clone()));
         assert!(!same_secret(&p, "abcdefgh") || p == "abcdefgh");
         assert!(!same_secret("abc", "abcd"));
+    }
+
+    /// The sign-in screen's agent (`--signin-screen`, root at a Linux greeter):
+    /// no files and no shell, refused as on Windows without a user signed in.
+    /// The flag holds for the whole process, so the checks run in a child process
+    /// of this test (the other tests of this one go on without it).
+    #[test]
+    fn the_signin_screen_has_no_files_nor_terminal() {
+        const CHILD: &str = "NUVIRA_TEST_SIGNIN_SCREEN_CHILD";
+        const NAME: &str = "tests::the_signin_screen_has_no_files_nor_terminal";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture", "--test-threads", "1"])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "the checks in the child process failed");
+            return;
+        }
+        let no_user = |r: Result<()>| r.err().map(|e| format!("{e:#}"));
+        assert_eq!(no_user(fsops::run_as_user(|| Ok(()))), None, "a user's agent acts as itself");
+        set_signin_screen();
+        assert!(at_signin_screen());
+        let wrote = std::sync::atomic::AtomicBool::new(false);
+        let refused = fsops::run_as_user(|| {
+            wrote.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+        assert_eq!(no_user(refused).as_deref(), Some("@agent.no_user"));
+        assert!(!wrote.load(Ordering::Relaxed), "nothing done as the agent's own account");
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let listed = rt.block_on(fsops::as_user(|| Ok(())));
+        assert_eq!(no_user(listed).as_deref(), Some("@agent.no_user"), "file manager");
+        #[cfg(not(windows))]
+        assert_eq!(no_user(files::downloads_dir().map(|_| ())).as_deref(), Some("@agent.no_user"));
+        assert_eq!(no_user(pty::spawn(80, 24).map(|_| ())).as_deref(), Some("@agent.no_user"), "terminal");
     }
 
     #[test]

@@ -275,6 +275,11 @@ pub(crate) async fn as_user<T: Send + 'static>(f: impl FnOnce() -> Result<T> + S
 /// SYSTEM), or as is (agent = that user); the thread is reverted to the agent's own
 /// identity afterwards. For short steps that cannot wait (e.g. in a `Drop`).
 pub(crate) fn run_as_user<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    // The sign-in screen's agent (root, or the greeter's account): nobody signed
+    // in to act as, as on Windows without a user.
+    if crate::at_signin_screen() {
+        bail!("@agent.no_user")
+    }
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::CloseHandle;

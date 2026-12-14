@@ -6,7 +6,8 @@
 //!   has the rights of that user, not of the system. Without a user signed in there
 //!   is no terminal (`@agent.no_user`).
 //! - Linux and macOS: `openpty` with the user's login shell (`$SHELL`, else /bin/sh),
-//!   in a session of its own (it gets SIGHUP when the terminal closes).
+//!   in a session of its own (it gets SIGHUP when the terminal closes). The
+//!   sign-in screen's agent (root, nobody signed in) has no terminal (`@agent.no_user`).
 
 use std::io::{Read, Write};
 
@@ -21,6 +22,11 @@ pub struct Shell {
 
 /// Starts the shell with the terminal of `cols` x `rows` characters.
 pub fn spawn(cols: u16, rows: u16) -> Result<(Shell, Box<dyn Read + Send>)> {
+    // The sign-in screen's agent runs as root (or the greeter's account): no shell
+    // there, as on Windows without a user signed in.
+    if crate::at_signin_screen() {
+        anyhow::bail!("@agent.no_user");
+    }
     imp::spawn(cols.max(1), rows.max(1))
 }
 
