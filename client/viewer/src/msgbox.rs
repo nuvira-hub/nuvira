@@ -10,16 +10,28 @@
 use rfd::{MessageButtons, MessageDialogResult, MessageLevel};
 
 /// Shows the box and waits for the answer; `Cancel` when it could not be shown.
-pub fn show(level: MessageLevel, title: String, text: String, buttons: MessageButtons) -> MessageDialogResult {
+pub fn show(
+    level: MessageLevel,
+    title: String,
+    text: String,
+    buttons: MessageButtons,
+) -> MessageDialogResult {
     #[cfg(target_os = "linux")]
     if !on_path("zenity") {
         if on_path("kdialog") {
             return kdialog(&level, &title, &text, &buttons);
         }
-        tracing::warn!("no zenity nor kdialog to show a message box: \"{title}\" not shown, nothing confirmed");
+        tracing::warn!(
+            "no zenity nor kdialog to show a message box: \"{title}\" not shown, nothing confirmed"
+        );
         return MessageDialogResult::Cancel;
     }
-    rfd::MessageDialog::new().set_level(level).set_title(title).set_description(text).set_buttons(buttons).show()
+    rfd::MessageDialog::new()
+        .set_level(level)
+        .set_title(title)
+        .set_description(text)
+        .set_buttons(buttons)
+        .show()
 }
 
 /// Whether `program` is in a folder of `PATH`.
@@ -96,13 +108,11 @@ fn kdialog_answer(code: Option<i32>, buttons: &MessageButtons) -> MessageDialogR
         (MessageButtons::OkCancel, Some(0)) => R::Ok,
         (MessageButtons::YesNo, Some(0)) => R::Yes,
         (MessageButtons::YesNo, Some(1)) => R::No,
-        (MessageButtons::OkCancelCustom(first, second), Some(c)) => {
-            match c {
-                0 => R::Custom(first.clone()),
-                1 => R::Custom(second.clone()),
-                _ => R::Cancel,
-            }
-        }
+        (MessageButtons::OkCancelCustom(first, second), Some(c)) => match c {
+            0 => R::Custom(first.clone()),
+            1 => R::Custom(second.clone()),
+            _ => R::Cancel,
+        },
         (MessageButtons::YesNoCancel, Some(0)) => R::Yes,
         (MessageButtons::YesNoCancel, Some(1)) => R::No,
         (MessageButtons::YesNoCancelCustom(yes, no, cancel), Some(c)) => match c {
@@ -174,7 +184,11 @@ mod tests {
         for code in [None, Some(127), Some(-1), Some(3)] {
             assert_eq!(kdialog_answer(code, &MessageButtons::YesNo), MessageDialogResult::Cancel, "{code:?}");
             assert_eq!(kdialog_answer(code, &three), MessageDialogResult::Cancel, "{code:?}");
-            assert_eq!(kdialog_answer(code, &MessageButtons::OkCancel), MessageDialogResult::Cancel, "{code:?}");
+            assert_eq!(
+                kdialog_answer(code, &MessageButtons::OkCancel),
+                MessageDialogResult::Cancel,
+                "{code:?}"
+            );
         }
     }
 }

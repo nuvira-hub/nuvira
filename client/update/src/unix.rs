@@ -585,7 +585,8 @@ mod tests {
         let agent = dir.join("4242");
         std::fs::create_dir_all(&agent).unwrap();
         std::fs::write(agent.join("comm"), "nuvira\n").unwrap();
-        let stat = format!("4242 (nuvira (agent)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 {start} 20 21\n");
+        let stat =
+            format!("4242 (nuvira (agent)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 {start} 20 21\n");
         std::fs::write(agent.join("stat"), stat).unwrap();
         assert_eq!(process_start(&dir, 4242).map(|s| s.to_string()).as_deref(), Some(start));
         assert!(busy_holds(&format!("4242 {start}\n"), uid, fresh, &dir), "the agent runs");

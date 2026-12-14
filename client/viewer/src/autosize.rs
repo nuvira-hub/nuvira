@@ -139,7 +139,12 @@ impl AutoSize {
     /// of a 1280x800 screen with the dock (1213x720) about 0.4 s after it was
     /// made, after the size it was made with was seen: taken for the person's, it
     /// kept the window from real size (Ubuntu VM, 2026-12-14).
-    pub fn resized_by(&mut self, size: PhysicalSize<u32>, now: Instant, by_system: impl FnOnce() -> bool) -> bool {
+    pub fn resized_by(
+        &mut self,
+        size: PhysicalSize<u32>,
+        now: Instant,
+        by_system: impl FnOnce() -> bool,
+    ) -> bool {
         let new_window = self.created.is_some_and(|at| now.saturating_duration_since(at) < OWN_RESIZE_GRACE);
         if !self.resized(size, now) {
             return false;
@@ -529,7 +534,9 @@ mod tests {
         let mut auto = AutoSize::default();
         auto.created(PhysicalSize::new(1280, 720), ms(0));
         assert!(!auto.resized_by(PhysicalSize::new(1280, 720), ms(20), || true));
-        assert!(auto.resized_by(PhysicalSize::new(1213, 720), ms(1600), || panic!("not asked after the grace")));
+        assert!(
+            auto.resized_by(PhysicalSize::new(1213, 720), ms(1600), || panic!("not asked after the grace"))
+        );
         assert!(auto.off);
     }
 
