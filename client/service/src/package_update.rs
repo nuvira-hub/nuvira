@@ -82,7 +82,7 @@ fn session_in_progress(path: &Path) -> bool {
     let age = meta.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
     let holds = nuvira_update::unix::busy_holds(&text, meta.uid(), age, Path::new("/proc"));
     if !holds {
-        println!("{}: left by an agent that is gone, ignored", path.display());
+        println!("{}: no session in progress (its agent is gone, or an old flag): ignored", path.display());
     }
     holds
 }
