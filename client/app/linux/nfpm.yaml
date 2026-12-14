@@ -75,6 +75,9 @@ overrides:
     # not fail; apt and dnf install it by default.
     recommends:
       - libayatana-appindicator3-1
+      # The viewer's message boxes (end of a session, restart, hand-over): zenity,
+      # or KDE's kdialog; without either they are not shown and nothing is confirmed.
+      - zenity | kdialog
   rpm:
     depends:
       - webkit2gtk4.1
@@ -84,3 +87,4 @@ overrides:
       - alsa-lib
     recommends:
       - libayatana-appindicator-gtk3
+      - (zenity or kdialog)

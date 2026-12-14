@@ -8,8 +8,9 @@
 //!   one;
 //! - a newer package correctly signed with the release key is downloaded into
 //!   `/var/cache/nuvira` and installed with the package manager, unless a session
-//!   is in progress (a user's agent keeps `~/.config/nuvira/busy` meanwhile): the
-//!   timer tries again an hour later;
+//!   is in progress (a user's agent keeps `~/.config/nuvira/busy` meanwhile, with
+//!   its process id: a flag whose agent is gone is ignored): the timer tries again
+//!   an hour later;
 //! - the agents restart by themselves with the new program once idle.
 //!
 //! Without a policy or an installation for the whole computer the server is the
@@ -45,6 +46,11 @@ const USER_FILE_MAX: u64 = 64 * 1024;
 /// (not a link, a FIFO that would hang the timer, a device such as /dev/zero)
 /// of at most [`USER_FILE_MAX`] bytes.
 fn read_user_file(path: &Path) -> Option<String> {
+    read_user_file_with_meta(path).map(|(text, _)| text)
+}
+
+/// [`read_user_file`], with the file's metadata (its owner, when it was written).
+fn read_user_file_with_meta(path: &Path) -> Option<(String, std::fs::Metadata)> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -60,12 +66,25 @@ fn read_user_file(path: &Path) -> Option<String> {
     }
     let mut text = String::new();
     file.take(USER_FILE_MAX).read_to_string(&mut text).ok()?;
-    Some(text)
+    Some((text, meta))
 }
 
-/// A user's flag file is there: a regular file, not a link to something else.
-fn user_flag(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+/// A user's `busy` flag that holds the update back: a regular file (not a link
+/// to something else, read as [`read_user_file`]) whose agent still runs as that
+/// user (`nuvira_update::unix::busy_holds`). A flag left behind by an agent that
+/// is gone (killed, the computer switched off during a session) used to hold
+/// every update back until that user's agent started again, possibly never
+/// (Mint, 2026-12-14).
+fn session_in_progress(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let Some((text, meta)) = read_user_file_with_meta(path) else { return false };
+    let age = meta.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+    let holds = nuvira_update::unix::busy_holds(&text, meta.uid(), age, Path::new("/proc"));
+    if !holds {
+        println!("{}: no session in progress (its agent is gone, or an old flag): ignored", path.display());
+    }
+    holds
 }
 
 /// The `--server` of a user service definition.
@@ -132,7 +151,7 @@ pub fn run() -> Result<()> {
     if rt.block_on(nuvira_update::download_unless_cached(&base, &manifest, &file))? {
         println!("downloaded and checked");
     }
-    if let Some(home) = homes.iter().find(|h| user_flag(&h.join(".config/nuvira/busy"))) {
+    if let Some(home) = homes.iter().find(|h| session_in_progress(&h.join(".config/nuvira/busy"))) {
         println!("session in progress ({}): next time", home.display());
         return Ok(());
     }
@@ -168,13 +187,18 @@ mod tests {
         let unit = dir.join("unit");
         std::fs::write(&unit, "ExecStart=/x agent --ipc --server \"a.example\"\n").unwrap();
         assert_eq!(read_user_file(&unit).as_deref().and_then(server_of_unit).as_deref(), Some("a.example"));
-        assert!(user_flag(&unit));
+        // A flag just written without a mark (an older agent): a session in
+        // progress; a file with something else in it is no flag.
+        let empty = dir.join("empty");
+        std::fs::write(&empty, "").unwrap();
+        assert!(session_in_progress(&empty));
+        assert!(!session_in_progress(&unit));
 
         // A link (to a readable file, or to /dev/zero that never ends).
         let link = dir.join("link");
         std::os::unix::fs::symlink(&unit, &link).unwrap();
         assert_eq!(read_user_file(&link), None);
-        assert!(!user_flag(&link));
+        assert!(!session_in_progress(&link));
         let zero = dir.join("zero");
         std::os::unix::fs::symlink("/dev/zero", &zero).unwrap();
         assert_eq!(read_user_file(&zero), None);
@@ -187,8 +211,8 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         let started = std::time::Instant::now();
         assert_eq!(read_user_file(&fifo), None);
+        assert!(!session_in_progress(&fifo));
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
-        assert!(!user_flag(&fifo));
 
         // Too large.
         let big = dir.join("big");
@@ -196,8 +220,16 @@ mod tests {
         assert_eq!(read_user_file(&big), None);
         // A folder, and nothing.
         assert_eq!(read_user_file(&dir), None);
-        assert!(!user_flag(&dir));
-        assert!(!user_flag(&dir.join("missing")));
+        assert!(!session_in_progress(&dir));
+        assert!(!session_in_progress(&dir.join("missing")));
+        // A flag whose agent is gone (a process id nobody has), and one of this
+        // process, alive (its name, nuvira_service-..., passes as NuviraHub's).
+        let busy = dir.join("busy");
+        std::fs::write(&busy, "4194304 1\n").unwrap();
+        assert!(!session_in_progress(&busy));
+        std::fs::write(&busy, nuvira_update::unix::busy_mark()).unwrap();
+        let comm = std::fs::read_to_string("/proc/self/comm").unwrap();
+        assert_eq!(session_in_progress(&busy), comm.starts_with("nuvira"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

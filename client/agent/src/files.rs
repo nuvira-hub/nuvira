@@ -215,7 +215,11 @@ fn downloads_dir() -> Result<PathBuf> {
 /// Downloads folder of the user: on Linux the one of `user-dirs.dirs`, which
 /// follows the language of the desktop ("Scaricati", "Téléchargements"...).
 #[cfg(not(windows))]
-fn downloads_dir() -> Result<PathBuf> {
+pub(crate) fn downloads_dir() -> Result<PathBuf> {
+    // The sign-in screen's agent has no user's folder (its HOME is root's, or /run).
+    if crate::at_signin_screen() {
+        bail!("@agent.no_user")
+    }
     let home = PathBuf::from(std::env::var_os("HOME").context("HOME not set")?);
     let config = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
     let dirs = std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();

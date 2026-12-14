@@ -105,6 +105,9 @@ pub(crate) async fn run_session(
     let terminal_refused = move || -> Option<&'static str> {
         if config.view_only || config.synthetic.is_some() {
             Some("@agent.terminal_unavailable")
+        } else if crate::at_signin_screen() {
+            // Nobody signed in: no user to run the shell as (see `SIGNIN_SCREEN`).
+            Some("@agent.terminal_no_user")
         } else if reverse.is_some() || gate.is_some_and(|g| g.policy().no_terminal) {
             Some("@agent.terminal_disabled")
         } else if gate.is_some_and(|g| !g.ctx.allow_terminal.load(Ordering::Relaxed)) {
@@ -122,6 +125,9 @@ pub(crate) async fn run_session(
         let licensed = g.ctx.features.lock().expect("features").iter().any(|f| f == "pro.tunnel");
         if config.view_only || config.synthetic.is_some() || !licensed {
             Some("@agent.tunnel_unavailable")
+        } else if crate::at_signin_screen() {
+            // The sign-in screen's agent serves the screen only (see `SIGNIN_SCREEN`).
+            Some("@agent.terminal_no_user")
         } else if g.policy().no_tunnel {
             Some("@agent.tunnel_disabled")
         } else if !g.ctx.allow_tunnel.load(Ordering::Relaxed) {
@@ -135,6 +141,11 @@ pub(crate) async fn run_session(
     // System tools (processes, services, logs): checked at every request.
     let system_off = off.clone();
     let system_refused = move || -> Option<&'static str> {
+        // As root at the sign-in screen they would be more than the person's
+        // agent offers (see `SIGNIN_SCREEN`).
+        if crate::at_signin_screen() && !(config.view_only || config.synthetic.is_some()) {
+            return Some("@agent.terminal_no_user");
+        }
         system::refusal(
             config.view_only || config.synthetic.is_some(),
             reverse.is_some() || gate.is_some_and(|g| g.policy().no_system_tools),
@@ -256,7 +267,10 @@ pub(crate) async fn run_session(
         && nuvira_audio::capture::available();
     let hello = Hello {
         password_required: gate.is_some() || reverse.is_some(),
-        file_manager: !config.view_only && config.synthetic.is_none() && !policy.no_files,
+        file_manager: !config.view_only
+            && config.synthetic.is_none()
+            && !policy.no_files
+            && !crate::at_signin_screen(),
         video_datagrams,
         privacy_mode: !config.view_only
             && config.synthetic.is_none()
@@ -289,6 +303,7 @@ pub(crate) async fn run_session(
             && reverse.is_none()
             && !terminal_only
             && config.synthetic.is_none()
+            && !crate::at_signin_screen()
             && reverse::viewer_available(),
         lock_on_end: gate.is_some() && lock::available(),
         idle_limit: idle_limit > 0,
@@ -307,7 +322,8 @@ pub(crate) async fn run_session(
             && !config.view_only
             && config.synthetic.is_none()
             && !policy.no_clipboard
-            && !policy.no_files,
+            && !policy.no_files
+            && !crate::at_signin_screen(),
         ..local_hello()
     };
     // A session without the screen with the tools: terminal, tunnels, files,

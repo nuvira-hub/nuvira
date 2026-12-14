@@ -83,7 +83,9 @@ impl App {
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
-                if self.auto_size.resized(size, Instant::now()) {
+                let window = self.window.clone();
+                let by_system = || window.is_some_and(|w| crate::autosize::fitted_by_system(&w));
+                if self.auto_size.resized_by(size, Instant::now(), by_system) {
                     info!("window resized by hand ({}x{}): its size is left alone", size.width, size.height);
                 }
                 if let Some(r) = self.renderer.as_mut() {

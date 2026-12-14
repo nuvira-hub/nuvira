@@ -259,6 +259,9 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
     };
 
     let ipc = args.ipc;
+    if args.signin_screen {
+        crate::set_signin_screen();
+    }
     // Unattended on GNOME: its own remote desktop API, which asks nothing, keeps the
     // lock screen and exists at GDM's sign-in screen (the portal is the fallback).
     // `NUVIRA_GNOME_DIRECT` for tests, as the capture's probe.
@@ -333,7 +336,13 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
                 if let Some(file) = &busy_file {
                     match &event {
                         AgentEvent::SessionStarted { .. } => {
-                            let _ = std::fs::write(file, b"");
+                            // Linux and macOS: which agent wrote it, so that root's
+                            // update timer can ignore it once that agent is gone.
+                            #[cfg(unix)]
+                            let mark = nuvira_update::unix::busy_mark();
+                            #[cfg(not(unix))]
+                            let mark = String::new();
+                            let _ = std::fs::write(file, mark);
                         }
                         AgentEvent::SessionEnded { .. } => {
                             let _ = std::fs::remove_file(file);

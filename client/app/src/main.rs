@@ -992,6 +992,21 @@ fn main() {
         println!("nuvira {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    // The help too: `nuvira --help` opened the app's window (Fedora, 2026-12-14).
+    if matches!(args.get(1).and_then(|a| a.to_str()), Some("--help" | "-h" | "help")) {
+        println!(
+            "NuviraHub {}: remote desktop and remote support\n\n\
+             Usage: nuvira [SUBCOMMAND] [OPTIONS]\n\n\
+             Without a subcommand: the app's window.\n\
+             \x20 agent     makes this computer controllable (command line)\n\
+             \x20 viewer    controls another computer\n\
+             \x20 service   unattended access and the system's parts\n\
+             \x20 access    the rules of unattended access\n\n\
+             `nuvira SUBCOMMAND --help` lists its options.",
+            env!("CARGO_PKG_VERSION")
+        );
+        return;
+    }
     init_logging();
     // The start at login is for installations with the service (unattended access).
     if tray::hidden_start() && !service_installed() {

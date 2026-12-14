@@ -17,6 +17,7 @@ mod keys;
 mod net;
 mod net_events;
 mod mp4;
+mod msgbox;
 mod printing;
 mod recorder;
 mod render;
@@ -784,19 +785,13 @@ impl App {
         std::thread::spawn(move || {
             let (normal, safe) = (t("viewer.restart_normal"), t("viewer.restart_safe_mode"));
             let cancel = t("viewer.cancel");
-            let mut dialog = rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Warning)
-                .set_title(t("viewer.restart_title"))
-                .set_description(text);
-            dialog = match safe_mode {
-                true => dialog.set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-                    normal.clone(),
-                    safe.clone(),
-                    cancel,
-                )),
-                false => dialog.set_buttons(rfd::MessageButtons::YesNo),
+            let buttons = match safe_mode {
+                true => rfd::MessageButtons::YesNoCancelCustom(normal.clone(), safe.clone(), cancel),
+                false => rfd::MessageButtons::YesNo,
             };
-            let action = match dialog.show() {
+            // A box that could not be shown answers Cancel: no restart.
+            let answer = msgbox::show(rfd::MessageLevel::Warning, t("viewer.restart_title"), text, buttons);
+            let action = match answer {
                 rfd::MessageDialogResult::Yes => Some(toolbar::Action::RestartConfirmed),
                 rfd::MessageDialogResult::Custom(c) if c == normal => Some(toolbar::Action::RestartConfirmed),
                 rfd::MessageDialogResult::No if safe_mode => Some(toolbar::Action::RestartSafeModeConfirmed),
@@ -831,12 +826,7 @@ impl App {
         let title = tf("viewer.closed_title", &[("agent", &self.agent)]);
         std::thread::spawn(move || {
             let level = if information { rfd::MessageLevel::Info } else { rfd::MessageLevel::Warning };
-            let _ = rfd::MessageDialog::new()
-                .set_level(level)
-                .set_title(title)
-                .set_description(message)
-                .set_buttons(rfd::MessageButtons::Ok)
-                .show();
+            let _ = msgbox::show(level, title, message, rfd::MessageButtons::Ok);
             let _ = proxy.send_event(NetEvent::ClosedDialogAnswered);
         });
     }
@@ -920,12 +910,8 @@ impl App {
         let text = tf("viewer.handover_confirm", &[("name", &name)]);
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let answer = rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Info)
-                .set_title(t("viewer.handover_title"))
-                .set_description(text)
-                .set_buttons(rfd::MessageButtons::OkCancel)
-                .show();
+            let answer =
+                msgbox::show(rfd::MessageLevel::Info, t("viewer.handover_title"), text, rfd::MessageButtons::OkCancel);
             if answer == rfd::MessageDialogResult::Ok {
                 let _ = proxy.send_event(NetEvent::Toolbar(toolbar::Action::HandOverConfirmed(id)));
             }
@@ -1236,7 +1222,7 @@ impl ApplicationHandler<NetEvent> for App {
         // The size it was created with is the viewer's (Windows sets it after a default
         // one): recorded now, before the toolbar's web views take their time, so that
         // a resize by hand meanwhile is the person's.
-        self.auto_size.sized(window.inner_size(), Instant::now());
+        self.auto_size.created(window.inner_size(), Instant::now());
         match Renderer::new(window.clone()) {
             Ok((mut r, info)) => {
                 info!("rendering with {info}");
