@@ -1096,6 +1096,130 @@ mod tests {
         }
     }
 
+    /// HRESULT of the first Windows error in `e`'s chain.
+    fn hresult(e: &anyhow::Error) -> Option<windows::core::HRESULT> {
+        e.chain().filter_map(|c| c.downcast_ref::<windows::core::Error>()).map(|e| e.code()).next()
+    }
+
+    /// Encodes `frames` frames of a `w` x `h` GPU texture the way the capture
+    /// pipeline does (output size from [`crate::encoded_size`] and the encoder's
+    /// current limit, input = the texture) and decodes them with OpenH264. Returns
+    /// the refusals met, the decoded frames and their size.
+    fn encode_like_the_pipeline(
+        enc: &mut MfEncoder,
+        device: &ID3D11Device,
+        (w, h): (u32, u32),
+        frames: u32,
+    ) -> (Vec<windows::core::HRESULT>, u32, Option<(u32, u32)>) {
+        let data: Vec<u8> = (0..w * h * 4).map(|i| (i % 249) as u8).collect();
+        let texture = GpuTexture(crate::gpu::upload_bgra(device, w, h, &data).unwrap());
+        let mut decoder = crate::OpenH264Decoder::new().unwrap();
+        let (mut refusals, mut decoded, mut size_seen) = (Vec::new(), 0, None);
+        for _ in 0..frames + SIZE_STEPS.len() as u32 + 8 {
+            let size = crate::encoded_size(w, h, (0, 0), enc.max_size());
+            match enc.encode_texture(&texture, (w, h), size, decoded == 0) {
+                Ok(Some(frame)) => {
+                    let yuv = crate::VideoDecoder::decode(&mut decoder, &frame.data)
+                        .unwrap_or_else(|e| panic!("OpenH264 refused {}x{}: {e:#}", size.0, size.1));
+                    if let Some(yuv) = yuv {
+                        decoded += 1;
+                        size_seen = Some((yuv.width, yuv.height));
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let code = hresult(&e);
+                    eprintln!(
+                        "{w}x{h} asked at {}x{}: refused with {:#010X} ({e:#}); limit now {}x{}",
+                        size.0,
+                        size.1,
+                        code.map_or(0, |c| c.0 as u32),
+                        enc.max_size().long_side,
+                        enc.max_size().short_side
+                    );
+                    assert!(types_refused(&e), "not a size refusal: {e:#}");
+                    refusals.push(code.expect("a Windows error"));
+                    assert!(refusals.len() <= SIZE_STEPS.len(), "still refused: {e:#}");
+                }
+            }
+            if decoded >= frames {
+                break;
+            }
+        }
+        (refusals, decoded, size_seen)
+    }
+
+    /// The step-down after a size refusal on a real MFT: NVIDIA's takes at most 4096
+    /// on a side and answers MF_E_UNSUPPORTED_D3D_TYPE beyond it (PC-RTX,
+    /// 2026-12-14). [`SizeLimit::DEFAULT`] keeps the pipeline within 4096, so the
+    /// refusal is reached by widening the limit, as if an MFT took less than it
+    /// says: the first session (or the reconfiguration of a running one) is refused,
+    /// the limit drops to a [`SIZE_STEPS`] entry, the next frames are encoded smaller
+    /// on the same MFT (no OpenH264 fallback) and OpenH264 decodes them. Sizes in
+    /// NUVIRA_STEPDOWN_SIZES ("4112x2160,5120x1440"), default below. Needs an MFT
+    /// that refuses them (NVIDIA): `--ignored`.
+    #[test]
+    #[ignore]
+    fn refused_size_steps_down_on_the_hardware_encoder() {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_test_writer()
+            .try_init();
+        let device = crate::gpu::create_device().expect("D3D11 device");
+        let sizes: Vec<(u32, u32)> = std::env::var("NUVIRA_STEPDOWN_SIZES")
+            .unwrap_or_else(|_| "4112x2160,4608x2160,5120x1440".into())
+            .split(',')
+            .map(|s| {
+                let (w, h) = s.trim().split_once('x').expect("WxH");
+                (w.parse().unwrap(), h.parse().unwrap())
+            })
+            .collect();
+        let wide = SizeLimit::sides(8192, 8192);
+        let settings = EncoderSettings { max_fps: 30, ..EncoderSettings::default() };
+        for &(w, h) in &sizes {
+            // A new session at a refused size.
+            let mut enc = MfEncoder::with_device(settings, GpuDevice(device.clone())).expect("hardware MFT");
+            eprintln!("--- {w}x{h}, new session on {} ---", enc.device_name());
+            enc.limit = wide;
+            let t = Instant::now();
+            let (refusals, decoded, size) = encode_like_the_pipeline(&mut enc, &device, (w, h), 30);
+            let size = size.expect("no picture");
+            eprintln!(
+                "{w}x{h}: {} refusal(s) {:X?}, then {decoded} frames decoded at {}x{} by {} in {:?}",
+                refusals.len(),
+                refusals.iter().map(|c| c.0 as u32).collect::<Vec<_>>(),
+                size.0,
+                size.1,
+                enc.name(),
+                t.elapsed()
+            );
+            assert!(!refusals.is_empty(), "{w}x{h} was not refused: nothing stepped down");
+            assert!(enc.fallback.is_none(), "went over to OpenH264");
+            assert!(enc.max_size().fits(size.0, size.1) && size.0 <= 4096 && size.1 <= 4096);
+            assert!(decoded >= 30);
+
+            // A running session asked to grow to a refused size (`reconfigure`).
+            let mut enc = MfEncoder::with_device(settings, GpuDevice(device.clone())).expect("hardware MFT");
+            enc.limit = wide;
+            let (first, decoded_hd, _) = encode_like_the_pipeline(&mut enc, &device, (1920, 1080), 5);
+            assert!(first.is_empty() && decoded_hd >= 5, "1080p: {first:?}, {decoded_hd} frames");
+            let (refusals, decoded, size) = encode_like_the_pipeline(&mut enc, &device, (w, h), 30);
+            let size = size.expect("no picture");
+            eprintln!(
+                "1920x1080 -> {w}x{h} (reconfigure): {} refusal(s) {:X?}, then {decoded} frames decoded at {}x{} by {}",
+                refusals.len(),
+                refusals.iter().map(|c| c.0 as u32).collect::<Vec<_>>(),
+                size.0,
+                size.1,
+                enc.name()
+            );
+            assert!(!refusals.is_empty(), "{w}x{h} was not refused on reconfigure");
+            assert!(enc.fallback.is_none(), "went over to OpenH264");
+            assert!(decoded >= 30);
+        }
+    }
+
     #[test]
     fn finds_sps() {
         assert!(has_sps(&[0, 0, 0, 1, 0x67, 1, 2]));
