@@ -3,12 +3,18 @@
 //! address book, what it reports back, and the technician's note at the end.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nuvira_i18n::t;
 use tauri::{AppHandle, Manager, State};
 use tracing::info;
 
 use crate::{NoteRequestUi, NuviraApp, address_book, load_settings, record_dir};
+
+/// Session windows started by this app and still open: they report on pipes to
+/// it, so the app does not restart by itself while any is open (see
+/// `app_update::start_auto_restart`).
+pub(crate) static VIEWERS_OPEN: AtomicUsize = AtomicUsize::new(0);
 
 /// Opens the session window towards another device (`nuvira-viewer` process).
 #[tauri::command]
@@ -144,6 +150,7 @@ pub(crate) fn launch_viewer(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("starting the viewer: {e}"))?;
+    VIEWERS_OPEN.fetch_add(1, Ordering::SeqCst);
     info!("session towards {device_id} started");
     #[cfg(target_os = "macos")]
     bring_viewer_in_front(app, child.id());
@@ -182,6 +189,7 @@ pub(crate) fn launch_viewer(
             let _ = std::io::Read::read_to_string(&mut err, &mut stderr);
         }
         let status = child.wait();
+        VIEWERS_OPEN.fetch_sub(1, Ordering::SeqCst);
         if let Some(reader) = reader {
             let _ = reader.join();
         }

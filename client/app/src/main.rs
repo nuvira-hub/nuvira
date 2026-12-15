@@ -43,7 +43,7 @@ use tracing::{info, warn};
 #[cfg(any(windows, unix))]
 use agent_link::start_service_link;
 use agent_link::{on_agent_event, send_permissions};
-use app_update::{start_update_checks, started_as, wait_for_predecessor};
+use app_update::{start_auto_restart, start_update_checks, started_as, wait_for_predecessor};
 use outgoing::launch_viewer;
 use settings::{
     apply_branding, apply_file_config, apply_policy, file_invite, load_settings, policy_server, record_dir, save_settings,
@@ -1196,6 +1196,7 @@ fn main() {
             }
             tray::init(app.handle());
             start_update_checks(app.handle());
+            start_auto_restart(app.handle());
             error_reports::start(app.handle());
             start_agent(app.handle());
             start_links(app.handle(), started_invite.clone());
