@@ -942,6 +942,14 @@ fn crash_data_dir() -> std::path::PathBuf {
     nuvira_transport::identity::data_dir()
 }
 
+/// Writes to the standard output, ignoring a closed pipe (`nuvira --version | head -c1`):
+/// `println!` panics there, and the panic left a crash report (MSI Ubuntu, 2026-12-15).
+fn print_out(text: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+}
+
 fn main() {
     // A panic leaves a crash file next to the logs (a viewer started by the app
     // has nobody reading its standard error). As a service, `NUVIRA_DATA_DIR` is
@@ -989,12 +997,12 @@ fn main() {
     // As the subcommands: the version, without opening the window (a script asking
     // for it would otherwise wait for the app to be closed).
     if matches!(args.get(1).and_then(|a| a.to_str()), Some("--version" | "-V")) {
-        println!("nuvira {}", env!("CARGO_PKG_VERSION"));
+        print_out(&format!("nuvira {}\n", env!("CARGO_PKG_VERSION")));
         return;
     }
     // The help too: `nuvira --help` opened the app's window (Fedora, 2026-12-14).
     if matches!(args.get(1).and_then(|a| a.to_str()), Some("--help" | "-h" | "help")) {
-        println!(
+        print_out(&format!(
             "NuviraHub {}: remote desktop and remote support\n\n\
              Usage: nuvira [SUBCOMMAND] [OPTIONS]\n\n\
              Without a subcommand: the app's window.\n\
@@ -1002,9 +1010,9 @@ fn main() {
              \x20 viewer    controls another computer\n\
              \x20 service   unattended access and the system's parts\n\
              \x20 access    the rules of unattended access\n\n\
-             `nuvira SUBCOMMAND --help` lists its options.",
+             `nuvira SUBCOMMAND --help` lists its options.\n",
             env!("CARGO_PKG_VERSION")
-        );
+        ));
         return;
     }
     init_logging();
