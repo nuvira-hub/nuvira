@@ -137,7 +137,7 @@ uvira`), with the pictures counted every 5 s (got / waits /
   camera (new answer, keyframe first, the first camera closed), camera errors
   as answers, the helper's pipe protocol, the report flag, the JSON of the new
   events and commands with older apps and agents.
-- Live, 2026-12-01 (details in nuvira-pro docs/internal/50, S5):
+- Live, 2026-12-01:
   - Linux agent (Ubuntu 26.04 VM, `v4l2loopback` test patterns) with a Windows
     viewer: the question every time, allow / don't allow / no answer / app
     closed, Stop from the strip, two cameras switched without a new question,

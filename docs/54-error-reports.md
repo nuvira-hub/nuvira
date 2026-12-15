@@ -2,7 +2,7 @@
 
 When a NuviraHub program crashes (a Rust panic of the app, the session window, the agent or the service) it writes a crash file on the computer: what went wrong, where in the program, the backtrace and the last lines of its log ([crash log](#the-crash-file)). Nothing leaves the computer unless **error reports** are on. Then the reports go, filtered, to the NuviraHub server the computer uses (for its administrator) and, only with a second consent, also to the NuviraHub developers.
 
-Decisions of the owner (2026-12-03, nuvira-pro `docs/internal/55-error-reports.md`): reports always go to the device's own server when they are on; to the developers only with the separate "also send them to the NuviraHub developers"; a Pro administrator may turn both on or off for the computers; no extra question on Windows; the developers keep them 90 days.
+Decisions of the owner (2026-12-03): reports always go to the device's own server when they are on; to the developers only with the separate "also send them to the NuviraHub developers"; a Pro administrator may turn both on or off for the computers; no extra question on Windows; the developers keep them 90 days.
 
 ## For the person at the computer
 
@@ -96,7 +96,7 @@ images:
 
 Images are named by their file name only (no folder), and the names go through the filter. Addresses say nothing about the person; they are sent as they are, also to the device's server (in the report's text).
 
-**At the developers.** The event for GlitchTip carries the frames of the program's own image as `instruction_addr` with the image's `debug_meta` (type, debug ID, code ID, load address), and `instruction_addr_adjustment: all` (every address is a return address). GlitchTip 7 resolves them with the release's symbols into function, file and line (nuvira-pro `docs/internal/56-glitchtip.md`, "Debug symbols", for what was read in its source). Frames in system libraries go without an address, as `KERNEL32.DLL+0x2dda7`: GlitchTip resolves one stack trace with one symbol file, and would look them up in the program's. The text backtrace goes along in the event's `extra` (it has the system libraries' names on Windows). An older crash file without addresses is sent as before (frames from the text).
+**At the developers.** The event for GlitchTip carries the frames of the program's own image as `instruction_addr` with the image's `debug_meta` (type, debug ID, code ID, load address), and `instruction_addr_adjustment: all` (every address is a return address). GlitchTip 7 resolves them with the release's symbols into function, file and line. Frames in system libraries go without an address, as `KERNEL32.DLL+0x2dda7`: GlitchTip resolves one stack trace with one symbol file, and would look them up in the program's. The text backtrace goes along in the event's `extra` (it has the system libraries' names on Windows). An older crash file without addresses is sent as before (frames from the text).
 
 **The symbols of a release.** `[profile.release]` in `Cargo.toml` keeps line tables (`debug = "line-tables-only"`: functions, files, lines; no variables). What ships does not change:
 

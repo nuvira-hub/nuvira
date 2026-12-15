@@ -119,7 +119,7 @@ Status (2026-12-15): the package has been submitted to `microsoft/winget-pkgs` (
 `brew install --cask nuvira-hub/tap/nuvirahub` installs the release's signed and notarized `nuvira-macos.dmg` (our tap, `github.com/nuvira-hub/homebrew-tap`; the official cask list asks for a popular repository: later). `auto_updates true`: in `/Applications` the app updates itself from its server, as when installed by hand. `brew uninstall` quits the app and unloads the user's unattended access agent (`io.github.nuvira-hub.nuvira.agent`); the root parts for the sign-in screen are removed by Remove in the app (the cask's caveat says so); `--zap` deletes `~/Library/Application Support/nuvira` (ID and settings), the logs and the paste cache.
 
 - Checked on 2026-12-06 with Homebrew 7.0.19 on Linux (VM .41): `brew style` clean, `brew livecheck` finds the release, `brew audit --cask --new --online` downloads the `.dmg` and checks its SHA-256 (it stops at `hdiutil`, macOS only); `brew tap nuvira-hub/tap` from GitHub works.
-- Not tried: install, update and uninstall on a Mac (in nuvira-pro docs/internal/57-mac-pending-tests.md).
+- Not tried: install, update and uninstall on a Mac.
 
 ## Version numbers
 
