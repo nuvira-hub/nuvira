@@ -125,8 +125,9 @@ pub(crate) async fn run_session(
         let licensed = g.ctx.features.lock().expect("features").iter().any(|f| f == "pro.tunnel");
         if config.view_only || config.synthetic.is_some() || !licensed {
             Some("@agent.tunnel_unavailable")
-        } else if crate::at_signin_screen() {
-            // The sign-in screen's agent serves the screen only (see `SIGNIN_SCREEN`).
+        } else if crate::at_signin_screen() && !cfg!(windows) {
+            // The sign-in screen's agent serves the screen only (see `SIGNIN_SCREEN`);
+            // on Windows a tunnel is the same as with someone signed in.
             Some("@agent.terminal_no_user")
         } else if g.policy().no_tunnel {
             Some("@agent.tunnel_disabled")
@@ -142,8 +143,9 @@ pub(crate) async fn run_session(
     let system_off = off.clone();
     let system_refused = move || -> Option<&'static str> {
         // As root at the sign-in screen they would be more than the person's
-        // agent offers (see `SIGNIN_SCREEN`).
-        if crate::at_signin_screen() && !(config.view_only || config.synthetic.is_some()) {
+        // agent offers (see `SIGNIN_SCREEN`); on Windows they run as SYSTEM with
+        // someone signed in too.
+        if crate::at_signin_screen() && !cfg!(windows) && !(config.view_only || config.synthetic.is_some()) {
             return Some("@agent.terminal_no_user");
         }
         system::refusal(
@@ -1151,7 +1153,7 @@ pub(crate) async fn run_session(
                         if let Some(on) = privacy.take() {
                             tokio::task::spawn_blocking(move || on.stop()).await?;
                         }
-                        let state = nuvira_proto::v1::PrivacyState { on: false, error: "@agent.privacy_not_allowed".into() };
+                        let state = nuvira_proto::v1::PrivacyState { on: false, error: "@agent.privacy_not_allowed".into(), ..Default::default() };
                         ctrl_tx.send(&control(Msg::PrivacyState(state))).await?;
                     }
                     // Required by the rules: the viewer has a few seconds to start.
@@ -1557,7 +1559,12 @@ pub(crate) async fn run_session(
                     } else if !set.on && let Some(on) = privacy.take() {
                         tokio::task::spawn_blocking(move || on.stop()).await?;
                     }
-                    let state = nuvira_proto::v1::PrivacyState { on: privacy.is_some(), error };
+                    let warning = if set.on && privacy.is_some() {
+                        nuvira_input::privacy::limit().unwrap_or_default().to_string()
+                    } else {
+                        String::new()
+                    };
+                    let state = nuvira_proto::v1::PrivacyState { on: privacy.is_some(), error, warning };
                     ctrl_tx.send(&control(Msg::PrivacyState(state))).await?;
                 }
                 Some(Msg::SetRecording(set)) if !set.on && recording_required => {

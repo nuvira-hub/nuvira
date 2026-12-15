@@ -697,12 +697,14 @@ pub(crate) static LEAVE: LeaveSignal =
     LeaveSignal { asked: Notify::const_new(), key: std::sync::OnceLock::new(), done: Notify::const_new() };
 
 /// The agent was started for the sign-in screen (`--signin-screen`: Linux greeter,
-/// macOS LoginWindow). Nobody is signed in there, and the agent runs as root (an
-/// X11 greeter, macOS) or as the greeter's own account (GDM): it serves the screen
-/// to sign in, nothing beyond it. Files (sending, receiving, the file manager, the
-/// files of the clipboard), the terminal, tunnels, switch sides and the system
-/// tools are refused as on Windows without a user signed in (`@agent.no_user`),
-/// and not offered in the `Hello`.
+/// macOS LoginWindow), or the Windows service's agent found nobody signed in to
+/// its session (`cli`). Nobody is signed in there, and the agent runs as root (an
+/// X11 greeter, macOS), as the greeter's own account (GDM) or as SYSTEM (Windows):
+/// it serves the screen to sign in, nothing beyond it. Files (sending, receiving,
+/// the file manager, the files of the clipboard), the terminal and switch sides are
+/// refused (`@agent.no_user`) and not offered in the `Hello`; on Linux and macOS
+/// tunnels and the system tools too (on Windows they are the same as with someone
+/// signed in: the system tools run as SYSTEM anyway).
 static SIGNIN_SCREEN: AtomicBool = AtomicBool::new(false);
 
 /// See [`SIGNIN_SCREEN`]; set once, before the agent serves anything.

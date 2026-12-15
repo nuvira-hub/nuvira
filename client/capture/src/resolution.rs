@@ -99,6 +99,9 @@ struct Changed {
 }
 
 static CHANGED: Mutex<Vec<Changed>> = Mutex::new(Vec::new());
+/// Screens a session could not put back, not even to the registry's mode (records):
+/// kept in the state file so the next start of the agent tries again.
+static LEFT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Where the changed screens are written down, for [`recover`].
 static STATE_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -116,9 +119,21 @@ pub fn recover(file: &Path) {
     let _ = std::fs::remove_file(file);
 }
 
+/// The state file's lines: the screens changed now, then the ones left changed, once each.
+fn state_lines(changed: impl IntoIterator<Item = String>, left: &[String]) -> String {
+    let mut records: Vec<String> = Vec::new();
+    for record in changed.into_iter().chain(left.iter().cloned()) {
+        if !records.contains(&record) {
+            records.push(record);
+        }
+    }
+    records.iter().map(|r| format!("{r}\n")).collect()
+}
+
 fn write_state(changed: &[Changed]) {
     let Some(file) = STATE_FILE.lock().expect("state file").clone() else { return };
-    let lines: String = changed.iter().map(|c| format!("{}\n", c.original.record())).collect();
+    let left = LEFT.lock().expect("left screens").clone();
+    let lines = state_lines(changed.iter().map(|c| c.original.record()), &left);
     let result = match lines.is_empty() {
         true => std::fs::remove_file(&file).or_else(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Ok(()),
@@ -191,21 +206,59 @@ pub fn restore(owner: u64, display: Option<&Display>) -> bool {
     }
     let mut changed = CHANGED.lock().expect("changed screens");
     let mut restored = false;
+    let mut left = Vec::new();
     changed.retain(|c| {
         if c.owner != owner || key.as_ref().is_some_and(|k| *k != c.key) {
             return true;
         }
-        match c.original.put_back() {
-            Ok(()) => info!("screen resolution put back to {}", c.original.size()),
-            Err(e) => warn!("screen resolution not put back to {}: {e:#}", c.original.size()),
+        let size = c.original.size();
+        match put_back_or_recover(|| c.original.put_back(), || platform::recover(&c.original.record())) {
+            PutBack::Done => info!("screen resolution put back to {size}"),
+            PutBack::Recovered(e) => {
+                warn!("screen resolution not put back to {size}: {e:#}; the mode in the registry put back instead")
+            }
+            PutBack::Failed(e, again) => {
+                warn!(
+                    "screen resolution not put back to {size}: {e:#}; nor the mode in the registry: {again:#} \
+                     (tried again at the next start)"
+                );
+                left.push(c.original.record());
+            }
         }
         restored = true;
         false
     });
     if restored {
+        LEFT.lock().expect("left screens").extend(left);
         write_state(&changed);
     }
     restored
+}
+
+/// How a changed screen went back at the end of its session.
+enum PutBack {
+    /// To the mode it had before the session.
+    Done,
+    /// Not to that mode (error), but to the one in the registry, the person's own.
+    Recovered(anyhow::Error),
+    /// Neither (both errors): the record stays for the next start of the agent.
+    Failed(anyhow::Error, anyhow::Error),
+}
+
+/// Puts a screen back with `put_back`, and when that fails with `recover` (the
+/// registry's mode on Windows): at Windows' sign-in screen a put back has failed
+/// with DISP_CHANGE_FAILED and left the screen reduced (PC-LABORATORIO, 2026-12-15).
+fn put_back_or_recover(
+    put_back: impl FnOnce() -> Result<()>,
+    recover: impl FnOnce() -> Result<()>,
+) -> PutBack {
+    match put_back() {
+        Ok(()) => PutBack::Done,
+        Err(e) => match recover() {
+            Ok(()) => PutBack::Recovered(e),
+            Err(again) => PutBack::Failed(e, again),
+        },
+    }
 }
 
 #[cfg(windows)]
@@ -235,17 +288,30 @@ mod platform {
     }
 
     fn change(name: &[u16], dm: Option<&DEVMODEW>) -> Result<()> {
-        // Not CDS_UPDATEREGISTRY: the registry keeps the person's own mode.
-        // SAFETY: NUL-terminated name; the DEVMODEW, if any, lives for the call.
-        let result = unsafe {
-            ChangeDisplaySettingsExW(
-                PCWSTR(name.as_ptr()),
-                dm.map(|d| d as *const _),
-                None,
-                CDS_TYPE(0),
-                None,
-            )
-        };
+        // On a thread of its own moved to the desktop receiving input: from a thread
+        // of another desktop the change fails (DISP_CHANGE_FAILED) while the input
+        // desktop is Winlogon, the sign-in or lock screen, where the end of a session
+        // put back nothing (PC-LABORATORIO, 2026-12-15). The callers' threads (the
+        // runtime's) stay where they are.
+        let dm = dm.copied();
+        let result = std::thread::scope(|s| {
+            s.spawn(|| {
+                let _ = crate::desktop::follow_input_desktop();
+                // Not CDS_UPDATEREGISTRY: the registry keeps the person's own mode.
+                // SAFETY: NUL-terminated name; the DEVMODEW, if any, lives for the call.
+                unsafe {
+                    ChangeDisplaySettingsExW(
+                        PCWSTR(name.as_ptr()),
+                        dm.as_ref().map(|d| d as *const _),
+                        None,
+                        CDS_TYPE(0),
+                        None,
+                    )
+                }
+            })
+            .join()
+        })
+        .map_err(|_| anyhow::anyhow!("ChangeDisplaySettingsEx: the thread panicked"))?;
         if result != DISP_CHANGE_SUCCESSFUL {
             bail!("ChangeDisplaySettingsEx: {}", result.0);
         }
@@ -998,6 +1064,37 @@ mod tests {
         // PC-LABORATORIO's monitor, a 1100x728 window.
         let lab = [s(800, 600), s(1024, 768), s(1152, 864), s(1280, 720), s(1280, 1024)];
         assert_eq!(choose(&lab, s(1100, 728)), Some(s(1024, 768)));
+    }
+
+    #[test]
+    fn a_failed_put_back_falls_back_to_the_registry_mode() {
+        let recovered = std::cell::Cell::new(false);
+        let done = put_back_or_recover(
+            || Ok(()),
+            || {
+                recovered.set(true);
+                Ok(())
+            },
+        );
+        assert!(matches!(done, PutBack::Done));
+        assert!(!recovered.get(), "no registry mode after a put back that worked");
+        let fallback = put_back_or_recover(|| Err(anyhow::anyhow!("-1")), || Ok(()));
+        assert!(matches!(fallback, PutBack::Recovered(e) if e.to_string() == "-1"));
+        let neither = put_back_or_recover(|| Err(anyhow::anyhow!("-1")), || Err(anyhow::anyhow!("-1 again")));
+        assert!(
+            matches!(neither, PutBack::Failed(a, b) if a.to_string() == "-1" && b.to_string() == "-1 again")
+        );
+    }
+
+    #[test]
+    fn screens_left_changed_stay_in_the_state_file() {
+        let display = r"\\.\DISPLAY1".to_string();
+        assert_eq!(state_lines(Vec::<String>::new(), &[]), "");
+        assert_eq!(state_lines(vec![display.clone()], &[]), format!("{display}\n"));
+        // Left changed by an earlier session, and changed again now: once.
+        let left = [display.clone(), "HDMI-1".to_string()];
+        assert_eq!(state_lines(vec![display.clone()], &left), format!("{display}\nHDMI-1\n"));
+        assert_eq!(state_lines(Vec::<String>::new(), &left), format!("{display}\nHDMI-1\n"));
     }
 
     #[test]

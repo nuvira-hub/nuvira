@@ -347,9 +347,13 @@ message SetPrivacy {
 
 // From the agent, after every SetPrivacy: the state reached. With `on` false after a
 // request to turn it on, `error` says why ("@key" messages are translated).
+// `warning` ("@key"), with `on` true: privacy mode is on with a limit the
+// technician should know about (Windows: the agent runs without the service, so
+// the local keyboard still reaches administrator windows).
 message PrivacyState {
   bool on = 1;
   string error = 2;
+  string warning = 3;
 }
 
 // From the viewer (only when Hello.resolution): the size of its drawing area in

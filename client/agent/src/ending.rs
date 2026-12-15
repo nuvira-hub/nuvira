@@ -100,9 +100,16 @@ pub(crate) const ENDED_AT_COMPUTER: &str = "@agent.ended_at_computer";
 /// the close reason of its sessions for viewers that connect again by themselves
 /// (`Hello.signin_reconnect`); the agent of the person's desktop takes the same ID
 /// a moment later.
-// Only the Linux and macOS services stop their agents with SIGTERM (`cli`).
-#[cfg_attr(not(unix), allow(dead_code))]
+// The Linux and macOS services stop their agents with SIGTERM (`cli`); on Windows
+// the sign-in screen's agent ends by itself when someone signs in.
+#[cfg_attr(not(any(unix, windows)), allow(dead_code))]
 pub(crate) const SIGNIN_LEFT: &str = "@agent.signin_left";
+
+/// Windows: the exit code of the sign-in screen's agent when someone signed in to
+/// its session; its service starts it again at once (nuvira-service `scm`, which
+/// has the same number).
+#[cfg(windows)]
+pub(crate) const SIGNED_IN_EXIT: i32 = 75;
 
 /// The agent of a person's session is stopped by its service (SIGTERM): started
 /// again (at a sign-in the desktop's autostart restarts the one the system

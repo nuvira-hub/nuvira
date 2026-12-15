@@ -45,26 +45,68 @@ const OUTPUT_TIMEOUT: Duration = Duration::from_millis(100);
 /// Maximum wait for the encoder to accept a new frame.
 const INPUT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Limits tried, in order, when the encoder refuses a size: each refusal lowers the
-/// limit to the first of these smaller than the refused picture (PC-LABORATORIO's
-/// HD 2500 refuses 2560x1440 and takes 1920x1080). Opening a session costs about a
-/// second on Quick Sync, so the steps are few.
+/// Areas tried, in order, when a picture is refused again after a side step
+/// ([`SIDE_STEPS`]): the limit's area goes to the first of these smaller than the
+/// refused picture (PC-LABORATORIO's HD 2500 refuses 2560x1440 and takes
+/// 1920x1080). Opening a session costs about a second on Quick Sync, so the steps
+/// are few.
 const SIZE_STEPS: [(u32, u32); 6] =
     [(3840, 2160), (2560, 1600), (1920, 1200), (1920, 1080), (1600, 900), (1280, 720)];
+
+/// Longer sides tried first, in order, when the encoder refuses a size: only the
+/// sides over the refused one shrink, the aspect is kept. Steps by area alone made a
+/// wide picture much smaller than needed: Quick Sync refused 5120x1440 and got
+/// 2560x720, though it takes 4096x1152 (6144x1080 became 2560x450; NUC, 2026-12-15).
+const SIDE_STEPS: [u32; 6] = [4096, 3840, 2560, 1920, 1600, 1280];
 
 /// Sessions that fail to open in a row (other than a size refusal with a step
 /// left) before the encoder goes over to OpenH264 for good: it was re-opened at
 /// every frame before, with no picture and a second of work each time (VID-2).
 const OPEN_FAILURES: u32 = 3;
 
-/// The limit after the encoder refused a `refused` picture with limit `current`:
-/// the next [`SIZE_STEPS`] entry smaller than both, `None` when there is none.
-fn lower_limit(current: SizeLimit, refused: (u32, u32)) -> Option<SizeLimit> {
+/// How a refusal lowered the limit ([`lower_limit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The longer side below the refused one ([`SIDE_STEPS`]).
+    Side,
+    /// The area below the refused picture's ([`SIZE_STEPS`]), the sides kept.
+    Area,
+}
+
+/// The limit after the encoder refused a `refused` picture with limit `current`,
+/// and how it was lowered. First the longer side goes below the refused one (the
+/// next [`SIDE_STEPS`] entry, the rest of the limit kept); when the picture made
+/// under such a limit is refused again (`last` is [`Step::Side`]), the area goes
+/// below the refused one (that of the next [`SIZE_STEPS`] entry smaller than both,
+/// the sides kept: the aspect stays), and then the sides again. `None` when there
+/// is no smaller step either way.
+fn lower_limit(current: SizeLimit, refused: (u32, u32), last: Option<Step>) -> Option<(SizeLimit, Step)> {
+    let long = refused.0.max(refused.1);
     let area = u64::from(refused.0) * u64::from(refused.1);
-    SIZE_STEPS
-        .iter()
-        .map(|&(long, short)| SizeLimit::sides(long, short))
-        .find(|step| step.area < area && step.area < current.area)
+    let by_side = || {
+        SIDE_STEPS.iter().find(|&&side| side < long && side < current.long_side).map(|&side| {
+            let limit = SizeLimit { long_side: side, short_side: current.short_side.min(side), ..current };
+            (limit, Step::Side)
+        })
+    };
+    let by_area = || {
+        SIZE_STEPS
+            .iter()
+            .map(|&(long, short)| SizeLimit::sides(long, short))
+            .find(|step| step.area < area && step.area < current.area)
+            .map(|step| {
+                let limit = SizeLimit {
+                    area: step.area,
+                    macroblocks: step.macroblocks.min(current.macroblocks),
+                    ..current
+                };
+                (limit, Step::Area)
+            })
+    };
+    match last {
+        Some(Step::Side) => by_area().or_else(by_side),
+        _ => by_side().or_else(by_area),
+    }
 }
 
 /// MF_E_UNSUPPORTED_D3D_TYPE: NVIDIA's MFT answers this, not
@@ -615,6 +657,8 @@ pub struct MfEncoder {
     next_use: Option<u8>,
     /// Largest picture it takes: lowered when the MFT refuses a size (VID-2).
     limit: SizeLimit,
+    /// How the last refusal lowered it ([`lower_limit`]).
+    last_step: Option<Step>,
     /// Sessions that failed to open in a row ([`OPEN_FAILURES`]).
     open_failures: u32,
     /// OpenH264 after the hardware encoder failed for good; GPU textures are read
@@ -647,6 +691,7 @@ impl MfEncoder {
             next_use: None,
             // The MFT picks the level itself: kept within 5.2 at the session's rate.
             limit: SizeLimit::DEFAULT.at_fps(settings.max_fps),
+            last_step: None,
             open_failures: 0,
             fallback: None,
             reader: TextureReader::default(),
@@ -680,13 +725,14 @@ impl MfEncoder {
     /// a refusal with no smaller step, count towards the switch to OpenH264.
     fn open_failed(&mut self, e: &anyhow::Error, size: (u32, u32)) -> Result<()> {
         if types_refused(e)
-            && let Some(limit) = lower_limit(self.limit, size)
+            && let Some((limit, step)) = lower_limit(self.limit, size, self.last_step)
         {
             warn!(
                 "{} refuses {}x{}: at most {}x{} from now on",
                 self.name, size.0, size.1, limit.long_side, limit.short_side
             );
             self.limit = limit;
+            self.last_step = Some(step);
             return Ok(());
         }
         self.open_failures += 1;
@@ -737,12 +783,14 @@ impl MfEncoder {
                     self.outputs.clear();
                     self.session_bitrate = self.settings.bitrate_bps;
                     self.session_started = Instant::now();
+                    // Taken: a later refusal (another picture) starts with the side.
+                    self.last_step = None;
                 }
                 Err(e) => {
                     self.session = None;
                     // Refused size: opening it again at the same size would be refused
                     // too (a second lost); the next frame comes at the lower limit.
-                    if types_refused(&e) && lower_limit(self.limit, (w, h)).is_some() {
+                    if types_refused(&e) && lower_limit(self.limit, (w, h), self.last_step).is_some() {
                         self.open_failed(&e, (w, h))?;
                         return Err(e.context("reconfiguring the hardware encoder"));
                     }
@@ -762,6 +810,7 @@ impl MfEncoder {
                 }
             };
             self.open_failures = 0;
+            self.last_step = None;
             self.session_bitrate = self.settings.bitrate_bps;
             self.session_started = Instant::now();
             let source = if self.device.is_some() { "GPU texture" } else { "RAM" };
@@ -919,30 +968,98 @@ impl VideoEncoder for MfEncoder {
 mod tests {
     use super::*;
 
+    /// The pictures refused, and the one taken ([`step_down`]).
+    type Steps = (Vec<(u32, u32)>, Option<(u32, u32)>);
+
+    /// Steps down from a limit of 8192 on a side, refusing each time the picture
+    /// the pipeline makes of a `screen` under the limit, until `takes` accepts one:
+    /// the pictures refused and the one taken.
+    fn step_down(screen: (u32, u32), takes: impl Fn(u32, u32) -> bool) -> Steps {
+        let (mut limit, mut last) = (SizeLimit::sides(8192, 8192), None);
+        let mut refused = Vec::new();
+        loop {
+            let size = crate::encoded_size(screen.0, screen.1, (0, 0), limit);
+            if takes(size.0, size.1) {
+                return (refused, Some(size));
+            }
+            refused.push(size);
+            let Some((next, step)) = lower_limit(limit, size, last) else { return (refused, None) };
+            assert!(next.long_side <= limit.long_side && next.area <= limit.area, "never up again");
+            (limit, last) = (next, Some(step));
+        }
+    }
+
     #[test]
     fn size_refusals_step_down() {
-        let qhd = lower_limit(SizeLimit::DEFAULT, (2560, 1440)).expect("a step below 1440p");
-        // HD 2500: 2560x1440 refused -> 1920x1200 at most, which a 1440p screen
+        // HD 2500: 2560x1440 refused -> at most 1920 on a side, which a 1440p screen
         // gets as 1920x1080.
-        assert_eq!(qhd, SizeLimit::sides(1920, 1200));
+        let (qhd, step) = lower_limit(SizeLimit::DEFAULT, (2560, 1440), None).expect("a step below 1440p");
+        assert_eq!(step, Step::Side);
+        assert_eq!((qhd.long_side, qhd.short_side, qhd.area), (1920, 1920, SizeLimit::DEFAULT.area));
         assert_eq!(crate::encoded_size(2560, 1440, (0, 0), qhd), (1920, 1080));
-        // A 1920x1200 picture refused in turn: 1920x1080.
-        let fhd = lower_limit(qhd, (1920, 1200)).expect("1080p");
-        assert_eq!(fhd, SizeLimit::sides(1920, 1080));
-        // 4K refused: 2560x1600; two 1080p screens side by side (3840x1080) too.
-        assert_eq!(lower_limit(SizeLimit::DEFAULT, (3840, 2160)), Some(SizeLimit::sides(2560, 1600)));
-        assert_eq!(lower_limit(SizeLimit::DEFAULT, (3840, 1080)), Some(SizeLimit::sides(2560, 1600)));
-        // Never up again, and nothing below 1280x720: then the failures count.
-        assert_eq!(lower_limit(fhd, (3840, 2160)), Some(SizeLimit::sides(1600, 900)));
-        assert_eq!(lower_limit(SizeLimit::sides(1280, 720), (1280, 720)), None);
-        // At most six sessions are lost to refusals, from the largest picture.
-        let mut limit = SizeLimit::DEFAULT;
-        let mut steps = 0;
-        while let Some(next) = lower_limit(limit, (limit.long_side, limit.short_side)) {
-            assert!(next.area < limit.area);
-            (limit, steps) = (next, steps + 1);
+        // That picture refused in turn: by area now, below 1920x1080's (1600x900's),
+        // the sides kept.
+        let (hd, step) = lower_limit(qhd, (1920, 1080), Some(Step::Side)).expect("by area");
+        assert_eq!(step, Step::Area);
+        assert_eq!((hd.long_side, hd.area), (1920, 1600 * 900));
+        assert_eq!(crate::encoded_size(1920, 1080, (0, 0), hd), (1600, 900));
+        // And then the side again.
+        let (next, step) = lower_limit(hd, (1600, 900), Some(Step::Area)).unwrap();
+        assert_eq!((next.long_side, step), (1280, Step::Side));
+        // 4K refused: 2560 on a side (2560x1440), as by area before.
+        let (uhd, _) = lower_limit(SizeLimit::DEFAULT, (3840, 2160), None).unwrap();
+        assert_eq!(crate::encoded_size(3840, 2160, (0, 0), uhd), (2560, 1440));
+        // Nothing below 1280x720: then the failures count.
+        assert_eq!(lower_limit(SizeLimit::sides(1280, 720), (1280, 720), None), None);
+        assert_eq!(lower_limit(SizeLimit::sides(1280, 720), (1280, 720), Some(Step::Side)), None);
+    }
+
+    /// Wide pictures shrink only as much as the refused side asks: Quick Sync
+    /// refuses more than 4096 on a side (NUC, 2026-12-15) and takes 4096x1152 for
+    /// 5120x1440, where steps by area alone gave 2560x720 (and 2560x450 for 6144x1080).
+    #[test]
+    fn wide_refusals_keep_the_picture_as_large_as_taken() {
+        let quick_sync = |w: u32, h: u32| w.max(h) <= 4096;
+        assert_eq!(step_down((5120, 1440), quick_sync), (vec![(5120, 1440)], Some((4096, 1152))));
+        assert_eq!(step_down((6144, 1080), quick_sync), (vec![(6144, 1080)], Some((4096, 720))));
+        // An encoder taking 3840 at most: 4096x1152 refused too, then by area (that
+        // of 2560x1600), the aspect kept.
+        let at_most_3840 = |w: u32, h: u32| w.max(h) <= 3840;
+        assert_eq!(
+            step_down((5120, 1440), at_most_3840),
+            (vec![(5120, 1440), (4096, 1152)], Some((3796, 1068)))
+        );
+        // An encoder refusing by area (1920x1200 at most): the side first, then the
+        // area.
+        let by_area = |w: u32, h: u32| u64::from(w) * u64::from(h) <= 1920 * 1200;
+        let (refused, taken) = step_down((3840, 2160), by_area);
+        assert_eq!(refused, vec![(3840, 2160), (2560, 1440)]);
+        assert_eq!(taken, Some((2014, 1132)));
+        // One refusing more than 1920 on a side (the HD 2500?): one step more.
+        let at_most_1920 = |w: u32, h: u32| w.max(h) <= 1920;
+        let (refused, taken) = step_down((3840, 2160), at_most_1920);
+        assert_eq!((refused.len(), taken), (3, Some((1920, 1080))));
+        assert_eq!(step_down((2560, 1440), at_most_1920), (vec![(2560, 1440)], Some((1920, 1080))));
+    }
+
+    /// Refusals always end: every step makes the picture smaller, and below
+    /// 1280x720 there is none, whatever the screen (the failures then count).
+    #[test]
+    fn refusals_end() {
+        for screen in [(8192, 8192), (7680, 2160), (5120, 1440), (3840, 3240), (2160, 3840), (1920, 1080)] {
+            let (refused, taken) = step_down(screen, |_, _| false);
+            assert_eq!(taken, None);
+            assert!(
+                refused
+                    .windows(2)
+                    .all(|w| u64::from(w[1].0) * u64::from(w[1].1) < u64::from(w[0].0) * u64::from(w[0].1)),
+                "{screen:?}: {refused:?}"
+            );
+            assert!(refused.len() <= SIDE_STEPS.len() + SIZE_STEPS.len() + 1, "{screen:?}: {refused:?}");
+            let last = refused.last().unwrap();
+            let area = u64::from(last.0) * u64::from(last.1);
+            assert!(last.0.max(last.1) <= 1280 || area <= 1280 * 720, "{screen:?}: {refused:?}");
         }
-        assert_eq!(steps, SIZE_STEPS.len());
     }
 
     #[test]
@@ -982,7 +1099,7 @@ mod tests {
         let refused = anyhow::Error::from(windows::core::Error::from(MF_E_INVALIDMEDIATYPE));
         enc.open_failed(&refused, (2560, 1440)).unwrap();
         assert!(enc.fallback.is_none());
-        assert_eq!(enc.max_size(), SizeLimit::sides(1920, 1200));
+        assert_eq!(enc.max_size().long_side, 1920);
         enc.open_failed(&anyhow!("broken"), (1920, 1080)).unwrap();
         assert!(enc.fallback.is_some());
         assert_eq!(enc.max_size(), SizeLimit::OPENH264);
@@ -1039,7 +1156,7 @@ mod tests {
                     Err(e) => {
                         refusals += 1;
                         eprintln!("{w}x{h} at {}x{}: {e:#}", size.0, size.1);
-                        assert!(refusals <= SIZE_STEPS.len(), "still refused: {e:#}");
+                        assert!(refusals <= SIDE_STEPS.len() + SIZE_STEPS.len(), "still refused: {e:#}");
                     }
                 }
             }
@@ -1093,6 +1210,131 @@ mod tests {
                 }
             }
             assert!(checked, "no frame");
+        }
+    }
+
+    /// HRESULT of the first Windows error in `e`'s chain.
+    fn hresult(e: &anyhow::Error) -> Option<windows::core::HRESULT> {
+        e.chain().filter_map(|c| c.downcast_ref::<windows::core::Error>()).map(|e| e.code()).next()
+    }
+
+    /// Encodes `frames` frames of a `w` x `h` GPU texture the way the capture
+    /// pipeline does (output size from [`crate::encoded_size`] and the encoder's
+    /// current limit, input = the texture) and decodes them with OpenH264. Returns
+    /// the refusals met, the decoded frames and their size.
+    fn encode_like_the_pipeline(
+        enc: &mut MfEncoder,
+        device: &ID3D11Device,
+        (w, h): (u32, u32),
+        frames: u32,
+    ) -> (Vec<windows::core::HRESULT>, u32, Option<(u32, u32)>) {
+        let data: Vec<u8> = (0..w * h * 4).map(|i| (i % 249) as u8).collect();
+        let texture = GpuTexture(crate::gpu::upload_bgra(device, w, h, &data).unwrap());
+        let mut decoder = crate::OpenH264Decoder::new().unwrap();
+        let (mut refusals, mut decoded, mut size_seen) = (Vec::new(), 0, None);
+        for _ in 0..frames + (SIDE_STEPS.len() + SIZE_STEPS.len()) as u32 + 8 {
+            let size = crate::encoded_size(w, h, (0, 0), enc.max_size());
+            match enc.encode_texture(&texture, (w, h), size, decoded == 0) {
+                Ok(Some(frame)) => {
+                    let yuv = crate::VideoDecoder::decode(&mut decoder, &frame.data)
+                        .unwrap_or_else(|e| panic!("OpenH264 refused {}x{}: {e:#}", size.0, size.1));
+                    if let Some(yuv) = yuv {
+                        decoded += 1;
+                        size_seen = Some((yuv.width, yuv.height));
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let code = hresult(&e);
+                    eprintln!(
+                        "{w}x{h} asked at {}x{}: refused with {:#010X} ({e:#}); limit now {}x{}",
+                        size.0,
+                        size.1,
+                        code.map_or(0, |c| c.0 as u32),
+                        enc.max_size().long_side,
+                        enc.max_size().short_side
+                    );
+                    assert!(types_refused(&e), "not a size refusal: {e:#}");
+                    refusals.push(code.expect("a Windows error"));
+                    assert!(refusals.len() <= SIDE_STEPS.len() + SIZE_STEPS.len(), "still refused: {e:#}");
+                }
+            }
+            if decoded >= frames {
+                break;
+            }
+        }
+        (refusals, decoded, size_seen)
+    }
+
+    /// The step-down after a size refusal on a real MFT: NVIDIA's takes at most 4096
+    /// on a side and answers MF_E_UNSUPPORTED_D3D_TYPE beyond it (PC-RTX,
+    /// 2026-12-14). [`SizeLimit::DEFAULT`] keeps the pipeline within 4096, so the
+    /// refusal is reached by widening the limit, as if an MFT took less than it
+    /// says: the first session (or the reconfiguration of a running one) is refused,
+    /// the limit drops ([`lower_limit`]: 4096 on a side for these), the next frames
+    /// are encoded smaller on the same MFT (no OpenH264 fallback) and OpenH264
+    /// decodes them. Sizes in NUVIRA_STEPDOWN_SIZES ("4112x2160,5120x1440"), default
+    /// below. Needs an MFT that refuses them (NVIDIA; Intel Quick Sync beyond 4096,
+    /// e.g. 5120x1440 -> 4096x1152 on the NUC): `--ignored`.
+    #[test]
+    #[ignore]
+    fn refused_size_steps_down_on_the_hardware_encoder() {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_test_writer()
+            .try_init();
+        let device = crate::gpu::create_device().expect("D3D11 device");
+        let sizes: Vec<(u32, u32)> = std::env::var("NUVIRA_STEPDOWN_SIZES")
+            .unwrap_or_else(|_| "4112x2160,4608x2160,5120x1440".into())
+            .split(',')
+            .map(|s| {
+                let (w, h) = s.trim().split_once('x').expect("WxH");
+                (w.parse().unwrap(), h.parse().unwrap())
+            })
+            .collect();
+        let wide = SizeLimit::sides(8192, 8192);
+        let settings = EncoderSettings { max_fps: 30, ..EncoderSettings::default() };
+        for &(w, h) in &sizes {
+            // A new session at a refused size.
+            let mut enc = MfEncoder::with_device(settings, GpuDevice(device.clone())).expect("hardware MFT");
+            eprintln!("--- {w}x{h}, new session on {} ---", enc.device_name());
+            enc.limit = wide;
+            let t = Instant::now();
+            let (refusals, decoded, size) = encode_like_the_pipeline(&mut enc, &device, (w, h), 30);
+            let size = size.expect("no picture");
+            eprintln!(
+                "{w}x{h}: {} refusal(s) {:X?}, then {decoded} frames decoded at {}x{} by {} in {:?}",
+                refusals.len(),
+                refusals.iter().map(|c| c.0 as u32).collect::<Vec<_>>(),
+                size.0,
+                size.1,
+                enc.name(),
+                t.elapsed()
+            );
+            assert!(!refusals.is_empty(), "{w}x{h} was not refused: nothing stepped down");
+            assert!(enc.fallback.is_none(), "went over to OpenH264");
+            assert!(enc.max_size().fits(size.0, size.1) && size.0 <= 4096 && size.1 <= 4096);
+            assert!(decoded >= 30);
+
+            // A running session asked to grow to a refused size (`reconfigure`).
+            let mut enc = MfEncoder::with_device(settings, GpuDevice(device.clone())).expect("hardware MFT");
+            enc.limit = wide;
+            let (first, decoded_hd, _) = encode_like_the_pipeline(&mut enc, &device, (1920, 1080), 5);
+            assert!(first.is_empty() && decoded_hd >= 5, "1080p: {first:?}, {decoded_hd} frames");
+            let (refusals, decoded, size) = encode_like_the_pipeline(&mut enc, &device, (w, h), 30);
+            let size = size.expect("no picture");
+            eprintln!(
+                "1920x1080 -> {w}x{h} (reconfigure): {} refusal(s) {:X?}, then {decoded} frames decoded at {}x{} by {}",
+                refusals.len(),
+                refusals.iter().map(|c| c.0 as u32).collect::<Vec<_>>(),
+                size.0,
+                size.1,
+                enc.name()
+            );
+            assert!(!refusals.is_empty(), "{w}x{h} was not refused on reconfigure");
+            assert!(enc.fallback.is_none(), "went over to OpenH264");
+            assert!(decoded >= 30);
         }
     }
 

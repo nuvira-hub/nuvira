@@ -72,6 +72,17 @@ pub fn available() -> bool {
     false
 }
 
+/// A limit of privacy mode on this computer that the technician should know ("@key"),
+/// or none. Windows: an agent below high integrity (started by the user, not by the
+/// service) cannot hold back the input going to administrator windows (UIPI).
+pub fn limit() -> Option<&'static str> {
+    #[cfg(windows)]
+    if !imp::high_integrity() {
+        return Some("@agent.privacy_limit_service");
+    }
+    None
+}
+
 /// Turns privacy mode on; `message` is shown on the black screen to the person at the PC.
 /// `hide_from_capture` gets the process whose windows the screen capture must leave
 /// out (macOS: the black screens are another process), before they turn black.
@@ -178,6 +189,44 @@ mod imp {
         let mut info =
             OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
         unsafe { RtlGetVersion(&mut info) }.is_ok() && info.dwBuildNumber >= MIN_BUILD
+    }
+
+    /// The process runs at high integrity or above (elevated, or SYSTEM as the
+    /// service): only then do its hooks see the input going to administrator windows.
+    pub fn high_integrity() -> bool {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Security::{
+            GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+            TokenIntegrityLevel,
+        };
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        /// `SECURITY_MANDATORY_HIGH_RID`.
+        const HIGH: u32 = 0x3000;
+        // SAFETY: the process's own token, read into a buffer large enough and closed;
+        // the label's SID points into that buffer.
+        unsafe {
+            let mut token = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+                return false;
+            }
+            let mut buf = [0u64; 32];
+            let mut len = 0;
+            let ok = GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                Some(buf.as_mut_ptr().cast()),
+                size_of_val(&buf) as u32,
+                &mut len,
+            )
+            .is_ok();
+            let _ = CloseHandle(token);
+            if !ok {
+                return false;
+            }
+            let sid = (*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+            let count = *GetSidSubAuthorityCount(sid);
+            count > 0 && *GetSidSubAuthority(sid, u32::from(count) - 1) >= HIGH
+        }
     }
 
     pub struct Overlay {
@@ -478,5 +527,19 @@ mod imp {
             }
         }
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    /// The integrity level read from the token is the one Windows reports for the
+    /// process (`whoami /groups`: S-1-16-12288 high, S-1-16-16384 system).
+    #[test]
+    fn integrity_matches_whoami() {
+        let out = std::process::Command::new("whoami").arg("/groups").output().expect("whoami");
+        let groups = String::from_utf8_lossy(&out.stdout);
+        let high = groups.contains("S-1-16-12288") || groups.contains("S-1-16-16384");
+        assert_eq!(super::imp::high_integrity(), high);
+        assert_eq!(super::limit().is_some(), !high);
     }
 }

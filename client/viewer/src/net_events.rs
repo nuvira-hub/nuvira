@@ -841,8 +841,8 @@ impl App {
                 self.pointer.position = Some((x, y, visible, serial));
                 self.update_pointer();
             }
-            NetEvent::Privacy { on, error } => {
-                info!(on, error, "privacy mode");
+            NetEvent::Privacy { on, error, warning } => {
+                info!(on, error, warning, "privacy mode");
                 let changed = on != self.privacy;
                 self.privacy = on;
                 if !error.is_empty() {
@@ -850,7 +850,12 @@ impl App {
                     self.notice(&tf("viewer.privacy_failed", &[("reason", &reason)]), false);
                 } else if changed {
                     crate::events::privacy(on);
-                    self.notice(&t(if on { "viewer.privacy_on" } else { "viewer.privacy_off" }), false);
+                    if on && !warning.is_empty() {
+                        let reason = nuvira_i18n::message(&warning);
+                        self.notice(&tf("viewer.privacy_on_limited", &[("reason", &reason)]), true);
+                    } else {
+                        self.notice(&t(if on { "viewer.privacy_on" } else { "viewer.privacy_off" }), false);
+                    }
                 }
                 self.update_toolbar_state();
             }
