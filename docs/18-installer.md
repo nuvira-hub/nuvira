@@ -62,6 +62,8 @@ nuvira-setup.exe /S [/SERVER=host[:port]] [/PASSWORD=...] [/KEY=fingerprint]
 
 Without a server (neither `/SERVER=` nor in the file name, field left empty) the NuviraHub public server is used, also in a silent installation.
 
+Reinstalling (since 0.99.16): on a computer where the service is already installed (`%ProgramData%\nuvira\service.json`), the wizard and `/S` keep its server and server key (`ServerFromInstalled` in `nuvira-setup.nsi`; the wizard shows the server already filled in) unless `/SERVER=`, `/KEY=` or the file name give others. An empty password keeps the current one (`service install` without `--password` keeps the stored hash, `client/service/src/install.rs`); the password label then says "empty: the current one is kept", while on a first installation it says "empty: one is generated and shown at the end". Before 0.99.16 an empty field meant the public server also on a reinstall, so a self-hosted computer was moved to it and lost its server key. Tried on PC-LABORATORIO on 2026-12-15 with the signed 0.99.16 setup: the server field filled in with the installed server, the "current one is kept" label, `service.json` identical after the reinstall; `/SERVER=` moved it to the server given; on a computer without the service the "generated and shown at the end" label.
+
 For deployment tools (Intune, Group Policy, RMM) there is also an MSI package with the same settings as properties, and policies for the server and the permanent password: [30-msi-deployment.md](30-msi-deployment.md).
 
 ## Microsoft Edge WebView2 Runtime (from 0.28.1)

@@ -19,8 +19,8 @@
 | 20 | [Linux](20-linux.md) | The app controls other computers; on Wayland it can be controlled too (portal, PipeWire); .deb, .rpm and archive |
 | 21 | [Support queue and reports](21-support-queue.md) | NuviraHub Pro: the customer asks for help, the first free technician takes it; reports of the support time for billing |
 | 22 | [Inventory, health and Wake-on-LAN](22-rmm.md) | NuviraHub Pro: what each computer is, its health, waking it from the server or through another computer of the same network, and the devices of its network (network scan) |
-| 23 | [REST API of the Pro server](23-rest-api.md) | NuviraHub Pro: devices, address books, sessions, reports and the support queue for ticketing and management software |
-| 24 | [Privacy mode](24-privacy-mode.md) | Black screen and blocked mouse and keyboard at the controlled PC while the technician works (Windows) |
+| 23 | [REST API of the Pro server](23-rest-api.md) | NuviraHub Pro: devices and their software, address books, sessions and recordings, reports, the support queue, error reports, webhooks, saved credentials, helpdesk and server settings, for ticketing and management software |
+| 24 | [Privacy mode](24-privacy-mode.md) | Black screen and blocked mouse and keyboard at the controlled PC while the technician works (Windows, macOS, Linux) |
 | 25 | [Remote terminal](25-remote-terminal.md) | A command prompt of the remote computer, with or without its desktop; as the user signed in |
 | 26 | [TCP tunnels](26-tcp-tunnel.md) | NuviraHub Pro: a local port that leads to an address of the remote computer's network (web panel, Remote Desktop) |
 | 27 | [Remote restart](27-remote-restart.md) | Restarting the controlled computer from the session; the viewer waits and connects again by itself |
@@ -33,8 +33,8 @@
 | 34 | [Linux: installation for the whole computer](34-linux-deployment.md) | `nuvira service deploy` and /etc/nuvira/policy.json: the computer's own ID, for Ansible, Puppet and scripts |
 | 35 | [macOS: installation for the whole Mac](35-macos-deployment.md) | `nuvira-macos.pkg` and a configuration profile (MDM): the Mac's own ID, settings from managed preferences |
 | 36 | [Device key protected by the system](36-device-key.md) | DPAPI, Keychain, Secret Service, systemd-creds; migration of plain keys, hand-over to other accounts |
-| 37 | [Remote resolution adapted to the window](37-remote-resolution.md) | The remote screen takes the window's size (Windows, macOS, Linux X11), put back at the end; switch at the PC, Pro rule |
-| 38 | [Remote audio](38-remote-audio.md) | What the controlled computer plays comes out of the technician's speakers (Opus over QUIC datagrams); mute button; sent from Windows for now |
+| 37 | [Remote resolution adapted to the window](37-remote-resolution.md) | The remote screen takes the window's size (Windows, macOS, Linux X11 and GNOME on Wayland), put back at the end; switch at the PC, Pro rule |
+| 38 | [Remote audio](38-remote-audio.md) | What the controlled computer plays comes out of the technician's speakers (Opus over QUIC datagrams); mute button; sent from Windows, macOS and Linux |
 | 39 | [Shared sessions](39-shared-sessions.md) | More technicians on the computer of a session in progress: the same picture and input, the rest stays with the first one, who can hand the session over |
 | 40 | [Switch sides](40-switch-sides.md) | The technician shows their own screen to the person at the controlled computer, inside the same session (a QUIC connection within a stream) |
 | 41 | [Lock the computer when the session ends](41-lock-on-end.md) | Setting at the computer, Pro rule or the technician's choice for one session; how Windows, Linux and macOS lock |
@@ -48,7 +48,7 @@
 | 49 | [Computers on this network](49-lan-discovery.md) | The NuviraHub computers of the same local network listed in the app (DNS-SD of each system), to connect without typing the ID, and reached directly when the server cannot be (SPAKE2 with the password); setting and Pro rules |
 | 50 | [Drawing on the remote screen](50-drawing.md) | The technician's pen: pen, highlighter, arrow, shapes, text, eraser, shown on the controlled screen on top of everything (Windows, macOS, X11, Wayland), fading unless kept |
 | 51 | [Remote camera](51-remote-camera.md) | The technician sees the controlled computer's camera (view only), after the person there allows it every time; capture per OS, switch, setting, Pro rule |
-| 52 | [Saved credentials](52-saved-credentials.md) | NuviraHub Pro: a password kept by the server typed by the agent into the sign-in screen or a UAC prompt without the technician seeing it; Windows only, the checks before typing (UI Automation), switch, Pro rule |
+| 52 | [Saved credentials](52-saved-credentials.md) | NuviraHub Pro: a password kept by the server typed by the agent into the sign-in screen, the lock screen or a UAC prompt without the technician seeing it; Windows only, the checks before typing (UI Automation), switch, Pro rule |
 | 53 | [Tray icon](53-tray-icon.md) | The app's icon in the notification area, menu bar or top bar: state, session, menu (End session, Chat, Quit), close to the icon, start hidden at sign-in, policy and Pro rule `no_tray`, Linux without a StatusNotifierItem host |
 | 54 | [Error reports](54-error-reports.md) | Crash reports sent only when on: to the device's server (open server's table, Pro console Errors page and REST) and, with a separate consent, to the developers' GlitchTip; filter, consent file, policies `ErrorReports` / `ErrorReportsProject`, Pro rules, setup and MSI options; each release's debug symbols kept aside for readable backtraces |
 | 55 | [Reconnection after a network loss](55-reconnection.md) | The session window (and the Pro web client) reconnects by itself for 2 minutes after the network goes away; unattended access without asking, a confirmed session without a new confirmation only within those 2 minutes and into the same session |
