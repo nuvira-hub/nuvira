@@ -272,6 +272,12 @@ mod tests {
     fn screens_have_device_names() {
         let screens = super::displays();
         assert!(!screens.is_empty());
+        // A session without a display (session 0, as over SSH; a disconnected one) has
+        // only Windows' placeholder monitor "WinDisc": no device name to check there.
+        if screens.iter().all(|s| s.name == "WinDisc") {
+            eprintln!("no display in this session (only WinDisc): nothing to check");
+            return;
+        }
         for s in &screens {
             assert!(s.name.starts_with(r"\\.\DISPLAY"), "{}", s.name);
         }

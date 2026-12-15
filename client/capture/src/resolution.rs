@@ -329,7 +329,8 @@ mod platform {
 
     impl Screen {
         pub fn of(display: &Display) -> Result<Self> {
-            // GDI capture names screens "screen N": no device to change.
+            // Only a device name (`\\.\DISPLAY1`) can be changed; not GDI's fallback
+            // "screen N" nor the "WinDisc" placeholder of a session without a display.
             if !display.name.starts_with(r"\\.\") {
                 bail!("@agent.resolution_unavailable");
             }
