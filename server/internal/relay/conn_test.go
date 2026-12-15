@@ -26,7 +26,9 @@ func listenLoopback(t testing.TB) *net.UDPConn {
 	// As main does on the server's socket. macOS also refuses a UDP send larger
 	// than the socket's send buffer (net.inet.udp.maxdgram, 9216 bytes by
 	// default), so without this the large-datagram tests (K18) fail there.
-	_ = u.SetWriteBuffer(1 << 20)
+	if b := SetSocketBuffers(u); b.Short() {
+		t.Fatalf("send buffer not raised: %v (%v)", b, b.WriteErr)
+	}
 	return u
 }
 
@@ -108,7 +110,7 @@ func TestLargeRelayedDatagramForwardedWhole(t *testing.T) {
 	viewer, agent := listenLoopback(t), listenLoopback(t)
 	bindPair(t, r, c, viewer, agent, [tokenLen]byte{9})
 
-	for i, size := range []int{2048, 2049, 9000, maxIPv4Payload} {
+	for i, size := range []int{2048, 2049, 9000, 9217, 16 << 10, maxIPv4Payload} {
 		data := bytes.Repeat([]byte{0xc4 + byte(i)}, size)
 		if _, err := viewer.WriteTo(data, c.LocalAddr()); err != nil {
 			t.Fatal(err)
@@ -148,9 +150,7 @@ func bindPair(t testing.TB, r *Relay, c *Conn, viewer, agent *net.UDPConn, token
 func TestConcurrentRelayedSessions(t *testing.T) {
 	const sessions, perSide = 16, 200
 	c, r := newLoopbackConn(t)
-	// As main does on the server's socket.
-	_ = c.udp.SetReadBuffer(7 << 20)
-	_ = c.udp.SetWriteBuffer(7 << 20)
+	// As main does on the server's socket (listenLoopback already did it).
 	go pump(c, nil)
 	type pair struct{ v, a *net.UDPConn }
 	pairs := make([]pair, sessions)

@@ -171,9 +171,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	// Large buffers: with many relayed sessions datagrams arrive in bursts.
-	_ = udp.SetReadBuffer(7 << 20)
-	_ = udp.SetWriteBuffer(7 << 20)
+	// Large buffers: with many relayed sessions datagrams arrive in bursts, and on
+	// macOS the send buffer is also the largest datagram the relay can forward.
+	if b := relay.SetSocketBuffers(udp); b.Short() {
+		log.Warn("the UDP send buffer could not be raised: on macOS the relay cannot forward datagrams above the system's default (net.inet.udp.maxdgram, 9216 bytes)",
+			"buffers", b.String(), "err", b.WriteErr)
+	} else if b.ReadErr != nil || b.WriteErr != nil {
+		log.Warn("UDP socket buffers smaller than requested", "buffers", b.String(), "read_err", b.ReadErr, "write_err", b.WriteErr)
+	}
 	rl := relay.New(log)
 	if os.Getenv("NUVIRA_RELAY_FAKE_REFLEXIVE") != "" {
 		rl.FakeReflexive = true
