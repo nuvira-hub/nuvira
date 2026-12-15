@@ -214,7 +214,9 @@ impl Capturer for GdiCapturer {
 /// Screens as GDI sees them (when DXGI cannot list them).
 pub fn displays() -> Vec<Display> {
     use windows::Win32::Foundation::{LPARAM, RECT};
-    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HMONITOR, MONITORINFO, MONITORINFOEXW};
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HMONITOR, MONITORINFO, MONITORINFOEXW,
+    };
     use windows::core::BOOL;
 
     unsafe extern "system" fn add(monitor: HMONITOR, _: HDC, rect: *mut RECT, list: LPARAM) -> BOOL {
@@ -225,13 +227,14 @@ pub fn displays() -> Vec<Display> {
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
         // SAFETY: a MONITORINFOEXW with its size set, for a monitor being enumerated.
-        let device = unsafe { GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) }
-            .as_bool()
-            .then(|| {
-                let end = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
-                String::from_utf16_lossy(&info.szDevice[..end])
-            })
-            .filter(|d| !d.is_empty());
+        let device =
+            unsafe { GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) }
+                .as_bool()
+                .then(|| {
+                    let end = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
+                    String::from_utf16_lossy(&info.szDevice[..end])
+                })
+                .filter(|d| !d.is_empty());
         list.push(Display {
             index: list.len(),
             name: device.unwrap_or_else(|| format!("screen {}", list.len() + 1)),
