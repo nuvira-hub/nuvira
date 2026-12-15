@@ -1151,7 +1151,7 @@ pub(crate) async fn run_session(
                         if let Some(on) = privacy.take() {
                             tokio::task::spawn_blocking(move || on.stop()).await?;
                         }
-                        let state = nuvira_proto::v1::PrivacyState { on: false, error: "@agent.privacy_not_allowed".into() };
+                        let state = nuvira_proto::v1::PrivacyState { on: false, error: "@agent.privacy_not_allowed".into(), ..Default::default() };
                         ctrl_tx.send(&control(Msg::PrivacyState(state))).await?;
                     }
                     // Required by the rules: the viewer has a few seconds to start.
@@ -1557,7 +1557,12 @@ pub(crate) async fn run_session(
                     } else if !set.on && let Some(on) = privacy.take() {
                         tokio::task::spawn_blocking(move || on.stop()).await?;
                     }
-                    let state = nuvira_proto::v1::PrivacyState { on: privacy.is_some(), error };
+                    let warning = if set.on && privacy.is_some() {
+                        nuvira_input::privacy::limit().unwrap_or_default().to_string()
+                    } else {
+                        String::new()
+                    };
+                    let state = nuvira_proto::v1::PrivacyState { on: privacy.is_some(), error, warning };
                     ctrl_tx.send(&control(Msg::PrivacyState(state))).await?;
                 }
                 Some(Msg::SetRecording(set)) if !set.on && recording_required => {

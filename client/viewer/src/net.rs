@@ -227,10 +227,12 @@ pub enum NetEvent {
     /// The window kept its size for a while: time to ask for the remote resolution
     /// (only if `0` is still the latest request).
     AdaptSettled(u64),
-    /// Privacy mode reached by the agent; `error` ("@key" or text) when it did not turn on.
+    /// Privacy mode reached by the agent; `error` ("@key" or text) when it did not turn on,
+    /// `warning` ("@key") when it is on with a limit.
     Privacy {
         on: bool,
         error: String,
+        warning: String,
     },
     /// Recording state from the agent (the person there was told); `error` ("@key"
     /// or text) when it refused or stopped it.

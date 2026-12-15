@@ -593,7 +593,7 @@ async fn run_session(
                         });
                     }
                     Some(ControlMessage { msg: Some(Msg::PrivacyState(p)) }) => {
-                        let _ = proxy.send_event(NetEvent::Privacy { on: p.on, error: p.error });
+                        let _ = proxy.send_event(NetEvent::Privacy { on: p.on, error: p.error, warning: p.warning });
                     }
                     Some(ControlMessage { msg: Some(Msg::Permissions(p)) }) => {
                         info!(?p, "permissions of the session");
