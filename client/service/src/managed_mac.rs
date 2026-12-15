@@ -589,10 +589,11 @@ const UPDATE_CACHE: &str = "/Library/Caches/NuviraHub/update";
 fn spawn_updates(settings: &Settings) {
     let server = nuvira_transport::signal::server_or_public(&settings.server).to_string();
     let base = nuvira_update::update_base(&server, None);
-    // The agent of the person in front keeps `busy` in their data folder during a session.
+    // The agent of the person in front keeps `busy` in their data folder during a
+    // session; a flag left behind by an agent that is gone does not hold.
     let busy = Box::new(|| {
         std::fs::read_dir("/Users").into_iter().flatten().flatten().any(|home| {
-            home.path().join("Library/Application Support/nuvira/busy").exists()
+            nuvira_update::unix::busy_file_holds(&home.path().join("Library/Application Support/nuvira/busy"))
         })
     });
     let restarted = Box::new(|| {

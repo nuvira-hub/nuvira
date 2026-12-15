@@ -377,29 +377,74 @@ const BUSY_RETRY: Duration = Duration::from_secs(300);
 pub const RESTART_EXIT: i32 = 3;
 
 /// What an agent writes in its `busy` file while a session is in progress: its
-/// process id and, on Linux, its start time (clock ticks after boot, field 22 of
-/// `/proc/<pid>/stat`), e.g. "4242 1234567". Root's update timer tells by it a
-/// session in progress from a flag left behind by an agent that is gone (killed,
-/// the computer switched off during a session), see [`busy_holds`]: before, such
-/// a flag held every update back until that user's agent started again.
+/// process id and its start time (Linux: clock ticks after boot, field 22 of
+/// `/proc/<pid>/stat`; macOS: seconds since 1970, from `proc_pidinfo`), e.g.
+/// "4242 1234567". The update of root (Linux's timer, the service of the whole-Mac
+/// installation) tells by it a session in progress from a flag left behind by an
+/// agent that is gone (killed, the computer switched off during a session), see
+/// [`busy_holds`]: before, such a flag held every update back until that user's
+/// agent started again.
 pub fn busy_mark() -> String {
     let pid = std::process::id();
-    match process_start(Path::new("/proc"), pid) {
+    match this_os_process(pid).and_then(|p| p.start) {
         Some(start) => format!("{pid} {start}\n"),
         None => format!("{pid}\n"),
     }
 }
 
-/// How long a `busy` file without a mark (written by an agent older than
-/// [`busy_mark`]: empty) holds the updates back after it was written: its process
-/// cannot be checked.
-pub const UNMARKED_BUSY_HOLDS: Duration = Duration::from_secs(12 * 3600);
+pub use crate::busy::UNMARKED_BUSY_HOLDS;
 
 /// The start time of process `pid` (field 22 of `<proc>/<pid>/stat`, after the
 /// name in brackets, which may hold spaces).
+#[cfg(target_os = "linux")]
 fn process_start(proc: &Path, pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(proc.join(pid.to_string()).join("stat")).ok()?;
     stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// Process `pid` as seen in `proc` (`/proc`, another folder in the tests).
+#[cfg(target_os = "linux")]
+fn linux_process(proc: &Path, pid: u32) -> Option<crate::busy::Process> {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = proc.join(pid.to_string());
+    // /proc/<pid> belongs to the process's user.
+    let uid = std::fs::metadata(&dir).ok()?.uid();
+    let name = std::fs::read_to_string(dir.join("comm")).unwrap_or_default();
+    Some(crate::busy::Process { uid, name, start: process_start(proc, pid) })
+}
+
+#[cfg(target_os = "linux")]
+fn this_os_process(pid: u32) -> Option<crate::busy::Process> {
+    linux_process(Path::new("/proc"), pid)
+}
+
+/// Process `pid` as macOS tells it (`proc_pidinfo`, `PROC_PIDTBSDINFO`).
+#[cfg(target_os = "macos")]
+fn this_os_process(pid: u32) -> Option<crate::busy::Process> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `info` is a buffer of `size` bytes, filled by the call when it
+    // returns that size.
+    let got = unsafe {
+        libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size)
+    };
+    if got != size {
+        return None;
+    }
+    // SAFETY: filled by proc_pidinfo (and zeroed before).
+    let info = unsafe { info.assume_init() };
+    let name: Vec<u8> = info.pbi_comm.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+    Some(crate::busy::Process {
+        uid: info.pbi_uid,
+        name: String::from_utf8_lossy(&name).into_owned(),
+        start: Some(info.pbi_start_tvsec),
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn this_os_process(_pid: u32) -> Option<crate::busy::Process> {
+    None
 }
 
 /// Whether a `busy` file with `text`, owned by `uid` and written `age` ago, still
@@ -410,26 +455,43 @@ fn process_start(proc: &Path, pid: u32) -> Option<u64> {
 /// `proc` is `/proc` (another folder in the tests).
 #[cfg(target_os = "linux")]
 pub fn busy_holds(text: &str, uid: u32, age: Duration, proc: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
+    crate::busy::holds(text, uid, age, |pid| linux_process(proc, pid))
+}
 
-    let mut fields = text.split_whitespace();
-    let Some(pid) = fields.next() else { return age < UNMARKED_BUSY_HOLDS };
-    let Ok(pid) = pid.parse::<u32>() else { return false };
-    let start = match fields.next().map(str::parse::<u64>) {
-        Some(Ok(start)) => Some(start),
-        Some(Err(_)) => return false,
-        None => None,
+/// macOS: as on Linux, with the processes macOS tells.
+#[cfg(target_os = "macos")]
+pub fn busy_holds(text: &str, uid: u32, age: Duration) -> bool {
+    crate::busy::holds(text, uid, age, this_os_process)
+}
+
+/// macOS, for root's service of the whole-Mac installation: whether the `busy`
+/// file at `path` (in a person's data folder) holds the updates back, see
+/// [`busy_holds`]. Only a regular file, never followed through a link, and only
+/// its first bytes are read: the folder is the person's.
+#[cfg(target_os = "macos")]
+pub fn busy_file_holds(path: &Path) -> bool {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let Ok(file) =
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
+    else {
+        return false;
     };
-    let dir = proc.join(pid.to_string());
-    // /proc/<pid> belongs to the process's user.
-    if !std::fs::metadata(&dir).is_ok_and(|m| m.uid() == uid) {
+    let Ok(meta) = file.metadata() else { return false };
+    if !meta.is_file() {
         return false;
     }
-    let comm = std::fs::read_to_string(dir.join("comm")).unwrap_or_default();
-    if !comm.trim_end().starts_with("nuvira") {
+    let mut text = String::new();
+    if file.take(256).read_to_string(&mut text).is_err() {
         return false;
     }
-    start.is_none_or(|start| process_start(proc, pid) == Some(start))
+    let age = meta.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+    let holds = busy_holds(&text, meta.uid(), age);
+    if !holds {
+        info!("{}: no session in progress (its agent is gone, or an old flag): ignored", path.display());
+    }
+    holds
 }
 
 /// The unattended agent (user service): checks its server 2 minutes after start
@@ -606,6 +668,41 @@ mod tests {
         assert!(busy_holds(" \n", uid, UNMARKED_BUSY_HOLDS - Duration::from_secs(1), &dir));
         assert!(!busy_holds("", uid, UNMARKED_BUSY_HOLDS, &dir));
         assert!(!busy_holds("", uid, Duration::from_secs(16 * 24 * 3600), &dir), "a flag of 2026-11-28");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// macOS: the mark names this process with its start time, and a flag holds
+    /// only while a NuviraHub program of its user runs with that mark (this test
+    /// is not one); an empty flag of an older agent holds while fresh; a link is
+    /// never followed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_busy_flag_on_the_mac_holds_only_while_its_agent_runs() {
+        let mark = busy_mark();
+        let (pid, start) = mark.trim().split_once(' ').expect("pid and start time on macOS");
+        assert_eq!(pid, std::process::id().to_string());
+        let me = this_os_process(std::process::id()).expect("this process");
+        assert_eq!(me.start.map(|s| s.to_string()).as_deref(), Some(start));
+        // SAFETY: getuid cannot fail.
+        assert_eq!(me.uid, unsafe { libc::getuid() });
+        let fresh = Duration::from_secs(60);
+        assert_eq!(busy_holds(&mark, me.uid, fresh), me.name.starts_with("nuvira"));
+        assert!(!busy_holds(&format!("{pid} 1"), me.uid, fresh), "the id taken by a process started later");
+
+        let dir = std::env::temp_dir().join(format!("nuvira-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let busy = dir.join("busy");
+        std::fs::write(&busy, "").unwrap();
+        assert!(busy_file_holds(&busy), "an empty flag just written");
+        // A process id that is not running (beyond macOS' highest, 99999).
+        std::fs::write(&busy, "999999 1\n").unwrap();
+        assert!(!busy_file_holds(&busy), "the agent is gone");
+        let link = dir.join("link");
+        std::fs::write(&busy, "").unwrap();
+        std::os::unix::fs::symlink(&busy, &link).unwrap();
+        assert!(!busy_file_holds(&link), "a link is not followed");
+        assert!(!busy_file_holds(&dir.join("missing")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

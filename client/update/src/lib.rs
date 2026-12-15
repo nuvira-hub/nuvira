@@ -74,6 +74,7 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 /// which tells the app.
 pub const BLOCKED_FILE: &str = "update-blocked";
 
+mod busy;
 #[cfg(unix)]
 pub mod unix;
 
