@@ -8,8 +8,9 @@ one into its sign-in screen or into a UAC prompt, **without the technician ever
 seeing it**: the password does not reach the technician's computer, the viewer,
 the recording nor the session's picture before it is typed (the field shows
 dots). This page is about the controlled computer's side: the agent and the app
-at the computer. Keeping the credentials, who may use them and their audit are
-in the Pro server's documentation.
+at the computer. The credentials are kept by the Pro server; who may use them, their rules and
+their audit are managed by its administrators in the web console ("Saved
+credentials") and through the REST API ([23](23-rest-api.md)).
 
 ## What each side sees
 
@@ -165,8 +166,7 @@ the report's count, the app's event (`ipc.rs`), the access profile accepting
 `credentials`.
 
 Live, 2026-12-01 (Windows 11 VM in a domain, the service's agent; viewer on
-Windows 10; NuviraHub Pro test server; details in nuvira-pro
-docs/internal/50, S6):
+Windows 10; NuviraHub Pro test server):
 
 - lock screen: "Type password" + Enter unlocked the session;
 - UAC credential prompt (administrators asked for credentials): "Type user name

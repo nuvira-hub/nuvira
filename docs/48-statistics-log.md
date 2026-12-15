@@ -201,7 +201,7 @@ the process sample, the agent's feedback sums, `fec::Receiver::take_rebuilt`. Go
   (3.1%; the agent's feedback sum is the same 260), 156 frames rebuilt thanks to parity, 4
   lost, no freeze.
 - **Overhead** (benchmark B-MACRO-03, MSI-UBUNTU, `bench-compare`, full tier): see
-  nuvira-pro/docs/review/baseline/stats-gap.md. With the log on, CPU ms per frame of the agent
+  the project's internal benchmark notes. With the log on, CPU ms per frame of the agent
   changed by -2.8 to +0.4% (within noise), allocations per frame of the agent by -0.07 to +0.01 (none on
   the hot path).
 - **macOS: NOT TRIED** (no Mac available). The macOS process sample (`getrusage`,

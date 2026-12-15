@@ -42,4 +42,4 @@ A tunnel to the Remote Desktop of the controlled PC itself (localhost:3389) only
 
 The "Tunnels" window, 2026-11-10, on a Mac (0.22.0) towards Kubuntu: Add, Open in the browser and Remove work ([33-macos.md](33-macos.md)). A router that redirects HTTP to HTTPS on the same port does not open through a tunnel to port 80 (the browser is sent to https://localhost:PORT): add a tunnel to 443 as well.
 
-Not tested yet: the app setting, throughput with large transfers, Linux and macOS as the controlled computer.
+Not tested yet: the app setting, throughput with large transfers.

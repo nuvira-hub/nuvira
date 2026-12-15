@@ -99,7 +99,7 @@ Capabilities that can be requested: `view`, `control`, `clipboard`, `file`, `aud
 - `Hello` and `Register` carry the protocol version; the highest common one is used.
 - Protobuf fields are only added, never reused; unknown messages are ignored (also by the server since 0.21.1: older ones answered an `Error`).
 
-From 1.0 a change that breaks these rules is a major version (nuvira-pro/docs/internal/33-compatibility-1.0.md). The rules the protocol follows:
+From 1.0 a change that breaks these rules is a major version ([19-updates.md](19-updates.md#version-numbers)). The rules the protocol follows:
 
 - **Features are announced before use.** Each side says in `Hello` what it can do (file manager, video datagrams, privacy mode, terminal, tunnel, restart, printing, recording), the server in `Registered.features`. A new feature gets a new flag and is used only when the other side set it.
 - **The rules only take away.** `Policy` fields are `no_*` (or `confirm_always`, `record_always`): an older device that does not know a field allows what it allowed before. A new rule that must hold with older agents makes the server refuse the session to them, as `Incoming.limits` does with `Register.protocol_version` 2.

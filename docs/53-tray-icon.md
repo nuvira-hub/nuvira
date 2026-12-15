@@ -7,8 +7,7 @@ The app has an icon in the **notification area** of the Windows taskbar, in the
 StatusNotifierItem). It shows at a glance whether this computer can be reached and
 whether a technician is connected now, and its menu does the common things
 without the main window. The service's agent (unattended access) has no desktop
-and no icon: the icon is the app's, in the person's session. Plan and the
-owner's decisions: nuvira-pro `docs/internal/54-tray-icon.md`.
+and no icon: the icon is the app's, in the person's session.
 
 ## The icon and its menu
 

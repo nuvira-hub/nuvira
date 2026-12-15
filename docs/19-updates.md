@@ -99,6 +99,8 @@ The app checks at start-up and every 6 hours. A bar shows "NuviraHub X is availa
 
 ## winget
 
+Status (2026-12-15): the package has been submitted to `microsoft/winget-pkgs` (pull request for 0.99.16, open) and is awaiting review; until it is merged `winget install NuviraHub.NuviraHub` does not find it in the catalogue.
+
 `winget install NuviraHub.NuviraHub` installs the normal setup (`nuvira-setup.exe` of the GitHub release, NSIS, run silently with `/S`): unattended access with the NuviraHub public server, Start menu shortcut, the installed apps entry `nuvira`, exactly as the setup run by hand with `/S` (docs/18). winget checks the setup's SHA-256 against the manifest before running it; the SmartScreen warning of a browser download does not come up. A permanent password is generated and not shown (silent): the person sets one in the app's Settings, as after any silent installation.
 
 - Identifier `NuviraHub.NuviraHub`, scope machine, the setup asks for administrator rights itself (`ElevationRequirement: elevatesSelf`), `ProductCode: nuvira` = the installed apps entry, so `winget list` and `winget uninstall` find an installation made with the setup or the app too. The program updates itself from its server (`UpgradeBehavior: install`: a newer manifest installs over it, as the setup does).
@@ -117,7 +119,7 @@ The app checks at start-up and every 6 hours. A bar shows "NuviraHub X is availa
 `brew install --cask nuvira-hub/tap/nuvirahub` installs the release's signed and notarized `nuvira-macos.dmg` (our tap, `github.com/nuvira-hub/homebrew-tap`; the official cask list asks for a popular repository: later). `auto_updates true`: in `/Applications` the app updates itself from its server, as when installed by hand. `brew uninstall` quits the app and unloads the user's unattended access agent (`io.github.nuvira-hub.nuvira.agent`); the root parts for the sign-in screen are removed by Remove in the app (the cask's caveat says so); `--zap` deletes `~/Library/Application Support/nuvira` (ID and settings), the logs and the paste cache.
 
 - Checked on 2026-12-06 with Homebrew 7.0.19 on Linux (VM .41): `brew style` clean, `brew livecheck` finds the release, `brew audit --cask --new --online` downloads the `.dmg` and checks its SHA-256 (it stops at `hdiutil`, macOS only); `brew tap nuvira-hub/tap` from GitHub works.
-- Not tried: install, update and uninstall on a Mac (in nuvira-pro docs/internal/57-mac-pending-tests.md).
+- Not tried: install, update and uninstall on a Mac.
 
 ## Version numbers
 
@@ -136,7 +138,7 @@ One version for the whole workspace (`Cargo.toml`), raised when a release is pub
 - Unit tests: signature (other key or any field changed: rejected), versions, URLs, download from a local HTTP server (wrong hash or size: rejected, nothing left). Server: only the expected names, no way out of the folder, no POST, manifest not cached.
 - PC-LABORATORIO with 0.0.1 and the server on the NUC publishing 0.0.2: "version 0.0.2 available" 2 minutes after start, downloaded and checked in 4 s, service stopped, program replaced and service started again in 2 s, same ID and password.
 - Portable 0.0.1 on the NUC: the bar appeared, "Update" replaced the program (same SHA-256 as 0.0.2, same file name) and restarted it.
-- Not yet tested on a real device: waiting for a session in progress to end.
+- Not yet tested on a real Windows device: waiting for a session in progress to end (tried on Linux on 2026-11-07, below).
 
 ## Tests of 2026-11-07 (Linux)
 
@@ -197,8 +199,11 @@ Rented Mac mini M1, macOS 27.2.1, only files of the GitHub releases (no test key
 - **Whole Mac** (0.99.7 package): the system service updated the app 2 minutes after it started, the person's agent came back with the same ID and macOS kept Screen Recording and Accessibility; with the 0.28.0 manifest (no publication time) it logged "updates may be held back".
 - **A person's installation** (the app copied from the dmg as a download from Safari, unattended access installed): with the 0.28.0 manifest the agent wrote `update-stale` and the app connected to it showed "Updates may be held back: the newest version your server offers (0.28.0) has no publication date…"; with 0.99.8 offered the agent replaced the app in 2 minutes, the notice gave way to "NuviraHub 0.99.8 has been installed" with Restart, same ID and no keychain question. The same from the public server over `https://connect.nuvirahub.dev/nuvira/update/` (0.99.7 → 0.99.8 in 4 s after the check). Removing unattended access and the app and installing both again from the dmg kept the ID with no keychain question: the Developer ID app keeps its Keychain device key across updates and reinstalls.
 
-## To do
+## Code signing
 
-- The server could fetch new versions from GitHub Releases by itself once the repository is public.
 - Code signing of the program: Certum Open Source Code Signing in the cloud, issued 2026-11-02 to "Open Source Developer Alessandro Blason" (valid until 2027-11-02, RSA 3072). SimplySign Desktop must be connected on the build machine (code from the SimplySign app on the owner's phone); the certificate is then in the user's store and `tools/sign-code.sh` signs with Certum's timestamp (about 5 s per file, no prompts). It is called by `build-setup.sh` and `publish-update.sh` (before the update signature, which covers the final bytes). `NUVIRA_UNSIGNED=1` skips it.
 - Customised installers (Pro): the profile appended after the signature made Windows take the program for unsigned. The Pro generator now puts it inside the certificate table, as padding of the signature (both lengths updated, the signed bytes unchanged); the file still ends with the magic, so the app reads it as before. Verified with a program signed by Certum: signature valid for `Get-AuthenticodeSignature` and `signtool verify /pa`. Only Windows' optional strict check (`EnableCertPaddingCheck`, off by default) would refuse it.
+
+## To do
+
+- The open server could fetch new versions from GitHub Releases by itself, as the NuviraHub Pro console does (Settings → Updates, [deploy/README.md](../deploy/README.md)).
