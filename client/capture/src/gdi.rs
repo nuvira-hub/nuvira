@@ -214,15 +214,27 @@ impl Capturer for GdiCapturer {
 /// Screens as GDI sees them (when DXGI cannot list them).
 pub fn displays() -> Vec<Display> {
     use windows::Win32::Foundation::{LPARAM, RECT};
-    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HMONITOR};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HMONITOR, MONITORINFO, MONITORINFOEXW};
     use windows::core::BOOL;
 
-    unsafe extern "system" fn add(_: HMONITOR, _: HDC, rect: *mut RECT, list: LPARAM) -> BOOL {
+    unsafe extern "system" fn add(monitor: HMONITOR, _: HDC, rect: *mut RECT, list: LPARAM) -> BOOL {
         let list = unsafe { &mut *(list.0 as *mut Vec<Display>) };
         let r = unsafe { *rect };
+        // The device name (`\\.\DISPLAY1`), as DXGI gives it: the remote resolution
+        // needs it (at the sign-in screen DXGI is often refused and GDI captures).
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        // SAFETY: a MONITORINFOEXW with its size set, for a monitor being enumerated.
+        let device = unsafe { GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) }
+            .as_bool()
+            .then(|| {
+                let end = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
+                String::from_utf16_lossy(&info.szDevice[..end])
+            })
+            .filter(|d| !d.is_empty());
         list.push(Display {
             index: list.len(),
-            name: format!("screen {}", list.len() + 1),
+            name: device.unwrap_or_else(|| format!("screen {}", list.len() + 1)),
             left: r.left,
             top: r.top,
             width: (r.right - r.left) as u32,
@@ -252,5 +264,16 @@ mod tests {
             assert!(!same_colours(&dib, &other), "byte {i}");
         }
         assert!(!same_colours(&dib, &frame[..8]));
+    }
+
+    /// GDI's screens carry the device names, as DXGI's do, so the remote resolution
+    /// works with GDI capture too.
+    #[test]
+    fn screens_have_device_names() {
+        let screens = super::displays();
+        assert!(!screens.is_empty());
+        for s in &screens {
+            assert!(s.name.starts_with(r"\\.\DISPLAY"), "{}", s.name);
+        }
     }
 }
