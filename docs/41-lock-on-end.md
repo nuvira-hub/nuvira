@@ -65,5 +65,3 @@ Viewer on PC-LABORATORIO or on the Mint VM, through the NAS server or the real o
   (Ubuntu VM), the test agent on the Mint registered there without a setting of
   its own: the viewer got `on=true forced=true`, the Mint was locked when the
   session ended.
-
-Still to try: macOS.

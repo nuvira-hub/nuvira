@@ -180,4 +180,4 @@ A virtual Retina screen made on the Mac mini (`CGVirtualDisplay`, private API: 1
 
 ## Not tested yet
 
-Single sign-on; Mac to Mac (Cmd kept: needs a second Mac); several displays, a Retina/5K screen; a real MDM.
+Single sign-on; Mac to Mac (Cmd kept: needs a second Mac); several physical displays and a physical Retina or 5K screen (tried with a virtual Retina screen beside the real one, above); a real MDM.

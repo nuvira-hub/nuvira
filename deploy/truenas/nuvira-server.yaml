@@ -5,7 +5,7 @@
 # "apps" user (568) — Datasets → the dataset → Permissions → Edit, User and Group
 # "apps", Apply recursively. Replace POOL with your pool's name below.
 # For NuviraHub Pro: image ghcr.io/nuvira-hub/nuvira-server-pro:latest and the
-# variables NUVIRA_LICENSE_KEY, NUVIRA_ADMIN_USER (see deploy/README.md).
+# variables NUVIRA_LICENSE_KEY, NUVIRA_ADMIN_USER (see https://nuvirahub.dev/en/pro-install/).
 services:
   nuvira-server:
     image: ghcr.io/nuvira-hub/nuvira-server:latest
