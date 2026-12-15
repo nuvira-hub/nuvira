@@ -1,6 +1,7 @@
 //! macOS: the Software Update preferences its background check writes
 //! (readable by every user). Restart needed is not known here ("").
-//! NOT TRIED on a Mac yet.
+//! Tried on a Mac on 2026-12-02 with no update pending (0, correct); a real
+//! pending update NOT TRIED yet.
 
 use nuvira_proto::v1::Updates;
 

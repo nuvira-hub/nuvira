@@ -12,7 +12,8 @@
 //! stops there. A quiet Mac reads the short windows for nothing (cheap: they
 //! hold few entries), then the whole span as before: the result is the same.
 //!
-//! NOT TRIED on a Mac yet (the windows neither).
+//! Tried on a Mac on 2026-12-02 (`log show` and export); the reading by
+//! windows (b4c6188, same day) NOT TRIED on a Mac yet.
 
 use super::parse;
 use crate::Error;

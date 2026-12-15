@@ -18,6 +18,8 @@ Images for `linux/amd64` and `linux/arm64`, built `FROM scratch` (only the stati
 | Port | TCP 21116 | 21116/tcp | WebSocket fallback for networks that block UDP; status page at `http://server:21116/` (address to enter in the apps, port to forward, what to back up) |
 | Volume | `/data` | e.g. `/mnt/user/appdata/nuvira-server` | `nuvira.db`, `cert.pem`/`key.pem` (server identity) |
 | Variable | `NUVIRA_LOG` | `info` | `debug`, `info`, `warn` |
+| Variable | `NUVIRA_LISTEN` | `:21116` | UDP address of signalling and relay; leave it in the container (change the published port instead) |
+| Variable | `NUVIRA_DATA_DIR` | `/data` in the image | folder of the database and the certificate (outside the container the default is `./data`) |
 | Variable | `NUVIRA_WS_LISTEN` | `:21116` | `off` disables the WebSocket fallback |
 | Variable | `NUVIRA_DB_SYNC` | `2s` | how often the database's log is written to the disk when it changed, i.e. about the most changes a power cut or a system crash can lose (see below); `0` leaves it to SQLite and the system (on Linux up to about half a minute) |
 | Variable | `NUVIRA_ERROR_REPORTS_DAYS` | `90` | days the crash reports the devices send are kept (error reports on in their app or by the rules, [docs/54](../docs/54-error-reports.md)); at most 100 per device; `0` keeps none, deletes those kept and the devices send none |

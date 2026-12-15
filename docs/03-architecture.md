@@ -72,8 +72,9 @@ services:
   - Differences between webviews (Edge/Safari/WebKitGTK) only affect the interface: it must be tested on the three systems at every release.
   - **Credits** (licence, [ADDITIONAL-TERMS.md](../ADDITIONAL-TERMS.md)): "NuviraHub © 2026 Alessandro Blason · AGPL-3.0 · Source code" visible in the main window and in the "About" section.
 - **Processes**:
-  - `nuvira` — user application (UI, outgoing sessions, "on-the-fly support" mode); the session window is the separate `nuvira-viewer` process.
-  - `nuvira-service` — system service for unattended access:
+  - Built as one program, `nuvira` ([18](18-installer.md)): the app (UI, outgoing sessions, "on-the-fly support" mode), and with subcommands the session window (viewer, its own process), the agent's command line and the service. The roles below are those of that one program.
+  - `nuvira` — user application; the session window runs as a separate process of the same program.
+  - The service, for unattended access:
     - Windows: LocalSystem service that starts the agent in the active session and on the **secure desktop** (UAC, sign-in screen, Ctrl+Alt+Del).
     - macOS: LaunchDaemon + LaunchAgent (sign-in screen included).
     - Linux: systemd unit; graphical session through the portal or the display manager.

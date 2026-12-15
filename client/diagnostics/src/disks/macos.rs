@@ -1,6 +1,6 @@
 //! macOS: `diskutil` (no rights needed). SMARTStatus is all macOS tells
 //! without third-party drivers: no temperature, wear nor hours.
-//! NOT TRIED on a Mac yet.
+//! Tried on a Mac on 2026-12-02 (APPLE SSD, healthy).
 
 use std::process::Command;
 

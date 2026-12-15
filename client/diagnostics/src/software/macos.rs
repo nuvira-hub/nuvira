@@ -1,6 +1,6 @@
 //! macOS: the .app bundles of /Applications (and Utilities) and of the
-//! user's ~/Applications, two levels deep, from their Info.plist. NOT TRIED
-//! on a Mac yet (only the parser is tested, on every system).
+//! user's ~/Applications, two levels deep, from their Info.plist. Tried on a
+//! Mac on 2026-12-02 (the apps of /Applications listed).
 
 use nuvira_proto::v1::SoftwareItem;
 

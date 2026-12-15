@@ -1,7 +1,8 @@
 //! macOS: launchd services (through `launchctl`) and the unified log (through
 //! `log show`). The parsers are built everywhere, for the tests.
 //!
-//! NOT TRIED on a Mac yet: written from the man pages (launchctl(1), log(1)).
+//! Written from the man pages (launchctl(1), log(1)); tried on a Mac mini
+//! (macOS 27) on 2026-12-02: processes, launchd services, logs and export.
 
 pub mod parse;
 

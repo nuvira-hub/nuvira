@@ -11,7 +11,7 @@ Goal: two devices on different networks connect through `nuvira-server`, directl
 | D10 | **End-to-end encryption with QUIC's TLS 1.3 between the two devices**, with certificates bound to the devices' Ed25519 keys (mutual verification), instead of a second Noise handshake | One handshake and one encryption layer; same security (mutual authentication, forward secrecy). The server vouches for the ID ↔ public key binding |
 | D11 | **Relay at the UDP datagram level** (like TURN): the server forwards the already encrypted QUIC packets between the two devices | The same QUIC code works directly and through the relay; the relay cannot read anything |
 | D12 | **A single UDP port on the server** for signalling (QUIC) and relay: packets from addresses registered for the relay are forwarded, the others go to the server's QUIC | One port to open in the firewall/NAT (plus TCP for the WebSocket fallback) |
-| D13 | Session password checked by the agent **inside** the encrypted channel; the server never sees it | Intermediate step towards the PAKE planned in [06-security.md](06-security.md) |
+| D13 | Session password checked by the agent **inside** the encrypted channel; the server never sees it | Through the server; on the LAN without the server SPAKE2 is used since 0.99.6 ([06-security.md](06-security.md), [49](49-lan-discovery.md)) |
 
 ## Components
 

@@ -104,7 +104,7 @@ Some modules are part of NuviraHub Pro: a separate server image that needs a lic
 - address books shared by a team;
 - accounts and roles;
 - central rules;
-- web console;
+- web console, with the list of the devices (the technicians' apps too, if you want) and the removal of a device that is offline for good;
 - two-factor authentication;
 - single sign-on;
 - session log, with the recordings kept on the server and their events on the player's timeline;
@@ -112,6 +112,7 @@ Some modules are part of NuviraHub Pro: a separate server image that needs a lic
 - allowed addresses and alarms about failed attempts;
 - support queue, invitation links and support time reports;
 - helpdesk: tickets in Zammad, Freshdesk or Zendesk with a note for each session, and signed webhooks;
+- one language setting for everything the server writes (tickets and notes, alarm e-mails, invitation and single sign-on pages);
 - saved credentials, typed by the agent into the Windows sign-in screen or a UAC prompt without the technician seeing them;
 - inventory, health and diagnostics of the computers (disks, pending updates, recent errors, installed software), a scan of their local network, and Wake-on-LAN, sent by the server itself when it is on their network;
 - the computers' error reports in the console;

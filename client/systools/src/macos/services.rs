@@ -10,7 +10,8 @@
 //!   started again by launchd, as its plist asks). `bootout` would unload the
 //!   job, which could not be started again from the list. No set_start.
 //!
-//! NOT TRIED on a Mac yet.
+//! Tried on a Mac on 2026-12-02: restart (new PID) and stop (launchd starts it
+//! again).
 
 use super::parse;
 use crate::Error;
