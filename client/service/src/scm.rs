@@ -28,6 +28,9 @@ use crate::launch::AgentProcess;
 
 /// Exit code of a process closed by the system at the end of its session.
 const DBG_TERMINATE_PROCESS: u32 = 0x4001_0004;
+/// Exit code of the sign-in screen's agent when someone signed in to its session
+/// (`SIGNED_IN_EXIT` in nuvira-agent): started again at once, for that person.
+const AGENT_SIGNED_IN: u32 = 75;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 static STATUS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -227,6 +230,13 @@ fn run() -> Result<()> {
                 continue;
             }
             if let Some(code) = running.wait(Duration::from_millis(500)) {
+                if code == AGENT_SIGNED_IN {
+                    info!("someone signed in to session {}: starting the agent again", running.session);
+                    agent = None;
+                    backoff = Duration::from_secs(1);
+                    next_start = Instant::now();
+                    continue;
+                }
                 if code == DBG_TERMINATE_PROCESS {
                     // Closed by Windows: end of the session or shutdown, which closes the sessions
                     // before stopping the services. It is not a crash: if it is a shutdown the stop

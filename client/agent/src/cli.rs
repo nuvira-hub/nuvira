@@ -262,6 +262,15 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
     if args.signin_screen {
         crate::set_signin_screen();
     }
+    // Windows: the service starts its agent in the console session also when nobody
+    // is signed in there; it is then the sign-in screen's agent, as on Linux and
+    // macOS (no terminal, no files offered). When someone signs in, in this same
+    // session, it ends and the service starts it again for them (below).
+    #[cfg(windows)]
+    if ipc && crate::files::session_without_user() {
+        info!("nobody signed in to this session: the sign-in screen's agent");
+        crate::set_signin_screen();
+    }
     // Unattended on GNOME: its own remote desktop API, which asks nothing, keeps the
     // lock screen and exists at GDM's sign-in screen (the portal is the fallback).
     // `NUVIRA_GNOME_DIRECT` for tests, as the capture's probe.
@@ -393,11 +402,33 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
                 Err(e) => tracing::warn!("SIGTERM not handled: {e}"),
             }
         }
+        // Windows: someone signed in where this agent served the sign-in screen. Its
+        // sessions are closed with `SIGNIN_LEFT` (the viewers connect again by
+        // themselves) and it ends; the service starts the agent again at once, which
+        // offers the person's terminal and files. On Linux and macOS the service
+        // stops the sign-in screen's agent itself (SIGTERM above).
+        #[cfg(windows)]
+        if crate::at_signin_screen() {
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let nobody = tokio::task::spawn_blocking(crate::files::session_without_user).await;
+                    if !nobody.unwrap_or(true) {
+                        break;
+                    }
+                }
+                info!("someone signed in: the sign-in screen's agent ends, its service starts it again");
+                crate::LEAVE_EXIT.store(crate::ending::SIGNED_IN_EXIT, std::sync::atomic::Ordering::Relaxed);
+                crate::LEAVE.ask(crate::ending::SIGNIN_LEFT);
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(3), crate::LEAVE.done()).await;
+                std::process::exit(crate::LEAVE_EXIT.load(std::sync::atomic::Ordering::Relaxed));
+            });
+        }
         let _commands = commands_tx;
         let result = crate::serve_via_server(config, opts, password, events_tx, commands_rx).await;
         // Asked to end and the sessions closed: at once, not after the runtime's
         // shutdown (it waits for the blocking threads).
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if crate::LEAVE.was_asked() {
             std::process::exit(crate::LEAVE_EXIT.load(std::sync::atomic::Ordering::Relaxed));
         }

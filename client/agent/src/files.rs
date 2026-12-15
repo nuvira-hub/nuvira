@@ -175,6 +175,26 @@ pub(crate) fn unique_path(dir: &Path, name: &str) -> PathBuf {
         .expect("a free name always exists")
 }
 
+/// Nobody is signed in to this Windows session: the agent is SYSTEM (the service's)
+/// and the session has no user's token (the sign-in screen). False for an agent run
+/// by a person. Without logging: the sign-in screen's agent asks every few seconds.
+#[cfg(windows)]
+pub(crate) fn session_without_user() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::RemoteDesktop::WTSQueryUserToken;
+
+    let mut token = HANDLE::default();
+    match unsafe { WTSQueryUserToken(crate::ipc::current_session(), &mut token) } {
+        Ok(()) => {
+            let _ = unsafe { CloseHandle(token) };
+            false
+        }
+        // ERROR_NO_TOKEN (0x800703F0): nobody signed in; ERROR_PRIVILEGE_NOT_HELD:
+        // not SYSTEM, so run by the person.
+        Err(e) => e.code() == windows::Win32::Foundation::ERROR_NO_TOKEN.to_hresult(),
+    }
+}
+
 /// Token of the user signed in to this Windows session, if the agent is SYSTEM
 /// (the service's); `None` if it runs as a normal user (WTSQueryUserToken is not
 /// allowed then, and its own identity is already the user's). To be closed by the caller.
