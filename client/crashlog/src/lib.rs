@@ -44,6 +44,14 @@ static INSTALLED: OnceLock<Installed> = OnceLock::new();
 /// One crash file at a time (two threads panicking together).
 static WRITING: Mutex<()> = Mutex::new(());
 
+/// A panic of `print!`/`eprint!` on an output nobody reads any more (`nuvira
+/// service status | head -0`, a closed console or SSH session): the program was
+/// told to stop talking, not a fault of its own, so no crash report is written or
+/// sent (one reached the project's collector on 2026-12-15 from a test script).
+fn closed_output(message: &str) -> bool {
+    message.starts_with("failed printing to stdout") || message.starts_with("failed printing to stderr")
+}
+
 /// Puts the hook in place for `component` ("app", "viewer", "agent", "service",
 /// ...) of `version`; crash files go to `data_dir()/crashes`. Only the first
 /// call counts (the app calls it, then the subcommand's library would too).
@@ -54,7 +62,9 @@ pub fn install(component: &'static str, version: &'static str, data_dir: fn() ->
     }
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if let Some(installed) = INSTALLED.get() {
+        if let Some(installed) = INSTALLED.get()
+            && !closed_output(&payload_text(info.payload()))
+        {
             let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
             // The addresses first: the fewer frames of the hook's own above them.
             let native = native::capture();
@@ -79,10 +89,13 @@ pub fn install(component: &'static str, version: &'static str, data_dir: fn() ->
                 log,
             };
             let dir = data_dir.join(FOLDER);
-            match write(&dir, &crash) {
-                Ok(path) => eprintln!("crash report written to {}", path.display()),
-                Err(e) => eprintln!("crash report not written in {}: {e}", dir.display()),
-            }
+            // Not `eprintln!`: with the error output closed it would panic inside
+            // the hook and abort.
+            let note = match write(&dir, &crash) {
+                Ok(path) => format!("crash report written to {}\n", path.display()),
+                Err(e) => format!("crash report not written in {}: {e}\n", dir.display()),
+            };
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), note.as_bytes());
         }
         previous(info);
     }));
@@ -325,6 +338,16 @@ fn os_version() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_output_is_not_a_crash() {
+        assert!(closed_output(
+            "failed printing to stderr: È in corso la chiusura della pipe. (os error 232)"
+        ));
+        assert!(closed_output("failed printing to stdout: Broken pipe (os error 32)"));
+        assert!(!closed_output("called `Option::unwrap()` on a `None` value"));
+        assert!(!closed_output("index out of bounds: failed printing to stdout"));
+    }
     use std::time::Duration;
 
     fn crash(at_ms: u64) -> Crash {

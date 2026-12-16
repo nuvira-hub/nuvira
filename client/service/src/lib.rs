@@ -508,7 +508,7 @@ pub fn run(_args: impl IntoIterator<Item = std::ffi::OsString>) -> anyhow::Resul
 /// input, for the policies (readable by every user, so they hold only the hash).
 fn password_hash_command() -> anyhow::Result<()> {
     use std::io::BufRead;
-    eprintln!("permanent password (at least 8 characters), then Enter:");
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), concat!("permanent password (at least 8 characters), then Enter:", "\n").as_bytes());
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
     let password = line.trim_end_matches(['\r', '\n']);

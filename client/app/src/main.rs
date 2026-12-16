@@ -950,6 +950,13 @@ fn print_out(text: &str) {
     let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
 }
 
+/// As [`print_out`], for the error output: `eprintln!` panics when nobody reads it
+/// any more (`nuvira service ... 2>&1 | head -1`, a closed SSH session).
+fn print_err(text: &str) {
+    use std::io::Write;
+    let _ = std::io::stderr().lock().write_all(text.as_bytes());
+}
+
 fn main() {
     // A panic leaves a crash file next to the logs (a viewer started by the app
     // has nobody reading its standard error). As a service, `NUVIRA_DATA_DIR` is
@@ -1624,7 +1631,7 @@ fn run_subcommand(sub: &str, rest: &[std::ffi::OsString]) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             // "@key" messages (as `@install.managed`) are shown translated.
-            eprintln!("error: {}", nuvira_i18n::message(&format!("{e:#}")));
+            print_err(&format!("error: {}\n", nuvira_i18n::message(&format!("{e:#}"))));
             1
         }
     }

@@ -450,7 +450,7 @@ pub fn session_agent() -> Result<()> {
     let uid = unsafe { libc::getuid() };
     let dir = session_dir(uid);
     let Ok(text) = std::fs::read_to_string(dir.join("agent.json")) else {
-        eprintln!("this session does not have the computer's ID (not the active session): the system service starts the agent when it is");
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), concat!("this session does not have the computer's ID (not the active session): the system service starts the agent when it is", "\n").as_bytes());
         std::process::exit(NOT_HANDED_OVER);
     };
     let agent: SessionAgent = serde_json::from_str(&text)?;
