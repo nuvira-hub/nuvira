@@ -68,8 +68,8 @@ enum Pending {
     UploadOffset(u32),
     Download(u32),
     /// Listing of a remote folder downloaded with its subfolders, into the local
-    /// folder given (already created).
-    Walk(PathBuf),
+    /// folder given (already created); `resume` continues the files' `.part`.
+    Walk { local: PathBuf, resume: bool },
     /// `--download`: listing of a remote path that is a file or a folder; a
     /// folder lists, a file does not.
     Probe {
@@ -95,6 +95,8 @@ pub struct FileManager {
     next_id: u32,
     pending: HashMap<u32, Pending>,
     transfers: Vec<Transfer>,
+    /// Folders of a download that could not be listed (their files are missing).
+    unlisted: usize,
 }
 
 impl FileManager {
@@ -383,7 +385,7 @@ impl FileManager {
     fn download_folder(&mut self, remote: String, dir: PathBuf) {
         info!("download of the folder {remote} into {}", dir.display());
         let local = dir.join(local_folder_name(&remote));
-        self.walk_remote(remote, local);
+        self.walk_remote(remote, local, false);
     }
 
     /// `--download`: the remote `remote`, a file or a folder with everything in it,
@@ -395,23 +397,23 @@ impl FileManager {
     }
 
     /// The entries of a remote folder listed for a download, into `local`.
-    fn download_entries(&mut self, entries: Vec<FsEntry>, local: PathBuf) {
+    fn download_entries(&mut self, entries: Vec<FsEntry>, local: PathBuf, resume: bool) {
         for e in entries {
             if e.dir {
-                self.walk_remote(e.path, local.join(safe_local_name(&e.name)));
+                self.walk_remote(e.path, local.join(safe_local_name(&e.name)), resume);
             } else {
-                self.download(e.path, e.size, local.clone(), false);
+                self.download(e.path, e.size, local.clone(), resume);
             }
         }
     }
 
-    fn walk_remote(&mut self, remote: String, local: PathBuf) {
+    fn walk_remote(&mut self, remote: String, local: PathBuf, resume: bool) {
         if let Err(e) = std::fs::create_dir_all(&local) {
             warn!("creating {}: {e}", local.display());
             self.push(&json!({ "notice": format!("{}: {e}", local.display()) }));
             return;
         }
-        self.request(fs_request::Op::List(remote), Pending::Walk(local));
+        self.request(fs_request::Op::List(remote), Pending::Walk { local, resume });
     }
 
     /// Answer of the agent.
@@ -432,19 +434,20 @@ impl FileManager {
                 Some(error) => self.finished(id, false, error),
                 None => self.start_upload(id, answer.offset),
             },
-            Pending::Walk(local) => {
+            Pending::Walk { local, resume } => {
                 if let Some(error) = error {
                     warn!("listing {} for the download: {error}", answer.path);
+                    self.unlisted += 1;
                     self.push(&json!({ "notice": format!("{}: {error}", answer.path) }));
                     return;
                 }
-                self.download_entries(answer.entries, local);
+                self.download_entries(answer.entries, local, resume);
             }
             // Not listed: a file (or nothing there, which its download then says).
             Pending::Probe { remote, dir, resume } if error.is_some() => {
                 self.download(remote, 0, dir, resume);
             }
-            Pending::Probe { remote, dir, .. } => {
+            Pending::Probe { remote, dir, resume } => {
                 let local = dir.join(local_folder_name(&remote));
                 info!("download of the folder {remote} into {}", local.display());
                 if let Err(e) = std::fs::create_dir_all(&local) {
@@ -452,7 +455,7 @@ impl FileManager {
                     self.push(&json!({ "notice": format!("{}: {e}", local.display()) }));
                     return;
                 }
-                self.download_entries(answer.entries, local);
+                self.download_entries(answer.entries, local, resume);
             }
             Pending::Download(id) => {
                 if let Some(error) = error {
@@ -495,12 +498,13 @@ impl FileManager {
     /// (automated tests wait for this).
     pub fn idle(&self) -> bool {
         self.transfers.iter().all(|t| t.state != "running")
-            && !self.pending.values().any(|p| matches!(p, Pending::Walk(_) | Pending::Probe { .. }))
+            && !self.pending.values().any(|p| matches!(p, Pending::Walk { .. } | Pending::Probe { .. }))
     }
 
-    /// How many transfers failed (the command line's exit code).
+    /// How many transfers failed, and folders of a download could not be listed
+    /// (the command line's exit code).
     pub fn failed(&self) -> usize {
-        self.transfers.iter().filter(|t| t.state == "failed").count()
+        self.transfers.iter().filter(|t| t.state == "failed").count() + self.unlisted
     }
 
     fn next(&mut self) -> u32 {
