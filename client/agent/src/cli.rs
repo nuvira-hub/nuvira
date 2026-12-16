@@ -240,7 +240,9 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
     }
     let synthetic = args.synthetic.as_deref().map(crate::parse_synthetic).transpose()?;
 
-    println!("{COPYRIGHT}");
+    // Not `println!`: started by a script whose output is already closed, the
+    // agent would panic here before serving anyone.
+    let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{COPYRIGHT}\n").as_bytes());
     let mut config = AgentConfig {
         display: args.display,
         synthetic,

@@ -32,7 +32,7 @@ impl App {
             }
             NetEvent::ConfirmationPending => {
                 // For the NuviraHub app, which shows it too.
-                println!("@pending");
+                out!("@pending");
                 if let Some(window) = &self.window {
                     window.set_title(&tf("viewer.title_pending", &[("agent", &self.agent)]));
                 }
@@ -189,7 +189,7 @@ impl App {
                 }
                 if self.terminal_only {
                     // For the NuviraHub app, which reads the output: the session started (address book).
-                    println!("@connected\t{agent}");
+                    out!("@connected\t{agent}");
                     if !agent.is_empty() {
                         self.agent = agent;
                     }
@@ -279,7 +279,7 @@ impl App {
                     self.fm.upload(local, upload_dir.clone(), resume);
                 }
                 // For the NuviraHub app, which reads the output: the session started (address book).
-                println!("@connected\t{agent}");
+                out!("@connected\t{agent}");
                 for path in std::mem::take(&mut self.pending_files) {
                     self.send_file(path);
                 }

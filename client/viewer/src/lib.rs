@@ -5,6 +5,17 @@
 //! The window title shows frames per second, capture→display latency, RTT and
 //! bandwidth; the toolbar is at the top (`toolbar.rs`).
 
+/// A line on the output, for the program that started the viewer (the NuviraHub
+/// app reads `@connected`, `@recorded`, ...). Not `println!`: with the reader gone
+/// (the app quit, or a script's pipe closed) it panics, and the session would end
+/// with it, a recording perhaps not yet uploaded.
+macro_rules! out {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout().lock(), $($arg)*);
+    }};
+}
+
 mod autosize;
 mod camera;
 mod cli;

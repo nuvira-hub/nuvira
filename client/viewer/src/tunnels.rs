@@ -110,7 +110,7 @@ impl Tunnels {
                     crate::events::tunnel(true, local_port, &e.host, e.port);
                 }
                 // For scripts and tests reading the output.
-                println!("@tunnel\t{local_port}\t{}:{}", e.host, e.port);
+                out!("@tunnel\t{local_port}\t{}:{}", e.host, e.port);
             }
             e.error = error;
         }

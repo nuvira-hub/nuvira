@@ -316,7 +316,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
             fingerprint: args.fingerprint.as_deref().map(nuvira_transport::parse_fingerprint).transpose()?,
         },
     };
-    println!("{COPYRIGHT}");
+    out!("{COPYRIGHT}");
 
     let started = Instant::now();
     #[cfg(windows)]
@@ -504,11 +504,11 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         }
     }
     if let Some(reason) = &app.exit_reason {
-        println!("{reason}");
+        out!("{reason}");
     }
     // For the NuviraHub app, which shows it to the user (already translated).
     if let Some(message) = &app.closed_message {
-        println!("@closed\t{message}");
+        out!("@closed\t{message}");
     }
     if let Some(path) = &args.stats_file {
         app.report.exit_reason = app.exit_reason.clone();
