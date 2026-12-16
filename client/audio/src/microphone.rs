@@ -49,8 +49,11 @@ pub fn available() -> bool {
     }
 }
 
-/// Longest wait for the microphone check.
-const PROBE_WAIT: Duration = Duration::from_secs(1);
+/// Longest wait for the microphone check: long enough for a slow device list
+/// (ALSA through PulseAudio or PipeWire can take a second or more), short enough to
+/// stay well inside the agent's 10 s for the control channel, with the output's
+/// own wait (3 s) after it.
+const PROBE_WAIT: Duration = Duration::from_secs(3);
 
 fn wait_known(known: &OnceLock<bool>, limit: Duration) -> Option<bool> {
     let start = Instant::now();
