@@ -421,8 +421,14 @@ async fn session_socket(route: &Route) -> Result<(UdpSocket, Vec<SocketAddr>)> {
 /// Agent side: QUIC endpoint accepting only the expected viewer, both through the
 /// relay and directly.
 pub async fn agent_endpoint(identity: &Identity, route: &Route) -> Result<Endpoint> {
+    let config = agent_config(identity, route.peer_public_key)?;
+    Ok(session_endpoint(route, Some(config)).await?.0)
+}
+
+/// The agent's QUIC configuration: accepts only the viewer with key `peer`.
+fn agent_config(identity: &Identity, peer: PublicKey) -> Result<ServerConfig> {
     let (certs, key) = identity.tls_cert();
-    let verifier = PeerKey { expected: Some(route.peer_public_key), provider: provider() };
+    let verifier = PeerKey { expected: Some(peer), provider: provider() };
     let mut tls = rustls::ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(Arc::new(verifier))
@@ -430,7 +436,22 @@ pub async fn agent_endpoint(identity: &Identity, route: &Route) -> Result<Endpoi
     tls.alpn_protocols = vec![ALPN.to_vec()];
     let mut config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     config.transport_config(session_transport_config());
-    Ok(session_endpoint(route, Some(config)).await?.0)
+    Ok(config)
+}
+
+/// The viewer's QUIC configuration: talks only to the agent with key `peer`.
+fn viewer_config(identity: &Identity, peer: PublicKey) -> Result<ClientConfig> {
+    let (certs, key) = identity.tls_cert();
+    let verifier = PeerKey { expected: Some(peer), provider: provider() };
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_client_auth_cert(certs, key)?;
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+    config.transport_config(session_transport_config());
+    Ok(config)
 }
 
 /// How the other side was reached.
@@ -443,18 +464,40 @@ pub enum Path {
 /// How long to wait for the direct path once the relay is ready.
 const DIRECT_GRACE: Duration = Duration::from_millis(1500);
 
+/// How long a direct connection whose handshake is done may take to be
+/// confirmed (see [`confirmed`]). Normally one round trip.
+const DIRECT_CONFIRM: Duration = Duration::from_secs(5);
+
+/// Waits until the agent has confirmed the handshake (its HANDSHAKE_DONE frame
+/// arrived): the first packet after the handshake that comes back over this path.
+///
+/// The client's handshake is done as soon as the server's first flight arrives,
+/// which proves only that one burst of the agent's packets got through. Behind
+/// some networks (seen with the NAT of a macOS virtual machine: the agent's later
+/// packets came back from another address and were dropped) nothing after that
+/// arrives; a direct path taken at that point stalled the session for 30 s, with
+/// no fallback to the relay, which works. Taking the direct path only once
+/// confirmed costs one round trip and lets the relay win instead.
+async fn confirmed(conn: Connection, limit: Duration) -> Result<Connection, quinn::ConnectionError> {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if conn.stats().frame_rx.handshake_done > 0 {
+            return Ok(conn);
+        }
+        if let Some(e) = conn.close_reason() {
+            return Err(e);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            conn.close(0u32.into(), b"direct path not confirmed");
+            return Err(quinn::ConnectionError::TimedOut);
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// Viewer side: tries the direct path and the relay together and prefers the direct one.
 pub async fn viewer_connect(identity: &Identity, route: &Route) -> Result<(Connection, Path)> {
-    let (certs, key) = identity.tls_cert();
-    let verifier = PeerKey { expected: Some(route.peer_public_key), provider: provider() };
-    let mut tls = rustls::ClientConfig::builder_with_provider(provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_client_auth_cert(certs, key)?;
-    tls.alpn_protocols = vec![ALPN.to_vec()];
-    let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-    config.transport_config(session_transport_config());
+    let config = viewer_config(identity, route.peer_public_key)?;
     let (mut endpoint, peers) = session_endpoint(route, None).await?;
     endpoint.set_default_client_config(config);
 
@@ -475,7 +518,10 @@ pub async fn viewer_connect(identity: &Identity, route: &Route) -> Result<(Conne
                     continue;
                 }
             };
-            direct.spawn(async move { connecting.await.map_err(|e| (peer, e)) });
+            direct.spawn(async move {
+                let conn = connecting.await.map_err(|e| (peer, e))?;
+                confirmed(conn, DIRECT_CONFIRM).await.map_err(|e| (peer, e))
+            });
         }
     }
 
@@ -783,6 +829,78 @@ mod tests {
         let (got, took) = race(&[(300, Err("timeout"))], (50, Ok(2))).await;
         assert_eq!(got.unwrap(), (2, Path::Relay));
         assert!(took < Duration::from_millis(1000), "{took:?}");
+    }
+
+    fn test_identity(name: &str) -> Identity {
+        let dir = std::env::temp_dir().join(format!("nuvira-p2p-{}-{name}", std::process::id()));
+        Identity::load_or_create(&dir.join("device.key")).unwrap()
+    }
+
+    /// A viewer connects to an agent through a UDP forwarder on loopback; with
+    /// `stall`, the agent's packets after its first flight are dropped (only
+    /// long-header packets, the handshake's, are let through), as the NAT of a
+    /// macOS virtual machine did (Mac rental 2026-12-16, G6). Returns whether
+    /// the direct connection was confirmed, and how long that took.
+    async fn direct_through(stall: bool) -> (bool, Duration) {
+        let agent = test_identity("agent");
+        let viewer = test_identity("viewer");
+        let server = Endpoint::server(
+            agent_config(&agent, *viewer.public_key()).unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .unwrap();
+        let server_addr = server.local_addr().unwrap();
+        let accept = tokio::spawn(async move {
+            while let Some(incoming) = server.accept().await {
+                tokio::spawn(async move {
+                    if let Ok(conn) = incoming.await {
+                        conn.closed().await;
+                    }
+                });
+            }
+        });
+        let proxy = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy.local_addr().unwrap();
+        let forward = tokio::spawn(async move {
+            let mut client = None;
+            let mut buf = vec![0u8; 65536];
+            while let Ok((n, from)) = proxy.recv_from(&mut buf).await {
+                if from == server_addr {
+                    let long_header = buf[0] & 0x80 != 0;
+                    if let Some(c) = client
+                        && (!stall || long_header)
+                    {
+                        let _ = proxy.send_to(&buf[..n], c).await;
+                    }
+                } else {
+                    client = Some(from);
+                    let _ = proxy.send_to(&buf[..n], server_addr).await;
+                }
+            }
+        });
+        let mut client = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(viewer_config(&viewer, *agent.public_key()).unwrap());
+        let conn = client.connect(proxy_addr, "nuvira-device").unwrap().await.expect("handshake done");
+        let start = std::time::Instant::now();
+        let ok = confirmed(conn, Duration::from_secs(2)).await.is_ok();
+        let took = start.elapsed();
+        accept.abort();
+        forward.abort();
+        (ok, took)
+    }
+
+    #[tokio::test]
+    async fn a_direct_path_counts_only_once_confirmed() {
+        // A normal path: confirmed within a round trip or so.
+        let (ok, took) = direct_through(false).await;
+        assert!(ok);
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        // The agent's packets stop after its first flight: the handshake is
+        // done at the viewer, yet the path is refused (before: taken, and the
+        // session stalled for 30 s without falling back to the relay).
+        let (ok, took) = direct_through(true).await;
+        assert!(!ok);
+        assert!(took >= Duration::from_millis(1900) && took < Duration::from_secs(4), "{took:?}");
     }
 
     #[test]
