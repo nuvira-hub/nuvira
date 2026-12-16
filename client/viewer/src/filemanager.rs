@@ -498,6 +498,11 @@ impl FileManager {
             && !self.pending.values().any(|p| matches!(p, Pending::Walk(_) | Pending::Probe { .. }))
     }
 
+    /// How many transfers failed (the command line's exit code).
+    pub fn failed(&self) -> usize {
+        self.transfers.iter().filter(|t| t.state == "failed").count()
+    }
+
     fn next(&mut self) -> u32 {
         self.next_id += 1;
         self.next_id
