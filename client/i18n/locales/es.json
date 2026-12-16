@@ -460,6 +460,7 @@
   "agent.screen_permission_lost": "el ordenador remoto ya no tiene su permiso guardado para compartir la pantalla (se revocó o se perdió): alguien delante de ese ordenador tiene que volver a permitir el control remoto en la ventana del sistema",
   "agent.screen_permission_needed": "el ordenador remoto todavía no ha permitido compartir la pantalla: alguien delante de ese ordenador tiene que permitir el control remoto en la ventana del sistema",
   "agent.screen_permission_mac": "el Mac todavía no ha permitido compartir la pantalla: en el Mac, abre Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla (y Accesibilidad, para el ratón y el teclado), activa NuviraHub y vuelve a conectarte",
+  "agent.screen_capture_start_mac": "macOS no ha iniciado la captura de la pantalla (sin respuesta en 30 segundos): puede que otra copia del mismo programa NuviraHub ya esté capturando la pantalla. Cierra la otra copia en el Mac o vuelve a conectarte",
 
   "server.denied": "acceso denegado",
   "server.password_too_short": "la contraseña debe tener al menos 8 caracteres",

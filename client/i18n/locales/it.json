@@ -460,6 +460,7 @@
   "agent.screen_permission_lost": "il computer remoto non ha più il permesso salvato di condividere lo schermo (è stato revocato o perso): qualcuno davanti a quel computer deve consentire di nuovo il controllo remoto nella finestra del sistema",
   "agent.screen_permission_needed": "il computer remoto non ha ancora consentito la condivisione dello schermo: qualcuno davanti a quel computer deve consentire il controllo remoto nella finestra del sistema",
   "agent.screen_permission_mac": "il Mac non ha ancora consentito la condivisione dello schermo: sul Mac apri Impostazioni di Sistema → Privacy e sicurezza → Registrazione schermo (e Accessibilità, per mouse e tastiera), attiva NuviraHub e collegati di nuovo",
+  "agent.screen_capture_start_mac": "macOS non ha avviato la cattura dello schermo (nessuna risposta in 30 secondi): un'altra copia dello stesso programma NuviraHub potrebbe già catturare lo schermo. Chiudi l'altra copia sul Mac o collegati di nuovo",
 
   "server.denied": "accesso negato",
   "server.password_too_short": "la password deve avere almeno 8 caratteri",
