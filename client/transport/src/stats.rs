@@ -1131,10 +1131,12 @@ mod tests {
         drop(Recorder::start(&config, "viewer", "x", "relay", Box::new(Fake { n: 0 })));
         let files = lines(&dir);
         let lines = &files[0].1;
-        // Header, then the summary (the session lasted less than 50 ms: no interval).
-        assert_eq!(lines.len(), 2, "{lines:?}");
+        // Header, then the summary; an interval line between them only when the
+        // session lasted 50 ms or more (a busy machine running the tests).
+        assert!(lines.len() == 2 || lines.len() == 3, "{lines:?}");
         assert!(lines[0].contains(r#""side":"viewer""#));
-        assert!(lines[1].ends_with(r#""exit_reason":null}"#), "{}", lines[1]);
+        let last = lines.last().unwrap();
+        assert!(last.contains(r#""type":"summary""#) && last.ends_with(r#""exit_reason":null}"#), "{last}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
