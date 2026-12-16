@@ -316,7 +316,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
             fingerprint: args.fingerprint.as_deref().map(nuvira_transport::parse_fingerprint).transpose()?,
         },
     };
-    println!("{COPYRIGHT}");
+    out!("{COPYRIGHT}");
 
     let started = Instant::now();
     #[cfg(windows)]
