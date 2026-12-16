@@ -262,11 +262,28 @@ impl Rejoin {
     }
 }
 
+/// winit's default macOS menu bar (Hide ⌘H, Hide Others ⌥⌘H, Quit ⌘Q). Off: its
+/// key equivalents are taken before the window sees the keys, so Cmd+Q quit the
+/// viewer at once (no end of session, no stats) instead of quitting the remote
+/// app, and Cmd+H hid the viewer. Without it they reach the remote computer like
+/// Cmd+W already did (Cmd from a Mac to a Mac, Ctrl towards Windows and Linux);
+/// [`menu_bar`] puts back Quit without a shortcut, and the window's close button,
+/// the toolbar's End and the Dock's Quit end the viewer too.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn macos_default_menu() -> bool {
+    false
+}
+
 /// On Linux the WebViews can be children of the window only under X11 (wry), so
 /// the window goes through XWayland on a Wayland desktop; GTK, which draws them,
 /// is started here.
 fn event_loop() -> Result<EventLoop<NetEvent>> {
     let mut builder = EventLoop::<NetEvent>::with_user_event();
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        builder.with_default_menu(macos_default_menu());
+    }
     #[cfg(target_os = "linux")]
     {
         use winit::platform::x11::EventLoopBuilderExtX11;
@@ -332,6 +349,41 @@ fn dock_icon() {
     #[allow(unused_unsafe)]
     unsafe {
         NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image));
+    }
+}
+
+/// The viewer's own menu bar on macOS: the app menu with Quit and no shortcut, in
+/// place of winit's default one ([`macos_default_menu`]), so that Cmd+Q and Cmd+H
+/// reach the remote computer. With no menu at all the menu bar kept showing the
+/// menus of the program that was in front before.
+#[cfg(target_os = "macos")]
+fn menu_bar() {
+    use objc2::{MainThreadMarker, MainThreadOnly as _, sel};
+    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+    use objc2_foundation::{NSString, ns_string};
+
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    if app.mainMenu().is_some() {
+        return;
+    }
+    let quit_title = NSString::from_str(&nuvira_i18n::tf("tray.quit", &[("name", "NuviraHub")]));
+    // SAFETY: AppKit objects made and used on the main thread; `terminate:` is
+    // NSApplication's own action, sent up the responder chain to it.
+    unsafe {
+        let quit = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &quit_title,
+            Some(sel!(terminate:)),
+            ns_string!(""),
+        );
+        let app_menu = NSMenu::new(mtm);
+        app_menu.addItem(&quit);
+        let app_item = NSMenuItem::new(mtm);
+        app_item.setSubmenu(Some(&app_menu));
+        let bar = NSMenu::new(mtm);
+        bar.addItem(&app_item);
+        app.setMainMenu(Some(&bar));
     }
 }
 
@@ -1173,7 +1225,10 @@ impl ApplicationHandler<NetEvent> for App {
         }
         if self.terminal_only {
             #[cfg(target_os = "macos")]
-            dock_icon();
+            {
+                dock_icon();
+                menu_bar();
+            }
             let connecting = tf("viewer.connecting", &[("agent", &self.agent)]);
             // Without the screen the Tools window waits for the agent (an older one
             // gets a terminal instead once connected); `--terminal` a terminal.
@@ -1218,7 +1273,10 @@ impl ApplicationHandler<NetEvent> for App {
             return;
         }
         #[cfg(target_os = "macos")]
-        dock_icon();
+        {
+            dock_icon();
+            menu_bar();
+        }
         let attrs = window_attributes()
             .with_title(tf("viewer.title_connecting", &[("agent", &self.agent)]))
             .with_inner_size(winit::dpi::LogicalSize::new(self.window_size.0, self.window_size.1));
@@ -1338,6 +1396,13 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cmd+Q, Cmd+H and Option+Cmd+H go to the remote computer: no menu of the
+    /// viewer may take them first (macOS 26.7.4, 2026-12-16: Cmd+Q quit the viewer).
+    #[test]
+    fn macos_viewer_has_no_menu_taking_remote_shortcuts() {
+        assert!(!macos_default_menu());
+    }
 
     #[test]
     fn view_size_asks_whole_screen_when_little_larger() {
