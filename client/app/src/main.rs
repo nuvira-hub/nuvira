@@ -1027,6 +1027,21 @@ fn main() {
     apply_file_config(&mut settings);
     apply_branding(&mut settings);
     apply_policy(&mut settings);
+    // An update of the app may have removed unattended access's LaunchAgent (`brew
+    // upgrade`): put back before the app decides whether to run its own agent.
+    #[cfg(target_os = "macos")]
+    {
+        let opts = nuvira_service::user::InstallOptions {
+            server: settings.server.clone(),
+            server_key: settings.server_key.clone(),
+            password: None,
+        };
+        match nuvira_service::user::heal(&opts) {
+            Ok(nuvira_service::user::Heal::Repaired) => info!("unattended access put back"),
+            Ok(nuvira_service::user::Heal::NotNeeded(_)) => {}
+            Err(e) => warn!("unattended access not put back: {e:#}"),
+        }
+    }
     nuvira_i18n::init(settings.language.as_deref());
     #[cfg(windows)]
     ensure_webview2();

@@ -15,12 +15,20 @@
 //! Installed for the whole Mac by an administrator (module `managed`) the job is
 //! the system's (`/Library/LaunchAgents`, its own label): a person cannot install
 //! or remove it, and their own earlier installation gives way.
+//!
+//! An update that removes the job (`brew upgrade`: the cask's `uninstall launchctl:`
+//! runs at every upgrade) would leave the Mac unreachable without a word: the job
+//! is put back ([`heal`]) by the app when it starts and by the root daemon of the
+//! lock screen keyboard ([`watch_as_root`]), as long as unattended access is still
+//! on (its `service.env` and the system's part are there). Remove deletes
+//! `service.env`, so a real removal is never undone.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use tracing::info;
+use tracing::{info, warn};
 
 pub use crate::unix_shared::{InstallOptions, ServiceState, installed_version};
 use crate::unix_shared::{env_path, home, password_hash, store_password, write_private};
@@ -162,6 +170,146 @@ pub fn uninstall() -> Result<()> {
     Ok(())
 }
 
+/// What [`heal`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Heal {
+    /// The LaunchAgent was missing and is back.
+    Repaired,
+    /// Nothing to do, and why.
+    NotNeeded(&'static str),
+}
+
+/// What [`heal`] looks at.
+#[derive(Debug, Clone, Copy)]
+struct HealFacts {
+    /// Installed for the whole Mac: the system's job, not the person's.
+    managed: bool,
+    /// The person's LaunchAgent is there (loaded or not: switched off in the login
+    /// items is the person's choice, and the app offers to start it).
+    job: bool,
+    /// `service.env` with the permanent password: unattended access is on (Remove
+    /// deletes it).
+    password: bool,
+    /// The system's part of unattended access (sign-in screen) is installed.
+    system_part: bool,
+    /// The program is where it stays (not the disk image, not translocated).
+    program_in_place: bool,
+}
+
+fn heal_decision(f: HealFacts) -> Result<(), &'static str> {
+    if f.managed {
+        Err("installed for the whole Mac")
+    } else if f.job {
+        Err("LaunchAgent present")
+    } else if !f.password {
+        Err("unattended access is off")
+    } else if !f.system_part {
+        Err("no system part of unattended access")
+    } else if !f.program_in_place {
+        Err("the program is not in its place")
+    } else {
+        Ok(())
+    }
+}
+
+/// Puts the person's LaunchAgent back when unattended access is still on but its
+/// job is gone (removed by an update of the app, such as `brew upgrade`); the
+/// permanent password and the ID are kept. `opts.password` is not used.
+pub fn heal(opts: &InstallOptions) -> Result<Heal> {
+    let exe = std::env::current_exe().context("program path")?;
+    let facts = HealFacts {
+        managed: crate::managed::installed(),
+        job: plist_path()?.exists(),
+        password: password_hash().is_ok(),
+        system_part: crate::signin::installed(),
+        program_in_place: check_location(&exe).is_ok() && exe.is_file(),
+    };
+    if let Err(why) = heal_decision(facts) {
+        return Ok(Heal::NotNeeded(why));
+    }
+    warn!("unattended access is on but its LaunchAgent is gone (removed by an update of the app): put back");
+    let opts =
+        InstallOptions { server: opts.server.clone(), server_key: opts.server_key.clone(), password: None };
+    install(&opts)?;
+    Ok(Heal::Repaired)
+}
+
+/// How often root looks, and how long it leaves a person alone after trying.
+const WATCH_EVERY: Duration = Duration::from_secs(60);
+const RETRY_AFTER: Duration = Duration::from_secs(600);
+
+/// Root (the lock screen keyboard's daemon, always running): when the person at
+/// the Mac has unattended access on but no LaunchAgent, runs `nuvira service heal`
+/// as that person. Root only looks at whether files exist; the job is written by
+/// the person's own process. At most one try per person every 10 minutes.
+pub(crate) fn watch_as_root(exe: PathBuf) {
+    let mut tried: Option<(u32, Instant)> = None;
+    loop {
+        std::thread::sleep(WATCH_EVERY);
+        let Some((uid, name, home)) = console_user() else { continue };
+        let job = home.join("Library/LaunchAgents").join(format!("{LABEL}.plist"));
+        let facts = HealFacts {
+            managed: crate::managed::installed(),
+            job: job.exists(),
+            password: home.join("Library/Application Support/nuvira/service.env").is_file(),
+            system_part: crate::signin::installed(),
+            program_in_place: exe.is_file(),
+        };
+        if heal_decision(facts).is_err() || !due(tried, uid, Instant::now()) {
+            continue;
+        }
+        tried = Some((uid, Instant::now()));
+        let Ok(settings) = crate::signin::load_settings() else {
+            warn!(
+                "no LaunchAgent for {name}, but the sign-in screen's settings cannot be read: not put back"
+            );
+            continue;
+        };
+        info!(user = %name, "unattended access is on but its LaunchAgent is gone: asking the person's side to put it back");
+        let uid_text = uid.to_string();
+        let mut command = Command::new("/bin/launchctl");
+        command.args(["asuser", &uid_text, "/usr/bin/sudo", "-H", "-n", "-u", &name]);
+        command.arg(&exe).args(["service", "heal", "--server", &settings.server]);
+        if let Some(key) = &settings.server_key {
+            command.args(["--server-key", key]);
+        }
+        match command.output() {
+            Ok(out) if out.status.success() => {
+                info!("{}", String::from_utf8_lossy(&out.stdout).trim())
+            }
+            Ok(out) => {
+                warn!(status = %out.status, "service heal: {}", String::from_utf8_lossy(&out.stderr).trim())
+            }
+            Err(e) => warn!("service heal not started: {e}"),
+        }
+    }
+}
+
+/// A new try for `uid`: never tried, another person, or long enough ago.
+fn due(tried: Option<(u32, Instant)>, uid: u32, now: Instant) -> bool {
+    tried.is_none_or(|(who, when)| who != uid || now.duration_since(when) >= RETRY_AFTER)
+}
+
+/// The person signed in at the Mac's screen (owner of /dev/console), not root at
+/// the sign-in screen.
+fn console_user() -> Option<(u32, String, PathBuf)> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = std::fs::metadata("/dev/console").ok()?.uid();
+    if uid == 0 {
+        return None;
+    }
+    // SAFETY: getpwuid returns a pointer to static data or null; read at once.
+    unsafe {
+        let pw = libc::getpwuid(uid);
+        if pw.is_null() {
+            return None;
+        }
+        let name = std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned();
+        let home = std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned();
+        Some((uid, name, PathBuf::from(home)))
+    }
+}
+
 /// (Re)starts the agent: loads the job if it is not loaded (removed from the
 /// login items and allowed again, for example), otherwise restarts it.
 pub fn start() -> Result<()> {
@@ -254,6 +402,35 @@ mod tests {
         assert!(check_location(Path::new("/Volumes/NuviraHub/NuviraHub.app/Contents/MacOS/nuvira")).is_err());
         assert!(check_location(Path::new("/private/var/folders/x/AppTranslocation/y/d/NuviraHub.app/Contents/MacOS/nuvira")).is_err());
         assert!(check_location(Path::new("/Applications/NuviraHub.app/Contents/MacOS/nuvira")).is_ok());
+    }
+
+    fn facts() -> HealFacts {
+        HealFacts { managed: false, job: false, password: true, system_part: true, program_in_place: true }
+    }
+
+    #[test]
+    fn healed_only_when_unattended_access_is_on_and_its_job_gone() {
+        assert_eq!(heal_decision(facts()), Ok(()));
+        // Running, or switched off in the login items: left alone.
+        assert!(heal_decision(HealFacts { job: true, ..facts() }).is_err());
+        // Removed by the person (Remove deletes service.env).
+        assert!(heal_decision(HealFacts { password: false, ..facts() }).is_err());
+        // Never turned on: no system part either.
+        assert!(heal_decision(HealFacts { password: false, system_part: false, ..facts() }).is_err());
+        assert!(heal_decision(HealFacts { system_part: false, ..facts() }).is_err());
+        assert!(heal_decision(HealFacts { managed: true, ..facts() }).is_err());
+        // The app being replaced (brew between removal and copy), or on the disk image.
+        assert!(heal_decision(HealFacts { program_in_place: false, ..facts() }).is_err());
+    }
+
+    #[test]
+    fn root_tries_once_every_ten_minutes_per_person() {
+        let now = Instant::now();
+        assert!(due(None, 501, now));
+        assert!(!due(Some((501, now)), 501, now + Duration::from_secs(60)));
+        assert!(!due(Some((501, now)), 501, now + Duration::from_secs(599)));
+        assert!(due(Some((501, now)), 501, now + RETRY_AFTER));
+        assert!(due(Some((501, now)), 502, now + Duration::from_secs(1)));
     }
 
     #[test]

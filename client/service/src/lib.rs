@@ -403,6 +403,22 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> anyhow::Result
             Ok(())
         }
         Some("start") => user::start(),
+        // macOS: puts the LaunchAgent back when an update of the app removed it while
+        // unattended access is on (run by the app and, as the person, by root's daemon).
+        #[cfg(target_os = "macos")]
+        Some("heal") => {
+            let o = options(&["server", "server-key"], &[])?;
+            let opts = user::InstallOptions {
+                server: o.value("server").unwrap_or_default(),
+                server_key: o.value("server-key"),
+                password: None,
+            };
+            match user::heal(&opts)? {
+                user::Heal::Repaired => println!("unattended access put back"),
+                user::Heal::NotNeeded(why) => println!("nothing to put back: {why}"),
+            }
+            Ok(())
+        }
         // As root: the installation for the whole computer (organisations).
         Some("deploy") => {
             let o =
