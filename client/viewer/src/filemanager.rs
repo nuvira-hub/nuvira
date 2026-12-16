@@ -356,6 +356,30 @@ impl FileManager {
         let local = dir.join(&name);
         let offset =
             if resume { std::fs::metadata(part_path(&local)).map(|m| m.len()).unwrap_or(0) } else { 0 };
+        // Resuming a folder: a file the interrupted download had finished (no
+        // `.part`, the same size) is already there; downloading it again made a
+        // second copy, "name (1).ext".
+        if resume
+            && offset == 0
+            && total > 0
+            && std::fs::metadata(&local).is_ok_and(|m| m.is_file() && m.len() == total)
+        {
+            info!("download {remote}: {} already complete", local.display());
+            self.transfers.push(Transfer {
+                id,
+                upload: false,
+                name,
+                local,
+                remote,
+                done: total,
+                total,
+                state: "done",
+                message: String::new(),
+                create_dir: false,
+            });
+            self.push_transfers();
+            return;
+        }
         info!("download {remote} to {} (from {offset})", local.display());
         self.transfers.push(Transfer {
             id,
