@@ -42,6 +42,8 @@ mod toolbar_actions;
 mod upload;
 #[cfg(target_os = "linux")]
 mod wheel_x11;
+#[cfg(windows)]
+mod win_keys;
 mod window_events;
 
 use std::collections::HashSet;
@@ -665,6 +667,9 @@ struct App {
     /// Windows towards a Mac or Linux: when the left Ctrl went down, and whether it was
     /// the one Windows adds to AltGr (see [`AltGrFix`]).
     altgr: AltGrFix,
+    /// Windows: the hook that takes the Windows key for the session ([`win_keys`]).
+    #[cfg(windows)]
+    win_keys: Option<win_keys::WinKeyHook>,
     exit_reason: Option<String>,
     /// Why the session ended, for the user (translated); printed as `@closed` for the app.
     closed_message: Option<String>,
@@ -1011,6 +1016,19 @@ impl App {
         keys::sas_modifiers_held(&self.pressed_keys, keys::mac_swapped(self.remote_mac))
     }
 
+    /// Windows: the hook gives the Windows key to this window's session only while
+    /// keys are sent (not while only watching or refused by the remote computer).
+    #[cfg(windows)]
+    fn sync_win_keys(&self) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let sending = self.win_keys.is_some() && self.input.is_some() && !self.view_only && !self.input_blocked;
+        let window = self.window.as_ref().filter(|_| sending).and_then(|w| match w.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+            _ => None,
+        });
+        win_keys::set_target(window);
+    }
+
     fn release_keys(&mut self) {
         for code in std::mem::take(&mut self.pressed_keys) {
             self.send(Event::Key(Key { code, down: false }));
@@ -1329,6 +1347,10 @@ impl ApplicationHandler<NetEvent> for App {
         }
         self.auto_size.busy_until(Instant::now());
         self.window = Some(window);
+        #[cfg(windows)]
+        {
+            self.win_keys = win_keys::WinKeyHook::install(self.proxy.clone());
+        }
         // The default size can be larger than the screen (125% on a 1366x768 laptop).
         self.keep_in_work_area();
         self.update_toolbar_state();
@@ -1340,10 +1362,14 @@ impl ApplicationHandler<NetEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: NetEvent) {
         self.net_event(event_loop, event);
+        #[cfg(windows)]
+        self.sync_win_keys();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         self.window_input(event_loop, id, event);
+        #[cfg(windows)]
+        self.sync_win_keys();
     }
 
     /// X11's raw buttons (only X11 gives `Button` device events on Linux).

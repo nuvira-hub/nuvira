@@ -465,6 +465,8 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         remote_windows: true,
         secure_attention: false,
         altgr: AltGrFix::default(),
+        #[cfg(windows)]
+        win_keys: None,
         input_blocked: false,
         switched_off: Vec::new(),
         guests: Vec::new(),

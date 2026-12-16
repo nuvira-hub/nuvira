@@ -194,39 +194,44 @@ impl App {
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 let code = w3c_code(code, self.remote_mac);
-                let down = event.state == ElementState::Pressed;
-                // Ctrl+Alt+End (as in Remote Desktop) = Ctrl+Alt+Del on the controlled
-                // device: the real Ctrl+Alt+Del is caught by the local system.
-                if code == "End" && self.ctrl_alt_held() {
-                    if down && !event.repeat {
-                        if self.secure_attention || !self.remote_windows {
-                            info!("Ctrl+Alt+End: sending Ctrl+Alt+Del");
-                            self.send(Event::SecureAttention(SecureAttention {}));
-                        } else {
-                            // A Windows agent not started by the service cannot do it
-                            // (Hello.no_secure_attention): say so instead of nothing
-                            // happening.
-                            info!("Ctrl+Alt+End: Ctrl+Alt+Del not available on this computer");
-                            self.notice(&nuvira_i18n::t("viewer.sas_unavailable"), false);
-                        }
-                    }
-                    return;
-                }
-                let keys = if altgr_fix_needed(self.remote_windows) {
-                    self.altgr.filter(&code, down, Instant::now())
-                } else {
-                    vec![(code, down)]
-                };
-                for (code, down) in keys {
-                    if down {
-                        self.pressed_keys.insert(code.clone());
-                    } else {
-                        self.pressed_keys.remove(&code);
-                    }
-                    self.send(Event::Key(Key { code, down }));
-                }
+                self.key_to_remote(code, event.state == ElementState::Pressed, event.repeat);
             }
             _ => {}
+        }
+    }
+
+    /// A key of the window, or the Windows key taken by the hook (`win_keys`),
+    /// towards the remote computer.
+    pub(super) fn key_to_remote(&mut self, code: String, down: bool, repeat: bool) {
+        // Ctrl+Alt+End (as in Remote Desktop) = Ctrl+Alt+Del on the controlled
+        // device: the real Ctrl+Alt+Del is caught by the local system.
+        if code == "End" && self.ctrl_alt_held() {
+            if down && !repeat {
+                if self.secure_attention || !self.remote_windows {
+                    info!("Ctrl+Alt+End: sending Ctrl+Alt+Del");
+                    self.send(Event::SecureAttention(SecureAttention {}));
+                } else {
+                    // A Windows agent not started by the service cannot do it
+                    // (Hello.no_secure_attention): say so instead of nothing
+                    // happening.
+                    info!("Ctrl+Alt+End: Ctrl+Alt+Del not available on this computer");
+                    self.notice(&nuvira_i18n::t("viewer.sas_unavailable"), false);
+                }
+            }
+            return;
+        }
+        let keys = if altgr_fix_needed(self.remote_windows) {
+            self.altgr.filter(&code, down, Instant::now())
+        } else {
+            vec![(code, down)]
+        };
+        for (code, down) in keys {
+            if down {
+                self.pressed_keys.insert(code.clone());
+            } else {
+                self.pressed_keys.remove(&code);
+            }
+            self.send(Event::Key(Key { code, down }));
         }
     }
 }
