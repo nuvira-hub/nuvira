@@ -1029,6 +1029,17 @@ impl App {
         win_keys::set_target(window);
     }
 
+    /// `--download`/`--upload`: the viewer exits once nothing is running any more.
+    fn cli_transfers_over(&mut self, event_loop: &ActiveEventLoop) {
+        if self.cli_started && self.fm.idle() {
+            let failed = self.fm.failed();
+            info!(failed, "transfers over");
+            self.exit_reason =
+                Some(if failed == 0 { "transfers over".into() } else { format!("transfers over, {failed} failed") });
+            event_loop.exit();
+        }
+    }
+
     fn release_keys(&mut self) {
         for code in std::mem::take(&mut self.pressed_keys) {
             self.send(Event::Key(Key { code, down: false }));

@@ -272,8 +272,8 @@ impl App {
                     std::mem::take(&mut self.cli_transfers);
                 self.cli_started = !downloads.is_empty() || !uploads.is_empty();
                 for remote in downloads {
-                    // The size comes with the data.
-                    self.fm.download(remote, 0, download_dir.clone(), resume);
+                    // A file or a folder; the size comes with the data.
+                    self.fm.download_path(remote, download_dir.clone(), resume);
                 }
                 for local in uploads {
                     self.fm.upload(local, upload_dir.clone(), resume);
@@ -496,16 +496,15 @@ impl App {
                     self.schedule_adapt();
                 }
             }
-            NetEvent::Fs(answer) => self.fm.response(answer),
+            NetEvent::Fs(answer) => {
+                self.fm.response(answer);
+                // A folder with nothing to download, a path not there.
+                self.cli_transfers_over(event_loop);
+            }
             NetEvent::Transfer { id, done, total } => self.fm.progress(id, done, total),
             NetEvent::TransferDone { id, ok, message } => {
                 self.fm.finished(id, ok, message);
-                // --download/--upload: done when nothing is running any more.
-                if self.cli_started && self.fm.idle() {
-                    info!("transfers over");
-                    self.exit_reason = Some("transfers over".into());
-                    event_loop.exit();
-                }
+                self.cli_transfers_over(event_loop);
             }
             NetEvent::FileManager(body) => self.fm.message(&body),
             NetEvent::FilesPicked(paths) => {

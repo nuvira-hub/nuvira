@@ -45,7 +45,14 @@ pub async fn handle(id: u32, op: Option<fs_request::Op>, conn: Connection) -> Fs
                 as_user(move || {
                     let file =
                         std::fs::File::open(&path).with_context(|| format!("opening {}", path.display()))?;
-                    let size = file.metadata()?.len();
+                    let meta = file.metadata()?;
+                    // Unix opens a folder as a file, and reading it failed after the
+                    // header: the viewer was left with an empty `.part`.
+                    if meta.is_dir() {
+                        let path = path.display();
+                        bail!("{path} is a folder: download it with what it holds, not as a file");
+                    }
+                    let size = meta.len();
                     // Answered here, not only in `send`: the viewer gets the error.
                     if download.offset > size {
                         bail!("resume point beyond the end of the file");
@@ -577,14 +584,12 @@ mod characterisation {
         if cfg!(windows) {
             // Windows cannot open a folder as a file.
             assert!(response.error.starts_with("opening "), "{}", response.error);
-            assert!(got.is_none());
         } else {
-            // Unix opens it; reading fails after the header was sent: the viewer gets
-            // an OK response, a header and no data.
-            assert_eq!(response.error, "");
-            let (_, data) = got.expect("a header");
-            assert!(data.is_empty());
+            // Unix opens it: refused before any header (it used to send one and fail).
+            let error = &response.error;
+            assert!(error.ends_with("is a folder: download it with what it holds, not as a file"), "{error}");
         }
+        assert!(got.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

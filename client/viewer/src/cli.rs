@@ -528,7 +528,12 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
     drop(app.toolbar.take());
     drop(app.renderer.take());
     drop(app.window.take());
+    // `--download`/`--upload`: a failed transfer fails the command too.
+    let failed = if app.cli_started { app.fm.failed() } else { 0 };
     drop(app);
+    if failed > 0 {
+        anyhow::bail!("{failed} transfer(s) failed");
+    }
     Ok(())
 }
 
