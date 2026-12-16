@@ -766,6 +766,16 @@ mod tests {
     }
 
     #[test]
+    fn downloaded_folders_keep_their_remote_name() {
+        assert_eq!(local_folder_name("/Users/m1/dir Mac à"), "dir Mac à");
+        assert_eq!(local_folder_name("/Users/m1/dir/"), "dir");
+        assert_eq!(local_folder_name(r"C:\Users\me\Docs\"), "Docs");
+        assert_eq!(local_folder_name("/"), "remote");
+        assert_eq!(local_folder_name(r"D:\"), "remote");
+        assert_eq!(local_folder_name("/home/me/a:b"), "a_b");
+    }
+
+    #[test]
     fn remote_names_become_valid_local_ones() {
         assert_eq!(safe_local_name("a:b"), "a_b");
         assert_eq!(safe_local_name(".."), "_");
