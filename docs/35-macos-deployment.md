@@ -15,6 +15,7 @@ The same command can be run by hand or by a script, with the options of Linux: `
 - **Signed and notarized.** MDMs want a package signed with a *Developer ID Installer* certificate (not the *Application* one of the app). The CI signs and notarizes it when the certificate is in the secrets `MACOS_INSTALLER_P12` and `MACOS_INSTALLER_PASSWORD`; without them the package is built unsigned (`sudo installer -pkg nuvira-macos.pkg -target /` takes it, an MDM does not).
 - **Never older over newer.** The automatic updates replace the app in /Applications; the package does not put an older one over it (`BundleIsVersionChecked`), and its script then runs `deploy` with the app in place.
 - **A failure stops the installation**, so that the MDM reports it.
+- **A device key of another signer.** The Mac's key is protected with the System keychain for the app that made it. A copy signed by someone else (a test or self-built build, then the official package, or the other way round) cannot open it: `deploy` gives up after 30 s and the installation fails with "the Mac's device key … could not be opened within 30 s" in `/var/log/install.log` (before, the script waited without end and the installer hung). Install that copy's package again, or move `/Library/Application Support/NuviraHub/device.key` aside and install again: the Mac gets a new ID. Releases of NuviraHub share one signature and are not concerned.
 
 ## What is installed
 

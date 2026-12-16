@@ -243,7 +243,7 @@ pub fn deploy(opts: DeployOptions) -> Result<Deployed> {
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     let key = dir.join("device.key");
-    nuvira_transport::identity::Identity::load_or_create(&key).context("the Mac's device key")?;
+    load_device_key(&key)?;
     std::os::unix::fs::chown(&key, Some(0), Some(0))?;
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
 
@@ -304,6 +304,34 @@ pub fn deploy(opts: DeployOptions) -> Result<Deployed> {
     bootstrap("system", &daemon_plist())?;
     info!(server = settings.server, "installed for the whole Mac");
     Ok(Deployed { generated, server: settings.server })
+}
+
+/// How long `deploy` waits for the System keychain to open the Mac's key.
+const KEY_WAIT: Duration = Duration::from_secs(30);
+
+/// The Mac's device key, made the first time. One protected in the System keychain
+/// by a NuviraHub of another signer (a test or self-built copy, another
+/// certificate) never opens for this one: the package's script waited for it
+/// without end and the installation hung with no message. It now fails after
+/// [`KEY_WAIT`] and says what to do.
+fn load_device_key(key: &Path) -> Result<()> {
+    match nuvira_transport::identity::Identity::load_or_create_within(key, Some(KEY_WAIT)) {
+        Ok(_) => Ok(()),
+        Err(e) if e.downcast_ref::<nuvira_transport::identity::KeyringLocked>().is_some() => {
+            bail!("{}", key_refused(key))
+        }
+        Err(e) => Err(e).context("the Mac's device key"),
+    }
+}
+
+fn key_refused(key: &Path) -> String {
+    format!(
+        "the Mac's device key {} could not be opened within {} s: the System keychain keeps it for a \
+         NuviraHub signed by someone else (a test or self-built copy). Install that copy's package \
+         again, or move the file aside and install again: the Mac gets a new ID.",
+        key.display(),
+        KEY_WAIT.as_secs()
+    )
 }
 
 /// `nuvira service deploy --remove` (as root): the Mac keeps its ID, password and
@@ -684,6 +712,14 @@ pub fn session_agent() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_key_says_which_file_and_what_to_do() {
+        let text = key_refused(Path::new("/Library/Application Support/NuviraHub/device.key"));
+        assert!(text.contains("/Library/Application Support/NuviraHub/device.key"));
+        assert!(text.contains("30 s"));
+        assert!(text.contains("move the file aside"));
+    }
 
     #[test]
     fn job_state_is_read_from_launchctl_print() {
