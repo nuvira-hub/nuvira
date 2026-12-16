@@ -19,6 +19,11 @@ function renderErrorReports(state) {
   $("error-reports-delete").disabled = !r.unsent;
   if (r.ask && !errorReportsAsked) {
     errorReportsAsked = true;
+    // What an administrator decided is shown as decided.
+    $("error-reports-ask-send").checked = r.send;
+    $("error-reports-ask-send").disabled = r.send_locked;
+    $("error-reports-ask-project").checked = r.project;
+    $("error-reports-ask-project").disabled = r.project_locked || !r.send;
     $("error-reports-ask").classList.remove("hidden");
     $("error-reports-ask-ok").focus();
   }

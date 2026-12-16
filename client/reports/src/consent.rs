@@ -198,11 +198,13 @@ pub fn effective(choice: Option<&Choice>, os: Rules, server: Rules) -> Effective
         Rule::Off => false,
         Rule::User => choice.project && send,
     };
+    let send_locked = send_rule != Rule::User;
     Effective {
         send,
         project,
-        send_locked: send_rule != Rule::User,
-        project_locked: project_rule != Rule::User,
+        send_locked,
+        // Sending forced off: the developers' copy cannot be chosen either.
+        project_locked: project_rule != Rule::User || (send_locked && !send),
     }
 }
 
@@ -259,9 +261,12 @@ mod tests {
         assert!(e.send && !e.project && e.send_locked && !e.project_locked);
         let e = effective(Some(&both), Rules::default(), rules(On, User));
         assert!(e.send && e.project);
-        // Sending forced off: the person's yes to the developers does not count.
+        // Sending forced off: the person's yes to the developers does not count,
+        // and there is nothing left for them to choose.
         let e = effective(Some(&both), Rules::default(), rules(Off, User));
-        assert!(!e.send && !e.project);
+        assert!(!e.send && !e.project && e.send_locked && e.project_locked);
+        let e = effective(None, rules(Off, User), Rules::default());
+        assert!(e.send_locked && e.project_locked);
         // The computer's policies win over the server's rules.
         let e = effective(Some(&none), rules(Off, Off), rules(On, On));
         assert!(!e.send && !e.project && e.send_locked);
