@@ -239,6 +239,32 @@ fn start_agent(exe: &Path, settings: &Settings, hash: &str) -> Result<Child> {
     command.spawn().context("starting the agent")
 }
 
+/// How often `signin-run` reads its settings again.
+const SETTINGS_CHECK: Duration = Duration::from_secs(5);
+
+/// The settings and password read `now` when they differ from those the
+/// running agent got (server, server key or password); `None` when they are the
+/// same or cannot be read (a write in progress: read again at the next check).
+fn changed(settings: &Settings, hash: &str, now: Option<(Settings, String)>) -> Option<(Settings, String)> {
+    let (new_settings, new_hash) = now?;
+    let same = new_settings.server == settings.server
+        && new_settings.server_key == settings.server_key
+        && new_hash == hash;
+    (!same).then_some((new_settings, new_hash))
+}
+
+/// Ends the sign-in screen's agent: SIGTERM, then SIGKILL after 5 s.
+fn stop_agent(mut child: Child) {
+    // SAFETY: a child of ours, still to be waited for.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && child.try_wait().ok().flatten().is_none() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// `nuvira service signin-run`, started by launchd at the sign-in screen: keeps the
 /// agent running until someone signs in, then ends (exit 0: not started again).
 pub fn run() -> Result<()> {
@@ -248,25 +274,51 @@ pub fn run() -> Result<()> {
     // Into the job's log, with the agent's own lines.
     let _ = tracing_subscriber::fmt().with_ansi(false).try_init();
     let exe = std::env::current_exe().context("program path")?;
-    let settings: Settings =
+    let mut settings: Settings =
         serde_json::from_str(&std::fs::read_to_string(settings_path()).context("signin.json")?)?;
-    let hash = password_hash()?;
+    let mut hash = password_hash()?;
     let mut agent: Option<Child> = None;
     let mut next_start = Instant::now();
+    let mut next_settings_check = Instant::now() + SETTINGS_CHECK;
+    let replaced = nuvira_update::unix::Replaced::watch(&exe);
     loop {
         if someone_signed_in() {
-            if let Some(mut child) = agent.take() {
+            if let Some(child) = agent.take() {
                 info!("someone signed in: the sign-in screen's agent ends");
-                // SAFETY: a child of ours, still to be waited for.
-                unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while Instant::now() < deadline && child.try_wait().ok().flatten().is_none() {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_agent(child);
             }
             return Ok(());
+        }
+        // An update replaced the program while this job runs (the root service
+        // updates the app at the sign-in screen too): macOS no longer finds the
+        // program of this process, which is the "responsible" one of the agent it
+        // starts, and refuses that agent the screen (TCC: "failed to construct a
+        // process for the responsible audit token"). Ended unsuccessfully, so that
+        // launchd starts the job again with the new program.
+        if replaced.happened() {
+            info!("the program was updated: the sign-in screen's job starts again with it");
+            if let Some(child) = agent.take() {
+                stop_agent(child);
+            }
+            std::process::exit(nuvira_update::unix::RESTART_EXIT);
+        }
+        // The managed service writes a new server, key or password (the
+        // organisation's profile changed) while this job runs: its agent would
+        // otherwise keep the old ones until the next sign-out or restart.
+        if Instant::now() >= next_settings_check {
+            next_settings_check = Instant::now() + SETTINGS_CHECK;
+            let now = load_settings().ok().zip(password_hash().ok());
+            if let Some((new_settings, new_hash)) = changed(&settings, &hash, now) {
+                info!(
+                    server = %new_settings.server,
+                    "the sign-in screen's settings changed: its agent restarts"
+                );
+                if let Some(child) = agent.take() {
+                    stop_agent(child);
+                }
+                (settings, hash) = (new_settings, new_hash);
+                next_start = Instant::now();
+            }
         }
         if let Some(child) = &mut agent
             && let Ok(Some(status)) = child.try_wait()
@@ -295,6 +347,28 @@ pub fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new server, key or password reaches the sign-in screen's agent; the
+    /// profile or an unreadable file (a write in progress) does not restart it.
+    #[test]
+    fn settings_changed_only_for_what_the_agent_uses() {
+        let old =
+            Settings { server: "a.example".into(), server_key: Some("k1".into()), ..Default::default() };
+        let with = |f: &dyn Fn(&mut Settings)| {
+            let mut s = old.clone();
+            f(&mut s);
+            s
+        };
+        assert_eq!(changed(&old, "h1", Some((old.clone(), "h1".into()))), None);
+        assert_eq!(changed(&old, "h1", None), None, "unreadable: kept");
+        let moved = with(&|s| s.server = "b.example".into());
+        assert_eq!(changed(&old, "h1", Some((moved.clone(), "h1".into()))), Some((moved, "h1".into())));
+        let rekeyed = with(&|s| s.server_key = Some("k2".into()));
+        assert!(changed(&old, "h1", Some((rekeyed, "h1".into()))).is_some());
+        assert!(changed(&old, "h1", Some((old.clone(), "h2".into()))).is_some(), "new password");
+        let profile = with(&|s| s.profile = Some("p".into()));
+        assert_eq!(changed(&old, "h1", Some((profile, "h1".into()))), None);
+    }
 
     #[test]
     fn definition_runs_only_at_the_sign_in_screen() {
