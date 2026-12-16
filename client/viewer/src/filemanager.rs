@@ -70,6 +70,13 @@ enum Pending {
     /// Listing of a remote folder downloaded with its subfolders, into the local
     /// folder given (already created).
     Walk(PathBuf),
+    /// `--download`: listing of a remote path that is a file or a folder; a
+    /// folder lists, a file does not.
+    Probe {
+        remote: String,
+        dir: PathBuf,
+        resume: bool,
+    },
 }
 
 /// Files of one dropped or selected folder sent at most (a whole drive is not).
@@ -374,12 +381,28 @@ impl FileManager {
     /// Downloads the remote folder `remote` with its files and subfolders into a
     /// folder of the same name in `dir`.
     fn download_folder(&mut self, remote: String, dir: PathBuf) {
-        let name = remote.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or_default();
-        // A drive ("C:") or the root: a folder named after the computer side.
-        let name =
-            if name.is_empty() || name.ends_with(':') { "remote".to_string() } else { safe_local_name(name) };
         info!("download of the folder {remote} into {}", dir.display());
-        self.walk_remote(remote, dir.join(name));
+        let local = dir.join(local_folder_name(&remote));
+        self.walk_remote(remote, local);
+    }
+
+    /// `--download`: the remote `remote`, a file or a folder with everything in it,
+    /// into `dir`, as the file manager downloads them. Which of the two it is, the
+    /// agent's listing tells (before, a folder was asked for as a file: an empty
+    /// `.part` and "interrupted at 0 bytes").
+    pub fn download_path(&mut self, remote: String, dir: PathBuf, resume: bool) {
+        self.request(fs_request::Op::List(remote.clone()), Pending::Probe { remote, dir, resume });
+    }
+
+    /// The entries of a remote folder listed for a download, into `local`.
+    fn download_entries(&mut self, entries: Vec<FsEntry>, local: PathBuf) {
+        for e in entries {
+            if e.dir {
+                self.walk_remote(e.path, local.join(safe_local_name(&e.name)));
+            } else {
+                self.download(e.path, e.size, local.clone(), false);
+            }
+        }
     }
 
     fn walk_remote(&mut self, remote: String, local: PathBuf) {
@@ -415,13 +438,21 @@ impl FileManager {
                     self.push(&json!({ "notice": format!("{}: {error}", answer.path) }));
                     return;
                 }
-                for e in answer.entries {
-                    if e.dir {
-                        self.walk_remote(e.path, local.join(safe_local_name(&e.name)));
-                    } else {
-                        self.download(e.path, e.size, local.clone(), false);
-                    }
+                self.download_entries(answer.entries, local);
+            }
+            // Not listed: a file (or nothing there, which its download then says).
+            Pending::Probe { remote, dir, resume } if error.is_some() => {
+                self.download(remote, 0, dir, resume);
+            }
+            Pending::Probe { remote, dir, .. } => {
+                let local = dir.join(local_folder_name(&remote));
+                info!("download of the folder {remote} into {}", local.display());
+                if let Err(e) = std::fs::create_dir_all(&local) {
+                    warn!("creating {}: {e}", local.display());
+                    self.push(&json!({ "notice": format!("{}: {e}", local.display()) }));
+                    return;
                 }
+                self.download_entries(answer.entries, local);
             }
             Pending::Download(id) => {
                 if let Some(error) = error {
@@ -460,9 +491,11 @@ impl FileManager {
         self.push_transfers();
     }
 
-    /// No transfer running (automated tests wait for this).
+    /// No transfer running and no folder of a download still being listed
+    /// (automated tests wait for this).
     pub fn idle(&self) -> bool {
         self.transfers.iter().all(|t| t.state != "running")
+            && !self.pending.values().any(|p| matches!(p, Pending::Walk(_) | Pending::Probe { .. }))
     }
 
     fn next(&mut self) -> u32 {
@@ -590,6 +623,13 @@ fn remote_join(base: &str, parts: &[String]) -> String {
         out.push_str(part);
     }
     out
+}
+
+/// The local folder a remote folder is downloaded into: its name, or for a
+/// drive ("C:") or the root a folder named after the computer side.
+fn local_folder_name(remote: &str) -> String {
+    let name = remote.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or_default();
+    if name.is_empty() || name.ends_with(':') { "remote".to_string() } else { safe_local_name(name) }
 }
 
 /// A remote name as a local one: no separator or character this system refuses (a

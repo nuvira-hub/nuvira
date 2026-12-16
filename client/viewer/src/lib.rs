@@ -1011,6 +1011,15 @@ impl App {
         keys::sas_modifiers_held(&self.pressed_keys, keys::mac_swapped(self.remote_mac))
     }
 
+    /// `--download`/`--upload`: the viewer exits once nothing is running any more.
+    fn cli_transfers_over(&mut self, event_loop: &ActiveEventLoop) {
+        if self.cli_started && self.fm.idle() {
+            info!("transfers over");
+            self.exit_reason = Some("transfers over".into());
+            event_loop.exit();
+        }
+    }
+
     fn release_keys(&mut self) {
         for code in std::mem::take(&mut self.pressed_keys) {
             self.send(Event::Key(Key { code, down: false }));
