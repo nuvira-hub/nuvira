@@ -28,6 +28,15 @@ remote sound ([38-remote-audio.md](38-remote-audio.md)) and uses the same pieces
 - macOS: the app's `Info.plist` has `NSMicrophoneUsageDescription` and its
   signature the entitlement `com.apple.security.device.audio-input` (the hardened
   runtime refuses the microphone without it); macOS asks the technician once.
+  The question comes at the first connection, from the viewer's check for a
+  microphone, and while it is open Core Audio answers nothing: neither that
+  check nor the session's sound output. The check runs once per viewer on a
+  thread of its own and is waited for at most 1 s (not known in time: no
+  microphone for that session, the next one has it), and the output device at
+  most 3 s (the sound starts when it opens). Before, the viewer waited for the
+  person's answer and the computer ended the session after 10 s ("the viewer did
+  not open the control channel"; seen on a fresh macOS 26.6.2 virtual machine,
+  2026-12-16).
 - Tests: `--microphone` (viewer: on as soon as connected), `NUVIRA_MIC_DUMP=FILE`
   (agent: written to a WAV file instead of played).
 

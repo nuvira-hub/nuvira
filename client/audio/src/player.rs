@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use tracing::{info, warn};
 
@@ -46,6 +46,12 @@ const STEP_DOWN: Duration = Duration::from_millis(20);
 const CALM: Duration = Duration::from_secs(30);
 /// Lost packets made up at most in a row (beyond it, silence: the sound stopped).
 const MAX_CONCEALED: u32 = 5;
+/// Longest wait for the output device before the session goes on without it. On
+/// macOS Core Audio holds every new stream while its question about the microphone
+/// is open (asked by the viewer's microphone check at the first connection): the
+/// viewer waited for the person's answer and the computer ended the session after
+/// 10 s without the control channel (macOS 26, 2026-12-16).
+const START_WAIT: Duration = Duration::from_secs(3);
 
 /// What the player saw, for the statistics.
 #[derive(Default)]
@@ -62,6 +68,8 @@ pub struct Player {
     muted: Arc<AtomicBool>,
     pub counters: Arc<Counters>,
     thread: Option<JoinHandle<()>>,
+    /// The output device opened (the thread can be joined: it ends when `tx` goes).
+    opened: Arc<AtomicBool>,
 }
 
 struct Buffer {
@@ -81,14 +89,20 @@ impl Player {
         let muted = Arc::new(AtomicBool::new(false));
         let counters = Arc::new(Counters::default());
         let (ready_tx, ready_rx) = mpsc::channel();
+        let opened = Arc::new(AtomicBool::new(false));
         let thread = {
-            let (muted, counters) = (muted.clone(), counters.clone());
+            let (muted, counters, opened) = (muted.clone(), counters.clone(), opened.clone());
             std::thread::Builder::new()
                 .name("audio playback".into())
-                .spawn(move || run(rx, muted, counters, dump, ready_tx))?
+                .spawn(move || run(rx, muted, counters, dump, ready_tx, opened))?
         };
-        ready_rx.recv().map_err(|_| anyhow!("the audio playback stopped while starting"))??;
-        Ok(Player { tx: Some(tx), muted, counters, thread: Some(thread) })
+        if !wait_ready(&ready_rx, START_WAIT)? {
+            warn!(
+                "audio output not open after {} s (on macOS: a question about the microphone is open): going on, the sound starts when it opens",
+                START_WAIT.as_secs()
+            );
+        }
+        Ok(Player { tx: Some(tx), muted, counters, thread: Some(thread), opened })
     }
 
     /// A packet received (from [`crate::packet::decode`]).
@@ -111,7 +125,11 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.tx.take();
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            // Still opening the device (held by Core Audio): left to end by itself
+            // once it opens, rather than holding up the end of the session.
+            if self.opened.load(Ordering::Acquire) {
+                let _ = t.join();
+            }
         }
     }
 }
@@ -184,6 +202,7 @@ fn run(
     counters: Arc<Counters>,
     dump: Option<PathBuf>,
     ready: mpsc::Sender<Result<()>>,
+    opened: Arc<AtomicBool>,
 ) {
     let started = (|| -> Result<_> {
         let output = open_output(muted, counters.clone(), dump.is_none())?;
@@ -192,7 +211,10 @@ fn run(
     })();
     let ((stream, channels, rate, buffer), mut decoder, mut wav) = match started {
         Ok(s) => {
-            let _ = ready.send(Ok(()));
+            opened.store(true, Ordering::Release);
+            if ready.send(Ok(())).is_err() {
+                info!("audio output open (late)");
+            }
             s
         }
         Err(e) => {
@@ -350,4 +372,35 @@ pub mod tests_support {
 /// Interleaved samples in `d` at `rate` with `channels`.
 fn samples(d: Duration, rate: u32, channels: usize) -> usize {
     (rate as f64 * d.as_secs_f64()) as usize * channels
+}
+
+/// Waits up to `limit` for the playback thread's start: `true` when the device is
+/// open, `false` when it is still opening, the error when it failed.
+fn wait_ready(ready: &mpsc::Receiver<Result<()>>, limit: Duration) -> Result<bool> {
+    match ready.recv_timeout(limit) {
+        Ok(result) => result.map(|()| true),
+        Err(mpsc::RecvTimeoutError::Timeout) => Ok(false),
+        Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the audio playback stopped while starting"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::anyhow;
+
+    use super::*;
+
+    #[test]
+    fn a_device_slow_to_open_does_not_hold_the_session() {
+        let (tx, rx) = mpsc::channel::<Result<()>>();
+        let t = std::time::Instant::now();
+        assert!(!wait_ready(&rx, Duration::from_millis(200)).unwrap());
+        assert!(t.elapsed() < Duration::from_secs(2));
+        tx.send(Ok(())).unwrap();
+        assert!(wait_ready(&rx, Duration::from_millis(200)).unwrap());
+        tx.send(Err(anyhow!("no device"))).unwrap();
+        assert!(wait_ready(&rx, Duration::from_millis(200)).is_err());
+        drop(tx);
+        assert!(wait_ready(&rx, Duration::from_millis(200)).is_err());
+    }
 }
