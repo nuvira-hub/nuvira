@@ -289,7 +289,7 @@
   "tb.quality_sharp": "Nítida",
   "tb.quality_fast": "Fluida",
   "tb.quality_balanced_hint": "Equilibrada: nitidez y fluidez según la red",
-  "tb.quality_sharp_hint": "Nítida: texto más definido, como máximo 30 fotogramas por segundo",
+  "tb.quality_sharp_hint": "Nítida: texto más definido, hasta 30 fotogramas/s",
   "tb.quality_fast_hint": "Fluida: menos ancho de banda, para redes lentas",
   "tb.click_to_change": "(clic para cambiar)",
   "tb.send_file": "Enviar archivos al equipo remoto (o arrastrarlos a la ventana)",
