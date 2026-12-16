@@ -118,7 +118,8 @@ struct RestartCheck<'a> {
     installed: Option<&'a str>,
     /// The version this app already restarted for, or tried to.
     restarted_for: Option<&'a str>,
-    /// The window is on screen (or its state is unknown).
+    /// The window is on screen, minimised in the Dock or taskbar, or its state is
+    /// unknown.
     visible: bool,
     /// A session, a request or a session window of this app is open.
     busy: bool,
@@ -184,7 +185,11 @@ pub(crate) fn start_auto_restart(app: &AppHandle) {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
             let ui = app.state::<NuviraApp>().ui.lock().expect("state").clone();
-            let visible = app.get_webview_window("main").is_none_or(|w| w.is_visible().unwrap_or(true));
+            // A minimised window counts as on screen: macOS says a window in the
+            // Dock is not visible, and the restart would take it away from there.
+            let visible = app.get_webview_window("main").is_none_or(|w| {
+                w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false)
+            });
             let busy = ui.session.is_some()
                 || ui.incoming.is_some()
                 || ui.camera_request.is_some()
