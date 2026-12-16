@@ -473,7 +473,7 @@ fn copy(text: &str) {
 }
 
 /// Brings the window back (without asking for attention as a request does).
-fn show_main(app: &AppHandle) {
+pub(crate) fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();

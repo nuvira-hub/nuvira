@@ -1212,8 +1212,21 @@ fn main() {
             address_book::start_presence(app.handle());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("starting the application");
+        .build(tauri::generate_context!())
+        .expect("starting the application")
+        .run(|app, event| {
+            // macOS: the Dock icon, Finder, Spotlight or `open -a` while the app
+            // runs with its window hidden (started at login, or closed to the menu
+            // bar) bring the window back, as the menu bar item's "Open" does; with
+            // the item hidden by the organisation (NoTray) it was the only way.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
+                tracing::info!("opened again from macOS (Dock, Finder, open): the window comes back");
+                tray::show_main(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
     // Leaves time for the agent's connections to close.
     std::thread::sleep(Duration::from_millis(100));
 }
