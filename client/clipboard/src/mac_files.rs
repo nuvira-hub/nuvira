@@ -19,6 +19,14 @@
 //! ones is then taken for the refused copy, removed if it can be (an empty
 //! folder or file), and the other side is told ([`RemoteFiles::refused`]).
 //!
+//! Only events whose name is one of the offered entries' (or Finder's "Keep
+//! Both" form of it) are looked at: reading the attribute of any other file
+//! of the home folder ran into macOS's privacy protection, whose question
+//! ("would like to access data from other apps" for another app's container,
+//! files in Desktop or Documents) waits for the person at the Mac with the
+//! event queue held: every paste stayed an empty placeholder until it was
+//! answered (rented Mac, macOS 26, 2026-12-16).
+//!
 //! Nothing here needs the main thread or a run loop: the pasteboard is written
 //! with the file URLs at once, and the events come on a dispatch queue.
 
@@ -31,7 +39,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use core_foundation::array::CFArray;
 use core_foundation::base::TCFType;
-use core_foundation::string::CFString;
+use core_foundation::string::{CFString, CFStringRef};
 use tracing::{debug, info, warn};
 
 use crate::share::{RemoteFiles, fetch_to_file};
@@ -83,6 +91,19 @@ unsafe extern "C" {
     fn FSEventStreamRelease(stream: StreamRef);
 }
 
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFStringCreateMutableCopy(
+        allocator: *const c_void,
+        max_length: isize,
+        string: CFStringRef,
+    ) -> *mut c_void;
+    fn CFStringNormalize(string: *mut c_void, form: isize);
+}
+
+/// `kCFStringNormalizationFormC`.
+const NORMALIZATION_FORM_C: isize = 2;
+
 unsafe extern "C" {
     fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> *mut c_void;
     fn dispatch_release(object: *mut c_void);
@@ -94,6 +115,17 @@ struct Offer {
     files: RemoteFiles,
     /// Placeholders of this offer (not watched for: they are ours).
     dir: PathBuf,
+    /// The top-level entries, in Unicode form C ([`nfc`]): name, folder and
+    /// index in `files`.
+    top: Vec<(String, bool, usize)>,
+}
+
+impl Offer {
+    /// The offered top-level entry `name` (as an event names it) is a pasted copy of.
+    fn entry_named(&self, name: &str) -> Option<usize> {
+        let name = nfc(name);
+        self.top.iter().find(|(entry, dir, _)| pasted_name_of(&name, entry, *dir)).map(|&(_, _, index)| index)
+    }
 }
 
 #[derive(Default)]
@@ -179,6 +211,7 @@ impl MacOffer {
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let token = new_token();
         let mut top = Vec::new();
+        let mut names = Vec::new();
         for (index, file) in files.files.iter().enumerate() {
             let Some(rel) = crate::list::safe_relative(&file.path) else { continue };
             if rel.components().count() != 1 {
@@ -192,10 +225,11 @@ impl MacOffer {
             }
             set_mark(&path, &format!("{token}/{index}"))?;
             top.push(path);
+            names.push((nfc(&file.path), file.dir, index));
         }
         debug!(entries = files.files.len(), top = top.len(), "files of the other side on the pasteboard");
         let mut shared = self.shared.lock().expect("paste state");
-        shared.offer = Some(Offer { token, files, dir });
+        shared.offer = Some(Offer { token, files, dir, top: names });
         shared.refused.clear();
         Ok(top)
     }
@@ -239,7 +273,46 @@ extern "C" fn on_events(
         }
         // SAFETY: a C string of the event, valid during the callback.
         let path = PathBuf::from(std::ffi::OsStr::from_bytes(unsafe { CStr::from_ptr(path) }.to_bytes()));
-        pasted(shared, path, flag);
+        if may_be_pasted(shared, &path) {
+            pasted(shared, path, flag);
+        }
+    }
+}
+
+/// Whether an event's entry can be a pasted placeholder, told without touching
+/// it: its name is an offered one, outside our own folder and other apps'
+/// containers. Anything else is left alone, since even reading its attribute
+/// may bring up a privacy question at the Mac (see the module's notes).
+fn may_be_pasted(shared: &Mutex<Shared>, path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
+    let state = shared.lock().expect("paste state");
+    let Some(offer) = state.offer.as_ref() else { return false };
+    !path.starts_with(&offer.dir) && !in_app_container(path) && offer.entry_named(name).is_some()
+}
+
+/// Other apps' data (`~/Library/Containers`, `~/Library/Group Containers`):
+/// Finder does not paste there, and macOS asks before letting anyone in.
+fn in_app_container(path: &Path) -> bool {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return false };
+    ["Library/Containers", "Library/Group Containers"].iter().any(|c| path.starts_with(home.join(c)))
+}
+
+/// `name` in Unicode normalization form C. Names come from the other side as
+/// they are there (form C from Windows and Linux), while a path from the file
+/// system or Finder can be decomposed ("e" + U+0301 for "é").
+fn nfc(name: &str) -> String {
+    if name.is_ascii() {
+        return name.to_owned();
+    }
+    let string = CFString::new(name);
+    // SAFETY: a mutable copy owned here (create rule), normalised in place.
+    unsafe {
+        let copy = CFStringCreateMutableCopy(std::ptr::null(), 0, string.as_concrete_TypeRef());
+        if copy.is_null() {
+            return name.to_owned();
+        }
+        CFStringNormalize(copy, NORMALIZATION_FORM_C);
+        CFString::wrap_under_create_rule(copy as CFStringRef).to_string()
     }
 }
 
@@ -289,10 +362,7 @@ fn refused(shared: &Mutex<Shared>, path: PathBuf, flag: u32, error: std::io::Err
         return;
     }
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return };
-    let Some(entry) = offer.files.files.iter().find(|f| {
-        crate::list::safe_relative(&f.path)
-            .is_some_and(|rel| rel.components().count() == 1 && pasted_name_of(name, &f.path, f.dir))
-    }) else {
+    let Some(entry) = offer.entry_named(name).and_then(|index| offer.files.files.get(index)) else {
         return;
     };
     let (dir, entry_name, files) = (entry.dir, entry.path.clone(), offer.files.clone());
@@ -514,6 +584,33 @@ mod tests {
         assert!(!pasted_name_of("photos 2", "photo", true));
         assert!(!pasted_name_of("a b.txt 2", "a b.txt", false));
         assert!(pasted_name_of("a b.txt 2", "a b.txt", true));
+    }
+
+    #[test]
+    fn names_compare_in_form_c() {
+        assert_eq!(nfc("plain.txt"), "plain.txt");
+        assert_eq!(nfc("nota e\u{301}.txt"), "nota \u{e9}.txt");
+        assert_eq!(nfc("nota \u{e9}.txt"), "nota \u{e9}.txt");
+        let offer = Offer {
+            token: "t".into(),
+            files: RemoteFiles::none(),
+            dir: PathBuf::from("/x"),
+            top: vec![(nfc("nota \u{e9}.txt"), false, 0), (nfc("cartella A"), true, 3)],
+        };
+        assert_eq!(offer.entry_named("nota e\u{301}.txt"), Some(0));
+        assert_eq!(offer.entry_named("nota e\u{301} 2.txt"), Some(0));
+        assert_eq!(offer.entry_named("cartella A 2"), Some(3));
+        assert_eq!(offer.entry_named("recents.db"), None);
+        assert_eq!(offer.entry_named("nota.txt"), None);
+    }
+
+    #[test]
+    fn other_apps_containers_are_left_alone() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert!(in_app_container(&home.join("Library/Containers/com.apple.corerecents.recentsd/Data/x")));
+        assert!(in_app_container(&home.join("Library/Group Containers/group.com.apple.notes/x")));
+        assert!(!in_app_container(&home.join("Documents/x")));
+        assert!(!in_app_container(&home.join("Library/ContainersX/x")));
     }
 
     #[test]
