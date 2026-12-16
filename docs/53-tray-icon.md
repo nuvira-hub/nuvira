@@ -49,6 +49,18 @@ notification area…") and hides after OK; this is remembered in the app's data
 folder (`tray-notice-shown`). Where no icon can be seen (the policy below, Linux
 without a StatusNotifierItem host) closing quits the app as before.
 
+On macOS (since 0.99.17) a click on the Dock icon, opening NuviraHub from Finder,
+Spotlight or Launchpad, or `open -a NuviraHub` also brings a hidden window back,
+as the menu's Open does (Tauri's `RunEvent::Reopen`). Before, they did nothing,
+and with the icon hidden by the organisation (below) the window of an app started
+at login could not be opened at all. Tried on a Mac mini M1 with macOS 26.7.4
+(2026-12-16): Dock click and `open -a` showed the window, at login and after
+closing it to the menu bar.
+
+After an automatic update the app with its window hidden restarts by itself on
+the new program (since 0.99.17; a window minimised in the taskbar or the Dock is
+not taken away: the update bar offers Restart): [19-updates.md](19-updates.md#the-open-app).
+
 ## Start at sign-in
 
 On computers with unattended access installed the app starts hidden at every

@@ -164,6 +164,16 @@ Forward **UDP 21116** and **TCP 21116** from the WAN to the server. Clients use 
 
 Devices on the same LAN as the server that use the public name need NAT reflection (hairpin) on the router, or a local DNS record that resolves the name to the server's LAN address. Direct connections between devices are not affected: they also try local addresses (see [docs/13-phase1-network.md](../docs/13-phase1-network.md)).
 
+## UDP buffers
+
+At start the server asks the system for 7 MiB receive and send buffers on its UDP socket (what QUIC wants for bursts of relayed sessions). Since 0.99.17, when the system refuses a size it tries 4 MiB, 1 MiB, 256 KiB and 64 KiB, never fails to start for it, and logs the sizes the socket really got (read back from the system, which may lower a size without refusing it):
+
+- `UDP socket buffers` (info, with `buffers` = the read and write sizes in bytes): no size was refused. On Linux this is the usual line: the system silently caps the sizes at `net.core.rmem_max` and `net.core.wmem_max` (often 208 KiB). That works; for many relayed sessions at once you can raise both on the host, e.g. `sysctl -w net.core.rmem_max=7340032 net.core.wmem_max=7340032` (persist it in `/etc/sysctl.d/`), then restart the server. These limits belong to the host's kernel: set them on the host, not in the container.
+- `UDP socket buffers smaller than requested` (warning): a size was refused and a smaller one taken. Harmless as long as the line below does not appear; raise the system's limit (Linux above, macOS below) to get the full size.
+- `the UDP send buffer stays below 64 KiB` (warning): the relay may lose large packets. On macOS a UDP packet larger than the socket's send buffer cannot be sent, so relayed sessions would freeze or lose picture. Raise the limit (on macOS `sudo sysctl -w kern.ipc.maxsockbuf=8388608`; it caps the send buffer without an error) and restart the server.
+
+Linux and Windows are not limited by the send buffer for the size of a packet; the case matters for a server run directly on a Mac (seen on macOS 26.7 with `kern.ipc.maxsockbuf` lowered to 48 KiB: the largest relayed packets were all lost before this release).
+
 ## Updates
 
 The server also hands the signed app updates to its devices, from `/data/updates` over the TCP port (`http://server:21116/nuvira/update/windows-x64.json`). Devices with unattended access install a new version within 6 hours, never during a session; copies that are not installed offer it.

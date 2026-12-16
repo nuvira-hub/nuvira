@@ -5,7 +5,7 @@
 Priority legend: **M** = MVP, **1** = version 1.0, **2** = later versions. Status: ✅ done (Pro: in NuviraHub Pro), with the document that describes it.
 
 ### 4.1 Connection and access
-| Feature | Priority | Status (0.99.16) |
+| Feature | Priority | Status (0.99.17) |
 |---|---|---|
 | Numeric ID + one-time password generated at every start | M | ✅ |
 | Confirmation by the remote user, showing who is connecting | M | ✅ |
@@ -20,7 +20,7 @@ Priority legend: **M** = MVP, **1** = version 1.0, **2** = later versions. Statu
 | Automatic reconnection after a network loss (2 minutes, no new confirmation at the PC) | 1 | ✅ [55](55-reconnection.md) |
 
 ### 4.2 Remote control
-| Feature | Priority | Status (0.99.16) |
+| Feature | Priority | Status (0.99.17) |
 |---|---|---|
 | Viewing and mouse/keyboard control | M | ✅ |
 | Multiple monitors (single, all, separate tabs) | M | single and all ✅ ([15](15-toolbar.md)); separate tabs not yet |
@@ -35,7 +35,7 @@ Priority legend: **M** = MVP, **1** = version 1.0, **2** = later versions. Statu
 | Technician's microphone towards the remote PC (voice call) | 2 | ✅ [45](45-microphone.md) |
 
 ### 4.3 Data
-| Feature | Priority | Status (0.99.16) |
+| Feature | Priority | Status (0.99.17) |
 |---|---|---|
 | Synchronised clipboard (text, images) | M | ✅ [16](16-clipboard-chat-files.md) |
 | Copy/paste of files through the clipboard | 1 | ✅ [16](16-clipboard-chat-files.md) |
@@ -44,7 +44,7 @@ Priority legend: **M** = MVP, **1** = version 1.0, **2** = later versions. Statu
 | Port forwarding / TCP tunnel (e.g. RDP, SSH, a router's web interface) | 1 | ✅ Pro ([26](26-tcp-tunnel.md)) |
 
 ### 4.4 Tools without video
-| Feature | Priority | Status (0.99.16) |
+| Feature | Priority | Status (0.99.17) |
 |---|---|---|
 | Remote terminal (PowerShell/cmd, bash/zsh) ([25](25-remote-terminal.md)) | 1 | ✅ |
 | Process and service management | 2 | ✅ [56](56-system-tools.md) |
@@ -53,7 +53,7 @@ Priority legend: **M** = MVP, **1** = version 1.0, **2** = later versions. Statu
 | Event log / journal viewer | 2 | ✅ [56](56-system-tools.md) |
 
 ### 4.5 Management (server console)
-| Feature | Priority | Status (0.99.16) |
+| Feature | Priority | Status (0.99.17) |
 |---|---|---|
 | Personal and shared address book, groups, tags, search | M | ✅ [17](17-address-book.md) |
 | Users, roles, permissions per device group | 1 | ✅ Pro: roles and member levels per shared book ([17](17-address-book.md)) |
@@ -66,7 +66,7 @@ Priority legend: **M** = MVP, **1** = version 1.0, **2** = later versions. Statu
 | Webhooks and API for ticketing/automation (Node-RED, Home Assistant) | 2 | ✅ Pro ([23](23-rest-api.md)) |
 
 ### 4.6 Communication
-| Feature | Priority | Status (0.99.16) |
+| Feature | Priority | Status (0.99.17) |
 |---|---|---|
 | Chat during the session | M | ✅ |
 | Credits "NuviraHub © 2026 Alessandro Blason · AGPL-3.0 · Source code" in the client and the console (licence requirement) | M | ✅ |

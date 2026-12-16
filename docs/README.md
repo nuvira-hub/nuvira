@@ -10,7 +10,7 @@
 | 11 | [Protocol](11-protocol.md) | Registration and connection flows |
 | 12 | [Phase 0: prototype](12-phase0-prototype.md) | How to try it, status and latency measurements |
 | 13 | [Phase 1: server and network](13-phase1-network.md) | Server, registration, relay, connecting by ID |
-| 14 | [Phase 3: system service](14-phase3-service.md) | Unattended access, UAC and lock screen |
+| 14 | [Phase 3: system service](14-phase3-service.md) | Unattended access, UAC, lock and sign-in screen |
 | 15 | [Toolbar](15-toolbar.md) | Session commands, screen and quality changes |
 | 16 | [Clipboard, chat and files](16-clipboard-chat-files.md) | Phase 2: shared clipboard (text, images), chat, file manager with resume |
 | 17 | [Address book](17-address-book.md) | Accounts, personal and shared address books on the server |
@@ -49,7 +49,7 @@
 | 50 | [Drawing on the remote screen](50-drawing.md) | The technician's pen: pen, highlighter, arrow, shapes, text, eraser, shown on the controlled screen on top of everything (Windows, macOS, X11, Wayland), fading unless kept |
 | 51 | [Remote camera](51-remote-camera.md) | The technician sees the controlled computer's camera (view only), after the person there allows it every time; capture per OS, switch, setting, Pro rule |
 | 52 | [Saved credentials](52-saved-credentials.md) | NuviraHub Pro: a password kept by the server typed by the agent into the sign-in screen, the lock screen or a UAC prompt without the technician seeing it; Windows only, the checks before typing (UI Automation), switch, Pro rule |
-| 53 | [Tray icon](53-tray-icon.md) | The app's icon in the notification area, menu bar or top bar: state, session, menu (End session, Chat, Quit), close to the icon, start hidden at sign-in, policy and Pro rule `no_tray`, Linux without a StatusNotifierItem host |
+| 53 | [Tray icon](53-tray-icon.md) | The app's icon in the notification area, menu bar or top bar: state, session, menu (End session, Chat, Quit), close to the icon, start hidden at sign-in, restart on the updated program, policy and Pro rule `no_tray`, Linux without a StatusNotifierItem host |
 | 54 | [Error reports](54-error-reports.md) | Crash reports sent only when on: to the device's server (open server's table, Pro console Errors page and REST) and, with a separate consent, to the developers' GlitchTip; filter, consent file, policies `ErrorReports` / `ErrorReportsProject`, Pro rules, setup and MSI options; each release's debug symbols kept aside for readable backtraces |
 | 55 | [Reconnection after a network loss](55-reconnection.md) | The session window (and the Pro web client) reconnects by itself for 2 minutes after the network goes away; unattended access without asking, a confirmed session without a new confirmation only within those 2 minutes and into the same session |
 | 56 | [System tools](56-system-tools.md) | Processes, services and system logs of the controlled computer in the viewer's Tools window, with or without the screen; what each system offers, permissions (setting, switch, Pro rule), notices at the computer |
