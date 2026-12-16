@@ -268,7 +268,7 @@ impl Recorder {
             part.writer.finish_at(end).with_context(|| format!("closing {}", part.path.display()))?;
             info!(seconds, "recording saved: {}", part.path.display());
             // For the NuviraHub app, which reads the output (also while the window closes).
-            println!("@recorded\t{}", part.path.display());
+            out!("@recorded\t{}", part.path.display());
             if let Some(target) = &self.upload {
                 crate::upload::spawn(target, &part.path);
             }

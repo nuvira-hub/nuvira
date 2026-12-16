@@ -146,7 +146,7 @@ impl Printing {
                 let target = dir.join(file_name(&job.name));
                 return Some(match std::fs::copy(&job.path, &target) {
                     Ok(_) => {
-                        println!("@printed\t{}", target.display());
+                        out!("@printed\t{}", target.display());
                         nuvira_i18n::tf(
                             "viewer.print_saved",
                             &[("name", &job.name), ("path", &target.display().to_string())],
@@ -308,7 +308,7 @@ fn start_printing(job: Job, printer: String, proxy: &EventLoopProxy<NetEvent>) -
         }
         let error = result.err().map(|e| format!("{e:#}")).unwrap_or_default();
         if error.is_empty() {
-            println!("@printed\t{printer}\t{}", job.name);
+            out!("@printed\t{printer}\t{}", job.name);
         }
         let _ = proxy.send_event(NetEvent::Printed { name: job.name.clone(), printer, error });
     });
