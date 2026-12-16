@@ -722,10 +722,11 @@ pub(crate) async fn run_session(
                         Err(_) => return std::future::pending::<Result<()>>().await,
                     },
                     Ok(()) = mic_on_rx.changed() => {
-                        if !*mic_on_rx.borrow_and_update() && player.take().is_some() {
-                            if let Some(events) = &events {
-                                let _ = events.send(AgentEvent::Microphone { on: false });
-                            }
+                        if !*mic_on_rx.borrow_and_update()
+                            && player.take().is_some()
+                            && let Some(events) = &events
+                        {
+                            let _ = events.send(AgentEvent::Microphone { on: false });
                         }
                         continue;
                     }
