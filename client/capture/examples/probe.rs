@@ -27,11 +27,11 @@ fn main() -> anyhow::Result<()> {
         match capturer.next_frame(Duration::from_millis(100))? {
             Some(f) => {
                 frames += 1;
-                if frames == 1 {
-                    if let Some(path) = std::env::args().nth(1) {
-                        save_ppm(&path, &f)?;
-                        println!("first frame saved to {path}");
-                    }
+                if frames == 1
+                    && let Some(path) = std::env::args().nth(1)
+                {
+                    save_ppm(&path, f)?;
+                    println!("first frame saved to {path}");
                 }
                 if secs > 3 {
                     last = Some((f.width, f.height, f.stride, f.data.clone()));
@@ -71,7 +71,7 @@ fn save_ppm(path: &str, f: &nuvira_capture::Frame) -> anyhow::Result<()> {
 255
 ", f.width, f.height).into_bytes();
     for row in f.data.chunks(f.stride).take(f.height as usize) {
-        for px in row[..f.width as usize * 4].chunks_exact(4) {
+        for px in row[..f.width as usize * 4].as_chunks::<4>().0 {
             out.extend_from_slice(&[px[2], px[1], px[0]]);
         }
     }
