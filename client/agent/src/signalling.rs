@@ -195,7 +195,7 @@ pub(crate) async fn signal_loop(
     // when their first round is done and when the software changes. The
     // software list follows the inventory in parts, one every PART_PACE.
     let mut diagnostics_changed = send_inventory
-        .then(|| crate::diagnostics::changes(&crate::error_reports::folder(&ctx), &ctx.access_dir));
+        .then(|| crate::diagnostics::changes(&crate::error_reports::folder(ctx), &ctx.access_dir));
     let mut software = crate::diagnostics::Sending::default();
     let mut part_tick = tokio::time::interval(crate::diagnostics::PART_PACE);
     part_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -607,7 +607,7 @@ pub(crate) async fn signal_loop(
                 if let Some(report) = report {
                     let _ = ctx.reports.tx.send(report);
                 }
-                return Err(e.into());
+                return Err(e);
             }
         }
     }
@@ -855,10 +855,10 @@ fn keep_alias(dir: &std::path::Path, alias: &str, error: &str) {
         return;
     }
     let result = if alias.is_empty() { std::fs::remove_file(&path) } else { std::fs::write(&path, alias) };
-    if let Err(e) = result {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            warn!("alias not saved: {e}");
-        }
+    if let Err(e) = result
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        warn!("alias not saved: {e}");
     }
 }
 
