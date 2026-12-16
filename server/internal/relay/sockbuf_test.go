@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -60,6 +61,37 @@ func TestSetSocketBuffersFallsBack(t *testing.T) {
 	}
 }
 
+// cappingBuffers accepts every size and caps it silently, as macOS 26 does
+// for a send buffer above kern.ipc.maxsockbuf: SetSocketBuffers must report
+// what the system gave, not what it accepted.
+type cappingBuffers struct{ limit, read, write int }
+
+func (c *cappingBuffers) SetReadBuffer(n int) error  { c.read = min(n, c.limit); return nil }
+func (c *cappingBuffers) SetWriteBuffer(n int) error { c.write = min(n, c.limit); return nil }
+func (c *cappingBuffers) kernelBufferSizes() (int, int, error) {
+	return c.write, c.read, nil
+}
+
+func TestSetSocketBuffersReportsTheCappedSize(t *testing.T) {
+	for _, tc := range []struct {
+		limit     int
+		wantShort bool
+	}{
+		{2 << 20, false}, // kern.ipc.maxsockbuf=2097152: 2 MiB, every datagram fits
+		{48 << 10, true}, // 48 KiB: datagrams above it would be dropped
+		{1 << 30, false}, // no cap
+	} {
+		b := SetSocketBuffers(&cappingBuffers{limit: tc.limit})
+		want := min(tc.limit, 7<<20)
+		if b.Read != want || b.Write != want || b.ReadErr != nil || b.WriteErr != nil {
+			t.Fatalf("limit %d: got %v (%v / %v), want read and write %d", tc.limit, b, b.ReadErr, b.WriteErr, want)
+		}
+		if b.Short() != tc.wantShort {
+			t.Fatalf("limit %d: Short() = %v", tc.limit, b.Short())
+		}
+	}
+}
+
 // On a real socket the send buffer the kernel reports is at least 64 KiB
 // (Linux doubles and caps the value, Windows keeps it, macOS keeps it or
 // refuses it).
@@ -70,6 +102,14 @@ func TestSetSocketBuffersRealSocket(t *testing.T) {
 		t.Skip("cannot read the socket options here:", err)
 	}
 	t.Logf("kernel reports SO_SNDBUF %d, SO_RCVBUF %d", snd, rcv)
+	// SetSocketBuffers reports the same sizes (Linux: half of them).
+	b := SetSocketBuffers(u)
+	if runtime.GOOS == "linux" {
+		snd, rcv = snd/2, rcv/2
+	}
+	if b.Write != snd || b.Read != rcv {
+		t.Fatalf("SetSocketBuffers says %v, the kernel %d / %d", b, snd, rcv)
+	}
 	if snd < MinSendBuffer {
 		t.Fatalf("SO_SNDBUF %d < %d", snd, MinSendBuffer)
 	}

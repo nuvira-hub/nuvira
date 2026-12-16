@@ -7,6 +7,7 @@ import (
 	"syscall"
 )
 
+// socketBufferSizesOf reads SO_SNDBUF and SO_RCVBUF of u as the kernel reports them.
 func socketBufferSizesOf(u *net.UDPConn) (snd, rcv int, err error) {
 	raw, err := u.SyscallConn()
 	if err != nil {
