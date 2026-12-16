@@ -308,6 +308,10 @@ pub fn run() -> Result<()> {
     // Any user's agent may connect; the program is checked on every connection.
     std::fs::set_permissions(SOCKET, std::fs::Permissions::from_mode(0o666))?;
     info!("waiting for the agent on {SOCKET}");
+    // Always running as root: it also puts the person's LaunchAgent back when an
+    // update of the app removed it (see `user::heal`).
+    let watched = exe.clone();
+    std::thread::spawn(move || crate::user::watch_as_root(watched));
     let keyboard = Arc::new(Mutex::new(None::<Karabiner>));
     let daemon = Arc::new(Mutex::new(None::<Child>));
     // The daemon closes a connection silent for 30 s.
