@@ -308,7 +308,7 @@
   "tb.sound_on": "Sonido del ordenador remoto: activado (clic para silenciarlo)",
   "tb.sound_off": "Sonido del ordenador remoto: silenciado (clic para oírlo)",
   "tb.restart": "Reiniciar el equipo remoto: la sesión se reanuda sola",
-  "tb.actual_size": "Tamaño real (1:1), píxel a píxel: mueve el ratón para ver el resto de la pantalla",
+  "tb.actual_size": "Tamaño real (1:1), píxel a píxel: con el ratón ves el resto de la pantalla",
   "tb.fit_window": "Tamaño real (1:1) activado: clic para ajustar la pantalla a la ventana",
   "tb.fullscreen": "Pantalla completa",
   "tb.exit_fullscreen": "Salir de pantalla completa",
