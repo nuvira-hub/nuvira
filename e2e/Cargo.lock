@@ -1730,7 +1730,7 @@ dependencies = [
 
 [[package]]
 name = "nuvira-agent"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "anyhow",
  "clap",
@@ -1743,6 +1743,7 @@ dependencies = [
  "nuvira-capture",
  "nuvira-clipboard",
  "nuvira-codec",
+ "nuvira-crashlog",
  "nuvira-cups",
  "nuvira-diagnostics",
  "nuvira-discovery",
@@ -1751,6 +1752,7 @@ dependencies = [
  "nuvira-pointer",
  "nuvira-portal",
  "nuvira-proto",
+ "nuvira-reports",
  "nuvira-secret",
  "nuvira-systools",
  "nuvira-transport",
@@ -1770,7 +1772,7 @@ dependencies = [
 
 [[package]]
 name = "nuvira-annotate"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -1793,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "nuvira-audio"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "anyhow",
  "cpal",
@@ -1837,7 +1839,7 @@ dependencies = [
 
 [[package]]
 name = "nuvira-camera"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1855,7 +1857,7 @@ dependencies = [
 
 [[package]]
 name = "nuvira-capture"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "anyhow",
  "core-foundation",
@@ -1881,7 +1883,7 @@ dependencies = [
 
 [[package]]
 name = "nuvira-clipboard"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1901,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "nuvira-codec"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "anyhow",
  "core-foundation",
@@ -1914,15 +1916,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuvira-crashlog"
+version = "0.99.16"
+
+[[package]]
 name = "nuvira-cups"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "nuvira-diagnostics"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "futures-util",
  "nuvira-proto",
@@ -1939,7 +1945,7 @@ dependencies = [
 
 [[package]]
 name = "nuvira-discovery"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1976,7 +1982,7 @@ dependencies = [
 
 [[package]]
 name = "nuvira-i18n"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "serde_json",
  "windows",
@@ -1984,9 +1990,10 @@ dependencies = [
 
 [[package]]
 name = "nuvira-input"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "anyhow",
+ "block2",
  "core-foundation",
  "core-graphics",
  "dispatch2",
@@ -2010,14 +2017,14 @@ dependencies = [
 
 [[package]]
 name = "nuvira-pointer"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "png 0.18.1",
 ]
 
 [[package]]
 name = "nuvira-portal"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -2027,12 +2034,13 @@ dependencies = [
  "tokio",
  "tracing",
  "wayland-client",
+ "wayland-protocols",
  "wayland-protocols-plasma",
 ]
 
 [[package]]
 name = "nuvira-proto"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "bytes",
  "prost",
@@ -2041,15 +2049,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuvira-reports"
+version = "0.99.16"
+dependencies = [
+ "anyhow",
+ "nuvira-crashlog",
+ "nuvira-proto",
+ "regex",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "webpki-roots 1.0.11",
+]
+
+[[package]]
 name = "nuvira-secret"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "ring",
 ]
 
 [[package]]
 name = "nuvira-systools"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "libc",
  "nuvira-proto",
@@ -2061,7 +2087,7 @@ dependencies = [
 
 [[package]]
 name = "nuvira-transport"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -2089,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "nuvira-update"
-version = "0.99.8"
+version = "0.99.16"
 dependencies = [
  "anyhow",
  "clap",
