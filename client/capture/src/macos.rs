@@ -29,6 +29,7 @@
 //! The lock screen takes no synthetic input: the password is typed through a
 //! virtual HID keyboard (`nuvira_input::lockhid`).
 
+use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
@@ -134,6 +135,33 @@ fn displays_of(content: &SCShareableContent, common: bool) -> Vec<(SCDisplay, Di
                 primary: d.display_id() == main,
             };
             (d, info)
+        })
+        .collect()
+}
+
+/// Other running processes of this program file (same path), for the log of a
+/// capture that never started.
+fn same_program_processes() -> Vec<i32> {
+    let Ok(me) = std::env::current_exe() else { return Vec::new() };
+    let me = std::fs::canonicalize(&me).unwrap_or(me);
+    let mine = std::process::id() as i32;
+    // SAFETY: proc_listallpids fills at most the given number of bytes.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
+        return Vec::new();
+    }
+    let mut pids = vec![0i32; count as usize + 64];
+    let bytes = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
+    // SAFETY: the buffer holds `bytes` bytes.
+    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(n.max(0) as usize);
+    pids.into_iter()
+        .filter(|&pid| pid > 0 && pid != mine)
+        .filter(|&pid| {
+            let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+            // SAFETY: the buffer holds PROC_PIDPATHINFO_MAXSIZE bytes.
+            let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+            len > 0 && std::path::Path::new(std::ffi::OsStr::from_bytes(&buf[..len as usize])) == me
         })
         .collect()
 }
@@ -546,6 +574,14 @@ impl ScreenCaptureKitCapturer {
             {
                 warn!("ScreenCaptureKit start timed out: the stream is stopped");
                 let _ = stream.stop_capture();
+                // Not the permission (missing, the list of displays above fails at
+                // once). replayd keeps one connection per program file: another
+                // process of the same file that captured once takes it back over and
+                // over, and this start never completes (rented Mac mini, macOS 26.7.4,
+                // 2026-12-16: a second agent of a build outside an app bundle).
+                let others = same_program_processes();
+                warn!(?others, "ScreenCaptureKit start timed out: other processes of this program file");
+                return Err(anyhow!("{e:?}")).context("@agent.screen_capture_start_mac");
             }
             return Err(anyhow!("{e:?}")).context("@agent.screen_permission_mac");
         }
@@ -841,4 +877,38 @@ pub fn open(index: Option<usize>) -> Result<Box<dyn Capturer>> {
 /// One screen of the picture of all of them, at the common scale.
 pub fn open_common(index: usize) -> Result<Box<dyn Capturer>> {
     Ok(Box::new(ScreenCaptureKitCapturer::new(Some(index), true)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run by `other_process_of_the_same_file_is_found` in a child: stays alive a while.
+    #[test]
+    #[ignore = "helper started by another test"]
+    fn same_program_helper_waits() {
+        std::thread::sleep(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn other_process_of_the_same_file_is_found() {
+        assert!(!same_program_processes().contains(&(std::process::id() as i32)), "never this process");
+        let exe = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(exe)
+            .args(["same_program_helper_waits", "--ignored", "--test-threads=1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let started = Instant::now();
+        let mut found = false;
+        while !found && started.elapsed() < Duration::from_secs(3) {
+            found = same_program_processes().contains(&pid);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(found, "the child {pid} runs the same file");
+        assert!(!same_program_processes().contains(&pid), "gone once it ended");
+    }
 }
