@@ -520,7 +520,10 @@ pub async fn viewer_connect(identity: &Identity, route: &Route) -> Result<(Conne
             };
             direct.spawn(async move {
                 let conn = connecting.await.map_err(|e| (peer, e))?;
-                confirmed(conn, DIRECT_CONFIRM).await.map_err(|e| (peer, e))
+                debug!(%peer, "direct handshake done, waiting for its confirmation");
+                let conn = confirmed(conn, DIRECT_CONFIRM).await.map_err(|e| (peer, e))?;
+                debug!(%peer, "direct path confirmed");
+                Ok(conn)
             });
         }
     }
