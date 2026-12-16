@@ -4,11 +4,10 @@
 //! plugin) on Linux, Core Audio on macOS (which asks the person once for the
 //! microphone).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, OnceLock, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -21,8 +20,49 @@ use crate::{CHANNELS, FRAME, RATE};
 /// Whether this computer has a microphone: a default input device that can record.
 /// On macOS without any input device cpal still answers a device (Core Audio's
 /// "unknown object"), which fails at the start with '!obj'.
+///
+/// Asked once per process, on a thread of its own, and waited for at most
+/// [`PROBE_WAIT`]: the first look at the input device makes macOS ask the person
+/// about the microphone, and Core Audio answers nothing until they do. The viewer
+/// asks during the handshake, so the session waited for the answer and the computer
+/// ended it after 10 s (macOS 26, 2026-12-16). Not known in time: no microphone for
+/// this session (the next one knows).
 pub fn available() -> bool {
-    input_device().is_some()
+    static KNOWN: OnceLock<bool> = OnceLock::new();
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if !ASKED.swap(true, Ordering::AcqRel) {
+        let spawned = std::thread::Builder::new().name("microphone check".into()).spawn(|| {
+            let _ = KNOWN.set(input_device().is_some());
+        });
+        if spawned.is_err() {
+            let _ = KNOWN.set(false);
+        }
+    }
+    match wait_known(&KNOWN, PROBE_WAIT) {
+        Some(known) => known,
+        None => {
+            info!(
+                "microphone not known yet (on macOS: the question about it is open): none for this session"
+            );
+            false
+        }
+    }
+}
+
+/// Longest wait for the microphone check.
+const PROBE_WAIT: Duration = Duration::from_secs(1);
+
+fn wait_known(known: &OnceLock<bool>, limit: Duration) -> Option<bool> {
+    let start = Instant::now();
+    loop {
+        if let Some(k) = known.get() {
+            return Some(*k);
+        }
+        if start.elapsed() >= limit {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn input_device() -> Option<cpal::Device> {
@@ -134,4 +174,19 @@ fn open(tx: mpsc::Sender<Vec<f32>>) -> Result<(cpal::Stream, usize, u32)> {
     stream.play()?;
     info!(channels, rate, ?format, "microphone started");
     Ok((stream, channels, rate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_microphone_check_held_by_the_system_does_not_hold_the_caller() {
+        let pending = OnceLock::new();
+        let t = Instant::now();
+        assert_eq!(wait_known(&pending, Duration::from_millis(100)), None);
+        assert!(t.elapsed() < Duration::from_secs(2));
+        let _ = pending.set(true);
+        assert_eq!(wait_known(&pending, Duration::from_millis(100)), Some(true));
+    }
 }
