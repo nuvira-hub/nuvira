@@ -151,9 +151,15 @@ fn session_has_keyboard() -> bool {
             return false;
         }
         // The focus can be on a child of the window (the toolbar's web view draws in
-        // one): what counts is the top-level window it belongs to.
+        // one): what counts is the top-level window it belongs to. No focus at all
+        // counts too: Windows then sends the keys to the active window, the session's
+        // (as WM_SYSKEYDOWN). The window is in that state when it is brought to the
+        // front without a click inside it, as just after it opened: the Windows key
+        // acted on this PC and reached the remote computer as well, where it stayed
+        // held, because without the focus the window is never told it lost the
+        // keyboard (Windows 10 to Windows 11, 2026-12-16).
         let focus = info.hwndFocus;
-        let has = !focus.is_invalid() && GetAncestor(focus, GA_ROOT) == front;
+        let has = focus.is_invalid() || GetAncestor(focus, GA_ROOT) == front;
         if !has {
             debug!(focus = focus.0 as isize, target, "Windows key left to Windows: focus elsewhere");
         }
