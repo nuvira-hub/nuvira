@@ -385,6 +385,16 @@ impl App {
                 }
             }
             NetEvent::Stats(s) => self.session_stats = Some(s),
+            #[cfg(windows)]
+            NetEvent::HookedKey { code, down } => {
+                if self.idle_warned {
+                    self.still_here();
+                }
+                // Already let go when the window lost the keyboard (`release_keys`).
+                if down || self.pressed_keys.contains(code) {
+                    self.key_to_remote(code.to_string(), down, false);
+                }
+            }
             NetEvent::Clock { rtt_us, offset_us } => {
                 if let Some(s) = &self.session_stats {
                     s.rtt(rtt_us);

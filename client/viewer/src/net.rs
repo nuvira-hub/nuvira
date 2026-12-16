@@ -25,6 +25,10 @@ pub use transfer::part_path;
 
 /// Events from the network to the window.
 pub enum NetEvent {
+    /// Windows: the Windows key, taken from the system by the keyboard hook while
+    /// the session's window has the keyboard (`win_keys`).
+    #[cfg(windows)]
+    HookedKey { code: &'static str, down: bool },
     /// The statistics log of the session that starts (`NUVIRA_STATS`), only when it is on.
     Stats(Arc<crate::session_stats::ViewerStats>),
     /// The person at the remote computer is being asked to accept.
