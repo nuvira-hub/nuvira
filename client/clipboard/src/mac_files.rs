@@ -440,6 +440,9 @@ fn fill(files: &RemoteFiles, index: usize, pasted: &Path) -> Result<()> {
     if !entry.dir {
         return fetch_file(files, index, pasted);
     }
+    // The folders get their times once everything is in them (writing a file
+    // changes its folder's time), the deepest first.
+    let mut folders = vec![(pasted.to_path_buf(), entry.modified)];
     for (i, file) in files.files.iter().enumerate() {
         let Some(rel) = crate::list::safe_relative(&file.path) else { continue };
         let Ok(inner) = rel.strip_prefix(&top) else { continue };
@@ -449,6 +452,7 @@ fn fill(files: &RemoteFiles, index: usize, pasted: &Path) -> Result<()> {
         let path = pasted.join(inner);
         if file.dir {
             std::fs::create_dir_all(&path)?;
+            folders.push((path, file.modified));
         } else {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -456,7 +460,21 @@ fn fill(files: &RemoteFiles, index: usize, pasted: &Path) -> Result<()> {
             fetch_file(files, i, &path).with_context(|| file.path.clone())?;
         }
     }
+    folders.sort_by_key(|(path, _)| std::cmp::Reverse(path.components().count()));
+    for (path, modified) in folders {
+        set_modified(&path, modified);
+    }
     Ok(())
+}
+
+/// The other side's modification time (seconds since 1970) on a file or folder;
+/// none when unknown.
+fn set_modified(path: &Path, modified: i64) {
+    if modified > 0
+        && let Ok(f) = std::fs::File::open(path)
+    {
+        let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified as u64));
+    }
 }
 
 /// One file, with its time; a file not received whole is not left behind.
@@ -465,12 +483,7 @@ fn fetch_file(files: &RemoteFiles, index: usize, path: &Path) -> Result<()> {
         let _ = std::fs::remove_file(path);
         return Err(e);
     }
-    let modified = files.files[index].modified;
-    if modified > 0
-        && let Ok(f) = std::fs::File::options().write(true).open(path)
-    {
-        let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified as u64));
-    }
+    set_modified(path, files.files[index].modified);
     Ok(())
 }
 
@@ -568,6 +581,27 @@ mod tests {
         remove_mark(&file).unwrap();
         assert_eq!(get_mark(&file), None);
         assert!(read_mark(&dir.join("gone")).is_err_and(|e| !denied(&e)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folders_and_files_take_the_other_sides_time() {
+        let dir = std::env::temp_dir().join(format!("nuvira-times-{}", std::process::id()));
+        let sub = dir.join("sub dir");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a.txt"), b"x").unwrap();
+        let when = 1_700_000_000;
+        let secs = |p: &Path| {
+            let t = std::fs::metadata(p).unwrap().modified().unwrap();
+            t.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+        };
+        for path in [sub.join("a.txt"), sub.clone(), dir.clone()] {
+            set_modified(&path, when);
+            assert_eq!(secs(&path), when, "{}", path.display());
+        }
+        // Unknown time: left as it is.
+        set_modified(&dir, 0);
+        assert_eq!(secs(&dir), when);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
