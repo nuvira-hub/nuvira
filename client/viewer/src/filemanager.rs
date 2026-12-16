@@ -254,7 +254,7 @@ impl FileManager {
             }
             Some("download") => {
                 let size = msg["size"].as_u64().unwrap_or(0);
-                self.download(text("remote"), size, PathBuf::from(text("dir")), false);
+                self.download(text("remote"), Some(size), PathBuf::from(text("dir")), false);
             }
             Some("resume") => {
                 let id = msg["id"].as_u64().unwrap_or(0) as u32;
@@ -264,7 +264,8 @@ impl FileManager {
                         self.upload_file(old.local, old.remote, true, old.create_dir);
                     } else {
                         let dir = old.local.parent().map(Path::to_path_buf).unwrap_or_default();
-                        self.download(old.remote, old.total, dir, true);
+                        // A failed transfer's total of 0 may be an unknown size.
+                        self.download(old.remote, (old.total > 0).then_some(old.total), dir, true);
                     }
                 }
             }
@@ -349,8 +350,11 @@ impl FileManager {
     }
 
     /// Downloads the remote file `remote` into the local folder `dir`; with `resume` it
-    /// continues the `.part` an earlier attempt left there.
-    pub fn download(&mut self, remote: String, total: u64, dir: PathBuf, resume: bool) {
+    /// continues the `.part` an earlier attempt left there. `size` is the file's size
+    /// when known (a folder's listing gives it; a single file asked for by path does
+    /// not: there 0 would also mean "unknown").
+    pub fn download(&mut self, remote: String, size: Option<u64>, dir: PathBuf, resume: bool) {
+        let total = size.unwrap_or(0);
         let id = self.next();
         let name = remote.rsplit(['\\', '/']).next().unwrap_or_default().to_string();
         let local = dir.join(&name);
@@ -358,12 +362,8 @@ impl FileManager {
             if resume { std::fs::metadata(part_path(&local)).map(|m| m.len()).unwrap_or(0) } else { 0 };
         // Resuming a folder: a file the interrupted download had finished (no
         // `.part`, the same size) is already there; downloading it again made a
-        // second copy, "name (1).ext".
-        if resume
-            && offset == 0
-            && total > 0
-            && std::fs::metadata(&local).is_ok_and(|m| m.is_file() && m.len() == total)
-        {
+        // second copy, "name (1).ext". An empty file too, when its size is known.
+        if resume && offset == 0 && already_complete(&local, size) {
             info!("download {remote}: {} already complete", local.display());
             self.transfers.push(Transfer {
                 id,
@@ -426,7 +426,7 @@ impl FileManager {
             if e.dir {
                 self.walk_remote(e.path, local.join(safe_local_name(&e.name)), resume);
             } else {
-                self.download(e.path, e.size, local.clone(), resume);
+                self.download(e.path, Some(e.size), local.clone(), resume);
             }
         }
     }
@@ -469,7 +469,7 @@ impl FileManager {
             }
             // Not listed: a file (or nothing there, which its download then says).
             Pending::Probe { remote, dir, resume } if error.is_some() => {
-                self.download(remote, 0, dir, resume);
+                self.download(remote, None, dir, resume);
             }
             Pending::Probe { remote, dir, resume } => {
                 let local = dir.join(local_folder_name(&remote));
@@ -785,9 +785,33 @@ fn list_local(path: &str) -> Result<Value> {
     Ok(entries_json(&entries))
 }
 
+/// With `--resume`: `local` is a file of the size given, so the interrupted
+/// download had finished it. Without a known size nothing counts as complete.
+fn already_complete(local: &Path, size: Option<u64>) -> bool {
+    size.is_some_and(|size| std::fs::metadata(local).is_ok_and(|m| m.is_file() && m.len() == size))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finished_file_counts_as_complete_only_with_its_size() {
+        let dir = std::env::temp_dir().join(format!("nuvira-complete-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (empty, full) = (dir.join("empty.txt"), dir.join("full.txt"));
+        std::fs::write(&empty, b"").unwrap();
+        std::fs::write(&full, b"12345").unwrap();
+        // An empty file of a folder's listing (size 0 known): complete, not copied again.
+        assert!(already_complete(&empty, Some(0)));
+        assert!(already_complete(&full, Some(5)));
+        // A different size, an unknown size (a single file asked for by path), nothing there.
+        assert!(!already_complete(&full, Some(6)));
+        assert!(!already_complete(&empty, None));
+        assert!(!already_complete(&dir.join("missing.txt"), Some(0)));
+        assert!(!already_complete(&dir, Some(0)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn remote_paths_keep_the_remote_separator() {
