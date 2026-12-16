@@ -289,7 +289,7 @@
   "tb.quality_sharp": "Nette",
   "tb.quality_fast": "Fluide",
   "tb.quality_balanced_hint": "Équilibrée : netteté et fluidité selon le réseau",
-  "tb.quality_sharp_hint": "Nette : texte plus précis, 30 images par seconde au maximum",
+  "tb.quality_sharp_hint": "Nette : texte plus précis, 30 images/s au plus",
   "tb.quality_fast_hint": "Fluide : moins de bande passante, pour les réseaux lents",
   "tb.click_to_change": "(clique pour changer)",
   "tb.send_file": "Envoyer des fichiers à l'ordinateur distant (ou les glisser sur la fenêtre)",
