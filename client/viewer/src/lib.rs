@@ -84,7 +84,7 @@ fn view_size_to_ask(window: (u32, u32), screen: (u32, u32)) -> (u32, u32) {
         return window;
     }
     let scale = (f64::from(window.0) / f64::from(sw)).min(f64::from(window.1) / f64::from(sh));
-    if scale < 1.0 && scale >= WHOLE_SCREEN_FROM { (0, 0) } else { window }
+    if (WHOLE_SCREEN_FROM..1.0).contains(&scale) { (0, 0) } else { window }
 }
 
 /// The remote pointer as this viewer knows it (see `update_pointer`).
