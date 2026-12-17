@@ -119,6 +119,8 @@ struct Args {
 
 #[cfg(windows)]
 #[derive(clap::Subcommand, Debug)]
+// Parsed once from the command line: boxing the big variant would gain nothing.
+#[allow(clippy::large_enum_variant)]
 enum Cmd {
     /// Installs (or updates) and starts the service. Needs an administrator prompt.
     Install {

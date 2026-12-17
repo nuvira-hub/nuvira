@@ -66,8 +66,11 @@ pub struct Skipped {
     pub reason: &'static str,
 }
 
+/// The entries read, each with its line in the file, and the rows skipped.
+pub type Parsed = (Vec<(usize, EntryUi)>, Vec<Skipped>);
+
 /// The entries of a CSV file (`book_id` and `id` left at 0), and the rows skipped.
-pub fn parse(text: &str) -> Result<(Vec<(usize, EntryUi)>, Vec<Skipped>), &'static str> {
+pub fn parse(text: &str) -> Result<Parsed, &'static str> {
     let text = text.trim_start_matches('\u{feff}');
     let first = text.lines().next().unwrap_or("");
     let separator = if first.matches(';').count() > first.matches(',').count() { ';' } else { ',' };

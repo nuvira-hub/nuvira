@@ -190,6 +190,15 @@ fn count_attempt(path: &Path, version: &str, now: u64) -> u32 {
     count
 }
 
+/// Removes older downloads (and the one that installed this version).
+fn clean(dir: &Path, keep: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.path() != keep {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,14 +269,5 @@ mod tests {
         forget_installed(&dir);
         assert!(blocked.exists() && attempts.exists());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-/// Removes older downloads (and the one that installed this version).
-fn clean(dir: &Path, keep: &Path) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if entry.path() != keep {
-            let _ = std::fs::remove_file(entry.path());
-        }
     }
 }
