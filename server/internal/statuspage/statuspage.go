@@ -94,7 +94,7 @@ var all = map[string]texts{
 	},
 	"es": {
 		Title: "Servidor NuviraHub", Running: "El servidor está en marcha.", Version: "Versión",
-		ConnectTitle: "Conecta tus ordenadores", Install: "Instala la app NuviraHub en cada ordenador:", Download: "descarga",
+		ConnectTitle: "Conecta tus equipos", Install: "Instala la app NuviraHub en cada equipo:", Download: "descarga",
 		Enter: "En la app, abre", Settings: "Ajustes → Servidor", PortNote: "e introduce esta dirección:",
 		OutsideTitle: "Desde fuera de tu red",
 		Outside:      "Redirige el puerto 21116 UDP del router a esta máquina (y también TCP, para las redes que bloquean UDP), luego introduce en la app tu dirección pública o tu nombre de dominio.",
