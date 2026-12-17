@@ -2,7 +2,10 @@
 //! an agent running in the console session.
 //!
 //! The loop checks the active session every half second: at every change
-//! (disconnection, user switch) the agent is closed and restarted in the new one.
+//! (disconnection, user switch) the agent is asked to leave (it closes its
+//! sessions so that their viewers connect again), closed, and restarted in the
+//! new one. After a sign-out it is restarted once the sign-in screen's session
+//! takes the console.
 //! If the agent ends on its own it is restarted, waiting longer and longer if it
 //! keeps failing right away (up to 30 s).
 
@@ -247,7 +250,7 @@ fn run() -> Result<()> {
         if let Some(running) = &agent {
             if Some(running.session) != session {
                 info!("console session changed ({} → {session:?}): restarting the agent", running.session);
-                running.kill();
+                running.stop();
                 agent = None;
                 next_start = Instant::now();
                 continue;
@@ -337,7 +340,7 @@ fn run() -> Result<()> {
         }
     }
     if let Some(running) = agent {
-        running.kill();
+        running.stop();
     }
     Ok(())
 }

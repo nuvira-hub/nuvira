@@ -19,18 +19,62 @@
 //! sign-in screen's session before starting the agent there. A sign-out cancelled
 //! (an app that keeps it) sends `WM_ENDSESSION` with `wParam` false: nothing then.
 //! A restart or a shut-down (no `ENDSESSION_LOGOFF`) is left as it was.
+//!
+//! The service also stops its agent when the session to show changes (a user
+//! switch, a disconnection, Remote Desktop) and when it stops itself: it then
+//! signals the agent's event ([`LEAVE_EVENT`] and the process ID, created here
+//! by SYSTEM with the default security: only SYSTEM can signal it) and gives it
+//! a moment before ending it. The agent leaves the same way, with
+//! [`crate::ending::SIGNIN_LEFT`] at the sign-in screen (someone's desktop takes
+//! the console) and [`crate::ending::AGENT_RESTARTING`] otherwise. An older
+//! service ends the agent at once, as before.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tracing::{info, warn};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, ENDSESSION_LOGOFF, GetMessageW, MSG, RegisterClassW,
     TranslateMessage, WINDOW_EX_STYLE, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
 };
-use windows::core::w;
+use windows::core::{HSTRING, w};
+
+/// The name of the event by which the service asks its agent to leave, followed
+/// by the agent's process ID (the same in nuvira-service `launch`).
+pub(crate) const LEAVE_EVENT: &str = r"Global\nuvira-leave-";
+
+/// The service's agent: waits for its service to ask it to leave (see the module
+/// documentation).
+pub(crate) fn on_service_request() {
+    let name = HSTRING::from(format!("{LEAVE_EVENT}{}", std::process::id()));
+    let event = match unsafe { CreateEventW(None, true, false, &name) } {
+        Ok(event) => event,
+        Err(e) => {
+            warn!("the service cannot ask this agent to leave (it ends it at once): {e}");
+            return;
+        }
+    };
+    // HANDLE is not Send: it goes to the thread as a number. Never closed: it
+    // lives as long as the process.
+    let raw = event.0 as usize;
+    let spawned = std::thread::Builder::new().name("service-leave".into()).spawn(move || {
+        let event = windows::Win32::Foundation::HANDLE(raw as *mut core::ffi::c_void);
+        if unsafe { WaitForSingleObject(event, INFINITE) } == WAIT_OBJECT_0 {
+            let key = match crate::at_signin_screen() {
+                true => crate::ending::SIGNIN_LEFT,
+                false => crate::ending::AGENT_RESTARTING,
+            };
+            info!(key, "the service stops the agent: the sessions are closed first");
+            crate::LEAVE.ask(key);
+        }
+    });
+    if let Err(e) = spawned {
+        warn!("the service cannot ask this agent to leave: {e}");
+    }
+}
 
 /// How long the window holds `WM_ENDSESSION` while the agent closes its
 /// sessions and exits (`leave` waits up to 2 s for them); Windows ends the

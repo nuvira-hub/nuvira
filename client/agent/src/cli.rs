@@ -433,6 +433,12 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         if ipc && !crate::at_signin_screen() {
             crate::signout::watch();
         }
+        // Windows: its service asks it to leave before ending it (another session
+        // to show, the service stopping), the same way.
+        #[cfg(windows)]
+        if ipc {
+            crate::signout::on_service_request();
+        }
         let _commands = commands_tx;
         let result = crate::serve_via_server(config, opts, password, events_tx, commands_rx).await;
         // Asked to end and the sessions closed: at once, not after the runtime's
