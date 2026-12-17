@@ -199,7 +199,10 @@ mod tests {
         let after = start.elapsed();
         assert!(matches!(closed, quinn::ConnectionError::LocallyClosed), "{closed:?}");
         assert!(watch.fired());
-        assert!(after >= limit - Duration::from_millis(200) && after <= limit + CHECK_EVERY * 2, "{after:?}");
+        // Silence counts from the last packet, not from the cut: a keep-alive (every
+        // 2 s) can have come up to 2 s before it (seen 2.08 s on a macOS runner).
+        let earliest = limit - Duration::from_secs(2) - Duration::from_millis(200);
+        assert!(after >= earliest && after <= limit + CHECK_EVERY * 2, "{after:?}");
         let e = watch.result::<()>(Ok(())).unwrap_err();
         assert!(format!("{e:#}").contains("timed out"), "{e:#}");
         assert!(e.chain().any(|c| matches!(c.downcast_ref(), Some(quinn::ConnectionError::TimedOut))));
