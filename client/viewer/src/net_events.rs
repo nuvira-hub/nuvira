@@ -140,10 +140,15 @@ impl App {
                 self.adapt.display = 0;
                 // Back after a network loss: the next token comes with this session.
                 self.resuming = None;
-                if self.restarting.take().is_some() {
+                if let Some(since) = self.restarting.take() {
                     let rejoin = std::mem::take(&mut self.rejoin);
-                    info!("connected again after {}", rejoin.after());
-                    self.notice(&tf(rejoin.texts()[2], &[("agent", &self.shown())]), false);
+                    info!(
+                        waited_ms = since.elapsed().as_millis() as u64,
+                        "connected again after {}",
+                        rejoin.after()
+                    );
+                    let back = if rejoin.smooth() { rejoin.smooth_texts()[1] } else { rejoin.texts()[2] };
+                    self.notice(&tf(back, &[("agent", &self.shown())]), false);
                 }
                 if let Some((_, started)) = self.handover_after.as_mut() {
                     started.get_or_insert_with(Instant::now);
@@ -1039,13 +1044,22 @@ impl App {
             {
                 self.rejoin = Rejoin::of_reason(&reason).unwrap_or_default();
                 self.restarting = Some(Instant::now());
+                // The token goes with the password: a Windows agent hands the
+                // session over to the next one (a sign-out, a sign-in at the
+                // sign-in screen), which reopens it as after a network loss, also
+                // when it was let in with the temporary password and a
+                // confirmation that nobody can give again there. Other agents
+                // check the password as before.
+                if matches!(self.rejoin, Rejoin::SignIn | Rejoin::Agent) {
+                    self.resuming = self.resume_token.take();
+                }
                 self.wait_for_restart(&reason, self.rejoin.timing().0);
             }
             NetEvent::Disconnected { reason, retry, .. }
                 if retry && self.restarting.is_some_and(|since| since.elapsed() < self.rejoin.timing().2) =>
             {
                 // A restart: the first time the computer has only just started going down.
-                let first = self.input.is_some() && self.notice.is_none();
+                let first = self.input.is_some() && self.notice.is_none() && !self.rejoin.smooth();
                 let waited = self.restarting.map_or(Duration::ZERO, |since| since.elapsed());
                 let rate_limited = reason == t("server.rate_limited");
                 self.wait_for_restart(&reason, self.rejoin.pause(first, waited, rate_limited));

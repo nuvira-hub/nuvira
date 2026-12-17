@@ -369,6 +369,11 @@ impl Gate<'_> {
             return None;
         }
         let now = Instant::now();
+        // Windows: handed over by the agent that left after this one started.
+        #[cfg(windows)]
+        if ctx.unattended {
+            ctx.resume.adopt(&ctx.access_dir, now, std::time::SystemTime::now());
+        }
         let back = match ctx.resume.take(&self.request.viewer_id, self.viewer_key.as_ref(), &auth.resume, now)
         {
             Ok(back) => back,

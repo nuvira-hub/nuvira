@@ -71,6 +71,31 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
 - Not offered: sessions on the local network without the server (no server to
   vouch for the device: the window closes at the loss as before), terminal-only
   sessions, guests of a shared session, agents and viewers older than this.
+- **Windows sign-out and user switch** (2026-12-17): the agent of the session
+  that ends closes its sessions with `@agent.agent_restarting` (not as a loss)
+  and keeps the tokens of its first viewers as after a loss; it writes them to
+  `%ProgramData%\nuvira\resume-handover.json` (the token's SHA-256 only, never
+  the token), and the next service agent reads and deletes that file at its
+  start. The window, told the agent restarts, connects again with `Auth.resume`
+  and its password, so a session confirmed by the person (temporary password)
+  comes back on the sign-in screen and again on the desktop after the next
+  sign-in, within the 2 minutes, without a new confirmation. Linux and macOS
+  agents do not hand tokens over (their sign-out restarts the agent in another
+  way): there the password is checked as before.
+- **Planned handovers without "connection lost"** (2026-12-17): after
+  `@agent.agent_restarting` or `@agent.signin_left` the window keeps the last
+  frame, shows a short note in the toolbar ("One moment: {agent} is changing
+  session…", "Opening the desktop of {agent}…") and connects again in the
+  background, first after 300 ms, then every second; the error appears only if
+  that fails for 2 minutes (3 after a sign-in). On Windows the service starts the
+  next agent before the previous one leaves (switch user, sign-in at the sign-in
+  screen), so the picture stops for under a second through the server. The
+  sign-in screen's agent, ended by Windows about 0.7 s after a switch back,
+  writes the handover at the start of its leave, and the next agent also takes a
+  handover written after its own start (at the first `Auth.resume`). On the
+  local network without the server there is no token: the permanent password
+  comes back by itself, a temporary password needs a new confirmation. See
+  [14](14-phase3-service.md).
 - **The web client** (NuviraHub Pro) does the same since 2026-12-04: token kept
   in its WebAssembly, its own 10 s watch, attempts every 2 s for 2 minutes, the
   notice in the page ([28-web-client.md](28-web-client.md)).

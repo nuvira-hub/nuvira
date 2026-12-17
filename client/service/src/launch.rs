@@ -36,11 +36,29 @@ use windows::Win32::System::RemoteDesktop::{
     WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW, WTSQueryUserToken, WTSUserName,
 };
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess,
-    OpenProcessToken, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOW,
-    TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessAsUserW, EVENT_MODIFY_STATE, GetCurrentProcess,
+    GetExitCodeProcess, OpenEventW, OpenProcessToken, PROCESS_INFORMATION, ResumeThread,
+    STARTF_USESTDHANDLES, STARTUPINFOW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent, TerminateProcess,
+    WaitForSingleObject,
 };
 use windows::core::{HSTRING, PWSTR};
+
+/// The name of the event by which the agent is asked to leave, followed by its
+/// process ID (the same in nuvira-agent `signout`).
+const LEAVE_EVENT: &str = r"Global\nuvira-leave-";
+
+/// The event an agent sets once registered on its server, followed by its
+/// process ID (the same in nuvira-agent `signout`): the next agent is ready.
+const READY_EVENT: &str = r"Global\nuvira-ready-";
+
+/// The event by which an agent is told that the next one is starting, followed
+/// by its process ID (the same in nuvira-agent `signout`): it keeps its sessions
+/// but does not register again once the next one took its place on the server.
+const SUCCESSOR_EVENT: &str = r"Global\nuvira-successor-";
+
+/// How long an agent asked to leave has before it is ended: it waits up to 2 s
+/// for its sessions to close.
+const LEAVE_GRACE: Duration = Duration::from_millis(2500);
 
 /// Session to show: see the module documentation. `None` during a user switch.
 pub fn active_session() -> Option<u32> {
@@ -91,7 +109,7 @@ fn session_info(id: u32, class: windows::Win32::System::RemoteDesktop::WTS_INFO_
     Some(data)
 }
 
-fn has_user(id: u32) -> bool {
+pub fn has_user(id: u32) -> bool {
     // A UTF-16 string: more than its terminating zero means a name.
     session_info(id, WTSUserName).is_some_and(|name| name.len() > 2)
 }
@@ -134,10 +152,14 @@ impl Job {
 
 pub struct AgentProcess {
     process: Owned,
+    pid: u32,
     /// Its own job, closed with it (see the module documentation).
     _job: Job,
     pub session: u32,
     pub started: Instant,
+    /// Nobody was signed in to its session when it started: the sign-in
+    /// screen's agent.
+    pub signin: bool,
 }
 
 impl AgentProcess {
@@ -192,7 +214,14 @@ impl AgentProcess {
             return Err(e).context("AssignProcessToJobObject");
         }
         unsafe { ResumeThread(thread.0) };
-        Ok(Self { process, _job: job, session, started: Instant::now() })
+        Ok(Self {
+            process,
+            pid: info.dwProcessId,
+            _job: job,
+            session,
+            started: Instant::now(),
+            signin: !has_user(session),
+        })
     }
 
     /// Waits up to `timeout` for the agent to end; returns its exit code.
@@ -208,6 +237,43 @@ impl AgentProcess {
     pub fn kill(&self) {
         let _ = unsafe { TerminateProcess(self.process.0, 1) };
         self.wait(Duration::from_secs(5));
+    }
+
+    /// Registered on its server ([`READY_EVENT`]); an older agent never says so.
+    pub fn ready(&self) -> bool {
+        let name = HSTRING::from(format!("{READY_EVENT}{}", self.pid));
+        match unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) } {
+            Ok(event) => {
+                let event = Owned(event);
+                (unsafe { WaitForSingleObject(event.0, 0) }) == WAIT_OBJECT_0
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Tells the agent that the next one is starting ([`SUCCESSOR_EVENT`]).
+    pub fn succeeded(&self) {
+        let name = HSTRING::from(format!("{SUCCESSOR_EVENT}{}", self.pid));
+        if let Ok(event) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &name) } {
+            let event = Owned(event);
+            let _ = unsafe { SetEvent(event.0) };
+        }
+    }
+
+    /// Asks the agent to leave (its event, `LEAVE_EVENT` and its process ID):
+    /// it closes its sessions with the reason that makes their viewers connect
+    /// again to the next agent, and hands the session over to it. Ended after
+    /// [`LEAVE_GRACE`] if still running, at once if it has no such event (an
+    /// older agent).
+    pub fn stop(&self) {
+        let name = HSTRING::from(format!("{LEAVE_EVENT}{}", self.pid));
+        if let Ok(event) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &name) } {
+            let event = Owned(event);
+            if unsafe { SetEvent(event.0) }.is_ok() && self.wait(LEAVE_GRACE).is_some() {
+                return;
+            }
+        }
+        self.kill();
     }
 }
 

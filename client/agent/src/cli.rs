@@ -419,12 +419,32 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
                         break;
                     }
                 }
+                // The service starts the person's agent and asks this one to
+                // leave once it is ready (`signout`), which keeps the picture
+                // until then; this is for a service that does not.
+                if ipc {
+                    info!("someone signed in: the service starts the person's agent");
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                }
                 info!("someone signed in: the sign-in screen's agent ends, its service starts it again");
                 crate::LEAVE_EXIT.store(crate::ending::SIGNED_IN_EXIT, std::sync::atomic::Ordering::Relaxed);
                 crate::LEAVE.ask(crate::ending::SIGNIN_LEFT);
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(3), crate::LEAVE.done()).await;
                 std::process::exit(crate::LEAVE_EXIT.load(std::sync::atomic::Ordering::Relaxed));
             });
+        }
+        // Windows: the person signing out, seen by the service's agent of their
+        // session; its sessions are closed with `AGENT_RESTARTING` (the viewers
+        // connect again to the sign-in screen's agent) and it ends.
+        #[cfg(windows)]
+        if ipc && !crate::at_signin_screen() {
+            crate::signout::watch();
+        }
+        // Windows: its service asks it to leave before ending it (another session
+        // to show, the service stopping), the same way.
+        #[cfg(windows)]
+        if ipc {
+            crate::signout::on_service_request();
         }
         let _commands = commands_tx;
         let result = crate::serve_via_server(config, opts, password, events_tx, commands_rx).await;

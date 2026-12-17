@@ -45,6 +45,8 @@ pub mod reverse;
 mod session_stats;
 mod shared;
 mod signalling;
+#[cfg(windows)]
+mod signout;
 mod switches;
 mod system;
 mod terminal;
@@ -717,6 +719,12 @@ pub(crate) fn at_signin_screen() -> bool {
     SIGNIN_SCREEN.load(Ordering::Relaxed)
 }
 
+/// Windows: the service started the agent that takes this one's place (a user
+/// switch, someone signing in to the sign-in screen's session): once it took the
+/// ID on the server this agent does not register again, it only serves its
+/// sessions until the service asks it to leave (`signout`).
+pub(crate) static SUCCEEDED: AtomicBool = AtomicBool::new(false);
+
 /// The exit code of an agent that left ([`LEAVE`]): 0 after its service's SIGTERM,
 /// the restart code when the leave came from [`leave_and_restart`].
 pub(crate) static LEAVE_EXIT: AtomicI32 = AtomicI32::new(0);
@@ -772,6 +780,18 @@ pub(crate) async fn end_requested(ctx: &SessionContext) {
 async fn leave(ctx: &SessionContext, key: &'static str) {
     info!(sessions = ctx.attempts.load(Ordering::Relaxed), "the agent ends: its sessions are closed first");
     *ctx.leaving.lock().expect("leaving") = Some(key);
+    // Windows: the record for the next agent is written before the sessions are
+    // closed. The sign-in screen's session is closed by Windows less than a
+    // second after the person's session takes the console (a user switch and
+    // back), often before the end of the session is processed.
+    #[cfg(windows)]
+    if ctx.unattended {
+        // Also a session lost a moment ago on the network, still waiting for its viewer.
+        ctx.resume.lost_now(Instant::now());
+        if ctx.resume.hand_over(&ctx.access_dir, Instant::now(), std::time::SystemTime::now()) {
+            info!("the session can be reopened by its viewer on the agent that comes next");
+        }
+    }
     ctx.end_session.notify_waiters();
     let deadline = Instant::now() + LEAVE_WAIT;
     while ctx.attempts.load(Ordering::Relaxed) > 0 && Instant::now() < deadline {
@@ -805,6 +825,11 @@ pub async fn serve_via_server(
     .await??;
     let identity = Arc::new(identity);
     let permissions = Permissions::load();
+    let access_dir = opts
+        .identity_path
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(nuvira_transport::identity::data_dir);
     let ctx = Arc::new(SessionContext {
         config,
         password,
@@ -823,7 +848,12 @@ pub async fn serve_via_server(
         hosts: Default::default(),
         shared: Mutex::new(None),
         handover: Mutex::new(None),
-        resume: Default::default(),
+        // Windows: the session of the service's agent that left a moment ago (a
+        // sign-out, a sign-in at the sign-in screen), for its viewer (`resume`).
+        resume: match cfg!(windows) && opts.unattended {
+            true => resume::Resumes::taken_over(&access_dir, Instant::now(), std::time::SystemTime::now()),
+            false => Default::default(),
+        },
         policy: Default::default(),
         support_ticket: Mutex::new(None),
         support_request: Mutex::new(None),
@@ -842,11 +872,7 @@ pub async fn serve_via_server(
         lock_asked: AtomicBool::new(false),
         idle_minutes: AtomicU32::new(permissions.idle_minutes),
         mic_muted: tokio::sync::watch::channel(false).0,
-        access_dir: opts
-            .identity_path
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(nuvira_transport::identity::data_dir),
+        access_dir,
         last_code_step: AtomicU64::new(0),
         wrong_codes: Mutex::new(Vec::new()),
         guesses: Mutex::new(Default::default()),
@@ -892,6 +918,10 @@ pub async fn serve_via_server(
                 opts.server_key.or_else(|| nuvira_transport::signal::known_server::get(&opts.server_name));
             match signal_loop(&ctx, &opts, &identity, server, expected, &mut commands).await {
                 Ok(()) => return Ok(()),
+                Err(_) if SUCCEEDED.load(Ordering::Relaxed) => {
+                    info!("the next agent took the ID on the server: no registration again");
+                    std::future::pending::<()>().await;
+                }
                 Err(e) if e.is::<signalling::BackToUdp>() => {
                     back_to_udp = true;
                     continue;

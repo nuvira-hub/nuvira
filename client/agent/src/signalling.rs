@@ -142,6 +142,8 @@ pub(crate) async fn signal_loop(
     }
     let id = signal.device_id.clone();
     info!("registered on {}: ID {} {} {}", opts.server_name, &id[..3], &id[3..6], &id[6..]);
+    #[cfg(windows)]
+    crate::signout::registered();
     // The relay's address of the other IP family (IPv6 next to IPv4), for the
     // direct path of the sessions: resolved at every connection to the server.
     let relay_alt = match signal.transport {
@@ -648,14 +650,31 @@ pub(crate) fn after_session(
     }
     // A first viewer's session whose connection was lost can be reopened by its
     // viewer for a while, with its token; any other end makes the token worthless.
+    // On Windows, so can a session closed because the agent leaves (a sign-out, a
+    // sign-in at the sign-in screen): the record goes to the next agent
+    // (`resume`), and the viewer comes back to it with its token.
     if outcome.claimed {
-        let lost = reopen::Ended::of(&result) == reopen::Ended::Lost;
+        let leaving = cfg!(windows) && ctx.leaving.lock().expect("leaving").is_some();
+        let lost = leaving || reopen::Ended::of(&result) == reopen::Ended::Lost;
         if ctx.resume.ended(&session_id, lost, std::time::Instant::now()) {
             info!(
                 session_id,
+                leaving,
                 valid_s = crate::resume::RESUME_VALID.as_secs(),
                 "connection lost: the viewer can reconnect to this session without a new confirmation for a while"
             );
+            // At once: at a sign-out Windows ends the agent about half a second
+            // after telling it.
+            if leaving
+                && ctx.unattended
+                && ctx.resume.hand_over(
+                    &ctx.access_dir,
+                    std::time::Instant::now(),
+                    std::time::SystemTime::now(),
+                )
+            {
+                info!("the session can be reopened by its viewer on the agent that comes next");
+            }
         }
     }
     // The counters are reset when the session is claimed: a guest's

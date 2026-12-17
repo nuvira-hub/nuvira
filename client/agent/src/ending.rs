@@ -111,10 +111,18 @@ pub(crate) const SIGNIN_LEFT: &str = "@agent.signin_left";
 #[cfg(windows)]
 pub(crate) const SIGNED_IN_EXIT: i32 = 75;
 
+/// Windows: the exit code of the agent of a person's session when the person
+/// signed out (`signout`): its service waits for the sign-in screen's session
+/// before starting the agent again (nuvira-service `scm`, which has the same
+/// number), instead of starting it in the session that is ending.
+#[cfg(windows)]
+pub(crate) const SIGNED_OUT_EXIT: i32 = 76;
+
 /// The agent of a person's session is stopped by its service (SIGTERM): started
 /// again (at a sign-in the desktop's autostart restarts the one the system
 /// service started a moment before), or replaced by the sign-in screen's after a
-/// sign-out. The close reason of its sessions for the same viewers.
+/// sign-out (on Windows the agent sees the sign-out itself, `signout`). The close
+/// reason of its sessions for the same viewers.
 pub(crate) const AGENT_RESTARTING: &str = "@agent.agent_restarting";
 
 /// The close reason of a session ended because the agent ends with `key`
