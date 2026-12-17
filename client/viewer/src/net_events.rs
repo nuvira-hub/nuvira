@@ -1031,6 +1031,15 @@ impl App {
             {
                 self.rejoin = Rejoin::of_reason(&reason).unwrap_or_default();
                 self.restarting = Some(Instant::now());
+                // The token goes with the password: a Windows agent hands the
+                // session over to the next one (a sign-out, a sign-in at the
+                // sign-in screen), which reopens it as after a network loss, also
+                // when it was let in with the temporary password and a
+                // confirmation that nobody can give again there. Other agents
+                // check the password as before.
+                if matches!(self.rejoin, Rejoin::SignIn | Rejoin::Agent) {
+                    self.resuming = self.resume_token.take();
+                }
                 self.wait_for_restart(&reason, self.rejoin.timing().0);
             }
             NetEvent::Disconnected { reason, retry, .. }

@@ -31,6 +31,28 @@ const DBG_TERMINATE_PROCESS: u32 = 0x4001_0004;
 /// Exit code of the sign-in screen's agent when someone signed in to its session
 /// (`SIGNED_IN_EXIT` in nuvira-agent): started again at once, for that person.
 const AGENT_SIGNED_IN: u32 = 75;
+/// Exit code of the agent of a person's session when the person signed out
+/// (`SIGNED_OUT_EXIT` in nuvira-agent): started again once the sign-in screen's
+/// session takes the console ([`SessionEnding`]).
+const AGENT_SIGNED_OUT: u32 = 76;
+
+/// The session of an agent that ended with it (a sign-out, or closed by Windows):
+/// the agent is not started there again while it is still the one to show, for
+/// up to `wait` (Windows creates the sign-in screen's session once the old one
+/// is gone: an agent started in the old one was closed again by Windows a moment
+/// later, and the next one came 3 s after that).
+struct SessionEnding {
+    session: u32,
+    since: Instant,
+    wait: Duration,
+}
+
+impl SessionEnding {
+    /// Whether to wait before starting the agent in `session` at `now`.
+    fn holds(&self, session: u32, now: Instant) -> bool {
+        session == self.session && now.saturating_duration_since(self.since) < self.wait
+    }
+}
 
 static STOP: AtomicBool = AtomicBool::new(false);
 static STATUS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -219,6 +241,7 @@ fn run() -> Result<()> {
     let mut agent: Option<AgentProcess> = None;
     let mut backoff = Duration::from_secs(1);
     let mut next_start = Instant::now();
+    let mut ending: Option<SessionEnding> = None;
     while !STOP.load(Ordering::Relaxed) {
         let session = crate::launch::active_session();
         if let Some(running) = &agent {
@@ -237,13 +260,33 @@ fn run() -> Result<()> {
                     next_start = Instant::now();
                     continue;
                 }
+                if code == AGENT_SIGNED_OUT {
+                    info!(
+                        "the person signed out of session {}: the agent starts again on the sign-in screen",
+                        running.session
+                    );
+                    ending = Some(SessionEnding {
+                        session: running.session,
+                        since: Instant::now(),
+                        wait: Duration::from_secs(20),
+                    });
+                    agent = None;
+                    backoff = Duration::from_secs(1);
+                    next_start = Instant::now();
+                    continue;
+                }
                 if code == DBG_TERMINATE_PROCESS {
                     // Closed by Windows: end of the session or shutdown, which closes the sessions
                     // before stopping the services. It is not a crash: if it is a shutdown the stop
                     // comes shortly, otherwise it starts again in the new session.
                     info!("agent closed by Windows (end of session or shutdown)");
+                    ending = Some(SessionEnding {
+                        session: running.session,
+                        since: Instant::now(),
+                        wait: Duration::from_secs(10),
+                    });
                     agent = None;
-                    next_start = Instant::now() + Duration::from_secs(3);
+                    next_start = Instant::now() + Duration::from_secs(1);
                     continue;
                 }
                 let lived = running.started.elapsed();
@@ -262,6 +305,19 @@ fn run() -> Result<()> {
                 next_start = Instant::now() + backoff;
             }
             continue;
+        }
+        if let (Some(session), Some(e)) = (session, &ending) {
+            if e.holds(session, Instant::now()) {
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            if session == e.session {
+                warn!(
+                    session,
+                    "the session that was ending is still the one to show: the agent starts there"
+                );
+            }
+            ending = None;
         }
         match session {
             Some(session) if Instant::now() >= next_start => {
@@ -284,4 +340,19 @@ fn run() -> Result<()> {
         running.kill();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only the session that is ending, and only for a while.
+    #[test]
+    fn waits_for_the_next_session() {
+        let since = Instant::now();
+        let e = SessionEnding { session: 3, since, wait: Duration::from_secs(20) };
+        assert!(e.holds(3, since + Duration::from_secs(5)));
+        assert!(!e.holds(4, since + Duration::from_secs(1)), "the sign-in screen's session");
+        assert!(!e.holds(3, since + Duration::from_secs(20)), "not for ever");
+    }
 }

@@ -11,10 +11,20 @@
 //! end, or once another session started, the token is worthless.
 //!
 //! One record at a time: the computer has one first viewer. The token is 32
-//! random bytes (256 bits), compared in constant time, never logged.
+//! random bytes (256 bits), compared in constant time, never logged; only its
+//! SHA-256 is kept.
+//!
+//! Windows: the service's agent that leaves because the person signs out (or the
+//! sign-in screen's, because someone signed in) hands its record over to the
+//! agent that takes the ID next ([`Resumes::hand_over`], [`Resumes::taken_over`],
+//! in the service's folder): the viewer, back with its token
+//! ("@agent.agent_restarting", "@agent.signin_left"), gets its session again on
+//! the sign-in screen or the new desktop as after a network loss, also when it
+//! was let in with the temporary password and the person's confirmation.
 
+use std::path::Path;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::switches;
 
@@ -55,7 +65,8 @@ struct Entry {
     session_id: String,
     viewer_id: String,
     viewer_key: [u8; 32],
-    token: String,
+    /// SHA-256 of the token, in hexadecimal.
+    token_hash: String,
     access: &'static str,
     profile_off: u16,
     /// What the person at the PC switches off: read at the loss.
@@ -68,6 +79,22 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct Resumes {
     slot: Mutex<Option<Entry>>,
+}
+
+/// The file, in the service's folder, of the record handed over to the next
+/// agent ([`Resumes::hand_over`]).
+#[cfg_attr(not(windows), allow(dead_code))]
+const HANDOVER_FILE: &str = "resume-handover.json";
+
+/// How a session can have been let in (`Gate`'s access), as the next agent
+/// reads it back from the record handed over.
+#[cfg_attr(not(windows), allow(dead_code))]
+const ACCESSES: &[&str] =
+    &["permanent", "profile", "confirmed", "temporary", "support", "handover", "reconnect"];
+
+/// SHA-256 of a token, in hexadecimal: what is kept and compared.
+fn token_hash(token: &str) -> String {
+    nuvira_secret::hex(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref())
 }
 
 /// 32 bytes from the system's random generator, in hexadecimal.
@@ -94,7 +121,7 @@ impl Resumes {
             session_id: session_id.to_string(),
             viewer_id: viewer_id.to_string(),
             viewer_key,
-            token: token.clone(),
+            token_hash: token_hash(&token),
             access,
             profile_off,
             off: Some(off),
@@ -120,6 +147,65 @@ impl Resumes {
         true
     }
 
+    /// The agent leaves (Windows, see the module documentation): the session
+    /// lost meanwhile, if any, is written to `dir` for the agent that takes the
+    /// ID next. A record left there before is removed in any case. `true` when
+    /// one was written.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn hand_over(&self, dir: &Path, now: Instant, wall: SystemTime) -> bool {
+        let path = dir.join(HANDOVER_FILE);
+        let _ = std::fs::remove_file(&path);
+        let slot = self.slot.lock().expect("resume");
+        let Some(entry) = slot.as_ref() else { return false };
+        let Some((at, off)) = entry.lost else { return false };
+        let age = now.saturating_duration_since(at);
+        let Some(lost_at) = wall.checked_sub(age).filter(|_| age < RESUME_VALID) else { return false };
+        let lost_ms = lost_at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let record = serde_json::json!({
+            "session_id": entry.session_id,
+            "viewer_id": entry.viewer_id,
+            "viewer_key": nuvira_secret::hex(&entry.viewer_key),
+            "token_hash": entry.token_hash,
+            "access": entry.access,
+            "profile_off": entry.profile_off,
+            "off": off,
+            "lost_unix_ms": lost_ms,
+        });
+        std::fs::write(&path, record.to_string()).is_ok()
+    }
+
+    /// At the start of the service's agent: the record the agent that left a
+    /// moment ago handed over ([`Resumes::hand_over`]), its file removed; none
+    /// when there is no file, it does not read, or the loss is [`RESUME_VALID`]
+    /// old already.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn taken_over(dir: &Path, now: Instant, wall: SystemTime) -> Self {
+        let path = dir.join(HANDOVER_FILE);
+        let text = std::fs::read_to_string(&path);
+        let _ = std::fs::remove_file(&path);
+        let entry =
+            text.ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| {
+                let text = |k: &str| v.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
+                let number = |k: &str| v.get(k).and_then(serde_json::Value::as_u64);
+                let lost_at = SystemTime::UNIX_EPOCH + Duration::from_millis(number("lost_unix_ms")?);
+                // A clock put back makes the age negative: not taken either.
+                let age = wall.duration_since(lost_at).ok().filter(|age| *age < RESUME_VALID)?;
+                let key: [u8; 32] = nuvira_secret::unhex(&text("viewer_key")?)?.try_into().ok()?;
+                let access = text("access")?;
+                Some(Entry {
+                    session_id: text("session_id")?,
+                    viewer_id: text("viewer_id")?,
+                    viewer_key: key,
+                    token_hash: text("token_hash")?,
+                    access: ACCESSES.iter().copied().find(|a| *a == access)?,
+                    profile_off: u16::try_from(number("profile_off")?).ok()?,
+                    off: None,
+                    lost: Some((now.checked_sub(age)?, u16::try_from(number("off")?).ok()?)),
+                })
+            });
+        Self { slot: Mutex::new(entry) }
+    }
+
     /// Whether `viewer_id`'s own session is the one in progress, its end not
     /// seen yet: the viewer came back before the agent noticed the loss.
     pub(crate) fn still_running(&self, viewer_id: &str) -> bool {
@@ -141,7 +227,7 @@ impl Resumes {
     ) -> Result<Resumed, Refused> {
         let mut slot = self.slot.lock().expect("resume");
         let Some(entry) = slot.as_ref() else { return Err(Refused::Unknown) };
-        if !crate::same_secret(token, &entry.token) {
+        if !crate::same_secret(&token_hash(token), &entry.token_hash) {
             return Err(Refused::Unknown);
         }
         let Some((at, off)) = entry.lost else { return Err(Refused::NotLost) };
@@ -264,5 +350,72 @@ mod tests {
         r.ended("s1", true, t0);
         assert_eq!(r.take("111", Some(&KEY), &old, t0), Err(Refused::Unknown), "replaced");
         assert!(r.take("111", Some(&KEY), &new, t0).is_ok());
+    }
+
+    fn handover_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nuvira-resume-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The agent that leaves hands the lost session over; the next one reopens
+    /// it once for the same viewer, with its access and what was switched off.
+    /// The file goes with the first read, and it never holds the token.
+    #[test]
+    fn handed_over_to_the_next_agent() {
+        let dir = handover_dir("next");
+        let r = Resumes::default();
+        let (token, switches) = issued(&r);
+        let (t0, wall) = (Instant::now(), SystemTime::now());
+        switches.set(switches::FILES, false);
+        r.ended("s1", true, t0);
+        assert!(r.hand_over(&dir, t0 + Duration::from_secs(1), wall));
+        let text = std::fs::read_to_string(dir.join(HANDOVER_FILE)).unwrap();
+        assert!(!text.contains(&token), "only the token's hash is written");
+        let next = Resumes::taken_over(&dir, Instant::now(), wall + Duration::from_secs(5));
+        assert!(!dir.join(HANDOVER_FILE).exists(), "read once");
+        assert_eq!(next.take("111", Some(&OTHER_KEY), &token, Instant::now()), Err(Refused::WrongViewer));
+        assert_eq!(next.take("111", Some(&KEY), "00", Instant::now()), Err(Refused::Unknown));
+        let back = next.take("111", Some(&KEY), &token, Instant::now()).expect("reopened");
+        assert_eq!(
+            back,
+            Resumed { access: "confirmed", profile_off: 0, off: switches::FILES, session_id: "s1".into() }
+        );
+        assert_eq!(
+            Resumes::taken_over(&dir, Instant::now(), wall).take("111", Some(&KEY), &token, Instant::now()),
+            Err(Refused::Unknown)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nothing is handed over for a session in progress or ended otherwise, and
+    /// an older record goes; a record read later than two minutes after the loss
+    /// (or before it, a clock put back) is not taken.
+    #[test]
+    fn only_a_fresh_lost_session_is_handed_over() {
+        let dir = handover_dir("fresh");
+        let r = Resumes::default();
+        let (token, _s) = issued(&r);
+        let (t0, wall) = (Instant::now(), SystemTime::now());
+        std::fs::write(dir.join(HANDOVER_FILE), "{}").unwrap();
+        assert!(!r.hand_over(&dir, t0, wall), "still running");
+        assert!(!dir.join(HANDOVER_FILE).exists(), "the older record removed");
+        r.ended("s1", true, t0);
+        assert!(!r.hand_over(&dir, t0 + RESUME_VALID, wall), "too old already");
+        assert!(r.hand_over(&dir, t0, wall));
+        let late = Resumes::taken_over(&dir, Instant::now(), wall + RESUME_VALID);
+        assert_eq!(late.take("111", Some(&KEY), &token, Instant::now()), Err(Refused::Unknown));
+        assert!(r.hand_over(&dir, t0, wall));
+        let early = Resumes::taken_over(&dir, Instant::now(), wall - Duration::from_secs(10));
+        assert_eq!(early.take("111", Some(&KEY), &token, Instant::now()), Err(Refused::Unknown));
+        // Expires two minutes after the loss, not after the hand-over.
+        assert!(r.hand_over(&dir, t0, wall));
+        let now = Instant::now();
+        let next = Resumes::taken_over(&dir, now, wall + Duration::from_secs(100));
+        assert_eq!(
+            next.take("111", Some(&KEY), &token, now + Duration::from_secs(20)),
+            Err(Refused::Expired)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

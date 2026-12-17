@@ -45,6 +45,8 @@ pub mod reverse;
 mod session_stats;
 mod shared;
 mod signalling;
+#[cfg(windows)]
+mod signout;
 mod switches;
 mod system;
 mod terminal;
@@ -779,6 +781,13 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
     }
     // The close of a direct connection on the local network is not waited for.
     tokio::time::sleep(Duration::from_millis(100)).await;
+    // Windows: the session closed is the next agent's to reopen (`resume`).
+    #[cfg(windows)]
+    if ctx.unattended
+        && ctx.resume.hand_over(&ctx.access_dir, Instant::now(), std::time::SystemTime::now())
+    {
+        info!("the session can be reopened by its viewer on the agent that comes next");
+    }
 }
 
 /// Registers the device with nuvira-server and accepts the incoming sessions.
@@ -805,6 +814,11 @@ pub async fn serve_via_server(
     .await??;
     let identity = Arc::new(identity);
     let permissions = Permissions::load();
+    let access_dir = opts
+        .identity_path
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(nuvira_transport::identity::data_dir);
     let ctx = Arc::new(SessionContext {
         config,
         password,
@@ -823,7 +837,12 @@ pub async fn serve_via_server(
         hosts: Default::default(),
         shared: Mutex::new(None),
         handover: Mutex::new(None),
-        resume: Default::default(),
+        // Windows: the session of the service's agent that left a moment ago (a
+        // sign-out, a sign-in at the sign-in screen), for its viewer (`resume`).
+        resume: match cfg!(windows) && opts.unattended {
+            true => resume::Resumes::taken_over(&access_dir, Instant::now(), std::time::SystemTime::now()),
+            false => Default::default(),
+        },
         policy: Default::default(),
         support_ticket: Mutex::new(None),
         support_request: Mutex::new(None),
@@ -842,11 +861,7 @@ pub async fn serve_via_server(
         lock_asked: AtomicBool::new(false),
         idle_minutes: AtomicU32::new(permissions.idle_minutes),
         mic_muted: tokio::sync::watch::channel(false).0,
-        access_dir: opts
-            .identity_path
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(nuvira_transport::identity::data_dir),
+        access_dir,
         last_code_step: AtomicU64::new(0),
         wrong_codes: Mutex::new(Vec::new()),
         guesses: Mutex::new(Default::default()),

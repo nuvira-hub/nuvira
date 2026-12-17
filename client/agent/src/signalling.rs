@@ -648,11 +648,16 @@ pub(crate) fn after_session(
     }
     // A first viewer's session whose connection was lost can be reopened by its
     // viewer for a while, with its token; any other end makes the token worthless.
+    // On Windows, so can a session closed because the agent leaves (a sign-out, a
+    // sign-in at the sign-in screen): the record goes to the next agent
+    // (`resume`), and the viewer comes back to it with its token.
     if outcome.claimed {
-        let lost = reopen::Ended::of(&result) == reopen::Ended::Lost;
+        let leaving = cfg!(windows) && ctx.leaving.lock().expect("leaving").is_some();
+        let lost = leaving || reopen::Ended::of(&result) == reopen::Ended::Lost;
         if ctx.resume.ended(&session_id, lost, std::time::Instant::now()) {
             info!(
                 session_id,
+                leaving,
                 valid_s = crate::resume::RESUME_VALID.as_secs(),
                 "connection lost: the viewer can reconnect to this session without a new confirmation for a while"
             );

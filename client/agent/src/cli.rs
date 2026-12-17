@@ -426,6 +426,13 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
                 std::process::exit(crate::LEAVE_EXIT.load(std::sync::atomic::Ordering::Relaxed));
             });
         }
+        // Windows: the person signing out, seen by the service's agent of their
+        // session; its sessions are closed with `AGENT_RESTARTING` (the viewers
+        // connect again to the sign-in screen's agent) and it ends.
+        #[cfg(windows)]
+        if ipc && !crate::at_signin_screen() {
+            crate::signout::watch();
+        }
         let _commands = commands_tx;
         let result = crate::serve_via_server(config, opts, password, events_tx, commands_rx).await;
         // Asked to end and the sessions closed: at once, not after the runtime's
