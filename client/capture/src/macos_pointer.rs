@@ -44,7 +44,16 @@ pub fn location() -> Option<(f64, f64)> {
 
 /// The pointer's shape drawn at `scale` pixels per point (2 on Retina screens):
 /// width, height, hot spot and straight (not premultiplied) BGRA.
+///
+/// Read 20 times a second on the capture thread, which has no autorelease pool
+/// of its own: AppKit's autoreleased images (an `NSBitmapImageRep` and its
+/// `CGImage` per call) piled up there, ~9 MB/s for a whole session, until the
+/// thread ended (a 2 GB footprint peak was seen). Each read drains its own pool.
 pub fn shape(scale: f64) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
+    objc2::rc::autoreleasepool(|_| shape_in_pool(scale))
+}
+
+fn shape_in_pool(scale: f64) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
     #[allow(deprecated)]
     let pointer = NSCursor::currentSystemCursor()?;
     let image = pointer.image();
