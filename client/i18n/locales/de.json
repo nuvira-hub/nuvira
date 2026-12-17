@@ -113,7 +113,9 @@
   "connect.no_saved_password": "Für diesen Eintrag ist kein Passwort gespeichert: Gib es ein und klicke auf Verbinden.",
 
   "address_book.title": "Adressbuch",
-  "address_book.search": "Name, Firma, ID suchen…",
+  "address_book.book_name": "Name im Adressbuch",
+  "address_book.computer_name": "Computername",
+  "address_book.search": "Namen, Firma, ID suchen…",
   "address_book.new": "Neuer Eintrag",
   "address_book.reload": "Aktualisieren",
   "address_book.login_hint": "Melde dich mit deinem Konto an, um die auf dem NuviraHub-Server gespeicherten Computer zu sehen.",

@@ -445,7 +445,8 @@ function render(state) {
   const session = state.session;
   $("session-strip").classList.toggle("hidden", !session);
   if (session) {
-    const who = session.viewer_name || formatId(session.viewer_id);
+    // Its name in a book first (address-book.js), then its own.
+    const who = peerLabel(session.viewer_id, session.viewer_name) || formatId(session.viewer_id);
     const path = t(session.direct ? "session.direct" : "session.relay");
     const guests = (session.guests ?? []).map((g) => (/^\d+$/.test(g) ? formatId(g) : g));
     const key = session.no_screen ? "session.strip_no_screen"
@@ -571,13 +572,17 @@ function renderIncoming(incoming) {
   $("incoming").classList.toggle("hidden", !incoming);
   clearInterval(countdownTimer);
   if (!incoming) return;
-  $("incoming-name").textContent = incoming.viewer_name || t("incoming.unknown");
+  // The name in a book in bold, the computer's own name next to the ID (address-book.js).
+  const book = incoming.viewer_id ? bookEntryOf(incoming.viewer_id)?.name || "" : "";
+  $("incoming-name").textContent = book || incoming.viewer_name || t("incoming.unknown");
   $("incoming-support").classList.toggle("hidden", !incoming.support);
   $("incoming-local").classList.toggle("hidden", !incoming.local);
   // Without the screen: what the tools let the other side do is said instead.
   $("incoming-text").textContent = t(incoming.no_screen ? "incoming.text_no_screen" : "incoming.text");
   // A viewer on the local network that never had an ID: no ID shown.
-  $("incoming-id").textContent = incoming.viewer_id ? t("incoming.id", { id: formatId(incoming.viewer_id) }) : "";
+  const idText = incoming.viewer_id ? t("incoming.id", { id: formatId(incoming.viewer_id) }) : "";
+  const computer = book && incoming.viewer_name && incoming.viewer_name !== book ? incoming.viewer_name : "";
+  $("incoming-id").textContent = [computer, idText].filter(Boolean).join(" · ");
   const tick = () => {
     const left = Math.max(0, Math.round((incoming.deadline_ms - Date.now()) / 1000));
     $("incoming-countdown").textContent = t("incoming.countdown", { s: left });
@@ -596,7 +601,7 @@ function renderCameraRequest(request) {
   cameraShown = request?.request_id ?? null;
   clearInterval(cameraTimer);
   if (!request) return;
-  const who = request.viewer_name || (request.viewer_id ? formatId(request.viewer_id) : t("incoming.unknown"));
+  const who = peerLabel(request.viewer_id, request.viewer_name) || t("incoming.unknown");
   $("camera-request-text").textContent = t("camera_request.text", { who });
   const tick = () => {
     const left = Math.max(0, Math.round((request.deadline_ms - Date.now()) / 1000));
@@ -794,12 +799,14 @@ function showLan(computers) {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "lan-pc";
-      b.title = formatId(pc.id);
+      // Its name in a book in bold, its own name and the ID under it (address-book.js).
+      const book = typeof bookEntryOf === "function" ? bookEntryOf(pc.id)?.name || "" : "";
       const name = document.createElement("strong");
-      name.textContent = pc.name || formatId(pc.id);
+      name.textContent = book || pc.name || formatId(pc.id);
       const id = document.createElement("span");
       id.className = "mono";
-      id.textContent = formatId(pc.id);
+      id.textContent = [book && pc.name !== book ? pc.name : "", formatId(pc.id)].filter(Boolean).join(" · ");
+      b.title = [book, pc.name, formatId(pc.id)].filter(Boolean).join("\n");
       b.append(name, id);
       b.addEventListener("click", () => pickLan(pc));
       return b;

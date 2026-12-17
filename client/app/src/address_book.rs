@@ -102,6 +102,11 @@ pub struct EntryUi {
     pub online: bool,
     #[serde(default)]
     pub last_seen: i64,
+    /// Read only: the name the computer registered with (from a server with the
+    /// address book, Entry.computer_name) or had at the last connection (local
+    /// book); "" not known.
+    #[serde(default)]
+    pub computer_name: String,
 }
 
 impl From<pb::Entry> for EntryUi {
@@ -121,6 +126,7 @@ impl From<pb::Entry> for EntryUi {
             tags: e.tags,
             online: e.online,
             last_seen: e.last_seen,
+            computer_name: e.computer_name,
         }
     }
 }
@@ -372,6 +378,32 @@ async fn presence(app: &AppHandle, book: &mut BookUi) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The address book name of a device ("" in no book): the first entry with a name
+/// for that ID (or alias), in the order the books are shown.
+pub fn book_name_of(books: &[BookUi], device_id: &str) -> String {
+    books
+        .iter()
+        .flat_map(|b| &b.entries)
+        .find(|e| e.device_id == device_id && !e.name.trim().is_empty())
+        .map(|e| e.name.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// After a connection: the local book's entry of that ID keeps the computer's
+/// name (shown under the entry's name). The server's books get it from the server.
+pub fn remember_computer(app: &AppHandle, device_id: &str, name: &str) {
+    match local_book::remember_computer(device_id, name) {
+        Ok(true) => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = refresh(&app).await;
+            });
+        }
+        Ok(false) => {}
+        Err(e) => warn!("computer name in the local address book: {e}"),
+    }
 }
 
 /// At the first successful connection to an ID that is in no address book, adds it

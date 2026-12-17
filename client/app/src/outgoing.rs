@@ -114,6 +114,12 @@ pub(crate) fn launch_viewer(
     // (which other programs on the same PC can read).
     let mut command = std::process::Command::new(&exe);
     command.args(["viewer", "--server", &server, &device_id]);
+    // Its name in an address book: the session window shows it with the
+    // computer's own name ("PC-MARINO — DESKTOP-1").
+    let book_name = address_book::book_name_of(&state.ui.lock().expect("state").books, &device_id);
+    if !book_name.is_empty() {
+        command.arg("--book-name").arg(&book_name);
+    }
     // A session that ends by itself says why in the viewer, before it closes.
     command.arg("--error-dialog");
     // Without the screen: the Tools window (terminal, files, processes, services,
@@ -173,6 +179,8 @@ pub(crate) fn launch_viewer(
                     app.state::<NuviraApp>().update(&app, |ui| ui.viewer_message = None);
                     *connected_name.lock().expect("name") = Some(name.to_string());
                     address_book::auto_add(&app, device_id.clone(), name.to_string(), password.clone());
+                    // The local book keeps the computer name to show it under the entry's.
+                    address_book::remember_computer(&app, &device_id, name);
                 } else if let Some(reason) = line.strip_prefix("@closed\t") {
                     // Already translated by the viewer.
                     *closed_reason.lock().expect("reason") = Some(reason.to_string());

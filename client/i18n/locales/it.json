@@ -113,7 +113,9 @@
   "connect.no_saved_password": "Nessuna password salvata per questa scheda: inseriscila e premi Collega.",
 
   "address_book.title": "Rubrica",
-  "address_book.search": "Cerca nome, azienda, ID…",
+  "address_book.book_name": "Nome in rubrica",
+  "address_book.computer_name": "Nome del computer",
+  "address_book.search": "Cerca nomi, azienda, ID…",
   "address_book.new": "Nuova scheda",
   "address_book.reload": "Aggiorna",
   "address_book.login_hint": "Entra con il tuo account per vedere i computer salvati sul server NuviraHub.",

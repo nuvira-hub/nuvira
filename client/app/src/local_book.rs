@@ -36,6 +36,9 @@ struct Stored {
     password: String,
     group: String,
     tags: Vec<String>,
+    /// The computer's own name at the last connection ("" never connected
+    /// since 2026-12-17); not part of the entry the person edits.
+    computer: String,
 }
 
 fn path() -> std::path::PathBuf {
@@ -81,6 +84,7 @@ pub fn book() -> BookUi {
             tags: s.tags,
             online: false,
             last_seen: 0,
+            computer_name: s.computer,
         })
         .collect();
     // Like the server: by group, then by name.
@@ -108,6 +112,13 @@ pub fn put(entry: EntryUi) -> Result<(), String> {
     if book.entries.iter().any(|e| e.device_id == device_id && e.id != entry.id) {
         return Err(t("err.already_in_book"));
     }
+    // The computer name stays (the form does not have it), unless the ID changed.
+    let computer = book
+        .entries
+        .iter()
+        .find(|e| e.id == entry.id && e.device_id == device_id)
+        .map(|e| e.computer.clone())
+        .unwrap_or_else(|| entry.computer_name.trim().to_string());
     let id = if entry.id == 0 {
         book.entries.iter().map(|e| e.id).min().unwrap_or(0).min(0) - 1
     } else {
@@ -125,6 +136,7 @@ pub fn put(entry: EntryUi) -> Result<(), String> {
         password: if entry.password.is_empty() { String::new() } else { protect(&entry.password)? },
         group: entry.group.trim().to_string(),
         tags: entry.tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
+        computer,
     };
     match book.entries.iter_mut().find(|e| e.id == id) {
         Some(existing) => *existing = stored,
@@ -153,9 +165,28 @@ pub fn auto_add(device_id: &str, name: &str, password: &str) -> Result<bool, Str
         device_id: device_id.to_string(),
         name: name.to_string(),
         password: password.to_string(),
+        computer_name: name.to_string(),
         ..Default::default()
     };
     put(entry).map(|()| true)
+}
+
+/// Keeps the computer's own name in the entry of that ID (true if it changed).
+pub fn remember_computer(device_id: &str, name: &str) -> Result<bool, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(false);
+    }
+    let mut book = load();
+    let mut changed = false;
+    for e in book.entries.iter_mut().filter(|e| e.device_id == device_id && e.computer != name) {
+        e.computer = name.to_string();
+        changed = true;
+    }
+    if changed {
+        save(&book)?;
+    }
+    Ok(changed)
 }
 
 #[cfg(windows)]

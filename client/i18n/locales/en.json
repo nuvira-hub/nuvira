@@ -113,7 +113,9 @@
   "connect.no_saved_password": "No password saved for this entry: type it and press Connect.",
 
   "address_book.title": "Address book",
-  "address_book.search": "Search name, company, ID…",
+  "address_book.book_name": "Address book name",
+  "address_book.computer_name": "Computer name",
+  "address_book.search": "Search names, company, ID…",
   "address_book.new": "New entry",
   "address_book.reload": "Refresh",
   "address_book.login_hint": "Sign in with your account to see the computers saved on the NuviraHub server.",

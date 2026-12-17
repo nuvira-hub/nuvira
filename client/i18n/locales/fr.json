@@ -113,7 +113,9 @@
   "connect.no_saved_password": "Aucun mot de passe enregistré pour cette fiche : saisis-le et appuie sur Connecter.",
 
   "address_book.title": "Carnet d'adresses",
-  "address_book.search": "Rechercher nom, société, ID…",
+  "address_book.book_name": "Nom dans le carnet",
+  "address_book.computer_name": "Nom de l'ordinateur",
+  "address_book.search": "Rechercher noms, société, ID…",
   "address_book.new": "Nouvelle fiche",
   "address_book.reload": "Actualiser",
   "address_book.login_hint": "Connecte-toi avec ton compte pour voir les ordinateurs enregistrés sur le serveur NuviraHub.",

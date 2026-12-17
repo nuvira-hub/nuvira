@@ -651,7 +651,12 @@ struct App {
     /// Where the two-factor code goes, while the message in the middle asks for it.
     code_reply: Option<tokio::sync::oneshot::Sender<Option<String>>>,
     quality: nuvira_proto::v1::Quality,
+    /// The remote computer's name: the ID or alias typed until the agent says its
+    /// own name (then `agent_named`). File names and reports use it.
     agent: String,
+    agent_named: bool,
+    /// Its name in the address book ("" none, `--book-name`).
+    book_name: String,
     stats: Stats,
     /// Agent clock minus ours (from the measurement with the lowest RTT).
     clock_offset_us: Option<i64>,
@@ -842,7 +847,7 @@ impl App {
 
     /// The confirmation, with the other people signed in whose sessions a restart closes.
     fn confirm_restart(&self, others: &[String]) {
-        let mut text = tf("viewer.restart_confirm", &[("agent", &self.agent)]);
+        let mut text = tf("viewer.restart_confirm", &[("agent", &self.shown())]);
         if !others.is_empty() {
             text += "\n\n";
             text += &tf("viewer.restart_others", &[("users", &others.join(", "))]);
@@ -891,7 +896,7 @@ impl App {
         self.closing = true;
         // The dialog blocks its own thread, not the window (as the restart's).
         let proxy = self.proxy.clone();
-        let title = tf("viewer.closed_title", &[("agent", &self.agent)]);
+        let title = tf("viewer.closed_title", &[("agent", &self.shown())]);
         std::thread::spawn(move || {
             let level = if information { rfd::MessageLevel::Info } else { rfd::MessageLevel::Warning };
             let _ = msgbox::show(level, title, message, rfd::MessageButtons::Ok);
@@ -921,7 +926,7 @@ impl App {
 
     /// A new terminal window (toolbar, Tools window).
     fn open_terminal(&mut self, event_loop: &ActiveEventLoop) {
-        let title = tf("term.title", &[("agent", &self.agent)]);
+        let title = tf("term.title", &[("agent", &self.shown())]);
         if let Err(e) = self.terminals.open(event_loop, self.proxy.clone(), &title, "") {
             error!("terminal not available: {e:#}");
         }
@@ -1002,9 +1007,9 @@ impl App {
         let [notice, title, ..] = self.rejoin.texts();
         info!("waiting to connect again after {} ({reason}); trying again in {} s", self.rejoin.after(), pause.as_secs());
         self.drop_session();
-        self.show_notice(tf(notice, &[("agent", &self.agent)]));
+        self.show_notice(tf(notice, &[("agent", &self.shown())]));
         if let Some(window) = &self.window {
-            window.set_title(&tf(title, &[("agent", &self.agent)]));
+            window.set_title(&tf(title, &[("agent", &self.shown())]));
         }
         if let Some(toolbar) = &self.toolbar {
             toolbar.update("{restart:false}");
@@ -1046,6 +1051,12 @@ impl App {
         }
     }
 
+    /// The remote computer as the windows show it (docs/17-address-book.md):
+    /// its address book name and its own name, "PC-MARINO — DESKTOP-1".
+    fn shown(&self) -> String {
+        shown_name(&self.book_name, self.agent_named.then_some(self.agent.as_str()), &self.agent)
+    }
+
     fn update_title(&self) {
         let Some(window) = &self.window else { return };
         // Switch sides: the window says whose screen it is, not the statistics.
@@ -1062,7 +1073,7 @@ impl App {
         let title = tf(
             "viewer.title",
             &[
-                ("agent", &self.agent),
+                ("agent", &self.shown()),
                 ("fps", &format!("{:.0}", s.fps())),
                 ("latency", &latency),
                 ("rtt", &format!("{:.1}", self.rtt_us as f64 / 1000.0)),
@@ -1258,16 +1269,17 @@ impl ApplicationHandler<NetEvent> for App {
                 dock_icon();
                 menu_bar();
             }
-            let connecting = tf("viewer.connecting", &[("agent", &self.agent)]);
+            let connecting = tf("viewer.connecting", &[("agent", &self.shown())]);
             // Without the screen the Tools window waits for the agent (an older one
             // gets a terminal instead once connected); `--terminal` a terminal.
             let opened = match self.no_screen {
                 true => {
-                    self.tools.set_agent(&self.agent);
+                    let shown = self.shown();
+                    self.tools.set_agent(&shown);
                     self.tools.open(event_loop, self.proxy.clone(), None).map(|()| self.tools.status(&connecting))
                 }
                 false => {
-                    let title = tf("term.title", &[("agent", &self.agent)]);
+                    let title = tf("term.title", &[("agent", &self.shown())]);
                     self.terminals.open(event_loop, self.proxy.clone(), &title, &connecting)
                 }
             };
@@ -1307,7 +1319,7 @@ impl ApplicationHandler<NetEvent> for App {
             menu_bar();
         }
         let attrs = window_attributes()
-            .with_title(tf("viewer.title_connecting", &[("agent", &self.agent)]))
+            .with_title(tf("viewer.title_connecting", &[("agent", &self.shown())]))
             .with_inner_size(winit::dpi::LogicalSize::new(self.window_size.0, self.window_size.1));
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -1337,7 +1349,7 @@ impl ApplicationHandler<NetEvent> for App {
         }
         match toolbar::Toolbar::new(window.clone(), self.proxy.clone()) {
             Ok(toolbar) => {
-                toolbar.update(&format!("{{name:{}}}", toolbar::js_string(&self.agent)));
+                toolbar.update(&format!("{{name:{}}}", toolbar::js_string(&self.shown())));
                 self.toolbar = Some(toolbar);
             }
             // The session stays usable (Ctrl+Alt+End, closing the window).
@@ -1351,7 +1363,7 @@ impl ApplicationHandler<NetEvent> for App {
             Ok(menu) => self.menu = Some(menu),
             Err(e) => error!("menu not available: {e:#}"),
         }
-        let connecting = tf("viewer.connecting", &[("agent", &self.agent)]);
+        let connecting = tf("viewer.connecting", &[("agent", &self.shown())]);
         match toolbar::Notice::new(window.clone(), self.proxy.clone(), &connecting) {
             Ok(notice) => self.notice = Some(notice),
             Err(e) => debug!("notice not available: {e:#}"),
@@ -1430,9 +1442,33 @@ impl Stats {
     }
 }
 
+/// The remote computer's name for the windows: "PC-MARINO — DESKTOP-1" (address
+/// book name — computer name); the computer name alone when it is in no book (or
+/// has the same name there); the book name alone until the agent says its name;
+/// `typed` (ID or alias) when there is neither.
+fn shown_name(book: &str, computer: Option<&str>, typed: &str) -> String {
+    match (book.is_empty(), computer.filter(|c| !c.is_empty())) {
+        (false, Some(c)) if c != book => format!("{book} — {c}"),
+        (false, _) => book.to_string(),
+        (true, Some(c)) => c.to_string(),
+        (true, None) => typed.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shown_name_has_both_names() {
+        let both = shown_name("PC-MARINO", Some("DESKTOP-IRO1JTF"), "914650388");
+        assert_eq!(both, "PC-MARINO — DESKTOP-IRO1JTF");
+        assert_eq!(shown_name("", Some("DESKTOP-IRO1JTF"), "914650388"), "DESKTOP-IRO1JTF");
+        assert_eq!(shown_name("PC-MARINO", None, "914650388"), "PC-MARINO");
+        assert_eq!(shown_name("LAB", Some("LAB"), "914650388"), "LAB");
+        assert_eq!(shown_name("", None, "914650388"), "914650388");
+        assert_eq!(shown_name("", Some(""), "lab9"), "lab9");
+    }
 
     /// Cmd+Q, Cmd+H and Option+Cmd+H go to the remote computer: no menu of the
     /// viewer may take them first (macOS 26.7.4, 2026-12-16: Cmd+Q quit the viewer).

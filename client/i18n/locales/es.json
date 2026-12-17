@@ -113,7 +113,9 @@
   "connect.no_saved_password": "No hay contraseña guardada para esta ficha: escríbela y pulsa Conectar.",
 
   "address_book.title": "Libreta de direcciones",
-  "address_book.search": "Buscar nombre, empresa, ID…",
+  "address_book.book_name": "Nombre en la libreta",
+  "address_book.computer_name": "Nombre del ordenador",
+  "address_book.search": "Buscar nombres, empresa, ID…",
   "address_book.new": "Nueva ficha",
   "address_book.reload": "Actualizar",
   "address_book.login_hint": "Inicia sesión con tu cuenta para ver los equipos guardados en el servidor NuviraHub.",
