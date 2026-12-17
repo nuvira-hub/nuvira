@@ -69,7 +69,7 @@ impl Lister {
                 name: p.name().to_string_lossy().into_owned(),
                 user,
                 cpu: p.cpu_usage() / self.cpus as f32,
-                memory: p.memory(),
+                memory: memory(pid).unwrap_or_else(|| p.memory()),
                 started,
                 command: command_line(p.cmd()),
                 path: p.exe().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -100,6 +100,29 @@ fn command_line(cmd: &[std::ffi::OsString]) -> String {
         }
     }
     s
+}
+
+/// macOS: the physical footprint, the "Memory" of Activity Monitor and `top`.
+/// The resident size (sysinfo's number) counts shared mappings too: a screen
+/// capturing agent with a 27 MB footprint read ~975 MB. `None` when the
+/// process may not be read (another user's, without root), as for sysinfo.
+#[cfg(target_os = "macos")]
+fn memory(pid: u32) -> Option<u64> {
+    let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::proc_pid_rusage(
+            pid as libc::c_int,
+            libc::RUSAGE_INFO_V2,
+            (&mut info as *mut libc::rusage_info_v2).cast::<libc::rusage_info_t>(),
+        )
+    };
+    (rc == 0).then_some(info.ri_phys_footprint)
+}
+
+/// Elsewhere sysinfo's resident size is the usual number.
+#[cfg(not(target_os = "macos"))]
+fn memory(_: u32) -> Option<u64> {
+    None
 }
 
 /// One process now: (name, started, parent, gone), `None` when there is none.
@@ -249,6 +272,16 @@ mod tests {
         assert!(list.processes.iter().all(|p| p.cpu >= 0.0 && p.cpu <= 100.5));
         if std::env::var_os("CI").is_none() {
             assert!(list.processes.iter().any(|p| p.can_end), "some process of the same user");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn footprint_of_this_process() {
+        let me = memory(std::process::id()).expect("own footprint");
+        assert!(me > 0);
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(memory(1), None, "launchd only as root");
         }
     }
 

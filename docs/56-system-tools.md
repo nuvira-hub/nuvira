@@ -13,7 +13,7 @@ Since 0.99.9 the technician can see and manage the processes, the services and t
 
 | Tab | Windows | Linux | macOS |
 |---|---|---|---|
-| Processes | name, user, CPU, memory, start time, command line, program, parent (through `sysinfo`), refreshed every 3 seconds | the same | the same |
+| Processes | name, user, CPU, memory, start time, command line, program, parent (through `sysinfo`), refreshed every 3 seconds; memory = resident size (working set) | the same | the same, but memory = the physical footprint (`proc_pid_rusage`), the "Memory" of Activity Monitor: the resident size counts shared mappings (a screen-capturing agent with 27 MB read ~975 MB) |
 | End a process | asked to close (its windows get `WM_CLOSE`), a process without windows is ended at once; up to 5 s to close, then "End now" ends it by force | SIGTERM, up to 5 s to close, then "End now" (SIGKILL) | as Linux |
 | Services | the Service Control Manager: start, stop, restart, start type (automatic, automatic delayed, manual, disabled) | systemd through `systemctl`: the system units and the units of the user's manager; start, stop, restart | launchd through `launchctl`: the system domain and the person's `gui/<uid>` domain; start (`kickstart`), restart (`kickstart -k`), stop (SIGTERM: a KeepAlive job is started again by launchd); no start type |
 | Logs | Event Log (System, Application, Security) through the wevtapi functions, with the event ID | the journal (`journalctl`): system and user | the unified log (`log show`), default level and above |
