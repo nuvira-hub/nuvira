@@ -914,6 +914,11 @@ message Entry {
   // Folder inside the book ("" = none) and free labels, for sorting and searching.
   string group = 14;
   repeated string tags = 15;
+  // Filled in by the server when the books are read (added 2026-12-17): the
+  // name the computer registered with (its operating system's name), "" if the
+  // server does not know the device. Read-only: ignored in PutEntry. Older
+  // servers leave it empty, older apps ignore it.
+  string computer_name = 16;
 }
 
 message DeleteEntry {
