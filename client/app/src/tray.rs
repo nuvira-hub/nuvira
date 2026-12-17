@@ -50,7 +50,7 @@ pub(crate) fn hidden_start() -> bool {
 struct Inputs {
     id: Option<String>,
     online: bool,
-    /// The technician connected now (name, else ID).
+    /// The technician connected now (address book name — computer name, else ID).
     session: Option<String>,
     service: bool,
     support: bool,
@@ -242,7 +242,15 @@ pub(crate) fn changed(app: &AppHandle, ui: &UiState) {
         id: ui.device_id.clone(),
         online: ui.status == "online",
         session: ui.session.as_ref().map(|s| {
-            if s.viewer_name.trim().is_empty() { s.viewer_id.clone() } else { s.viewer_name.clone() }
+            // The address book name first (docs/17-address-book.md), then the computer's.
+            let book = crate::address_book::book_name_of(&ui.books, &s.viewer_id);
+            let computer = s.viewer_name.trim();
+            match (book.is_empty(), computer.is_empty()) {
+                (false, false) if book != computer => format!("{book} — {computer}"),
+                (false, _) => book,
+                (true, false) => computer.to_string(),
+                (true, true) => s.viewer_id.clone(),
+            }
         }),
         service: ui.service,
         support: ui.features.iter().any(|f| f == "pro.support_queue") && ui.controllable,
