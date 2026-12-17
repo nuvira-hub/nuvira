@@ -266,7 +266,6 @@
   "incoming.title": "Solicitud de conexión",
   "incoming.text": "quiere ver y controlar este equipo.",
   "incoming.unknown": "Un dispositivo",
-  "incoming.id": "(ID {id})",
   "incoming.warning": "Acepta solo si sabes quién te está ayudando. Ningún banco, organismo o servicio técnico te pedirá nunca acceso en una llamada inesperada: en ese caso rechaza.",
   "incoming.countdown": "Rechazada automáticamente en {s} s",
   "incoming.reject": "Rechazar",
@@ -526,6 +525,7 @@
   "service.cancelled": "El servicio sigue detenido: se rechazó la solicitud de administrador.",
 
   "fm.title": "NuviraHub — Archivos",
+  "fm.title_agent": "Archivos — {agent}",
   "fm.this_pc": "Este equipo",
   "fm.remote_pc": "Equipo remoto",
   "fm.up": "Carpeta superior",

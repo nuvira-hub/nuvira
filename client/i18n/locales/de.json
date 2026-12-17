@@ -266,7 +266,6 @@
   "incoming.title": "Verbindungsanfrage",
   "incoming.text": "möchte diesen Computer sehen und steuern.",
   "incoming.unknown": "Ein Gerät",
-  "incoming.id": "(ID {id})",
   "incoming.warning": "Nimm nur an, wenn du weißt, wer dir hilft. Keine Bank, Behörde und kein technischer Support verlangt jemals bei einem unerwarteten Anruf Zugriff: Lehne in diesem Fall ab.",
   "incoming.countdown": "Automatisch abgelehnt in {s} s",
   "incoming.reject": "Ablehnen",
@@ -526,6 +525,7 @@
   "service.cancelled": "Der Dienst ist weiterhin beendet: Die Administratorabfrage wurde abgelehnt.",
 
   "fm.title": "NuviraHub — Dateien",
+  "fm.title_agent": "Dateien — {agent}",
   "fm.this_pc": "Dieser Computer",
   "fm.remote_pc": "Entfernter Computer",
   "fm.up": "Übergeordneter Ordner",

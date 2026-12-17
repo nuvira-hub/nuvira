@@ -266,7 +266,6 @@
   "incoming.title": "Connection request",
   "incoming.text": "wants to see and control this computer.",
   "incoming.unknown": "A device",
-  "incoming.id": "(ID {id})",
   "incoming.warning": "Accept only if you know who is helping you. No bank, authority or technical support will ever ask for access in an unexpected phone call: in that case refuse.",
   "incoming.countdown": "Automatically rejected in {s} s",
   "incoming.reject": "Reject",
@@ -526,6 +525,7 @@
   "service.cancelled": "The service is still stopped: the administrator prompt was declined.",
 
   "fm.title": "NuviraHub — Files",
+  "fm.title_agent": "Files — {agent}",
   "fm.this_pc": "This computer",
   "fm.remote_pc": "Remote computer",
   "fm.up": "Up one folder",

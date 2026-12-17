@@ -266,7 +266,6 @@
   "incoming.title": "Demande de connexion",
   "incoming.text": "souhaite voir et contrôler cet ordinateur.",
   "incoming.unknown": "Un appareil",
-  "incoming.id": "(ID {id})",
   "incoming.warning": "N'accepte que si tu connais la personne qui t'aide. Aucune banque, administration ou assistance technique ne te demandera jamais l'accès lors d'un appel inattendu : dans ce cas, refuse.",
   "incoming.countdown": "Refusée automatiquement dans {s} s",
   "incoming.reject": "Refuser",
@@ -526,6 +525,7 @@
   "service.cancelled": "Le service est toujours arrêté : la demande d'administrateur a été refusée.",
 
   "fm.title": "NuviraHub — Fichiers",
+  "fm.title_agent": "Fichiers — {agent}",
   "fm.this_pc": "Cet ordinateur",
   "fm.remote_pc": "Ordinateur distant",
   "fm.up": "Dossier parent",

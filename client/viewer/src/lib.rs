@@ -934,7 +934,9 @@ impl App {
 
     /// The file manager (toolbar, Tools window), above the session window if any.
     fn open_file_manager(&mut self, event_loop: &ActiveEventLoop) {
-        if let Err(e) = self.fm.open(event_loop, self.proxy.clone(), self.window.as_deref()) {
+        let shown = self.shown();
+        let title = if shown.is_empty() { t("fm.title") } else { tf("fm.title_agent", &[("agent", &shown)]) };
+        if let Err(e) = self.fm.open(event_loop, self.proxy.clone(), self.window.as_deref(), &title) {
             error!("file manager not available: {e:#}");
         }
     }
