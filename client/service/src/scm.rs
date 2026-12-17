@@ -10,6 +10,7 @@
 //! keeps failing right away (up to 30 s).
 
 use std::ffi::c_void;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
 
@@ -27,7 +28,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{HSTRING, PWSTR};
 
 use crate::config::{self, ServiceConfig};
-use crate::launch::AgentProcess;
+use crate::launch::{self, AgentProcess};
 
 /// Exit code of a process closed by the system at the end of its session.
 const DBG_TERMINATE_PROCESS: u32 = 0x4001_0004;
@@ -38,6 +39,20 @@ const AGENT_SIGNED_IN: u32 = 75;
 /// (`SIGNED_OUT_EXIT` in nuvira-agent): started again once the sign-in screen's
 /// session takes the console ([`SessionEnding`]).
 const AGENT_SIGNED_OUT: u32 = 76;
+
+/// How long the agent that leaves keeps its viewers while the next one starts
+/// and registers on the server ([`take_over`]): it takes 3-4 s.
+const TAKE_OVER_WAIT: Duration = Duration::from_secs(15);
+
+/// How long the service waits, after its agent was ended by a sign-out, for the
+/// session to leave the console before it starts the agent there again: a
+/// sign-out can take 20 s and more (seen 23 s on PC-LABORATORIO), and an agent
+/// started in a session that is ending is ended again at once.
+const SIGN_OUT_WAIT: Duration = Duration::from_secs(60);
+
+/// How long the agent keeps its viewers while the console has no session (a
+/// user switch in progress) before it leaves.
+const NO_SESSION_WAIT: Duration = Duration::from_secs(5);
 
 /// The session of an agent that ended with it (a sign-out, or closed by Windows):
 /// the agent is not started there again while it is still the one to show, for
@@ -245,14 +260,51 @@ fn run() -> Result<()> {
     let mut backoff = Duration::from_secs(1);
     let mut next_start = Instant::now();
     let mut ending: Option<SessionEnding> = None;
+    let mut no_session: Option<Instant> = None;
     while !STOP.load(Ordering::Relaxed) {
         let session = crate::launch::active_session();
+        // During a user switch the console has no session for a moment: the
+        // agent keeps its viewers until the next session is known (at most
+        // NO_SESSION_WAIT).
+        if session.is_none() && agent.as_ref().is_some_and(|a| a.wait(Duration::ZERO).is_none()) {
+            let since = *no_session.get_or_insert_with(Instant::now);
+            if since.elapsed() < NO_SESSION_WAIT {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        } else {
+            no_session = None;
+        }
         if let Some(running) = &agent {
-            if Some(running.session) != session {
-                info!("console session changed ({} → {session:?}): restarting the agent", running.session);
-                running.stop();
-                agent = None;
-                next_start = Instant::now();
+            // Someone signed in to the sign-in screen's own session (a first
+            // sign-in at the console): the person's agent takes over.
+            let signed_in =
+                running.signin && session == Some(running.session) && launch::has_user(running.session);
+            if Some(running.session) != session || signed_in {
+                let Some(running) = agent.take() else { continue };
+                match session {
+                    // The sign-in screen's session ends with its screen (a user
+                    // switch back to a session already open): Windows ends its
+                    // processes less than a second later, so it leaves at once.
+                    Some(next) if !running.signin || signed_in => {
+                        info!(
+                            "console session changed ({} → {next}, someone signed in: {signed_in}): the next agent starts before this one leaves",
+                            running.session
+                        );
+                        agent = take_over(running, next, &exe, &args, &data);
+                        if agent.is_none() {
+                            next_start = Instant::now() + Duration::from_secs(5);
+                        }
+                    }
+                    _ => {
+                        info!(
+                            "console session changed ({} → {session:?}): restarting the agent",
+                            running.session
+                        );
+                        running.stop();
+                        next_start = Instant::now();
+                    }
+                }
                 continue;
             }
             if let Some(code) = running.wait(Duration::from_millis(500)) {
@@ -271,7 +323,7 @@ fn run() -> Result<()> {
                     ending = Some(SessionEnding {
                         session: running.session,
                         since: Instant::now(),
-                        wait: Duration::from_secs(20),
+                        wait: SIGN_OUT_WAIT,
                     });
                     agent = None;
                     backoff = Duration::from_secs(1);
@@ -286,7 +338,7 @@ fn run() -> Result<()> {
                     ending = Some(SessionEnding {
                         session: running.session,
                         since: Instant::now(),
-                        wait: Duration::from_secs(10),
+                        wait: SIGN_OUT_WAIT,
                     });
                     agent = None;
                     next_start = Instant::now() + Duration::from_secs(1);
@@ -343,6 +395,49 @@ fn run() -> Result<()> {
         running.stop();
     }
     Ok(())
+}
+
+/// The agent of the session to show starts while `running` still serves its
+/// viewers; once it is registered on the server (at most [`TAKE_OVER_WAIT`], or
+/// `running` ended meanwhile) `running` leaves, and its viewers connect again to
+/// it at once: the picture stops for about the time they take to connect.
+/// `running` is told first not to register again once the next agent took its
+/// place on the server. `None` if the next agent could not start (`running`
+/// leaves anyway).
+fn take_over(
+    running: AgentProcess,
+    session: u32,
+    exe: &Path,
+    args: &str,
+    data: &Path,
+) -> Option<AgentProcess> {
+    running.succeeded();
+    config::rotate_log(&config::agent_log(), 10 << 20);
+    let next = match AgentProcess::spawn(session, exe, args, &config::agent_log(), data) {
+        Ok(next) => next,
+        Err(e) => {
+            warn!("starting the agent failed: {e:#}; retrying in 5 s");
+            running.stop();
+            return None;
+        }
+    };
+    info!("agent started in session {session}");
+    let since = Instant::now();
+    let ready = loop {
+        if next.ready() {
+            break true;
+        }
+        if STOP.load(Ordering::Relaxed)
+            || since.elapsed() >= TAKE_OVER_WAIT
+            || running.wait(Duration::from_millis(100)).is_some()
+            || next.wait(Duration::ZERO).is_some()
+        {
+            break false;
+        }
+    };
+    info!(ready, waited_ms = since.elapsed().as_millis() as u64, "the previous agent leaves");
+    running.stop();
+    Some(next)
 }
 
 #[cfg(test)]

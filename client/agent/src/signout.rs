@@ -28,6 +28,15 @@
 //! [`crate::ending::SIGNIN_LEFT`] at the sign-in screen (someone's desktop takes
 //! the console) and [`crate::ending::AGENT_RESTARTING`] otherwise. An older
 //! service ends the agent at once, as before.
+//!
+//! When the session to show changes (a user switch) or someone signs in to the
+//! sign-in screen's own session, the service starts the next agent first and
+//! tells this one ([`SUCCESSOR_EVENT`]): it keeps its viewers, but once the next
+//! agent has taken its place on the server it does not register again. The next
+//! agent says it is registered ([`READY_EVENT`]); then the service asks this one
+//! to leave, and its viewers connect again at once to an agent that is ready:
+//! the picture stops for about the time they take to connect, instead of the
+//! next agent's whole start.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -35,7 +44,7 @@ use std::time::Duration;
 use tracing::{info, warn};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, ENDSESSION_LOGOFF, GetMessageW, MSG, RegisterClassW,
     TranslateMessage, WINDOW_EX_STYLE, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
@@ -46,34 +55,70 @@ use windows::core::{HSTRING, w};
 /// by the agent's process ID (the same in nuvira-service `launch`).
 pub(crate) const LEAVE_EVENT: &str = r"Global\nuvira-leave-";
 
-/// The service's agent: waits for its service to ask it to leave (see the module
-/// documentation).
-pub(crate) fn on_service_request() {
-    let name = HSTRING::from(format!("{LEAVE_EVENT}{}", std::process::id()));
-    let event = match unsafe { CreateEventW(None, true, false, &name) } {
-        Ok(event) => event,
+/// The event by which the service tells its agent that the next one is
+/// starting, followed by the agent's process ID (nuvira-service `launch`).
+const SUCCESSOR_EVENT: &str = r"Global\nuvira-successor-";
+
+/// The event the agent sets once registered on its server, followed by its
+/// process ID (nuvira-service `launch`).
+const READY_EVENT: &str = r"Global\nuvira-ready-";
+
+/// Creates the event `prefix` + this process's ID (manual reset, not set; by
+/// SYSTEM with the default security: only SYSTEM can open it). Never closed: it
+/// lives as long as the process. As a number: HANDLE is not Send.
+fn own_event(prefix: &str) -> windows::core::Result<usize> {
+    let name = HSTRING::from(format!("{prefix}{}", std::process::id()));
+    unsafe { CreateEventW(None, true, false, &name) }.map(|e| e.0 as usize)
+}
+
+/// Waits on a thread for the event made by [`own_event`], then runs `then`.
+fn on_event(prefix: &'static str, thread: &str, then: impl FnOnce() + Send + 'static) {
+    let raw = match own_event(prefix) {
+        Ok(raw) => raw,
         Err(e) => {
-            warn!("the service cannot ask this agent to leave (it ends it at once): {e}");
+            warn!("{prefix}: {e}");
             return;
         }
     };
-    // HANDLE is not Send: it goes to the thread as a number. Never closed: it
-    // lives as long as the process.
-    let raw = event.0 as usize;
-    let spawned = std::thread::Builder::new().name("service-leave".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name(thread.into()).spawn(move || {
         let event = windows::Win32::Foundation::HANDLE(raw as *mut core::ffi::c_void);
         if unsafe { WaitForSingleObject(event, INFINITE) } == WAIT_OBJECT_0 {
-            let key = match crate::at_signin_screen() {
-                true => crate::ending::SIGNIN_LEFT,
-                false => crate::ending::AGENT_RESTARTING,
-            };
-            info!(key, "the service stops the agent: the sessions are closed first");
-            crate::LEAVE.ask(key);
+            then();
         }
     });
     if let Err(e) = spawned {
-        warn!("the service cannot ask this agent to leave: {e}");
+        warn!("{prefix}: {e}");
     }
+}
+
+/// Registered on the server: the service may let the previous agent go (see the
+/// module documentation). Once per process.
+pub(crate) fn registered() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| match own_event(READY_EVENT) {
+        Ok(raw) => {
+            let event = windows::Win32::Foundation::HANDLE(raw as *mut core::ffi::c_void);
+            let _ = unsafe { SetEvent(event) };
+        }
+        Err(e) => warn!("{READY_EVENT}: {e}"),
+    });
+}
+
+/// The service's agent: waits for its service to ask it to leave (see the module
+/// documentation).
+pub(crate) fn on_service_request() {
+    on_event(LEAVE_EVENT, "service-leave", || {
+        let key = match crate::at_signin_screen() {
+            true => crate::ending::SIGNIN_LEFT,
+            false => crate::ending::AGENT_RESTARTING,
+        };
+        info!(key, "the service stops the agent: the sessions are closed first");
+        crate::LEAVE.ask(key);
+    });
+    on_event(SUCCESSOR_EVENT, "successor", || {
+        info!("the next agent is starting: this one keeps its sessions until it is ready");
+        crate::SUCCEEDED.store(true, Ordering::Relaxed);
+    });
 }
 
 /// How long the window holds `WM_ENDSESSION` while the agent closes its

@@ -147,6 +147,21 @@ impl Resumes {
         true
     }
 
+    /// The agent leaves (Windows): the session in progress, if any, counts as
+    /// lost now, before its connection is closed, so that it can be handed over
+    /// ([`Resumes::hand_over`]) even when Windows ends the agent before the end
+    /// of the session is processed (the sign-in screen's session, closed by
+    /// Windows a moment after the person's session takes the console). `true`
+    /// when there was one.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn lost_now(&self, now: Instant) -> bool {
+        let mut slot = self.slot.lock().expect("resume");
+        let Some(entry) = slot.as_mut().filter(|e| e.lost.is_none()) else { return false };
+        let off = entry.off.take().map_or(0, |o| o.mask());
+        entry.lost = Some((now, off));
+        true
+    }
+
     /// The agent leaves (Windows, see the module documentation): the session
     /// lost meanwhile, if any, is written to `dir` for the agent that takes the
     /// ID next. A record left there before is removed in any case. `true` when
@@ -172,6 +187,22 @@ impl Resumes {
             "lost_unix_ms": lost_ms,
         });
         std::fs::write(&path, record.to_string()).is_ok()
+    }
+
+    /// Windows: a record handed over after this agent started (the previous one
+    /// leaves once this one is ready, see `signout`) replaces what is kept,
+    /// unless it is a session in progress here. Read when a viewer comes back
+    /// with a token.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn adopt(&self, dir: &Path, now: Instant, wall: SystemTime) {
+        if !dir.join(HANDOVER_FILE).exists() {
+            return;
+        }
+        let Some(entry) = Self::taken_over(dir, now, wall).slot.into_inner().ok().flatten() else { return };
+        let mut slot = self.slot.lock().expect("resume");
+        if slot.as_ref().is_none_or(|e| e.lost.is_some()) {
+            *slot = Some(entry);
+        }
     }
 
     /// At the start of the service's agent: the record the agent that left a
@@ -356,6 +387,40 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nuvira-resume-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A record written after the next agent started is taken when the viewer
+    /// comes back.
+    #[test]
+    fn adopted_after_the_start() {
+        let dir = handover_dir("adopt");
+        let next = Resumes::taken_over(&dir, Instant::now(), SystemTime::now());
+        let r = Resumes::default();
+        let (token, _switches) = issued(&r);
+        let (t0, wall) = (Instant::now(), SystemTime::now());
+        assert!(r.lost_now(t0));
+        assert!(r.hand_over(&dir, t0, wall));
+        next.adopt(&dir, Instant::now(), wall);
+        assert!(!dir.join(HANDOVER_FILE).exists(), "read once");
+        assert!(next.take("111", Some(&KEY), &token, Instant::now()).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The agent leaves while the session is still open: handed over at once,
+    /// its end afterwards changes nothing.
+    #[test]
+    fn handed_over_before_the_session_ends() {
+        let dir = handover_dir("now");
+        let r = Resumes::default();
+        let (token, _switches) = issued(&r);
+        let (t0, wall) = (Instant::now(), SystemTime::now());
+        assert!(r.lost_now(t0));
+        assert!(!r.lost_now(t0), "once");
+        assert!(r.hand_over(&dir, t0, wall));
+        assert!(!r.ended("s1", false, t0), "the close that follows does not forget it");
+        let next = Resumes::taken_over(&dir, Instant::now(), wall + Duration::from_secs(1));
+        assert_eq!(next.take("111", Some(&KEY), &token, Instant::now()).map(|b| b.access), Ok("confirmed"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The agent that leaves hands the lost session over; the next one reopens

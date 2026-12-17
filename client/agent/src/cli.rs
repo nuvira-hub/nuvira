@@ -419,6 +419,13 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
                         break;
                     }
                 }
+                // The service starts the person's agent and asks this one to
+                // leave once it is ready (`signout`), which keeps the picture
+                // until then; this is for a service that does not.
+                if ipc {
+                    info!("someone signed in: the service starts the person's agent");
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                }
                 info!("someone signed in: the sign-in screen's agent ends, its service starts it again");
                 crate::LEAVE_EXIT.store(crate::ending::SIGNED_IN_EXIT, std::sync::atomic::Ordering::Relaxed);
                 crate::LEAVE.ask(crate::ending::SIGNIN_LEFT);
