@@ -661,6 +661,18 @@ pub(crate) fn after_session(
                 valid_s = crate::resume::RESUME_VALID.as_secs(),
                 "connection lost: the viewer can reconnect to this session without a new confirmation for a while"
             );
+            // At once: at a sign-out Windows ends the agent about half a second
+            // after telling it.
+            if leaving
+                && ctx.unattended
+                && ctx.resume.hand_over(
+                    &ctx.access_dir,
+                    std::time::Instant::now(),
+                    std::time::SystemTime::now(),
+                )
+            {
+                info!("the session can be reopened by its viewer on the agent that comes next");
+            }
         }
     }
     // The counters are reset when the session is claimed: a guest's

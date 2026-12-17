@@ -781,13 +781,6 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
     }
     // The close of a direct connection on the local network is not waited for.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    // Windows: the session closed is the next agent's to reopen (`resume`).
-    #[cfg(windows)]
-    if ctx.unattended
-        && ctx.resume.hand_over(&ctx.access_dir, Instant::now(), std::time::SystemTime::now())
-    {
-        info!("the session can be reopened by its viewer on the agent that comes next");
-    }
 }
 
 /// Registers the device with nuvira-server and accepts the incoming sessions.
