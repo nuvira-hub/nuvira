@@ -132,7 +132,9 @@
   function render(side) {
     const s = sides[side];
     const pane = document.getElementById(side);
-    pane.querySelector(".path").textContent = s.path || t("fm.roots");
+    // The field is right-to-left (so a long path is cut at its start); LEFT-TO-RIGHT
+    // MARKs around the path keep its leading "/" (and the "\" of "C:\") in place.
+    pane.querySelector(".path").textContent = s.path ? `\u200E${s.path}\u200E` : t("fm.roots");
     pane.querySelector(".up").disabled = !s.path;
     const box = pane.querySelector(".list");
     if (s.error) {
