@@ -216,6 +216,12 @@ struct Args {
     #[arg(long)]
     hide_wallpaper: bool,
 
+    /// The remote computer's name in the address book: the windows show it with
+    /// the computer's own name ("PC-MARINO — DESKTOP-1"). The NuviraHub app
+    /// passes it.
+    #[arg(long, value_name = "NAME", default_value = "")]
+    book_name: String,
+
     /// Tests: this many seconds after connecting, takes a screenshot as the
     /// toolbar's button does (Pictures/NuviraHub).
     #[arg(long, hide = true, value_name = "SECONDS")]
@@ -456,6 +462,8 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         code_reply: None,
         quality: nuvira_proto::v1::Quality::Balanced,
         agent: args.agent.clone(),
+        agent_named: false,
+        book_name: args.book_name.trim().to_string(),
         stats: Stats::new(),
         clock_offset_us: None,
         best_rtt_us: u64::MAX,

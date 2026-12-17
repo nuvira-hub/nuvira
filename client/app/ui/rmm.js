@@ -18,7 +18,7 @@ function inventoryRow(table, label, value) {
 }
 
 async function openInventory(entry) {
-  $("inventory-title").textContent = entry.name || formatId(entry.device_id);
+  $("inventory-title").textContent = peerLabel(entry.device_id, entry.computer_name) || entryTitle(entry);
   $("inventory-health").textContent = "";
   $("inventory-table").replaceChildren();
   $("inventory-message").classList.add("hidden");

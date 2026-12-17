@@ -34,7 +34,7 @@ impl App {
                 // For the NuviraHub app, which shows it too.
                 out!("@pending");
                 if let Some(window) = &self.window {
-                    window.set_title(&tf("viewer.title_pending", &[("agent", &self.agent)]));
+                    window.set_title(&tf("viewer.title_pending", &[("agent", &self.shown())]));
                 }
                 if let Some(toolbar) = &self.toolbar {
                     toolbar.update(&format!("{{name:{}}}", toolbar::js_string(&t("viewer.pending"))));
@@ -73,6 +73,11 @@ impl App {
                 camera,
                 credentials,
             } => {
+                // The agent's own name from now on (older agents may send none).
+                if !agent.is_empty() {
+                    self.agent = agent.clone();
+                    self.agent_named = true;
+                }
                 self.restart_safe_mode = restart_safe_mode;
                 self.annotations_offered = annotations;
                 if !annotations && self.drawing.on {
@@ -138,7 +143,7 @@ impl App {
                 if self.restarting.take().is_some() {
                     let rejoin = std::mem::take(&mut self.rejoin);
                     info!("connected again after {}", rejoin.after());
-                    self.notice(&tf(rejoin.texts()[2], &[("agent", &agent)]), false);
+                    self.notice(&tf(rejoin.texts()[2], &[("agent", &self.shown())]), false);
                 }
                 if let Some((_, started)) = self.handover_after.as_mut() {
                     started.get_or_insert_with(Instant::now);
@@ -162,7 +167,8 @@ impl App {
                 self.system_tools = (system_tools, system_tools);
                 self.fm_offered = file_manager;
                 if !agent.is_empty() {
-                    self.tools.set_agent(&agent);
+                    let shown = self.shown();
+                    self.tools.set_agent(&shown);
                 }
                 self.tools.set_offer(remote_windows, terminal, file_manager, system_tools);
                 match (system_tools, self.sys_link.clone()) {
@@ -172,12 +178,14 @@ impl App {
                 // The remote camera: a window open from before a reconnection stays
                 // with its message, and asks again only with its button.
                 if !agent.is_empty() {
-                    self.camera.set_agent(&agent);
+                    let shown = self.shown();
+                    self.camera.set_agent(&shown);
                 }
                 self.camera.connect(self.cam_link.clone(), camera);
                 // Saved credentials: shown once Permissions allows them.
                 if !agent.is_empty() {
-                    self.credentials.set_agent(&agent);
+                    let shown = self.shown();
+                    self.credentials.set_agent(&shown);
                 }
                 self.credentials.connect(credentials);
                 if let Some(toolbar) = &self.toolbar {
@@ -193,12 +201,12 @@ impl App {
                     if !agent.is_empty() {
                         self.agent = agent;
                     }
-                    self.terminals.set_title(&tf("term.title", &[("agent", &self.agent)]));
+                    self.terminals.set_title(&tf("term.title", &[("agent", &self.shown())]));
                     // Without the screen, an agent without the tools (older): its terminal
                     // in place of the Tools window, which closes.
                     if self.no_screen && !system_tools && self.tools.is_open() {
                         info!("the agent has no system tools: terminal only");
-                        let title = tf("term.title", &[("agent", &self.agent)]);
+                        let title = tf("term.title", &[("agent", &self.shown())]);
                         let note = t("tools.only_terminal");
                         match self.terminals.open(event_loop, self.proxy.clone(), &title, &note) {
                             Ok(()) => {
@@ -306,9 +314,9 @@ impl App {
                     });
                 }
                 if let Some(toolbar) = &self.toolbar {
-                    let name = if agent.is_empty() { &self.agent } else { &agent };
                     let path = if direct { "direct" } else { "relay" };
-                    toolbar.update(&format!("{{name:{},path:\"{path}\"}}", toolbar::js_string(name)));
+                    let name = toolbar::js_string(&self.shown());
+                    toolbar.update(&format!("{{name:{name},path:\"{path}\"}}"));
                 }
                 self.report.agent = Some(agent.clone());
                 self.report.resolution = Some((width, height));
@@ -874,7 +882,7 @@ impl App {
                 if let Some(toolbar) = &self.toolbar {
                     toolbar.update("{switching:true}");
                 }
-                self.notice(&tf("viewer.switching", &[("agent", &self.agent)]), true);
+                self.notice(&tf("viewer.switching", &[("agent", &self.shown())]), true);
                 // Out of the way: the other computer would see this window showing
                 // its own screen; the taskbar brings it back, with the button.
                 if let Some(window) = &self.window {
@@ -884,7 +892,7 @@ impl App {
             NetEvent::SwitchSides { on: false, error } => {
                 if self.switching || !error.is_empty() {
                     let text = match error.as_str() {
-                        "" => tf("viewer.switch_closed", &[("agent", &self.agent)]),
+                        "" => tf("viewer.switch_closed", &[("agent", &self.shown())]),
                         e => tf("viewer.switch_failed", &[("reason", e)]),
                     };
                     self.switch_ended(&text);
@@ -1047,8 +1055,8 @@ impl App {
                 info!("disconnected after {after}: {reason}");
                 self.exit_reason = Some(format!("disconnected after {after}: {reason}"));
                 let message = match self.restarting {
-                    Some(_) => tf(self.rejoin.texts()[3], &[("agent", &self.agent), ("reason", &reason)]),
-                    None => tf("viewer.restarted", &[("agent", &self.agent)]),
+                    Some(_) => tf(self.rejoin.texts()[3], &[("agent", &self.shown()), ("reason", &reason)]),
+                    None => tf("viewer.restarted", &[("agent", &self.shown())]),
                 };
                 self.close_saying(event_loop, message, false);
             }

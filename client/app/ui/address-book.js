@@ -110,12 +110,44 @@ function allEntries() {
   return (addressBook?.books ?? []).flatMap((b) => b.entries);
 }
 
+// A computer on two lines (docs/17-address-book.md): its name in the
+// address book in bold; under it the computer's own name (from the server, or
+// the last connection for the book on this computer) and the ID. Without a name
+// in the book, the computer's own name in bold.
 function entryTitle(entry) {
-  return entry.name || formatId(entry.device_id);
+  return entry.name || entry.computer_name || formatId(entry.device_id);
 }
 
 function entryDetails(entry) {
-  return [entry.company, formatId(entry.device_id), entry.contact].filter(Boolean).join(" · ");
+  const title = entryTitle(entry);
+  const computer = entry.computer_name && entry.computer_name !== title ? entry.computer_name : "";
+  const id = title !== formatId(entry.device_id) ? formatId(entry.device_id) : "";
+  return [computer, id, entry.company, entry.contact].filter(Boolean).join(" · ");
+}
+
+// The whole of the two lines, for the tooltip (long names are cut).
+function entryTooltip(entry) {
+  return [
+    entry.name ? `${t("address_book.book_name")}: ${entry.name}` : "",
+    entry.computer_name ? `${t("address_book.computer_name")}: ${entry.computer_name}` : "",
+    `ID: ${formatId(entry.device_id)}`,
+    entry.notes || "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+// bookEntryOf: the entry with a name for that device ID, in any book (null if none).
+function bookEntryOf(deviceId) {
+  return allEntries().find((e) => e.device_id === deviceId && e.name) ?? null;
+}
+
+// peerLabel: a remote computer in one line, "PC-MARINO — DESKTOP-1" when it has
+// a name in a book, else its own name (or the ID).
+function peerLabel(deviceId, computer) {
+  const book = deviceId ? bookEntryOf(deviceId)?.name || "" : "";
+  if (book && computer && book !== computer) return `${book} — ${computer}`;
+  return book || computer || (deviceId ? formatId(deviceId) : "");
 }
 
 // --- state ---
@@ -172,7 +204,7 @@ function renderAddressBook(state) {
 function matches(entry, query) {
   if (!query) return true;
   const digits = query.replace(/\s/g, "");
-  const text = [entry.name, entry.company, entry.contact, entry.email, entry.phone, entry.notes, entry.group, ...entry.tags];
+  const text = [entry.name, entry.computer_name || "", entry.company, entry.contact, entry.email, entry.phone, entry.notes, entry.group, ...entry.tags];
   return text.some((v) => v.toLowerCase().includes(query)) || (/^\d+$/.test(digits) && entry.device_id.includes(digits));
 }
 
@@ -244,7 +276,7 @@ function bookName(book) {
 
 function entryRow(entry) {
   const row = el("div", "entry");
-  const initial = (entry.name || entry.company || "#").trim().charAt(0).toUpperCase();
+  const initial = (entry.name || entry.computer_name || entry.company || "#").trim().charAt(0).toUpperCase();
   const who = el("div", "who");
   who.append(el("strong", "", entryTitle(entry)), el("span", "", entryDetails(entry)));
   if (entry.tags.length) {
@@ -252,7 +284,7 @@ function entryRow(entry) {
     tags.append(...entry.tags.map((tag) => el("span", "tag", tag)));
     who.append(tags);
   }
-  row.title = entry.notes || "";
+  row.title = entryTooltip(entry);
   const avatar = el("span", "avatar", initial);
   const presence = el("span", entry.online ? "presence online" : "presence");
   presence.title = entry.online
@@ -337,6 +369,7 @@ function renderSuggestions() {
       const item = el("div", i === 0 ? "suggestion selected" : "suggestion");
       item.setAttribute("role", "option");
       item.append(el("strong", "", entryTitle(entry)), el("span", "", entryDetails(entry)));
+      item.title = entryTooltip(entry);
       // mousedown: it arrives before the field loses focus and closes the list.
       item.addEventListener("mousedown", (e) => {
         e.preventDefault();

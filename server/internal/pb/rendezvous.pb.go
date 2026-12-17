@@ -6757,8 +6757,13 @@ type Entry struct {
 	Online   bool  `protobuf:"varint,12,opt,name=online,proto3" json:"online,omitempty"`
 	LastSeen int64 `protobuf:"varint,13,opt,name=last_seen,json=lastSeen,proto3" json:"last_seen,omitempty"`
 	// Folder inside the book ("" = none) and free labels, for sorting and searching.
-	Group         string   `protobuf:"bytes,14,opt,name=group,proto3" json:"group,omitempty"`
-	Tags          []string `protobuf:"bytes,15,rep,name=tags,proto3" json:"tags,omitempty"`
+	Group string   `protobuf:"bytes,14,opt,name=group,proto3" json:"group,omitempty"`
+	Tags  []string `protobuf:"bytes,15,rep,name=tags,proto3" json:"tags,omitempty"`
+	// Filled in by the server when the books are read (added 2026-12-17): the
+	// name the computer registered with (its operating system's name), "" if the
+	// server does not know the device. Read-only: ignored in PutEntry. Older
+	// servers leave it empty, older apps ignore it.
+	ComputerName  string `protobuf:"bytes,16,opt,name=computer_name,json=computerName,proto3" json:"computer_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6896,6 +6901,13 @@ func (x *Entry) GetTags() []string {
 		return x.Tags
 	}
 	return nil
+}
+
+func (x *Entry) GetComputerName() string {
+	if x != nil {
+		return x.ComputerName
+	}
+	return ""
 }
 
 type DeleteEntry struct {
@@ -8174,7 +8186,7 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\n" +
 	"account_id\x18\x01 \x01(\x03R\taccountId\x12\x14\n" +
 	"\x05level\x18\x02 \x01(\tR\x05level\x12)\n" +
-	"\x06limits\x18\x03 \x01(\v2\x11.nuvira.v1.PolicyR\x06limits\"\xec\x02\n" +
+	"\x06limits\x18\x03 \x01(\v2\x11.nuvira.v1.PolicyR\x06limits\"\x91\x03\n" +
 	"\x05Entry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x17\n" +
 	"\abook_id\x18\x02 \x01(\x03R\x06bookId\x12\x1b\n" +
@@ -8191,7 +8203,8 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\x06online\x18\f \x01(\bR\x06online\x12\x1b\n" +
 	"\tlast_seen\x18\r \x01(\x03R\blastSeen\x12\x14\n" +
 	"\x05group\x18\x0e \x01(\tR\x05group\x12\x12\n" +
-	"\x04tags\x18\x0f \x03(\tR\x04tags\"\x1d\n" +
+	"\x04tags\x18\x0f \x03(\tR\x04tags\x12#\n" +
+	"\rcomputer_name\x18\x10 \x01(\tR\fcomputerName\"\x1d\n" +
 	"\vDeleteEntry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\"\x0e\n" +
 	"\fListAccounts\":\n" +

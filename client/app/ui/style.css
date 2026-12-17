@@ -263,6 +263,8 @@ label.check.sub, p.hint.sub { margin-left: 22px; }
 .suggestion { display: flex; flex-direction: column; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
 .suggestion strong { font-weight: 600; }
 .suggestion span { font-size: 12px; color: var(--muted); }
+.suggestion strong, .suggestion span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lan-pc span { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .suggestion:hover, .suggestion.selected { background: var(--accent-soft); }
 
 /* --- Address book --- */

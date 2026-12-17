@@ -113,12 +113,14 @@ impl FileManager {
     }
 
     /// Opens the window, or brings it to the front. It belongs to the session window
-    /// (`owner`): it stays above it, also in full screen, and closes with it.
+    /// (`owner`): it stays above it, also in full screen, and closes with it. `title`
+    /// names the remote computer as the other windows do (docs/17-address-book.md).
     pub fn open(
         &mut self,
         event_loop: &ActiveEventLoop,
         proxy: EventLoopProxy<NetEvent>,
         owner: Option<&Window>,
+        title: &str,
     ) -> Result<()> {
         if let Some(ui) = &self.ui {
             ui.window.focus_window();
@@ -126,7 +128,7 @@ impl FileManager {
         }
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut attrs = crate::window_attributes()
-            .with_title(nuvira_i18n::t("fm.title"))
+            .with_title(title)
             .with_inner_size(winit::dpi::LogicalSize::new(1000.0, 640.0));
         #[cfg(not(windows))]
         let _ = owner;

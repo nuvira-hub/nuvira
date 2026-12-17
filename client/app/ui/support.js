@@ -1,7 +1,8 @@
 // Support queue (NuviraHub Pro, feature "pro.support_queue"): on this computer
 // the "Ask for support" card, for the technicians the "Queue" section, refreshed
 // every few seconds while it is open. Uses $, invoke, t, msg, formatId and
-// showSection from main.js; render() calls renderSupport() on every new state.
+// showSection from main.js, peerLabel and bookEntryOf from address-book.js;
+// render() calls renderSupport() on every new state.
 
 let supportState = null;
 let queueTimer = null;
@@ -176,7 +177,14 @@ async function refreshQueue() {
     name.textContent = r.name || formatId(r.device_id);
     const meta = document.createElement("span");
     meta.className = "hint";
-    meta.textContent = `${formatId(r.device_id)} · ${r.taken_by ? t("queue.taken_by", { name: r.taken_by }) : waited(r.since)}`;
+    // The person asking in bold; the computer's address book name (if any) and its ID here.
+    meta.textContent = [
+      bookEntryOf(r.device_id)?.name,
+      formatId(r.device_id),
+      r.taken_by ? t("queue.taken_by", { name: r.taken_by }) : waited(r.since),
+    ]
+      .filter(Boolean)
+      .join(" · ");
     text.append(name, meta);
     // An invitation's request: for its technician alone.
     if (r.for_account) {
@@ -267,7 +275,8 @@ function renderNote(state) {
   $("note").classList.toggle("hidden", !request);
   if (!request || noteFor === request.device_id + request.name) return;
   noteFor = request.device_id + request.name;
-  $("note-hint").textContent = t("note.hint", { name: request.name || formatId(request.device_id) });
+  // As every other place (docs/17-address-book.md): the address book name first.
+  $("note-hint").textContent = t("note.hint", { name: peerLabel(request.device_id, request.name) });
   $("note-text").value = "";
   $("note-error").classList.add("hidden");
   $("note-text").focus();

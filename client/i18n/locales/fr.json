@@ -113,7 +113,9 @@
   "connect.no_saved_password": "Aucun mot de passe enregistré pour cette fiche : saisis-le et appuie sur Connecter.",
 
   "address_book.title": "Carnet d'adresses",
-  "address_book.search": "Rechercher nom, société, ID…",
+  "address_book.book_name": "Nom dans le carnet",
+  "address_book.computer_name": "Nom de l'ordinateur",
+  "address_book.search": "Rechercher noms, société, ID…",
   "address_book.new": "Nouvelle fiche",
   "address_book.reload": "Actualiser",
   "address_book.login_hint": "Connecte-toi avec ton compte pour voir les ordinateurs enregistrés sur le serveur NuviraHub.",
@@ -264,7 +266,6 @@
   "incoming.title": "Demande de connexion",
   "incoming.text": "souhaite voir et contrôler cet ordinateur.",
   "incoming.unknown": "Un appareil",
-  "incoming.id": "(ID {id})",
   "incoming.warning": "N'accepte que si tu connais la personne qui t'aide. Aucune banque, administration ou assistance technique ne te demandera jamais l'accès lors d'un appel inattendu : dans ce cas, refuse.",
   "incoming.countdown": "Refusée automatiquement dans {s} s",
   "incoming.reject": "Refuser",
@@ -524,6 +525,7 @@
   "service.cancelled": "Le service est toujours arrêté : la demande d'administrateur a été refusée.",
 
   "fm.title": "NuviraHub — Fichiers",
+  "fm.title_agent": "Fichiers — {agent}",
   "fm.this_pc": "Cet ordinateur",
   "fm.remote_pc": "Ordinateur distant",
   "fm.up": "Dossier parent",

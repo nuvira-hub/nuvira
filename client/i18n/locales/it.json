@@ -113,7 +113,9 @@
   "connect.no_saved_password": "Nessuna password salvata per questa scheda: inseriscila e premi Collega.",
 
   "address_book.title": "Rubrica",
-  "address_book.search": "Cerca nome, azienda, ID…",
+  "address_book.book_name": "Nome in rubrica",
+  "address_book.computer_name": "Nome del computer",
+  "address_book.search": "Cerca nomi, azienda, ID…",
   "address_book.new": "Nuova scheda",
   "address_book.reload": "Aggiorna",
   "address_book.login_hint": "Entra con il tuo account per vedere i computer salvati sul server NuviraHub.",
@@ -264,7 +266,6 @@
   "incoming.title": "Richiesta di collegamento",
   "incoming.text": "vuole vedere e controllare questo computer.",
   "incoming.unknown": "Un dispositivo",
-  "incoming.id": "(ID {id})",
   "incoming.warning": "Accetta solo se conosci chi ti sta assistendo. Nessuna banca, ente o assistenza tecnica ti chiederà mai l'accesso con una telefonata inattesa: in quel caso rifiuta.",
   "incoming.countdown": "Rifiutata automaticamente tra {s} s",
   "incoming.reject": "Rifiuta",
@@ -524,6 +525,7 @@
   "service.cancelled": "Il servizio è ancora fermo: la richiesta di amministratore è stata rifiutata.",
 
   "fm.title": "NuviraHub — File",
+  "fm.title_agent": "File — {agent}",
   "fm.this_pc": "Questo computer",
   "fm.remote_pc": "Computer remoto",
   "fm.up": "Cartella superiore",
