@@ -158,6 +158,10 @@ const RESTART_WAIT: Duration = Duration::from_secs(10 * 60);
 /// (`Rejoin::Closing`).
 const CLOSING_WAIT: Duration = Duration::from_secs(20);
 
+/// The first attempt after an agent that leaves for the next one (`Rejoin::SignIn`,
+/// `Rejoin::Agent`): a Windows service has it ready already.
+const SMOOTH_FIRST_TRY: Duration = Duration::from_millis(300);
+
 /// What the viewer waits for before connecting again by itself (`App::restarting`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum Rejoin {
@@ -205,8 +209,10 @@ impl Rejoin {
     fn timing(self) -> (Duration, Duration, Duration) {
         match self {
             Rejoin::Restart => (RESTART_FIRST_TRY, RESTART_RETRY, RESTART_WAIT),
-            Rejoin::SignIn => (Duration::from_secs(2), Duration::from_secs(2), Duration::from_secs(3 * 60)),
-            Rejoin::Agent => (Duration::from_secs(2), Duration::from_secs(2), Duration::from_secs(60)),
+            // A Windows service starts the next agent before the one that ends
+            // leaves: it is often there already.
+            Rejoin::SignIn => (SMOOTH_FIRST_TRY, Duration::from_secs(1), Duration::from_secs(3 * 60)),
+            Rejoin::Agent => (SMOOTH_FIRST_TRY, Duration::from_secs(1), Duration::from_secs(2 * 60)),
             // The agent refuses only while that session's viewer has been silent
             // for 3 s and ends it at 10 s: the 10 s and a margin.
             Rejoin::Closing => (Duration::from_secs(1), Duration::from_secs(1), CLOSING_WAIT),
@@ -249,6 +255,22 @@ impl Rejoin {
                 ["viewer.waiting_closing", "viewer.title_closing", "viewer.closing_back", "viewer.closing_not_back"]
             }
             Rejoin::Lost => ["viewer.waiting_lost", "viewer.title_lost", "viewer.lost_back", "viewer.lost_not_back"],
+        }
+    }
+
+    /// The computer only changes agent (someone signed in, signed out, a user
+    /// switch, the agent started again): the window keeps the last picture with
+    /// a note in the toolbar ([`Rejoin::smooth_texts`]) instead of the wait in
+    /// the middle and a new title, as being in front of the computer.
+    fn smooth(self) -> bool {
+        matches!(self, Rejoin::SignIn | Rejoin::Agent)
+    }
+
+    /// The note while waiting and the one once back, for [`Rejoin::smooth`].
+    fn smooth_texts(self) -> [&'static str; 2] {
+        match self {
+            Rejoin::SignIn => ["viewer.smooth_signin", "viewer.smooth_signin_back"],
+            _ => ["viewer.smooth_agent", "viewer.smooth_agent_back"],
         }
     }
 
@@ -1000,8 +1022,20 @@ impl App {
 
     fn wait_for_restart(&mut self, reason: &str, pause: Duration) {
         let [notice, title, ..] = self.rejoin.texts();
-        info!("waiting to connect again after {} ({reason}); trying again in {} s", self.rejoin.after(), pause.as_secs());
+        info!(
+            "waiting to connect again after {} ({reason}); trying again in {} ms",
+            self.rejoin.after(),
+            pause.as_millis()
+        );
         self.drop_session();
+        if self.rejoin.smooth() {
+            self.notice(&tf(self.rejoin.smooth_texts()[0], &[("agent", &self.agent)]), true);
+            if let Some(toolbar) = &self.toolbar {
+                toolbar.update("{restart:false}");
+            }
+            self.reconnect_after(pause);
+            return;
+        }
         self.show_notice(tf(notice, &[("agent", &self.agent)]));
         if let Some(window) = &self.window {
             window.set_title(&tf(title, &[("agent", &self.agent)]));

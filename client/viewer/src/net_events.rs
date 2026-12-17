@@ -135,10 +135,15 @@ impl App {
                 self.adapt.display = 0;
                 // Back after a network loss: the next token comes with this session.
                 self.resuming = None;
-                if self.restarting.take().is_some() {
+                if let Some(since) = self.restarting.take() {
                     let rejoin = std::mem::take(&mut self.rejoin);
-                    info!("connected again after {}", rejoin.after());
-                    self.notice(&tf(rejoin.texts()[2], &[("agent", &agent)]), false);
+                    info!(
+                        waited_ms = since.elapsed().as_millis() as u64,
+                        "connected again after {}",
+                        rejoin.after()
+                    );
+                    let back = if rejoin.smooth() { rejoin.smooth_texts()[1] } else { rejoin.texts()[2] };
+                    self.notice(&tf(back, &[("agent", &agent)]), false);
                 }
                 if let Some((_, started)) = self.handover_after.as_mut() {
                     started.get_or_insert_with(Instant::now);
@@ -1046,7 +1051,7 @@ impl App {
                 if retry && self.restarting.is_some_and(|since| since.elapsed() < self.rejoin.timing().2) =>
             {
                 // A restart: the first time the computer has only just started going down.
-                let first = self.input.is_some() && self.notice.is_none();
+                let first = self.input.is_some() && self.notice.is_none() && !self.rejoin.smooth();
                 let waited = self.restarting.map_or(Duration::ZERO, |since| since.elapsed());
                 let rate_limited = reason == t("server.rate_limited");
                 self.wait_for_restart(&reason, self.rejoin.pause(first, waited, rate_limited));
