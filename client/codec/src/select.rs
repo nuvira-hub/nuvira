@@ -109,7 +109,9 @@ pub(crate) fn warm_up(plan: EncoderPlan, settings: EncoderSettings) -> anyhow::R
             let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &frame };
             encoder.encode(&image, true)?;
         }
-        return Ok(crate::WarmEncoder { encoder: None, mf: Some(encoder) });
+        // From now until it is handed over, a session's encoder waits for it.
+        let parking = Some(crate::mf::Parking::start());
+        return Ok(crate::WarmEncoder { encoder: None, mf: Some(encoder), parking });
     }
     let mut encoder = crate::create_encoder(plan, settings, None)?;
     let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &frame };
@@ -118,6 +120,8 @@ pub(crate) fn warm_up(plan: EncoderPlan, settings: EncoderSettings) -> anyhow::R
         encoder: Some(encoder),
         #[cfg(windows)]
         mf: None,
+        #[cfg(windows)]
+        parking: None,
     })
 }
 

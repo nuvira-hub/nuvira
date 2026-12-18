@@ -467,6 +467,10 @@ pub struct WarmEncoder {
     /// Windows: the hardware encoder, until [`WarmEncoder::hand_over`].
     #[cfg(windows)]
     mf: Option<MfEncoder>,
+    /// Windows: a session's encoder starting before [`WarmEncoder::hand_over`]
+    /// is done waits for it (`mf::Parking`).
+    #[cfg(windows)]
+    parking: Option<mf::Parking>,
 }
 
 impl WarmEncoder {
@@ -474,6 +478,8 @@ impl WarmEncoder {
     /// of a session to take over (`mf::park_warm`: its session, or with GPU input
     /// another MFT activated, 0.1-0.2 s more), which then starts in 0.1-0.2 s
     /// instead of 0.35 (NUC) and more at a sign-in. Elsewhere nothing changes.
+    /// A session's encoder that starts while this runs waits for it (at most
+    /// 0.3 s) instead of opening another hardware encoder.
     pub fn hand_over(&mut self) {
         #[cfg(windows)]
         if let Some(encoder) = self.mf.take()
@@ -481,12 +487,16 @@ impl WarmEncoder {
         {
             tracing::info!("the warm-up's hardware encoder not kept for the first session: {e:#}");
         }
+        #[cfg(windows)]
+        drop(self.parking.take());
     }
 }
 
 impl Drop for WarmEncoder {
     fn drop(&mut self) {
         self.encoder = None;
+        #[cfg(windows)]
+        drop(self.parking.take());
         #[cfg(windows)]
         if mf::release_warm() {
             tracing::debug!("what the warm-up's hardware encoder left was not taken: let go");

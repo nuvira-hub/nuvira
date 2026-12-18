@@ -717,6 +717,52 @@ pub(crate) fn park_warm(mut encoder: MfEncoder) -> Result<()> {
     Ok(())
 }
 
+/// The warm-up's encoder is started and on its way to [`park_warm`] (with GPU
+/// input that closes its session and activates another MFT, 0.1-0.2 s): set by
+/// a [`Parking`] while it lives. A session's encoder that starts meanwhile
+/// waits for it ([`take_warm`]) instead of opening one of its own from scratch:
+/// one started 32 ms after the warm-up said it was ready opened its own NVENC
+/// in 121 ms instead of taking the warm-up's in 30 (PC-RTX 2026-12-18).
+static PARKING: Mutex<bool> = Mutex::new(false);
+static PARKED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// The longest a session's encoder waits for the warm-up's to be parked.
+const PARKING_WAIT: Duration = Duration::from_millis(300);
+
+/// [`PARKING`] while this lives.
+pub(crate) struct Parking(());
+
+impl Parking {
+    pub(crate) fn start() -> Self {
+        *PARKING.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        Parking(())
+    }
+}
+
+impl Drop for Parking {
+    fn drop(&mut self) {
+        *PARKING.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        PARKED.notify_all();
+    }
+}
+
+/// Waits at most `limit` while the warm-up's encoder is being parked: `true`
+/// when there was something to wait for.
+fn wait_parking(limit: Duration) -> bool {
+    let parking = PARKING.lock().unwrap_or_else(|e| e.into_inner());
+    if !*parking {
+        return false;
+    }
+    let t = Instant::now();
+    let (parking, _) = PARKED.wait_timeout_while(parking, limit, |p| *p).unwrap_or_else(|e| e.into_inner());
+    let ms = t.elapsed().as_millis() as u64;
+    match *parking {
+        false => info!(ms, "waited for the warm-up's hardware encoder to be handed over"),
+        true => info!(ms, "the warm-up's hardware encoder was not handed over in time"),
+    }
+    true
+}
+
 /// What [`park_warm`] kept is let go, if no encoder took it.
 pub(crate) fn release_warm() -> bool {
     let warm = WARM.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -725,6 +771,7 @@ pub(crate) fn release_warm() -> bool {
 
 /// What [`park_warm`] kept, for the encoder `name` with GPU input or not.
 fn take_warm(name: &str, gpu: bool) -> Option<Kept> {
+    wait_parking(PARKING_WAIT);
     let mut slot = WARM.lock().unwrap_or_else(|e| e.into_inner());
     let fits = slot
         .as_ref()
@@ -1453,6 +1500,80 @@ mod tests {
             first(true);
             assert!(WARM.lock().unwrap().is_none(), "taken over");
             first(false);
+            drop(warm);
+        }
+    }
+
+    /// A session's encoder starting while the warm-up's is being handed over
+    /// waits for it (bounded), and not at all otherwise.
+    #[test]
+    fn a_session_waits_for_the_warm_up_being_handed_over() {
+        assert!(!wait_parking(PARKING_WAIT), "nothing to wait for");
+        let parking = Parking::start();
+        let t = Instant::now();
+        let handing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(parking);
+        });
+        assert!(wait_parking(PARKING_WAIT));
+        let waited = t.elapsed();
+        assert!(waited >= Duration::from_millis(50) && waited < PARKING_WAIT, "{waited:?}");
+        handing.join().unwrap();
+        // Never handed over: the wait ends at the limit.
+        let parking = Parking::start();
+        let t = Instant::now();
+        assert!(wait_parking(Duration::from_millis(80)));
+        assert!(t.elapsed() >= Duration::from_millis(70));
+        drop(parking);
+        assert!(!wait_parking(PARKING_WAIT));
+    }
+
+    /// The race seen on PC-RTX (2026-12-18): a session's encoder that starts
+    /// after the warm-up said it was ready but before its encoder was handed
+    /// over takes it over instead of opening its own. Images from RAM and
+    /// textures from the GPU. Needs a hardware MFT: `--ignored`.
+    #[test]
+    #[ignore]
+    fn a_session_in_the_hand_over_gap_takes_the_warm_up() {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_test_writer()
+            .try_init();
+        let settings = EncoderSettings { max_fps: 30, ..EncoderSettings::default() };
+        let (w, h) = (1366, 768);
+        for plan in [crate::EncoderPlan::Hardware, crate::EncoderPlan::HardwareGpu] {
+            let mut warm = crate::select::warm_up(plan, settings).expect("warm-up");
+            let device = crate::gpu::create_device().expect("D3D11 device");
+            let session = std::thread::spawn(move || {
+                let t = Instant::now();
+                match plan {
+                    crate::EncoderPlan::HardwareGpu => {
+                        let mut enc = MfEncoder::with_device(settings, GpuDevice(device.clone())).unwrap();
+                        let (refusals, decoded, _) = encode_like_the_pipeline(&mut enc, &device, (w, h), 1);
+                        assert!(refusals.is_empty() && decoded == 1);
+                    }
+                    _ => {
+                        let mut enc = MfEncoder::new(settings).unwrap();
+                        let data: Vec<u8> = (0..w * h * 4).map(|i| (i % 249) as u8).collect();
+                        let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &data };
+                        for i in 0..20 {
+                            if enc.encode(&image, i == 0).unwrap().is_some() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                t.elapsed()
+            });
+            // The gap: "ready" said, the encoder not handed over yet.
+            std::thread::sleep(Duration::from_millis(20));
+            let t = Instant::now();
+            warm.hand_over();
+            eprintln!("{plan:?}: handed over in {:?}", t.elapsed());
+            let took = session.join().unwrap();
+            eprintln!("{plan:?}: the session's first picture after {took:?}");
+            assert!(WARM.lock().unwrap().is_none(), "{plan:?}: taken over by the session");
             drop(warm);
         }
     }
