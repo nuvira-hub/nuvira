@@ -801,6 +801,17 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
         }
     }
     *ctx.leaving.lock().expect("leaving") = Some(key);
+    // The announcement on the local network is withdrawn meanwhile (Windows keeps
+    // one not withdrawn until the computer restarts: the next agent's got another
+    // name, and a fresh viewer dialed a dead port), waited for at the end.
+    let withdrawn = lan::withdraw(ctx, LAN_WITHDRAW_WAIT);
+    let withdrawn = async {
+        if let Some(w) = withdrawn {
+            w.await
+        }
+    };
+    let mut withdrawn = std::pin::pin!(withdrawn);
+    let mut withdrawn_done = false;
     // Windows: the record for the next agent is written before the sessions are
     // closed. The sign-in screen's session is closed by Windows less than a
     // second after the person's session takes the console (a user switch and
@@ -816,7 +827,10 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
     ctx.end_session.notify_waiters();
     let deadline = Instant::now() + LEAVE_WAIT;
     while ctx.attempts.load(Ordering::Relaxed) > 0 && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            () = &mut withdrawn, if !withdrawn_done => withdrawn_done = true,
+        }
     }
     // The closes of the direct connections on the local network go out before the
     // process exits (a session through the server waits for its own endpoint):
@@ -824,7 +838,14 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
     // of the close with its reason, and closed its window instead of waiting for
     // the next agent (LAB, 2026-12-18).
     lan::closes_sent(ctx, LAN_CLOSE_WAIT).await;
+    if !withdrawn_done {
+        withdrawn.await;
+    }
 }
+
+/// How long an agent that leaves waits for the system to confirm the withdrawal
+/// of its announcement on the local network (it goes on meanwhile).
+const LAN_WITHDRAW_WAIT: Duration = Duration::from_millis(600);
 
 /// How long the viewers are given to get the notice of a restart from inside the
 /// computer before their sessions are closed ([`leave`]); the same pause as after
@@ -928,6 +949,7 @@ pub async fn serve_via_server(
         lan_id: Mutex::new(None),
         lan_wake: Notify::new(),
         lan_listeners: Mutex::new(Vec::new()),
+        lan_announcer: Mutex::new(None),
     });
     // The ID and the rules last known for this server, then the computer on the
     // local network, also while the server cannot be reached.
@@ -1106,6 +1128,9 @@ struct SessionContext {
     /// The listeners for direct connections on the local network ([`lan::run`]):
     /// an agent that leaves waits for their closes to go out ([`leave`]).
     lan_listeners: Mutex<Vec<quinn::Endpoint>>,
+    /// The announcement on the local network ([`lan::run`]): an agent that leaves
+    /// withdraws it and waits for the system to confirm it ([`leave`]).
+    lan_announcer: Mutex<Option<nuvira_discovery::Announcer>>,
 }
 
 /// The end-of-session reports waiting for the connection to the server. They

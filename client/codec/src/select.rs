@@ -82,6 +82,28 @@ fn measure_with(mut encode: impl FnMut(usize) -> anyhow::Result<()>) -> anyhow::
     Ok(total.as_micros() as f64 / (FRAMES - WARMUP) as f64)
 }
 
+/// Creates `plan`'s encoder once and encodes one 1080p picture with it, the way a
+/// session does (from a GPU texture with `HardwareGpu` on Windows): the first
+/// encoder of a process takes the longest to start (Media Foundation and the
+/// card's encoder loaded, 2-3.2 s on an Intel HD 630 at a sign-in), the next
+/// ones less. The encoder is returned, to keep those loaded while it lives.
+pub(crate) fn warm_up(plan: EncoderPlan, settings: EncoderSettings) -> anyhow::Result<Box<dyn VideoEncoder>> {
+    let (w, h) = (1920u32, 1080u32);
+    let frame = vec![0x40u8; (w * h * 4) as usize];
+    #[cfg(windows)]
+    if plan == EncoderPlan::HardwareGpu {
+        let device = crate::gpu::create_device()?;
+        let texture = crate::gpu::GpuTexture(crate::gpu::upload_bgra(&device, w, h, &frame)?);
+        let mut encoder = crate::create_encoder(plan, settings, Some(crate::GpuDevice(device)))?;
+        encoder.encode_texture(&texture, (w, h), (w, h), true)?;
+        return Ok(encoder);
+    }
+    let mut encoder = crate::create_encoder(plan, settings, None)?;
+    let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &frame };
+    encoder.encode(&image, true)?;
+    Ok(encoder)
+}
+
 /// Encoding plan in automatic mode (computed only once per process, with the
 /// first session's settings).
 pub(crate) fn auto_plan(settings: EncoderSettings) -> EncoderPlan {

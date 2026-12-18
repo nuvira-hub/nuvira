@@ -138,6 +138,36 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   to the viewer's Hello (over 1 s up to its password) is now logged with its
   slow steps ("slow from the viewer's Hello to its password"), for the 7.7 s
   seen once through the WebSocket after a Win+L (cause not known).
+- **After the Windows 11 run of 2026-12-18** (Lenovo, `fix/handover-domain`):
+  (1) *Ready means ready.* Without the encoder test in front, the person's
+  agent said "ready" at once and the sign-in screen's agent left 0.2-0.4 s
+  after the PIN; the new agent then took 3-5 s in Windows' welcome phase to
+  start its first session (the Media Foundation encoder alone 2-3.2 s), so the
+  picture stood still 5-7 s (1.4-3.2 s before). A service's agent now
+  registers at once as before but sets `nuvira-ready-<pid>` only once it has
+  the encoder plan and has started that encoder once on a 1080p picture
+  (`nuvira_codec::warm_up_encoder`, kept 30 s so that what it loaded stays
+  loaded), at most 6 s after registering (the service waits up to 15 s);
+  logged as "encoder started once: ready for the viewers" with `took_ms`. A
+  restart of the service and a boot keep their gain (nobody waits for the
+  event there). Capture is not warmed (the person's desktop is not there yet
+  in the welcome phase). (2) *Quick attempts after an agent that left for the
+  next one*: a request reached the server 0.13 s before the next agent
+  registered and the next one came 3.5 s later. `Rejoin::SignIn`/`Agent` now
+  try every 0.4 s for the first 3 s, every 1 s up to 12 s, then every 6 s (a
+  server's allowance per address: 10 a minute, 15 at once; the test simulates
+  3 minutes of attempts that fail at once). (3) *The local network never holds
+  the server back while the window waits*: for 12 s after it started waiting,
+  an attempt the server refused uses the local network only if it answers
+  within 0.3 s (a search takes 2.5 s); after that, as before, but the places
+  found get 2.5 s instead of 5. (4) The slow-answer log now runs from the
+  viewer's Hello to the start of the session (video format sent) or the
+  refusal, with the steps "access decided", "answer sent", "capture and
+  encoder started" ("slow from the viewer's Hello to the start of its
+  session"; not when the person at the PC was asked); the password exchange on
+  the local network is logged when it takes 300 ms or more. The 1.6 s seen
+  after the password on the local network at a sign-in is not explained yet:
+  the next run's log will say which step.
 - **The web client** (NuviraHub Pro) does the same since 2026-12-04: token kept
   in its WebAssembly, its own 10 s watch, attempts every 2 s for 2 minutes, the
   notice in the page ([28-web-client.md](28-web-client.md)).

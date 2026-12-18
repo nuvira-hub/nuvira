@@ -426,7 +426,8 @@ fn run() -> Result<()> {
 }
 
 /// The agent of the session to show starts while `running` still serves its
-/// viewers; once it is registered on the server (at most [`TAKE_OVER_WAIT`], or
+/// viewers; once it is registered on the server and has started its encoder
+/// once (the agent's `signout::registered`; at most [`TAKE_OVER_WAIT`], or
 /// `running` ended meanwhile) `running` leaves, and its viewers connect again to
 /// it at once: the picture stops for about the time they take to connect.
 /// `running` is told first not to register again once the next agent took its

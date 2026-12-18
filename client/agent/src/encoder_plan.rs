@@ -59,6 +59,28 @@ pub(crate) async fn ready(config: &AgentConfig) -> Option<AgentConfig> {
     Some(AgentConfig { plan, ..config.clone() })
 }
 
+/// The plan, waiting on this thread for the test still running at most until
+/// `deadline`: `chosen` when no test runs in the background, `None` when it did
+/// not end in time.
+pub(crate) fn plan_by(chosen: EncoderPlan, deadline: std::time::Instant) -> Option<EncoderPlan> {
+    if !STARTED.load(Ordering::Relaxed) {
+        return Some(chosen);
+    }
+    poll_until(&PLAN, deadline)
+}
+
+fn poll_until(plan: &OnceLock<EncoderPlan>, deadline: std::time::Instant) -> Option<EncoderPlan> {
+    loop {
+        if let Some(plan) = plan.get() {
+            return Some(*plan);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
 async fn wait(done: &Notify, plan: &OnceLock<EncoderPlan>) -> EncoderPlan {
     let mut logged = false;
     loop {
@@ -94,5 +116,22 @@ mod tests {
         assert_eq!(plan, EncoderPlan::HardwareGpu);
         // Once known, at once.
         assert_eq!(wait(&DONE, &PLAN).await, EncoderPlan::HardwareGpu);
+        let soon = std::time::Instant::now();
+        assert_eq!(poll_until(&PLAN, soon), Some(EncoderPlan::HardwareGpu));
+    }
+
+    /// The take-over does not wait past its deadline for a test still running.
+    #[test]
+    fn the_plan_is_waited_for_until_the_deadline() {
+        static PLAN: OnceLock<EncoderPlan> = OnceLock::new();
+        let start = std::time::Instant::now();
+        assert_eq!(poll_until(&PLAN, start + std::time::Duration::from_millis(100)), None);
+        assert!(start.elapsed() >= std::time::Duration::from_millis(100));
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let _ = PLAN.set(EncoderPlan::Software);
+        });
+        let got = poll_until(&PLAN, std::time::Instant::now() + std::time::Duration::from_secs(5));
+        assert_eq!(got, Some(EncoderPlan::Software));
     }
 }

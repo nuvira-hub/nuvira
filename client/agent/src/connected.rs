@@ -379,7 +379,6 @@ pub(crate) async fn run_session(
     if let Some(gate) = gate {
         let given = read_auth(&mut ctrl_rx).await?;
         slow.step("password received");
-        slow.report();
         // A viewer that does not record cannot work here (older ones, the web client).
         if recording_required && !viewer_records {
             let message = "@agent.recording_required".to_string();
@@ -389,12 +388,22 @@ pub(crate) async fn run_session(
         }
         let (tx, rx) = (&mut ctrl_tx, &mut ctrl_rx);
         let verdict = authorize_with_code(gate, given, viewer_two_factor, viewer_protocol, tx, rx).await?;
+        // The person at the PC was asked: their time is not the agent's.
+        if matches!(
+            *gate.access.lock().expect("access"),
+            "confirmed" | "support" | "not_accepted" | "no_answer"
+        ) {
+            slow.asked();
+        }
+        slow.step("access decided");
         let (ok, message) = match &verdict {
             Ok(()) => (true, String::new()),
             Err(reason) => (false, reason.clone()),
         };
         ctrl_tx.send(&control(Msg::AuthResult(AuthResult { ok, message }))).await?;
+        slow.step("answer sent");
         if let Err(reason) = verdict {
+            slow.report();
             // The reason must reach the viewer before the connection closes; with a
             // wrong password the pause is longer, against rapid-fire attempts (not when
             // refused without checking it: the attempt frees its slot at once).
@@ -480,6 +489,8 @@ pub(crate) async fn run_session(
     // Terminal only: no capture, no video, nothing on the screen.
     if terminal_only {
         ctrl_tx.send(&tell_permissions(0)).await?;
+        slow.step("permissions sent");
+        slow.report();
         let refused = (&terminal_refused, &tunnel_refused, &system_refused);
         let view_only = config.view_only || config.synthetic.is_some();
         let tools = Tools { no_screen, view_only, no_files: policy.no_files };
@@ -545,6 +556,7 @@ pub(crate) async fn run_session(
         stats: stats.clone(),
     };
     let (mut display, first) = source.start(config.display).await?;
+    slow.step("capture and encoder started");
     // Opened with the first drawing, closed with the session.
     let mut annotations: Option<nuvira_annotate::Overlay> = None;
     let mut annotations_failed = false;
@@ -554,6 +566,8 @@ pub(crate) async fn run_session(
     }
     // After the video format: older viewers want it right after AuthResult.
     ctrl_tx.send(&tell_permissions(off.mask())).await?;
+    slow.step("video format sent");
+    slow.report();
     // The token for reconnecting by itself after a network loss: to a first
     // viewer that does (Hello.auto_reconnect), in sessions through the server
     // (its ID and key are the server's word), see `resume`.
@@ -2306,13 +2320,18 @@ impl Drop for ClearSwitches<'_> {
     }
 }
 
-/// The steps between the viewer's Hello and its password ([`run_session`]),
-/// logged when they took [`SLOW_HELLO`] or more, with those of
-/// [`SLOW_STEP`] or more.
+/// The steps between the viewer's Hello and the start of its session (the video
+/// format sent, [`run_session`]) or its refusal, logged when they took
+/// [`SLOW_HELLO`] or more, with those of [`SLOW_STEP`] or more. Not when the
+/// person at the PC was asked (their time is not the agent's). Up to the
+/// password only before: 1.6 s seen after it on the local network at a sign-in
+/// were not logged (Lenovo W11, 2026-12-18).
 struct SlowSteps {
     start: Instant,
     last: Instant,
     steps: Vec<(&'static str, u64)>,
+    asked: bool,
+    reported: bool,
 }
 
 const SLOW_HELLO: Duration = Duration::from_secs(1);
@@ -2321,7 +2340,7 @@ const SLOW_STEP: Duration = Duration::from_millis(200);
 impl SlowSteps {
     fn new() -> Self {
         let now = Instant::now();
-        SlowSteps { start: now, last: now, steps: Vec::new() }
+        SlowSteps { start: now, last: now, steps: Vec::new(), asked: false, reported: false }
     }
 
     fn step(&mut self, name: &'static str) {
@@ -2333,10 +2352,46 @@ impl SlowSteps {
         self.last = now;
     }
 
-    fn report(&self) {
+    fn asked(&mut self) {
+        self.asked = true;
+    }
+
+    /// Whether it is logged (once).
+    fn report(&mut self) -> bool {
         let took = self.start.elapsed();
-        if took >= SLOW_HELLO {
-            info!(took_ms = took.as_millis() as u64, steps = ?self.steps, "slow from the viewer's Hello to its password");
+        let slow = took >= SLOW_HELLO && !self.asked && !std::mem::replace(&mut self.reported, true);
+        if slow {
+            info!(
+                took_ms = took.as_millis() as u64,
+                steps = ?self.steps,
+                "slow from the viewer's Hello to the start of its session"
+            );
         }
+        slow
+    }
+}
+
+#[cfg(test)]
+mod slow_steps_tests {
+    use super::*;
+
+    /// Slow up to the start of the session: logged once, with the slow steps;
+    /// not when the person at the PC was asked.
+    #[test]
+    fn slow_steps_up_to_the_session() {
+        let mut slow = SlowSteps::new();
+        slow.step("quick");
+        slow.start -= SLOW_HELLO;
+        slow.last -= SLOW_STEP;
+        slow.step("access decided");
+        assert_eq!(slow.steps.iter().map(|(n, _)| *n).collect::<Vec<_>>(), ["access decided"]);
+        assert!(slow.report());
+        assert!(!slow.report(), "once");
+        let mut asked = SlowSteps::new();
+        asked.start -= SLOW_HELLO * 5;
+        asked.asked();
+        assert!(!asked.report());
+        let mut quick = SlowSteps::new();
+        assert!(!quick.report());
     }
 }

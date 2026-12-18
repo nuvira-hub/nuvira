@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
 
-use nuvira_discovery::{Announcement, Announcer};
+use nuvira_discovery::{AnnounceState, Announcement};
 use nuvira_transport::identity::{Identity, PublicKey};
 use nuvira_transport::lan::{self as direct, AgentSecret};
 use nuvira_transport::{FramedRecv, FramedSend};
@@ -141,7 +141,7 @@ pub(crate) async fn run(ctx: Arc<SessionContext>, identity: Arc<Identity>) {
     let name = nuvira_transport::device_name();
     let key = nuvira_secret::hex(identity.public_key());
     let mut listeners = Listeners::default();
-    let mut held: Option<(Announcement, Announcer)> = None;
+    let mut announced = Announced::default();
     let mut failed = (false, false);
     loop {
         let (no_discovery, no_direct) = {
@@ -179,6 +179,13 @@ pub(crate) async fn run(ctx: Arc<SessionContext>, identity: Arc<Identity>) {
             }
             _ => {}
         }
+        // While the usual port is still held by the agent before, nothing is
+        // announced: announcing the other port then left a record under another
+        // name ("<ID>(1)") that Windows kept until the computer restarted, and a
+        // fresh viewer dialed it after its port was gone (Lenovo W11, 2026-12-18).
+        // A viewer reconnecting dials the usual port anyway. The agent that leaves
+        // withdraws its own ([`withdraw`]), and touches it no more.
+        let settled = !leaving && !listeners.claiming();
         let wanted = match (visible, lan_id) {
             (true, Some(lan_id)) => {
                 let port = listeners.announced_port();
@@ -196,29 +203,59 @@ pub(crate) async fn run(ctx: Arc<SessionContext>, identity: Arc<Identity>) {
             }
             _ => None,
         };
-        if held.as_ref().map(|(a, _)| a) != wanted.as_ref() {
-            // Withdrawn first: the new one has the same name on the network.
-            let was = held.take().is_some();
+        // Refused by the system's service (Windows answers a moment later): tried
+        // again, a few times.
+        if settled && let Some(state) = announced.state(&ctx) {
+            match state {
+                AnnounceState::Refused(status) if announced.retries < ANNOUNCE_RETRIES => {
+                    warn!(status, "announcement on the local network refused: trying again");
+                    announced.retries += 1;
+                    announced.withdraw(&ctx).await;
+                }
+                AnnounceState::Refused(status) => {
+                    if announced.reported_refusal() {
+                        warn!(status, "announcement on the local network refused: given up");
+                    }
+                }
+                AnnounceState::Announced => announced.confirmed(),
+                AnnounceState::Pending => {}
+            }
+        }
+        if settled && announced.current.as_ref() != wanted.as_ref() {
+            // Withdrawn first, waiting for the system to confirm it: the new one has
+            // the same name on the network.
+            let was = announced.withdraw(&ctx).await;
             match wanted {
-                Some(a) => match nuvira_discovery::announce(&a).await {
-                    Ok(announcer) => {
-                        info!(direct = a.port != 0, port = a.port, "announced on the local network");
-                        held = Some((a, announcer));
-                        failed.0 = false;
-                    }
-                    Err(e) => {
-                        if !failed.0 {
-                            warn!("not announced on the local network: {e:#}");
+                Some(a) => {
+                    // The first time: what agents before this one left behind.
+                    if !std::mem::replace(&mut announced.cleaned, true) {
+                        let gone = nuvira_discovery::withdraw_leftovers(&a.id, LEFTOVERS_WAIT).await;
+                        if !gone.is_empty() {
+                            info!(?gone, "announcements left on the local network withdrawn");
                         }
-                        failed.0 = true;
                     }
-                },
+                    match nuvira_discovery::announce(&a).await {
+                        Ok(announcer) => {
+                            info!(direct = a.port != 0, port = a.port, "announced on the local network");
+                            *ctx.lan_announcer.lock().expect("lan announcer") = Some(announcer);
+                            announced.current = Some(a);
+                            announced.since = Some(std::time::Instant::now());
+                            failed.0 = false;
+                        }
+                        Err(e) => {
+                            if !failed.0 {
+                                warn!("not announced on the local network: {e:#}");
+                            }
+                            failed.0 = true;
+                        }
+                    }
+                }
                 None if was => info!("no longer announced on the local network"),
                 None => {}
             }
         }
         // While the usual port is being waited for, looked at often.
-        let next = match listeners.claiming() && !leaving {
+        let next = match (listeners.claiming() || announced.waiting(&ctx)) && !leaving {
             true => PORT_RETRY,
             false => RECHECK,
         };
@@ -227,6 +264,80 @@ pub(crate) async fn run(ctx: Arc<SessionContext>, identity: Arc<Identity>) {
             () = tokio::time::sleep(next) => {}
         }
     }
+}
+
+/// Times an announcement refused by the system's service is tried again.
+const ANNOUNCE_RETRIES: u32 = 5;
+/// How long the withdrawal of an announcement is waited for before the next one
+/// (the same name), and that of the records left behind before the first.
+const WITHDRAW_WAIT: Duration = Duration::from_millis(1000);
+const LEFTOVERS_WAIT: Duration = Duration::from_millis(1000);
+/// How long the system's answer to an announcement is looked for often.
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+/// The announcement of [`run`]: what was announced (its announcer is in
+/// `SessionContext::lan_announcer`, for [`withdraw`]), and its refusals.
+#[derive(Default)]
+struct Announced {
+    current: Option<Announcement>,
+    /// When it was announced.
+    since: Option<std::time::Instant>,
+    retries: u32,
+    /// The records left by agents before were withdrawn.
+    cleaned: bool,
+    refusal_reported: bool,
+}
+
+impl Announced {
+    /// What the system said of the announcement in place, if there is one.
+    fn state(&self, ctx: &SessionContext) -> Option<AnnounceState> {
+        ctx.lan_announcer.lock().expect("lan announcer").as_ref().map(|a| a.state())
+    }
+
+    /// The system has not said yet (for a few seconds), or refused and it is
+    /// tried again: looked at again soon.
+    fn waiting(&self, ctx: &SessionContext) -> bool {
+        match self.state(ctx) {
+            Some(AnnounceState::Pending) => self.since.is_some_and(|t| t.elapsed() < ANSWER_WAIT),
+            Some(AnnounceState::Refused(_)) => self.retries < ANNOUNCE_RETRIES,
+            _ => false,
+        }
+    }
+
+    fn confirmed(&mut self) {
+        self.retries = 0;
+        self.refusal_reported = false;
+    }
+
+    fn reported_refusal(&mut self) -> bool {
+        !std::mem::replace(&mut self.refusal_reported, true)
+    }
+
+    /// Withdraws the announcement in place, waiting for the system; whether there
+    /// was one.
+    async fn withdraw(&mut self, ctx: &SessionContext) -> bool {
+        self.current = None;
+        let announcer = ctx.lan_announcer.lock().expect("lan announcer").take();
+        match announcer {
+            Some(a) => {
+                a.withdraw(WITHDRAW_WAIT).await;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// An agent that leaves: its announcement is withdrawn (the future waits for
+/// the system to confirm it, at most `wait`); `None` when there is none. The
+/// announcement loop of [`run`] touches it no more once the agent is leaving.
+pub(crate) fn withdraw(
+    ctx: &SessionContext,
+    wait: Duration,
+) -> Option<impl std::future::Future<Output = ()> + use<>> {
+    let announcer = ctx.lan_announcer.lock().expect("lan announcer").take()?;
+    info!("the announcement on the local network is withdrawn: the agent leaves");
+    Some(announcer.withdraw(wait))
 }
 
 /// The port of the listener, kept for the agent that comes next ([`run`]).
@@ -445,7 +556,12 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     let local = || LocalReport { viewer_id: viewer_id.clone(), viewer_name: viewer_name.clone(), started };
     ctx.attempts.fetch_add(1, Ordering::Relaxed);
     let mut outcome = Outcome { direct: true, ..Default::default() };
+    let exchange = std::time::Instant::now();
     let proved = direct::agent_exchange(conn, &mut tx, &mut rx, &secrets(ctx)).await;
+    // The part before the session's own steps (`connected`, logged when slow).
+    if exchange.elapsed() >= Duration::from_millis(300) {
+        info!(took_ms = exchange.elapsed().as_millis() as u64, "slow password exchange on the local network");
+    }
     let proved = match proved {
         Ok(p) => p,
         Err(e) => {

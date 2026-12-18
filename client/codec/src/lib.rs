@@ -453,6 +453,16 @@ pub fn plan_encoder_kept(
     }
 }
 
+/// Starts `plan`'s encoder once and encodes a picture, so that the next one of
+/// this process starts quicker (see `select::warm_up`); the encoder is
+/// returned, to be kept a while.
+pub fn warm_up_encoder(
+    plan: EncoderPlan,
+    settings: EncoderSettings,
+) -> anyhow::Result<Box<dyn VideoEncoder>> {
+    select::warm_up(plan, settings)
+}
+
 /// Creates the plan's encoder. `HardwareGpu` needs the capture device; without
 /// it, input from RAM is used instead.
 pub fn create_encoder(

@@ -617,6 +617,7 @@ pub(crate) mod gate_characterisation {
             lan_id: Mutex::new(None),
             lan_wake: tokio::sync::Notify::new(),
             lan_listeners: Mutex::new(Vec::new()),
+            lan_announcer: Mutex::new(None),
         };
         Fixture { ctx, events: rx }
     }

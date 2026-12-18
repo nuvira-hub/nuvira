@@ -142,8 +142,10 @@ pub(crate) async fn signal_loop(
     }
     let id = signal.device_id.clone();
     info!("registered on {}: ID {} {} {}", opts.server_name, &id[..3], &id[3..6], &id[6..]);
+    // The service's agent says it is ready once it can also show the screen
+    // quickly (`signout::registered`).
     #[cfg(windows)]
-    crate::signout::registered();
+    crate::signout::registered(&ctx.config, ctx.unattended);
     // The relay's address of the other IP family (IPv6 next to IPv4), for the
     // direct path of the sessions: resolved at every connection to the server.
     let relay_alt = match signal.transport {

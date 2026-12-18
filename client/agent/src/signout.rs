@@ -48,10 +48,11 @@
 //! sign-in screen's own session, the service starts the next agent first and
 //! tells this one ([`SUCCESSOR_EVENT`]): it keeps its viewers, but once the next
 //! agent has taken its place on the server it does not register again. The next
-//! agent says it is registered ([`READY_EVENT`]); then the service asks this one
-//! to leave, and its viewers connect again at once to an agent that is ready:
-//! the picture stops for about the time they take to connect, instead of the
-//! next agent's whole start.
+//! agent says it is ready ([`READY_EVENT`]: registered, and its encoder started
+//! once, see [`registered`]); then the service asks this one to leave, and its
+//! viewers connect again at once to an agent that is ready: the picture stops
+//! for about the time they take to connect, instead of the next agent's whole
+//! start.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -109,16 +110,86 @@ fn on_event(prefix: &'static str, thread: &str, then: impl FnOnce() + Send + 'st
 }
 
 /// Registered on the server: the service may let the previous agent go (see the
-/// module documentation). Once per process.
-pub(crate) fn registered() {
+/// module documentation) once this one can also show the screen quickly. Once
+/// per process.
+///
+/// Said at once after registering (before the background encoder test, 1e53f11)
+/// the previous agent left 0.2-0.4 s after the PIN, and this one then took 3-5 s
+/// in Windows' welcome phase to start its first session, the Media Foundation
+/// encoder alone 2-3.2 s: the picture stood still 5-7 s instead of 1.4-3.2 s
+/// (Lenovo W11, 2026-12-18). Now a service's agent first has the encoder plan
+/// (kept from before: at once) and has started that encoder once
+/// ([`nuvira_codec::warm_up_encoder`]), at most [`READY_WARM_MAX`] after
+/// registering, which is well inside the service's wait. Registering itself
+/// stays early: a viewer waiting after a restart of the service or at boot
+/// (nobody to take over from) connects as soon as it is there.
+pub(crate) fn registered(config: &crate::AgentConfig, warm: bool) {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| match own_event(READY_EVENT) {
+    ONCE.call_once(|| {
+        let (plan, settings) = (config.plan, config.encoder_settings());
+        let warm = warm && config.synthetic.is_none();
+        let spawned = std::thread::Builder::new().name("ready".into()).spawn(move || {
+            if warm {
+                warm_up(plan, settings, std::time::Instant::now() + READY_WARM_MAX);
+            }
+            set_ready();
+        });
+        if let Err(e) = spawned {
+            warn!("ready: {e}");
+            set_ready();
+        }
+    });
+}
+
+/// The longest a service's agent waits for its encoder before saying it is
+/// ready (the service waits up to 15 s, `TAKE_OVER_WAIT`).
+const READY_WARM_MAX: Duration = Duration::from_secs(6);
+
+/// How long the encoder started by [`warm_up`] is kept, so that what it loaded
+/// stays loaded for the first session.
+const WARM_KEEP: Duration = Duration::from_secs(30);
+
+/// The encoder plan, then that encoder started once, until `deadline`.
+fn warm_up(
+    chosen: nuvira_codec::EncoderPlan,
+    settings: nuvira_codec::EncoderSettings,
+    deadline: std::time::Instant,
+) {
+    let start = std::time::Instant::now();
+    let Some(plan) = crate::encoder_plan::plan_by(chosen, deadline) else {
+        info!("the encoder test did not end in time: ready without it");
+        return;
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("encoder warm-up".into()).spawn(move || {
+        let encoder = nuvira_codec::warm_up_encoder(plan, settings);
+        let _ = tx.send(encoder.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
+        if let Ok(encoder) = encoder {
+            std::thread::sleep(WARM_KEEP);
+            drop(encoder);
+        }
+    });
+    if let Err(e) = spawned {
+        warn!("encoder warm-up: {e}");
+        return;
+    }
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let took_ms = |s: std::time::Instant| s.elapsed().as_millis() as u64;
+    match rx.recv_timeout(left) {
+        Ok(Ok(())) => info!(?plan, took_ms = took_ms(start), "encoder started once: ready for the viewers"),
+        Ok(Err(e)) => info!(?plan, took_ms = took_ms(start), "encoder warm-up failed ({e}): ready anyway"),
+        Err(_) => info!(?plan, took_ms = took_ms(start), "encoder not started in time: ready anyway"),
+    }
+}
+
+fn set_ready() {
+    match own_event(READY_EVENT) {
         Ok(raw) => {
             let event = windows::Win32::Foundation::HANDLE(raw as *mut core::ffi::c_void);
             let _ = unsafe { SetEvent(event) };
         }
         Err(e) => warn!("{READY_EVENT}: {e}"),
-    });
+    }
 }
 
 /// The service's agent: waits for its service to ask it to leave (see the module

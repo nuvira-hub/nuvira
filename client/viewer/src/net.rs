@@ -422,6 +422,14 @@ impl Target {
     pub(crate) fn last_on_lan(&self) -> bool {
         matches!(self, Target::Server { lan, .. } if lan.remembered())
     }
+
+    /// The window waits to connect again by itself since `since` (`None`: no
+    /// longer): its attempts give the local network less time (`connect`).
+    pub(crate) fn rejoining(&self, since: Option<std::time::Instant>) {
+        if let Target::Server { lan, .. } = self {
+            lan.rejoining(since);
+        }
+    }
 }
 
 /// What the window sends to the session: input, control messages, files, where the
