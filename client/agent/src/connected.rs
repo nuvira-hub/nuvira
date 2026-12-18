@@ -70,6 +70,14 @@ pub(crate) async fn run_session(
     if let Some(gate) = gate {
         gate.refuse_reopen(&hello)?;
     }
+    // How long the agent takes to answer the viewer's Hello: logged when slow
+    // (a WebSocket session after a Win+L waited 7.7 s before its password was
+    // looked at, LAB 2026-12-18, cause not known).
+    let mut slow = SlowSteps::new();
+    // The encoder test may still be running in the background (`encoder_plan`).
+    let tested = crate::encoder_plan::ready(config).await;
+    let config = tested.as_ref().unwrap_or(config);
+    slow.step("encoder test");
     let viewer_protocol = hello.protocol_version;
     let terminal_only = hello.terminal_only;
     // With terminal_only: a session without the screen with all the tools, if
@@ -85,6 +93,7 @@ pub(crate) async fn run_session(
         .filter(|_| nuvira_capture::wallpaper::available())
         .map(|g| g.ctx.access_dir.join(WALLPAPER_STATE));
     let _wallpaper = RestoreWallpaper(wallpaper_state.clone());
+    slow.step("wallpaper");
     // The technician's drawings on this screen (any viewer of the session, each in
     // a window of its own): where the system can show them.
     let annotations_offered = !terminal_only && config.synthetic.is_none() && nuvira_annotate::available();
@@ -164,6 +173,7 @@ pub(crate) async fn run_session(
         && reverse.is_none()
         && gate.is_some_and(|g| !g.request.join && g.ctx.app);
     let has_camera = camera_possible && camera::any_camera().await;
+    slow.step("cameras");
     let camera_off = off.clone();
     let camera_refused = move || -> Option<&'static str> {
         camera::refusal(
@@ -186,6 +196,7 @@ pub(crate) async fn run_session(
         && config.synthetic.is_none()
         && gate.is_some_and(|g| !g.request.join && g.local.is_none())
         && credentials::supported();
+    slow.step("credentials");
     let credentials_off = off.clone();
     let credentials_refused = move || -> Option<&'static str> {
         credentials::refusal(
@@ -213,6 +224,7 @@ pub(crate) async fn run_session(
         && !policy.no_microphone
         && config.synthetic.is_none()
         && nuvira_audio::player::available();
+    slow.step("sound output");
     // Safe mode with networking: Windows, the service's agent (it comes back).
     let safe_mode_offered = restart_available
         && !terminal_only
@@ -240,12 +252,14 @@ pub(crate) async fn run_session(
         true => printer::listen(),
         false => None,
     };
+    slow.step("printer");
     // Adapting the screen's resolution to the viewer's window.
     let resolution_offered = !terminal_only
         && !config.view_only
         && config.synthetic.is_none()
         && !policy.no_resolution
         && nuvira_capture::resolution::supported();
+    slow.step("resolution");
     // Video as datagrams with error correction, when the viewer asks for it.
     let video_datagrams = hello.video_datagrams && conn.max_datagram_size().is_some();
     // The pointer apart from the picture, to viewers that draw it (Linux, and not
@@ -267,6 +281,7 @@ pub(crate) async fn run_session(
         && config.synthetic.is_none()
         && conn.max_datagram_size().is_some()
         && nuvira_audio::capture::available();
+    slow.step("sound capture");
     let hello = Hello {
         password_required: gate.is_some() || reverse.is_some(),
         file_manager: !config.view_only
@@ -360,8 +375,11 @@ pub(crate) async fn run_session(
     let switch_offered = hello.switch_sides;
     let (switch_tx, mut switch_rx) = mpsc::unbounded_channel::<nuvira_proto::v1::SwitchSides>();
     ctrl_tx.send(&control(Msg::Hello(hello))).await?;
+    slow.step("Hello sent");
     if let Some(gate) = gate {
         let given = read_auth(&mut ctrl_rx).await?;
+        slow.step("password received");
+        slow.report();
         // A viewer that does not record cannot work here (older ones, the web client).
         if recording_required && !viewer_records {
             let message = "@agent.recording_required".to_string();
@@ -2270,6 +2288,41 @@ impl Drop for ClearSwitches<'_> {
     fn drop(&mut self) {
         if let Some(ctx) = self.0 {
             *ctx.switches.lock().expect("switches") = None;
+        }
+    }
+}
+
+/// The steps between the viewer's Hello and its password ([`run_session`]),
+/// logged when they took [`SLOW_HELLO`] or more, with those of
+/// [`SLOW_STEP`] or more.
+struct SlowSteps {
+    start: Instant,
+    last: Instant,
+    steps: Vec<(&'static str, u64)>,
+}
+
+const SLOW_HELLO: Duration = Duration::from_secs(1);
+const SLOW_STEP: Duration = Duration::from_millis(200);
+
+impl SlowSteps {
+    fn new() -> Self {
+        let now = Instant::now();
+        SlowSteps { start: now, last: now, steps: Vec::new() }
+    }
+
+    fn step(&mut self, name: &'static str) {
+        let now = Instant::now();
+        let took = now - self.last;
+        if took >= SLOW_STEP {
+            self.steps.push((name, took.as_millis() as u64));
+        }
+        self.last = now;
+    }
+
+    fn report(&self) {
+        let took = self.start.elapsed();
+        if took >= SLOW_HELLO {
+            info!(took_ms = took.as_millis() as u64, steps = ?self.steps, "slow from the viewer's Hello to its password");
         }
     }
 }

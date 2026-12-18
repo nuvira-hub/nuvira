@@ -1,0 +1,98 @@
+//! The encoder test of an agent served through a server, in the background.
+//!
+//! `nuvira_codec::plan_encoder` tries the encoders on a 1080p picture (~3 s, 5.6 s
+//! at boot). The agent ran it before registering, at every start: on Windows the
+//! service starts its agent again at every sign-in, sign-out, user switch and
+//! restart of the service, and the viewer waiting to reconnect waited for it
+//! (LAB and Lenovo, 2026-12-18). Now the agent registers and listens at once while
+//! the test runs on a thread of its own ([`start`]); a session that reaches the
+//! point where the plan matters before it ends waits for it ([`ready`]). The
+//! result is kept next to the device key (`nuvira_codec::plan_encoder_kept`), so
+//! the next agent on the same program, card and driver has it at once.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use nuvira_codec::{EncoderChoice, EncoderPlan, EncoderSettings};
+use tokio::sync::Notify;
+use tracing::info;
+
+use crate::AgentConfig;
+
+/// The file next to the device key with the last test's result.
+pub(crate) const KEPT_FILE: &str = "encoder-test.txt";
+
+static STARTED: AtomicBool = AtomicBool::new(false);
+static PLAN: OnceLock<EncoderPlan> = OnceLock::new();
+static DONE: Notify = Notify::const_new();
+
+/// Starts the test on a thread of its own; its result goes to every session
+/// from then on ([`ready`]). `kept`: where the result is kept between processes.
+pub(crate) fn start(choice: EncoderChoice, settings: EncoderSettings, kept: Option<std::path::PathBuf>) {
+    STARTED.store(true, Ordering::Relaxed);
+    let spawned = std::thread::Builder::new().name("encoder test".into()).spawn(move || {
+        let plan = match &kept {
+            Some(file) => nuvira_codec::plan_encoder_kept(choice, settings, file),
+            None => nuvira_codec::plan_encoder(choice, settings),
+        };
+        finish(plan);
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("encoder test not started ({e}): software encoder");
+        finish(EncoderPlan::Software);
+    }
+}
+
+fn finish(plan: EncoderPlan) {
+    let _ = PLAN.set(plan);
+    DONE.notify_waiters();
+}
+
+/// `config` with the tested plan, waiting for the test if it is still running;
+/// `None` when no test was started in the background (the plan in `config` is
+/// the one: chosen before, or the tests' and switch sides' own).
+pub(crate) async fn ready(config: &AgentConfig) -> Option<AgentConfig> {
+    if !STARTED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let plan = wait(&DONE, &PLAN).await;
+    Some(AgentConfig { plan, ..config.clone() })
+}
+
+async fn wait(done: &Notify, plan: &OnceLock<EncoderPlan>) -> EncoderPlan {
+    let mut logged = false;
+    loop {
+        let notified = done.notified();
+        let mut notified = std::pin::pin!(notified);
+        // Registered before the check: a result set right after it still wakes this one.
+        notified.as_mut().enable();
+        if let Some(plan) = plan.get() {
+            return *plan;
+        }
+        if !std::mem::replace(&mut logged, true) {
+            info!("the encoder test is still running: the session waits for it");
+        }
+        notified.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session waits for a test still running, and is woken by its result.
+    #[tokio::test]
+    async fn a_session_waits_for_the_test() {
+        static DONE: Notify = Notify::const_new();
+        static PLAN: OnceLock<EncoderPlan> = OnceLock::new();
+        let waiting = tokio::spawn(wait(&DONE, &PLAN));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished());
+        let _ = PLAN.set(EncoderPlan::HardwareGpu);
+        DONE.notify_waiters();
+        let plan = tokio::time::timeout(std::time::Duration::from_secs(2), waiting).await.unwrap().unwrap();
+        assert_eq!(plan, EncoderPlan::HardwareGpu);
+        // Once known, at once.
+        assert_eq!(wait(&DONE, &PLAN).await, EncoderPlan::HardwareGpu);
+    }
+}

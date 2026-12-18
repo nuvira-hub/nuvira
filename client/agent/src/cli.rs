@@ -252,11 +252,10 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         fixed_bitrate: args.fixed_bitrate,
         view_only: args.view_only,
     };
-    // With `auto` the encoders are tried here, so they do not delay the first session.
-    config.plan = nuvira_codec::plan_encoder(args.encoder.into(), config.encoder_settings());
-
     let rt = tokio::runtime::Runtime::new()?;
     let Some(server_name) = args.server.clone() else {
+        // With `auto` the encoders are tried here, so they do not delay the first session.
+        config.plan = nuvira_codec::plan_encoder(args.encoder.into(), config.encoder_settings());
         return rt.block_on(crate::serve_direct(config, args.port, args.once, args.fingerprint_file));
     };
 
@@ -299,6 +298,12 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         // Only through the local channel does an app see the agent's questions.
         app: ipc,
     };
+    // With `auto` the encoders are tried on a thread of their own while the agent
+    // registers and listens (they took ~3 s at every start of the agent); a
+    // session that needs the result before then waits for it. Kept next to the
+    // device key for the next agent (`encoder_plan`).
+    let kept = opts.identity_path.parent().map(|dir| dir.join(crate::encoder_plan::KEPT_FILE));
+    crate::encoder_plan::start(args.encoder.into(), config.encoder_settings(), kept);
     let password = Arc::new(Mutex::new(crate::random_password()));
     let (events_tx, mut events_rx) = mpsc::unbounded_channel();
     // The command channel must stay open: closing it would stop the agent.

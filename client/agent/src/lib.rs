@@ -20,6 +20,7 @@ mod diagnostics;
 mod display_awake;
 #[cfg(windows)]
 pub mod clip_user;
+mod encoder_plan;
 mod ending;
 mod error_reports;
 mod files;
@@ -803,9 +804,17 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
     while ctx.attempts.load(Ordering::Relaxed) > 0 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    // The close of a direct connection on the local network is not waited for.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The closes of the direct connections on the local network go out before the
+    // process exits (a session through the server waits for its own endpoint):
+    // without it the viewer got a QUIC stateless reset ("reset by peer") instead
+    // of the close with its reason, and closed its window instead of waiting for
+    // the next agent (LAB, 2026-12-18).
+    lan::closes_sent(ctx, LAN_CLOSE_WAIT).await;
 }
+
+/// How long an agent that leaves waits for the closes of its direct connections
+/// on the local network to go out (within the 3 s it has, see `cli`).
+const LAN_CLOSE_WAIT: Duration = Duration::from_millis(800);
 
 /// Registers the device with nuvira-server and accepts the incoming sessions.
 /// If the server goes away, it reconnects. It ends only when `commands` is closed.
@@ -890,6 +899,7 @@ pub async fn serve_via_server(
         switches: Mutex::new(None),
         lan_id: Mutex::new(None),
         lan_wake: Notify::new(),
+        lan_listeners: Mutex::new(Vec::new()),
     });
     // The ID and the rules last known for this server, then the computer on the
     // local network, also while the server cannot be reached.
@@ -1061,6 +1071,9 @@ struct SessionContext {
     lan_id: Mutex<Option<lan::LanId>>,
     /// Something [`lan::run`] depends on changed (setting, rules, ID).
     lan_wake: Notify,
+    /// The listeners for direct connections on the local network ([`lan::run`]):
+    /// an agent that leaves waits for their closes to go out ([`leave`]).
+    lan_listeners: Mutex<Vec<quinn::Endpoint>>,
 }
 
 /// The end-of-session reports waiting for the connection to the server. They

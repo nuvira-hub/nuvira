@@ -97,6 +97,26 @@ pub(crate) fn session_udp(relay: SocketAddr) -> std::io::Result<UdpSocket> {
     }
 }
 
+/// A dual-stack UDP socket (IPv4 only where the system has no IPv6) on `port`.
+/// A port in use fails with `AddrInUse`, also for the IPv4-only fallback.
+pub(crate) fn listening_udp(port: u16) -> std::io::Result<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let dual = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)).and_then(|s| {
+        s.set_only_v6(false)?;
+        Ok(s)
+    });
+    match dual {
+        Ok(s) => {
+            s.bind(&SocketAddr::from(([0u16; 8], port)).into())?;
+            Ok(s.into())
+        }
+        Err(e) => {
+            debug!("no dual-stack socket ({e}): IPv4 only");
+            UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], port)))
+        }
+    }
+}
+
 const RELAY_MAGIC: [u8; 4] = [0x00, b'N', b'X', b'R'];
 const RELAY_BIND: u8 = 0x01;
 const RELAY_BOUND: u8 = 0x02;

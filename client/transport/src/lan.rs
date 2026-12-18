@@ -44,6 +44,14 @@ const AGENT_SIDE: &[u8] = b"nuvira-agent";
 /// allows it), with the device certificate; any viewer with a device key may
 /// connect, and must then prove it knows a password ([`agent_exchange`]).
 pub fn listener(identity: &Identity) -> Result<Endpoint> {
+    listener_on(identity, 0)
+}
+
+/// [`listener`] on UDP `port` (0: one chosen by the system). A port in use
+/// fails with [`std::io::ErrorKind::AddrInUse`] (never taken over from the
+/// program that holds it): the agent that comes next after a sign-in or a
+/// sign-out listens where the one before it did, once that one let it go.
+pub fn listener_on(identity: &Identity, port: u16) -> Result<Endpoint> {
     let (certs, key) = identity.tls_cert();
     let verifier = PeerKey { expected: None, provider: provider() };
     let mut tls = rustls::ServerConfig::builder_with_provider(provider())
@@ -53,7 +61,10 @@ pub fn listener(identity: &Identity) -> Result<Endpoint> {
     tls.alpn_protocols = vec![ALPN.to_vec()];
     let mut config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     config.transport_config(session_transport_config());
-    let socket = crate::p2p::session_udp("0.0.0.0:0".parse().expect("address"))?;
+    let socket = match port {
+        0 => crate::p2p::session_udp("0.0.0.0:0".parse().expect("address"))?,
+        port => crate::p2p::listening_udp(port)?,
+    };
     Ok(Endpoint::new(EndpointConfig::default(), Some(config), socket, Arc::new(TokioRuntime))?)
 }
 
@@ -320,6 +331,28 @@ mod tests {
     fn identity(name: &str) -> Identity {
         let dir = std::env::temp_dir().join(format!("nuvira-lan-{}-{name}", std::process::id()));
         Identity::load_or_create(&dir.join("device.key")).unwrap()
+    }
+
+    /// A listener on a given port: the port is not taken from the listener that
+    /// holds it, and is free again once that one is gone.
+    #[tokio::test]
+    async fn a_listener_on_the_port_of_the_one_before() {
+        let id = identity("port");
+        let first = listener(&id).unwrap();
+        let port = first.local_addr().unwrap().port();
+        assert!(listener_on(&id, port).is_err(), "in use");
+        first.close(0u32.into(), b"");
+        drop(first);
+        // The socket goes with the endpoint's driver, a moment later.
+        let mut again = None;
+        for _ in 0..50 {
+            if let Ok(e) = listener_on(&id, port) {
+                again = Some(e);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(again.expect("free again").local_addr().unwrap().port(), port);
     }
 
     /// One connection: the agent offers `secrets`, the viewer types `password`.

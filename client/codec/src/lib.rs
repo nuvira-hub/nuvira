@@ -439,6 +439,20 @@ pub fn plan_encoder(choice: EncoderChoice, settings: EncoderSettings) -> Encoder
     }
 }
 
+/// [`plan_encoder`], with the automatic choice kept in `file` between processes
+/// of the same program on the same graphics card and driver (Windows; elsewhere
+/// the test runs every time).
+pub fn plan_encoder_kept(
+    choice: EncoderChoice,
+    settings: EncoderSettings,
+    file: &std::path::Path,
+) -> EncoderPlan {
+    match choice {
+        EncoderChoice::Auto => select::kept_auto_plan(settings, file),
+        other => plan_encoder(other, settings),
+    }
+}
+
 /// Creates the plan's encoder. `HardwareGpu` needs the capture device; without
 /// it, input from RAM is used instead.
 pub fn create_encoder(
