@@ -306,6 +306,30 @@ pub async fn serve(
 #[cfg(windows)]
 const PIPE_RETRY: Duration = Duration::from_millis(500);
 
+/// How long the pipe may stay taken before it is worth a warning: at a sign-in
+/// the sign-in screen's agent holds it until it leaves (34 retries logged as
+/// warnings on LAB, 2026-12-18), which is expected; longer is not.
+#[cfg(windows)]
+const PIPE_TAKEN_WARN: Duration = Duration::from_secs(10);
+
+/// How a failure to create the pipe is logged after it has failed since
+/// `since` (`warned`: the warning was given): quietly while the agent before
+/// may still hold it, a warning once past [`PIPE_TAKEN_WARN`], then every minute.
+#[cfg(windows)]
+fn pipe_failure_level(since: std::time::Instant, warned: &mut Option<std::time::Instant>) -> tracing::Level {
+    let now = std::time::Instant::now();
+    if now.duration_since(since) < PIPE_TAKEN_WARN {
+        return tracing::Level::DEBUG;
+    }
+    match *warned {
+        Some(at) if now.duration_since(at) < Duration::from_secs(60) => tracing::Level::DEBUG,
+        _ => {
+            *warned = Some(now);
+            tracing::Level::WARN
+        }
+    }
+}
+
 /// Returns once the person's agent starts in this session after the sign-in
 /// screen's ([`serve`]); never for any other agent (a person's agent is followed
 /// by one in another session, with a pipe of its own).
@@ -333,16 +357,31 @@ async fn serve_pipe(
     // one, so the name stays ours even while an app disconnects.
     let mut first = true;
     let mut next: Option<NamedPipeServer> = None;
+    // Failing to create it since, and when that was last a warning.
+    let mut failing: Option<std::time::Instant> = None;
+    let mut warned = None;
     loop {
         let pipe = match next.take() {
             Some(pipe) => pipe,
             None => match create_pipe(&name, first) {
                 Ok(pipe) => {
                     first = false;
+                    if let Some(since) = failing.take() {
+                        info!(waited_ms = since.elapsed().as_millis() as u64, "{name} created");
+                    }
+                    warned = None;
                     pipe
                 }
                 Err(e) => {
-                    warn!("creating {name} failed: {e:#}; retrying in {} ms", PIPE_RETRY.as_millis());
+                    let since = *failing.get_or_insert_with(std::time::Instant::now);
+                    let retry_ms = PIPE_RETRY.as_millis();
+                    match pipe_failure_level(since, &mut warned) {
+                        tracing::Level::WARN => warn!(
+                            failing_s = since.elapsed().as_secs(),
+                            "creating {name} failed: {e:#}; retrying in {retry_ms} ms"
+                        ),
+                        _ => debug!("creating {name} failed: {e:#}; retrying in {retry_ms} ms"),
+                    }
                     let pause = tokio::time::sleep(PIPE_RETRY);
                     tokio::pin!(pause);
                     loop {
@@ -744,6 +783,22 @@ pub fn connect() -> Result<(mpsc::UnboundedReceiver<ToApp>, mpsc::UnboundedSende
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pipe taken by the agent before (a sign-in) is quiet for 10 s, then a
+    /// warning, then one a minute.
+    #[cfg(windows)]
+    #[test]
+    fn a_pipe_taken_for_long_is_a_warning() {
+        let now = std::time::Instant::now();
+        let mut warned = None;
+        assert_eq!(pipe_failure_level(now, &mut warned), tracing::Level::DEBUG);
+        assert!(warned.is_none());
+        let long_ago = now.checked_sub(PIPE_TAKEN_WARN).unwrap();
+        assert_eq!(pipe_failure_level(long_ago, &mut warned), tracing::Level::WARN);
+        assert_eq!(pipe_failure_level(long_ago, &mut warned), tracing::Level::DEBUG, "once a minute");
+        warned = warned.and_then(|w| w.checked_sub(Duration::from_secs(61)));
+        assert_eq!(pipe_failure_level(long_ago, &mut warned), tracing::Level::WARN);
+    }
 
     /// The app is not told about a blocked version that is already installed (by
     /// hand from the website) or older; a newer one it is.
