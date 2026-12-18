@@ -98,7 +98,11 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   restart of the computer (2026-12-18) closes the sessions the same way: the
   window waits with its note and is let in again by its password once the
   computer is back (about 45-56 s on the test PC); nothing is handed over
-  across the restart. See [14](14-phase3-service.md).
+  across the restart. See [14](14-phase3-service.md). A window whose
+  session went on the local network without the server (2026-12-18) tries the
+  local network first in these reconnections, together with the server: where
+  it reached the computer last, and short searches for the next agent's new
+  port ([49](49-lan-discovery.md#without-the-server), "Reconnecting").
 - **The web client** (NuviraHub Pro) does the same since 2026-12-04: token kept
   in its WebAssembly, its own 10 s watch, attempts every 2 s for 2 minutes, the
   notice in the page ([28-web-client.md](28-web-client.md)).

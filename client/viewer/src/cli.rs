@@ -316,6 +316,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
                 .identity
                 .clone()
                 .unwrap_or_else(|| nuvira_transport::identity::data_dir().join("viewer.key")),
+            lan: Default::default(),
         },
         None => net::Target::Direct {
             addr: nuvira_transport::resolve_addr(&args.agent, nuvira_transport::DEFAULT_PORT)?,

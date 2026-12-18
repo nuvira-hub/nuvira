@@ -21,6 +21,7 @@ mod transfer;
 mod video;
 
 use session::session;
+pub use connect::LanMemory;
 pub use transfer::part_path;
 
 /// Events from the network to the window.
@@ -406,6 +407,9 @@ pub enum Target {
         server_ws: Option<String>,
         device_id: String,
         identity: std::path::PathBuf,
+        /// Where the window last reached the computer on the local network
+        /// without the server, for its reconnections.
+        lan: LanMemory,
     },
 }
 
