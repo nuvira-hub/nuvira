@@ -880,11 +880,14 @@ pub async fn serve_via_server(
     events: mpsc::UnboundedSender<AgentEvent>,
     mut commands: mpsc::UnboundedReceiver<AgentCommand>,
 ) -> Result<()> {
+    let t0 = Instant::now();
     // A privacy mode left on by a killed agent (Linux: local devices still off).
     nuvira_input::privacy::recover();
     // Screens left at a session's resolution by a killed agent.
     recover_screens(opts.identity_path.parent().unwrap_or(&nuvira_transport::identity::data_dir()));
+    let recovered = t0.elapsed();
     let server = nuvira_transport::resolve_addr(&opts.server_name, nuvira_transport::signal::DEFAULT_PORT)?;
+    let resolved = t0.elapsed();
     // On a blocking thread: it waits while the system keeps the key locked (a
     // keyring not opened yet at boot), which must not hold a runtime worker
     // (review NET-14).
@@ -893,6 +896,10 @@ pub async fn serve_via_server(
         nuvira_transport::identity::Identity::load_or_create(&identity_path)
     })
     .await??;
+    // A slow start said with its steps (OBS-1, see `cli::run`).
+    if t0.elapsed() >= Duration::from_secs(1) {
+        info!(?recovered, ?resolved, total = ?t0.elapsed(), "slow start: screens recovered, server resolved, device key read");
+    }
     let identity = Arc::new(identity);
     let permissions = Permissions::load();
     let access_dir = opts

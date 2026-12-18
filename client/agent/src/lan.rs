@@ -588,12 +588,16 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     // before the end of the session it lost was noticed (it ends at 10 s without
     // packets), e.g. a window started again a moment after the one before was
     // killed. Told so, as through the server, and it asks again: busy was a
-    // refusal for good (domain VM, 2026-12-18). Only for the same device key.
+    // refusal for good (domain VM, 2026-12-18). Only for the same device key,
+    // and only to a viewer that waits and asks again on the local network: one
+    // that says it takes tokens there (after 0.99.17; `LanHello` has no
+    // `waits_while_closing`). A viewer of 0.99.17 is told busy, as before (it
+    // closes on either, and "still closing" would promise a wait it does not do).
     if busy_with(ctx, &key) && reopen::previous_closing(&ctx.hosts).await {
-        let closing = reopen::PREVIOUS_CLOSING;
+        let closing = reopen::closing_refusal(takes_tokens);
         info!(viewer = viewer_id, "its own session is still ending here: refused for now, {closing}");
-        refuse(conn, &mut tx, reopen::PREVIOUS_CLOSING).await;
-        anyhow::bail!(reopen::PREVIOUS_CLOSING);
+        refuse(conn, &mut tx, closing).await;
+        anyhow::bail!(closing);
     }
     if ctx.busy.load(Ordering::Relaxed) > 0 || ctx.attempts.load(Ordering::Relaxed) >= MAX_PENDING_SESSIONS {
         // Said before any password is asked: nothing secret is at stake (a shared
@@ -772,10 +776,6 @@ mod direct_tests {
         password: &str,
         token: Option<&str>,
     ) -> Result<quinn::Connection, String> {
-        let addrs = [std::net::SocketAddr::from(([127, 0, 0, 1], agent.port))];
-        let conn = direct::connect(viewer, &addrs, agent.key).await.unwrap();
-        let (send, recv) = conn.open_bi().await.unwrap();
-        let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
         let hello = nuvira_proto::v1::LanHello {
             viewer_id: "123456789".into(),
             resume: token.is_some(),
@@ -783,6 +783,21 @@ mod direct_tests {
             no_password: token.is_some() && password.is_empty(),
             ..Default::default()
         };
+        dial_saying(viewer, agent, hello, password, token).await
+    }
+
+    /// [`dial_with`] saying `hello`.
+    async fn dial_saying(
+        viewer: &Identity,
+        agent: &Listening,
+        hello: nuvira_proto::v1::LanHello,
+        password: &str,
+        token: Option<&str>,
+    ) -> Result<quinn::Connection, String> {
+        let addrs = [std::net::SocketAddr::from(([127, 0, 0, 1], agent.port))];
+        let conn = direct::connect(viewer, &addrs, agent.key).await.unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
         direct::send_hello(&mut tx, hello).await.unwrap();
         let resume = token.map(direct::resume_secret_of_token);
         match direct::viewer_exchange_with(&conn, &mut tx, &mut rx, password, resume).await.unwrap() {
@@ -792,7 +807,8 @@ mod direct_tests {
     }
 
     /// The same viewer back while its own session there is silent (closing): told
-    /// so, and it asks again; another viewer is told busy, as before.
+    /// so, and it asks again; another viewer, or one of 0.99.17, is told busy,
+    /// as before.
     #[tokio::test]
     async fn its_own_closing_session_is_said_not_busy() {
         let agent = listening("closing", false, false);
@@ -815,6 +831,11 @@ mod direct_tests {
         agent.ctx.busy.store(1, Ordering::Relaxed);
         *agent.ctx.claims.lock().unwrap() = Some(*viewer.public_key());
         assert_eq!(dial(&other, &agent, TEMPORARY).await.err().as_deref(), Some("@agent.busy"));
+        // A viewer of 0.99.17 does not wait and ask again: busy, as before
+        // (its `LanHello` says nothing; Lenovo 2026-12-18 it read "still closing").
+        let old = nuvira_proto::v1::LanHello { viewer_id: "123456789".into(), ..Default::default() };
+        let refused = dial_saying(&viewer, &agent, old, TEMPORARY, None).await.err();
+        assert_eq!(refused.as_deref(), Some("@agent.busy"));
         let started = std::time::Instant::now();
         let refused = dial(&viewer, &agent, TEMPORARY).await.err();
         assert_eq!(refused.as_deref(), Some(reopen::PREVIOUS_CLOSING));
