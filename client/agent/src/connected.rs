@@ -614,9 +614,10 @@ pub(crate) async fn run_session(
     slow.step("video format sent");
     slow.report();
     // The token for reconnecting by itself after a network loss: to a first
-    // viewer that does (Hello.auto_reconnect), in sessions through the server
-    // (its ID and key are the server's word), see `resume`.
-    if let Some(g) = gate.filter(|g| !g.request.join && g.local.is_none() && g.auto_reconnect.load(Ordering::Relaxed))
+    // viewer that does (Hello.auto_reconnect), through the server (its ID and
+    // key are the server's word) or on the local network (the key proven by
+    // TLS), see `resume` and `Gate::gives_resume_token`.
+    if let Some(g) = gate.filter(|g| g.gives_resume_token())
         && let Some(key) = g.viewer_key
     {
         // A reopened session keeps how the first one was let in.

@@ -68,9 +68,54 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   the window asks again. Without a valid token the password is checked as usual,
   and a session that would need the person's confirmation is refused with
   "@agent.reconnect_expired" (nobody is asked).
-- Not offered: sessions on the local network without the server (no server to
-  vouch for the device: the window closes at the loss as before), terminal-only
-  sessions, guests of a shared session, agents and viewers older than this.
+- Not offered: terminal-only sessions, guests of a shared session, agents and
+  viewers older than this. Sessions on the local network without the server
+  get tokens too since 2026-12-18 (owner's decision; see *On the local network*
+  below): before, the window closed at the loss.
+- **On the local network** (2026-12-18). The token is given as through the
+  server, after `AuthResult`, and bound to the same two things: the viewer's ID
+  (on the local network only its claim) and its device key, which there is the
+  key the connection's TLS handshake proved (the viewer's client certificate),
+  not a server's word. Coming back, the window says it holds a token
+  (`LanHello.resume`); an agent that keeps a lost session of that key offers,
+  after its passwords, one more SPAKE2 secret derived from the token
+  (`LanSecret.resume`: HMAC-SHA256 keyed with the token's SHA-256 in
+  hexadecimal, which is all the agent keeps, over "nuvira lan resume v1"), and
+  the window proves it from its token. That is what lets a session confirmed
+  with the temporary password come back after a Windows sign-out or sign-in on
+  the local network: the next agent has another temporary password, so the
+  password alone could not be proven there any more, and the next agent knows
+  the token's hash from the handover file. Proving the secret opens the
+  exchange only: the session then presents the token itself (`Auth.resume`) and
+  the agent takes it with the same rules as through the server.
+  *Why it is sound:* (1) the token is 256 random bits and the SPAKE2 secret is
+  derived from it, so an attacker on the network learns nothing from the
+  exchange and cannot guess it online either (one attempt per connection,
+  counted with the wrong passwords of that key); (2) the secret is offered only
+  to the device key the token was issued to, only while that session can be
+  reopened (lost, under 2 minutes) and never once taken, so another device is
+  not even told a lost session exists; (3) the TLS key is proven by the
+  handshake (the viewer signs with its private key), so presenting someone
+  else's token needs their private key as well; (4) SPAKE2 is bound to the TLS
+  exporter as for passwords, so a relay in the middle gets nowhere; (5) knowing
+  the token's hash (the handover file, readable only by SYSTEM and
+  administrators) lets one prove the SPAKE2 secret but not get the session,
+  which wants the token itself; (6) the token is used once and the next session
+  gets a new one; (7) access lists hold as for any viewer there whose ID nobody
+  vouched for: such a viewer is not on a list, so with one its token is refused
+  (`@agent.not_allowed`). Without a valid token the password is checked as
+  usual and nothing that would need a new confirmation is let in. A token given
+  on the local network is taken through the server from the same device (same
+  ID and key) and the other way round; for another key, by either path,
+  never. Older viewers never ask for the secret: 0.99.17 reconnects after a
+  loss on the local network with its token and its password, which works with
+  the same agent (same temporary password) but not after a sign-out (another
+  temporary password, as before). Unit tests: `gate_characterisation::reconnection_tokens_on_the_local_network`
+  and `..._follow_the_access_list`, `resume::tests::the_lan_secret_only_for_its_key_while_valid`,
+  `lan::direct_tests::the_token_of_a_lost_session_opens_the_exchange_for_its_device_only`,
+  `nuvira_transport::lan::tests::the_token_of_a_lost_session_proves_both_sides`,
+  viewer `connect::tests::a_reconnection_proves_its_token_where_the_password_changed`.
+  Not tried yet on two PCs.
 - **Windows sign-out and user switch** (2026-12-17): the agent of the session
   that ends closes its sessions with `@agent.agent_restarting` (not as a loss)
   and keeps the tokens of its first viewers as after a loss; it writes them to
@@ -93,8 +138,9 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   sign-in screen's agent, ended by Windows about 0.7 s after a switch back,
   writes the handover at the start of its leave, and the next agent also takes a
   handover written after its own start (at the first `Auth.resume`). On the
-  local network without the server there is no token: the permanent password
-  comes back by itself, a temporary password needs a new confirmation. A
+  local network without the server there was no token until 2026-12-18: the
+  permanent password came back by itself, a temporary password needed a new
+  confirmation (now the token works there too, see above). A
   restart of the computer (2026-12-18) closes the sessions the same way, but
   first tells the viewers as after a restart they asked for (`RestartState`,
   understood by every viewer with the restart, 0.99.17 included): the window

@@ -1027,13 +1027,20 @@ impl App {
             // The connection was lost: the agent keeps the session for this viewer
             // for 2 minutes, which reopens it with its token (not asked again at the
             // PC); the window says it is reconnecting meanwhile.
-            NetEvent::Disconnected { reason, lost: true, .. }
+            NetEvent::Disconnected { reason, lost: true, reset, .. }
                 if self.restarting.is_none() && !self.restarted && !self.closing && self.resume_token.is_some() =>
             {
                 warn!("connection lost ({reason}): reconnecting");
                 self.rejoin = Rejoin::Lost;
                 self.restarting = Some(Instant::now());
                 self.resuming = self.resume_token.take();
+                // A session on the local network (it has a token too since the
+                // agents of 2026-12-18) reset by the agent: reopened with
+                // `Hello.reopen` as without a token (below), so that one ended at
+                // the computer is said so rather than refused as expired.
+                if reset && self.connect.as_ref().is_some_and(|(target, _)| target.last_on_lan()) {
+                    self.reopening = true;
+                }
                 self.wait_for_restart(&reason, self.rejoin.timing().0);
             }
             // A session on the local network without the server (no token) ended

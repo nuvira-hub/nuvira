@@ -1113,6 +1113,9 @@ message LanHello {
   string viewer_id = 1;
   string viewer_name = 2;
   string app_version = 3;
+  // The viewer holds a reconnection token of this computer (ResumeToken) and can
+  // prove it (LanSecret.resume). Added after 0.99.17; older agents ignore it.
+  bool resume = 4;
 }
 
 // From the agent: one entry per password it accepts.
@@ -1128,6 +1131,12 @@ message LanSecret {
   uint32 iterations = 2;
   // SPAKE2 message of the agent (side B).
   bytes spake = 3;
+  // The secret is not a password but derived from the reconnection token of the
+  // session this viewer lost (offered only to the device key the token was
+  // issued to, when LanHello.resume): HMAC-SHA256(key = hex SHA-256 of the
+  // token, "nuvira lan resume v1"). Salt and iterations are then empty. Added
+  // after 0.99.17; older viewers never ask for it.
+  bool resume = 4;
 }
 
 // From the viewer: its SPAKE2 message (side A) for each secret, in order.

@@ -237,6 +237,23 @@ impl Resumes {
         Self { slot: Mutex::new(entry) }
     }
 
+    /// The secret a viewer with device key `viewer_key` proves on the local
+    /// network for the token of its lost session (`nuvira_transport::lan`,
+    /// `LanSecret.resume`): only while that session can be reopened (lost, less
+    /// than [`RESUME_VALID`] ago) and only to the key it was issued to. It opens
+    /// the exchange only: the session still wants the token itself ([`take`]).
+    ///
+    /// [`take`]: Resumes::take
+    pub(crate) fn lan_secret(&self, viewer_key: &[u8; 32], now: Instant) -> Option<Vec<u8>> {
+        let slot = self.slot.lock().expect("resume");
+        let entry = slot.as_ref()?;
+        let (at, _) = entry.lost?;
+        let same_key =
+            crate::same_secret(&nuvira_secret::hex(viewer_key), &nuvira_secret::hex(&entry.viewer_key));
+        (same_key && now.saturating_duration_since(at) < RESUME_VALID)
+            .then(|| nuvira_transport::lan::resume_secret(&entry.token_hash))
+    }
+
     /// Whether `viewer_id`'s own session is the one in progress, its end not
     /// seen yet: the viewer came back before the agent noticed the loss.
     pub(crate) fn still_running(&self, viewer_id: &str) -> bool {
@@ -387,6 +404,29 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nuvira-resume-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The secret for the local network: the one the viewer derives from its
+    /// token, only for the key the token was issued to, only once the session
+    /// was lost and until the token expires; from a record handed over too.
+    #[test]
+    fn the_lan_secret_only_for_its_key_while_valid() {
+        let r = Resumes::default();
+        let (token, _switches) = issued(&r);
+        let t0 = Instant::now();
+        assert_eq!(r.lan_secret(&KEY, t0), None, "still running");
+        assert!(r.lost_now(t0));
+        let secret = r.lan_secret(&KEY, t0).expect("lost: offered");
+        assert_eq!(secret, nuvira_transport::lan::resume_secret_of_token(&token));
+        assert_eq!(r.lan_secret(&OTHER_KEY, t0), None, "another device");
+        assert_eq!(r.lan_secret(&KEY, t0 + RESUME_VALID), None, "expired");
+        let dir = handover_dir("lan-secret");
+        assert!(r.hand_over(&dir, t0, SystemTime::now()));
+        let next = Resumes::taken_over(&dir, Instant::now(), SystemTime::now());
+        assert_eq!(next.lan_secret(&KEY, Instant::now()), Some(secret));
+        assert!(next.take("111", Some(&KEY), &token, Instant::now()).is_ok());
+        assert_eq!(next.lan_secret(&KEY, Instant::now()), None, "used");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A record written after the next agent started is taken when the viewer

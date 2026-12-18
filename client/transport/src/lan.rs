@@ -39,6 +39,24 @@ const STEP: Duration = Duration::from_secs(15);
 const EXPORTER_LABEL: &[u8] = b"nuvira lan pake";
 const VIEWER_SIDE: &[u8] = b"nuvira-viewer";
 const AGENT_SIDE: &[u8] = b"nuvira-agent";
+/// What the secret of a reconnection token is derived with ([`resume_secret`]).
+const RESUME_LABEL: &[u8] = b"nuvira lan resume v1";
+
+/// The secret proven with SPAKE2 for a reconnection token, from the token's
+/// SHA-256 in hexadecimal (all the agent keeps of it): HMAC-SHA256 with that as
+/// the key, of [`RESUME_LABEL`]. The token is 256 random bits, so the secret
+/// cannot be guessed; proving it opens only the exchange, the session itself
+/// still wants the token (`Auth.resume`), checked by the agent.
+pub fn resume_secret(token_hash: &str) -> Vec<u8> {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, token_hash.as_bytes());
+    hmac::sign(&key, RESUME_LABEL).as_ref().to_vec()
+}
+
+/// [`resume_secret`] of `token` itself (the viewer's side).
+pub fn resume_secret_of_token(token: &str) -> Vec<u8> {
+    let hash = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
+    resume_secret(&nuvira_secret::hex(hash.as_ref()))
+}
 
 /// The agent's listener: QUIC on a port of its own (dual stack where the system
 /// allows it), with the device certificate; any viewer with a device key may
@@ -156,6 +174,9 @@ pub enum AgentSecret {
     Plain(String),
     /// A permanent password's PBKDF2 key, with its salt and iterations.
     Derived { salt: Vec<u8>, iterations: u32, key: Vec<u8> },
+    /// The secret of the reconnection token of the session this viewer lost
+    /// ([`resume_secret`]), offered only to its device key (`LanHello.resume`).
+    Resume(Vec<u8>),
 }
 
 fn message(msg: Msg) -> LanMessage {
@@ -222,14 +243,16 @@ pub async fn agent_exchange(
         let (input, salt, iterations): (&[u8], Vec<u8>, u32) = match secret {
             AgentSecret::Plain(p) => (p.as_bytes(), Vec::new(), 0),
             AgentSecret::Derived { salt, iterations, key } => (key, salt.clone(), *iterations),
+            AgentSecret::Resume(secret) => (secret, Vec::new(), 0),
         };
+        let resume = matches!(secret, AgentSecret::Resume(_));
         let (state, spake) = Spake2::<Ed25519Group>::start_b(
             &Password::new(input),
             &SpakeId::new(VIEWER_SIDE),
             &SpakeId::new(AGENT_SIDE),
         );
         states.push(state);
-        offer.push(LanSecret { salt, iterations, spake });
+        offer.push(LanSecret { salt, iterations, spake, resume });
     }
     tx.send(&message(Msg::Offer(LanOffer { secrets: offer }))).await?;
     let Msg::Proof(LanProof { spake }) = receive(rx).await? else { bail!("expected the viewer's proof") };
@@ -279,6 +302,19 @@ pub async fn viewer_exchange(
     rx: &mut FramedRecv,
     password: &str,
 ) -> Result<Result<(), String>> {
+    viewer_exchange_with(conn, tx, rx, password, None).await
+}
+
+/// [`viewer_exchange`], with the secret of a reconnection token
+/// ([`resume_secret_of_token`]) for the secret the computer offers as one
+/// (`LanSecret.resume`, after `LanHello.resume`).
+pub async fn viewer_exchange_with(
+    conn: &Connection,
+    tx: &mut FramedSend,
+    rx: &mut FramedRecv,
+    password: &str,
+    resume: Option<Vec<u8>>,
+) -> Result<Result<(), String>> {
     let secrets = match receive(rx).await? {
         Msg::Offer(LanOffer { secrets }) => secrets,
         // Refused before any password (busy, too many wrong ones): nothing proven,
@@ -291,13 +327,16 @@ pub async fn viewer_exchange(
     }
     // PBKDF2 takes a fraction of a second each: off the runtime's threads.
     let password = password.to_string();
-    let salts: Vec<(Vec<u8>, u32)> = secrets.iter().map(|s| (s.salt.clone(), s.iterations)).collect();
+    let salts: Vec<(Vec<u8>, u32, bool)> =
+        secrets.iter().map(|s| (s.salt.clone(), s.iterations, s.resume)).collect();
     let inputs: Vec<Option<Vec<u8>>> = tokio::task::spawn_blocking(move || {
         salts
             .iter()
-            .map(|(salt, iterations)| match salt.is_empty() {
-                true => Some(password.as_bytes().to_vec()),
-                false => nuvira_secret::derive(&password, salt, *iterations).map(|k| k.to_vec()),
+            .map(|(salt, iterations, is_resume)| match (*is_resume, salt.is_empty()) {
+                // Without a token: a random input below, as for a secret it cannot derive.
+                (true, _) => resume.clone(),
+                (false, true) => Some(password.as_bytes().to_vec()),
+                (false, false) => nuvira_secret::derive(&password, salt, *iterations).map(|k| k.to_vec()),
             })
             .collect()
     })
@@ -395,6 +434,18 @@ mod tests {
         secrets: Vec<AgentSecret>,
         password: &str,
     ) -> Result<(Option<usize>, Result<(), String>)> {
+        exchange_with(agent, viewer, announced, secrets, password, None).await
+    }
+
+    /// [`exchange`], the viewer holding reconnection token `token`.
+    async fn exchange_with(
+        agent: &Identity,
+        viewer: &Identity,
+        announced: PublicKey,
+        secrets: Vec<AgentSecret>,
+        password: &str,
+        token: Option<&str>,
+    ) -> Result<(Option<usize>, Result<(), String>)> {
         let endpoint = listener(agent)?;
         let port = endpoint.local_addr()?.port();
         let agent_side = tokio::spawn(async move {
@@ -414,8 +465,10 @@ mod tests {
         let conn = connect(viewer, &addrs, announced).await?;
         let (send, recv) = conn.open_bi().await?;
         let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
-        send_hello(&mut tx, LanHello { viewer_id: "123456789".into(), ..Default::default() }).await?;
-        let verdict = viewer_exchange(&conn, &mut tx, &mut rx, password).await?;
+        let hello = LanHello { viewer_id: "123456789".into(), resume: token.is_some(), ..Default::default() };
+        send_hello(&mut tx, hello).await?;
+        let resume = token.map(resume_secret_of_token);
+        let verdict = viewer_exchange_with(&conn, &mut tx, &mut rx, password, resume).await?;
         conn.close(0u32.into(), b"done");
         Ok((agent_side.await??, verdict))
     }
@@ -441,6 +494,33 @@ mod tests {
         // A wrong password proves nothing, on either side.
         let (proved, verdict) = exchange(&agent, &viewer, key, secrets(), "k7m2xq9e").await.unwrap();
         assert_eq!((proved, verdict), (None, Err(String::new())));
+    }
+
+    /// The secret of a reconnection token: the agent derives it from the token's
+    /// hash, the viewer from the token; it proves the exchange with a password
+    /// that is no longer right (another agent's temporary one), a wrong token
+    /// proves nothing, and a viewer without the token still proves its password.
+    #[tokio::test]
+    async fn the_token_of_a_lost_session_proves_both_sides() {
+        let (agent, viewer) = (identity("agent-resume"), identity("viewer-resume"));
+        let key = *agent.public_key();
+        let token = "5f".repeat(32);
+        let hash = nuvira_secret::hex(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref());
+        assert_eq!(resume_secret(&hash), resume_secret_of_token(&token));
+        let with_token = || {
+            let mut s = secrets();
+            s.push(AgentSecret::Resume(resume_secret(&hash)));
+            s
+        };
+        let (proved, verdict) =
+            exchange_with(&agent, &viewer, key, with_token(), "old-temp-1", Some(&token)).await.unwrap();
+        assert_eq!((proved, verdict), (Some(2), Ok(())));
+        let wrong = "6a".repeat(32);
+        let (proved, verdict) =
+            exchange_with(&agent, &viewer, key, with_token(), "old-temp-1", Some(&wrong)).await.unwrap();
+        assert_eq!((proved, verdict), (None, Err(String::new())));
+        let (proved, verdict) = exchange(&agent, &viewer, key, with_token(), "k7m2xq9d").await.unwrap();
+        assert_eq!((proved, verdict), (Some(0), Ok(())));
     }
 
     /// An impostor on the network announces its own key, takes the viewer's

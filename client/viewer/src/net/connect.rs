@@ -417,10 +417,20 @@ fn own_id(identity: &std::path::Path, tag: &str) -> String {
     }
 }
 
-/// What the viewer proves and says on the local network: its password and its ID.
+/// What the viewer proves and says on the local network: its password and its
+/// ID, and the secret of its reconnection token when it has one
+/// (`LanSecret.resume`).
 struct LanCredentials {
     password: String,
     own_id: String,
+    resume: Option<Vec<u8>>,
+}
+
+/// The token of a session lost a moment ago in `password` ([`crate::RESUME_TOKEN`]).
+fn resume_token(password: &str) -> Option<&str> {
+    let rest = password.strip_prefix(crate::RESUME_TOKEN)?;
+    let token = rest.split_once('\n').map_or(rest, |(t, _)| t);
+    (!token.is_empty()).then_some(token)
 }
 
 /// The password for the exchange on the local network: the password itself, or
@@ -445,8 +455,8 @@ struct LanTry {
     /// Where this window last reached the computer on the local network, newest
     /// first, when it can be used again ([`LanTry::first`]).
     remembered: Vec<LanPeer>,
-    /// A reconnection with a token: the computer does not take it on the local
-    /// network (only through the server), so a refusal there decides nothing.
+    /// A reconnection with a token: an agent of 0.99.17 or before takes it only
+    /// through the server, so a refusal on the local network decides nothing.
     resuming: bool,
 }
 
@@ -470,7 +480,7 @@ impl LanTry {
     }
 
     fn usable(&self) -> bool {
-        !self.credentials.password.is_empty()
+        !self.credentials.password.is_empty() || self.credentials.resume.is_some()
     }
 
     /// [`LanTry::start`] without the search.
@@ -485,14 +495,17 @@ impl LanTry {
         let resuming = password.is_some_and(|p| p.starts_with(crate::RESUME_TOKEN));
         // Only by ID (not an alias), for a server already known, with a password (a
         // support ticket or a hand-over token need the server).
+        let token = password.and_then(resume_token);
         let password = password.and_then(lan_password).unwrap_or_default().to_string();
         let usable = !tag.is_empty() && nuvira_discovery::valid_id(device_id);
         // Not usable: as without a password.
         let password = if usable { password } else { String::new() };
-        if password.is_empty() {
+        // The token's secret, for an agent that takes it on the local network too.
+        let resume = token.filter(|_| usable).map(nuvira_transport::lan::resume_secret_of_token);
+        if password.is_empty() && resume.is_none() {
             remembered.clear();
         }
-        let credentials = Arc::new(LanCredentials { own_id: own_id(identity, &tag), password });
+        let credentials = Arc::new(LanCredentials { own_id: own_id(identity, &tag), password, resume });
         LanTry { search: None, tag, device_id: device_id.to_string(), credentials, remembered, resuming }
     }
 
@@ -937,9 +950,11 @@ async fn direct(dial: Dial, credentials: Arc<LanCredentials>, peer: LanPeer) -> 
         viewer_id: credentials.own_id.clone(),
         viewer_name: nuvira_transport::device_name(),
         app_version: env!("CARGO_PKG_VERSION").into(),
+        resume: credentials.resume.is_some(),
     };
     lan::send_hello(&mut tx, hello).await?;
-    if let Err(message) = lan::viewer_exchange(&conn, &mut tx, &mut rx, &credentials.password).await? {
+    let (password, resume) = (&credentials.password, credentials.resume.clone());
+    if let Err(message) = lan::viewer_exchange_with(&conn, &mut tx, &mut rx, password, resume).await? {
         conn.close(0u32.into(), b"refused");
         // Its own session there is still closing (this window, or the one before
         // it, vanished a moment ago): asked again, as through the server
@@ -1302,7 +1317,8 @@ mod tests {
     }
 
     /// Reached first on the local network only when the window was there last
-    /// and the password can be proven there.
+    /// and the password, or the token of the session it lost, can be proven
+    /// there.
     #[test]
     fn the_local_network_first_only_after_being_there() {
         let peer = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5000))], key: [3; 32] };
@@ -1310,11 +1326,19 @@ mod tests {
         assert!(lan_try("secret", Some(peer.clone())).first());
         assert!(!lan_try(&format!("{}tok", crate::HANDOVER_TOKEN), Some(peer.clone())).first());
         assert!(lan_try(&format!("{}abc\nsecret", crate::RESUME_TOKEN), Some(peer.clone())).first());
-        assert!(!lan_try(&format!("{}abc\n", crate::RESUME_TOKEN), Some(peer.clone())).first());
+        // The token alone (a session let in with a support ticket, say).
+        assert!(lan_try(&format!("{}abc\n", crate::RESUME_TOKEN), Some(peer.clone())).first());
+        assert!(!lan_try(&format!("{}\n", crate::RESUME_TOKEN), Some(peer.clone())).first());
+        let with_ticket = format!("{}abc\n{}t", crate::RESUME_TOKEN, crate::SUPPORT_TICKET);
+        let lan = lan_try(&with_ticket, Some(peer.clone()));
+        assert!(lan.credentials.password.is_empty());
+        assert_eq!(lan.credentials.resume, Some(nuvira_transport::lan::resume_secret_of_token("abc")));
         // An alias, or a server never met: no.
         let path = std::env::temp_dir().join("nuvira-lanfast-none.key");
         assert!(!LanTry::new(Some(&SERVER), "alias", Some("secret"), &path, vec![peer.clone()]).first());
-        assert!(!LanTry::new(None, ID, Some("secret"), &path, vec![peer]).first());
+        assert!(!LanTry::new(None, ID, Some("secret"), &path, vec![peer.clone()]).first());
+        let token = format!("{}abc\nsecret", crate::RESUME_TOKEN);
+        assert!(LanTry::new(None, ID, Some(&token), &path, vec![peer]).credentials.resume.is_none());
     }
 
     /// Neither way connected: a refusal on the local network is shown, unless it
@@ -1482,6 +1506,43 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
         conn.close(0u32.into(), b"done");
         assert_eq!(agent_side.await.unwrap(), Some(0));
+    }
+
+    /// After a sign-out the next agent has another temporary password: the
+    /// window back with the token of its lost session proves the token's secret
+    /// (it says it holds one, `LanHello.resume`) and gets in on the local
+    /// network; the session then presents the token (`Auth.resume`).
+    #[tokio::test]
+    async fn a_reconnection_proves_its_token_where_the_password_changed() {
+        use nuvira_transport::lan;
+        let (agent_id, viewer_id) = (identity("agent8"), identity("viewer8"));
+        let key = *agent_id.public_key();
+        let token = "c3".repeat(32);
+        let endpoint = lan::listener(&agent_id).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        let secret = lan::resume_secret_of_token(&token);
+        let agent_side = tokio::spawn(async move {
+            let conn = accepted(&endpoint).await;
+            let (send, recv) = conn.accept_bi().await.unwrap();
+            let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+            let hello = lan::receive_hello(&mut rx).await.unwrap();
+            let mut secrets = vec![lan::AgentSecret::Plain("new-temp-2".into())];
+            if hello.resume {
+                secrets.push(lan::AgentSecret::Resume(secret));
+            }
+            let proved = lan::agent_exchange(&conn, &mut tx, &mut rx, &secrets).await.unwrap();
+            let verdict = proved.map(|_| ()).ok_or_else(|| "@agent.wrong_password".to_string());
+            lan::send_result(&mut tx, verdict).await.unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+            (hello.resume, proved)
+        });
+        let place = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))], key };
+        let password = format!("{}{token}\nold-temp-1", crate::RESUME_TOKEN);
+        let lan = lan_try(&password, Some(place));
+        let (conn, direct, _, _) = lan.fast(viewer_id, |_| async { Vec::new() }).await.unwrap();
+        assert!(direct);
+        conn.close(0u32.into(), b"done");
+        assert_eq!(agent_side.await.unwrap(), (true, Some(1)));
     }
 
     /// The agent leaving there answers busy (or restarting) a moment, then the
