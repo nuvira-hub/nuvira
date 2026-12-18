@@ -98,7 +98,7 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   restart of the computer (2026-12-18) closes the sessions the same way, but
   first tells the viewers as after a restart they asked for (`RestartState`,
   understood by every viewer with the restart, 0.99.17 included): the window
-  waits as for a restart (up to 10 minutes, attempts every 5 s, the restart's
+  waits as for a restart (up to 10 minutes, attempts every 5 s (since 2026-12-18 evening: every 2 s for the first minute, then every 6 s, see [27](27-remote-restart.md)), the restart's
   note instead of the smooth one; the 2 minutes of an agent's restart were
   outlasted by a slow VM, back after 2:06) and is let in again by its password
   once the computer is back (about 45-56 s on the test PC, 67 s on the domain
