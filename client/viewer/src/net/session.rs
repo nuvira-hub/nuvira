@@ -13,7 +13,7 @@ use tracing::{debug, info, warn};
 use winit::event_loop::EventLoopProxy;
 
 use super::audio::{receive_audio, start_player};
-use super::connect::{agent_reason, close, handshake, open_connection, viewer_gone};
+use super::connect::{agent_reason, close, handshake, open_connection, split_reopen, viewer_gone};
 use super::streams::{ReverseHosting, forward, run_system, run_terminal};
 use super::transfer::{file_name, receive_download, send_file, send_upload};
 use super::video::{VideoLoss, cursor_png, decode_loop, receive_datagram_video, to_decoder};
@@ -45,6 +45,7 @@ async fn run_session(
     (terminal_only, no_screen): (bool, bool),
     recorder: &Mutex<Option<nuvira_transport::stats::Recorder>>,
 ) -> Result<()> {
+    let (reopen, password) = split_reopen(password);
     // Until the session starts the viewer may close (window closed while connecting
     // or waiting for the confirmation): then nothing more is done, and a connection
     // already open is closed, or the agent would stay "busy" until the timeout.
@@ -58,7 +59,7 @@ async fn run_session(
     // The remote computer's sound, played here (none without an output device).
     let mut player = start_player(terminal_only);
     let (mut ctrl_tx, mut ctrl_rx, mut input_tx, video_rx, agent_audio, agent_files) = tokio::select! {
-        r = handshake(&conn, direct, password, &proxy, (terminal_only, no_screen), player.is_some()) => match r {
+        r = handshake(&conn, direct, password, &proxy, (terminal_only, no_screen), player.is_some(), reopen) => match r {
             Ok(channels) => channels,
             Err(e) => {
                 // The agent's own reason, unless it already gave it in its answer.

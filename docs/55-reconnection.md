@@ -101,8 +101,29 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   across the restart. See [14](14-phase3-service.md). A window whose
   session went on the local network without the server (2026-12-18) tries the
   local network first in these reconnections, together with the server: where
-  it reached the computer last, and short searches for the next agent's new
-  port ([49](49-lan-discovery.md#without-the-server), "Reconnecting").
+  it reached the computer last (the next agent listens on the same port since
+  the second change of 2026-12-18), and searches one after the other for its
+  announcement; a busy or restarting answer there (the agent that is leaving)
+  is tried again, only a wrong password counts; a session there that ends with
+  a QUIC reset is waited for as the agent's restart and reopened with
+  `Hello.reopen` ([49](49-lan-discovery.md#without-the-server), "Reconnecting").
+- **Agent start-up without the encoder test in front** (2026-12-18): the
+  service's agent tried the encoders (a 1080p test, about 3 s, 5.6 s at boot)
+  before it registered, at every start: every sign-in, sign-out, user switch,
+  restart of the service and boot waited for it. It now registers and listens at
+  once and runs the test on a thread of its own (`client/agent/src/encoder_plan.rs`);
+  a session that gets there first waits for the result after the viewer's Hello
+  ("the encoder test is still running: the session waits for it"). The result
+  is kept next to the device key (`encoder-test.txt`) with the program (version,
+  size and time of the executable), the settings, the first graphics card and
+  its driver version: the next agent with the same ones takes it at once
+  ("encoder as tested before on this graphics card and driver"), for at most 7
+  days; anything different runs the test again. Windows only (elsewhere there
+  is no card key: the test runs, in the background, every time). The app's own
+  agent and switch sides still test before they start, as before. A slow answer
+  to the viewer's Hello (over 1 s up to its password) is now logged with its
+  slow steps ("slow from the viewer's Hello to its password"), for the 7.7 s
+  seen once through the WebSocket after a Win+L (cause not known).
 - **The web client** (NuviraHub Pro) does the same since 2026-12-04: token kept
   in its WebAssembly, its own 10 s watch, attempts every 2 s for 2 minutes, the
   notice in the page ([28-web-client.md](28-web-client.md)).

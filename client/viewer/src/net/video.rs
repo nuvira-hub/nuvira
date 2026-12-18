@@ -145,6 +145,7 @@ pub(super) fn decode_loop(
                 reason: format!("decoder not available: {e:#}"),
                 retry: false,
                 lost: false,
+                reset: false,
             });
             return;
         }

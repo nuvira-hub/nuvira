@@ -20,7 +20,7 @@ Goal of the phase: capture, encoding with the graphics card and display in a LAN
 | Viewer drawing on the CPU for OpenGL-only cards | `client/viewer` | ✅ 6 ms at 1080p on an HD 2500 |
 | Capture and encoding on two threads | `client/agent` | ✅ |
 | Image always on the GPU: capture → Video Processor (NV12) → Quick Sync | `client/capture`, `client/codec` | ✅ conversion ~1 ms |
-| Automatic encoder choice (test at start-up) | `client/codec` | ✅ |
+| Automatic encoder choice (test at start-up; the service's agent: in the background and kept between agents, see [55](55-reconnection.md)) | `client/codec` | ✅ |
 | Automated tests between two PCs | `tools/lan-test.sh` | ✅ |
 | Hardware decoding in the viewer | — | to do |
 
