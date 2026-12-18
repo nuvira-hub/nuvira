@@ -24,6 +24,9 @@ pub(super) struct PathInfo {
     pub(super) credentials: Option<crate::credentials::Access>,
     /// Reached on the local network without the server (`path` is `lan`): where.
     pub(super) lan: Option<LanPeer>,
+    /// The places the computer was announced at while it was reached there: the
+    /// agent announces only its usual port ([`LanMemory::remember`]).
+    pub(super) lan_announced: Vec<LanPeer>,
 }
 
 /// Where a computer was reached on the local network without the server: its
@@ -37,14 +40,21 @@ pub(crate) struct LanPeer {
 /// The computer of a session window was last reached on the local network
 /// without the server ([`LanPeer`]): its reconnections (a sign-in or a sign-out
 /// there, the agent started again, a restart) try that first instead of after
-/// the server, and come back in a moment. Shared by the clones of a
-/// [`Target`], so it lasts as long as the window.
+/// the server, and come back in a moment. The last [`LAN_REMEMBERED`] places of
+/// the same agent key are kept, newest first, and all dialed at once: a viewer
+/// that reached the next agent on its temporary port (the agent before still
+/// held the usual one) dialed only that dead port at the next sign-in and found
+/// the usual one by search 2.4 s later (LAB 2026-12-18). Shared by the clones
+/// of a [`Target`], so it lasts as long as the window.
 #[derive(Clone, Default)]
-pub struct LanMemory(Arc<Mutex<Option<LanPeer>>>, Arc<Mutex<Option<std::time::Instant>>>);
+pub struct LanMemory(Arc<Mutex<Vec<LanPeer>>>, Arc<Mutex<Option<std::time::Instant>>>);
+
+/// Places of the computer on the local network a window remembers.
+const LAN_REMEMBERED: usize = 3;
 
 impl LanMemory {
     pub(crate) fn remembered(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        !self.0.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
     /// The window waits to connect again by itself since `since` (an agent that
@@ -65,21 +75,52 @@ impl LanMemory {
             .is_some_and(|since| since.elapsed() < LAN_BRIEF_WHILE_REJOINING)
     }
 
-    fn get(&self) -> Option<LanPeer> {
+    fn get(&self) -> Vec<LanPeer> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    fn set(&self, peer: Option<LanPeer>) {
+    /// A connection was opened: `reached` where on the local network (`None`:
+    /// through the server, the places are forgotten), `announced` the places the
+    /// computer was announced at meanwhile.
+    fn remember(&self, reached: Option<&LanPeer>, announced: &[LanPeer]) {
         let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if *held != peer {
-            match &peer {
-                Some(p) => info!(addrs = ?p.addrs, "reconnections try the local network first"),
-                None if held.is_some() => info!("reconnections go through the server first again"),
-                None => {}
+        let places = remembered_places(&held, reached, announced);
+        if *held != places {
+            match places.is_empty() {
+                false => {
+                    let addrs: Vec<&Vec<SocketAddr>> = places.iter().map(|p| &p.addrs).collect();
+                    info!(?addrs, "reconnections try the local network first");
+                }
+                true => info!("reconnections go through the server first again"),
             }
-            *held = peer;
+            *held = places;
         }
     }
+}
+
+/// The places [`LanMemory`] keeps after a connection: the one `reached` first;
+/// then, when it was not announced (an agent listens on a temporary port while
+/// the one before still holds the usual one, and announces only the usual one),
+/// the places of the same key announced (the usual port); then the places held
+/// before with the same key. Each place once, at most [`LAN_REMEMBERED`].
+fn remembered_places(held: &[LanPeer], reached: Option<&LanPeer>, announced: &[LanPeer]) -> Vec<LanPeer> {
+    let Some(reached) = reached else { return Vec::new() };
+    let mut places = vec![reached.clone()];
+    let usual: &[LanPeer] = match announced.iter().any(|a| a.same_place(reached)) {
+        true => &[],
+        false => announced,
+    };
+    for peer in usual.iter().chain(held) {
+        if peer.key != reached.key {
+            continue;
+        }
+        match places.iter_mut().find(|p| p.same_place(peer)) {
+            Some(place) => place.add_addrs(peer),
+            None => places.push(peer.clone()),
+        }
+    }
+    places.truncate(LAN_REMEMBERED);
+    places
 }
 
 /// Connection to the agent: direct, or asking nuvira-server for the route.
@@ -92,7 +133,13 @@ pub(super) async fn open_connection(
     use nuvira_transport::{identity::Identity, p2p, signal};
     match target {
         Target::Direct { addr, fingerprint } => {
-            let info = PathInfo { path: "direct", session_id: None, credentials: None, lan: None };
+            let info = PathInfo {
+                path: "direct",
+                session_id: None,
+                credentials: None,
+                lan: None,
+                lan_announced: Vec::new(),
+            };
             Ok((nuvira_transport::connect(addr, fingerprint).await?, true, None, info))
         }
         Target::Server {
@@ -251,6 +298,7 @@ pub(super) async fn open_connection(
                     session_id: Some(session_id),
                     credentials,
                     lan: None,
+                    lan_announced: Vec::new(),
                 };
                 anyhow::Ok((conn, path == p2p::Path::Direct, upload, info))
             };
@@ -317,7 +365,7 @@ pub(super) async fn open_connection(
             };
             // Remembered for this window's next reconnection.
             if let Ok((_, _, _, info)) = &opened {
-                memory.set(info.lan.clone());
+                memory.remember(info.lan.as_ref(), &info.lan_announced);
             }
             opened
         }
@@ -394,9 +442,9 @@ struct LanTry {
     tag: String,
     device_id: String,
     credentials: Arc<LanCredentials>,
-    /// Where this window last reached the computer on the local network, when it
-    /// can be used again ([`LanTry::first`]).
-    remembered: Option<LanPeer>,
+    /// Where this window last reached the computer on the local network, newest
+    /// first, when it can be used again ([`LanTry::first`]).
+    remembered: Vec<LanPeer>,
     /// A reconnection with a token: the computer does not take it on the local
     /// network (only through the server), so a refusal there decides nothing.
     resuming: bool,
@@ -408,12 +456,12 @@ impl LanTry {
         device_id: &str,
         password: Option<&str>,
         identity: &std::path::Path,
-        remembered: Option<LanPeer>,
+        remembered: Vec<LanPeer>,
     ) -> Self {
         let mut lan = Self::new(expected, device_id, password, identity, remembered);
         // The usual search, for when the server does not answer; reconnecting to
         // where it was reached last, `fast` searches by itself.
-        if lan.usable() && lan.remembered.is_none() {
+        if lan.usable() && lan.remembered.is_empty() {
             lan.search = Some(tokio::spawn(async {
                 nuvira_discovery::scan_all(Duration::from_millis(2500)).await.unwrap_or_default()
             }));
@@ -431,7 +479,7 @@ impl LanTry {
         device_id: &str,
         password: Option<&str>,
         identity: &std::path::Path,
-        remembered: Option<LanPeer>,
+        mut remembered: Vec<LanPeer>,
     ) -> Self {
         let tag = expected.map(|f| nuvira_discovery::server_tag(f)).unwrap_or_default();
         let resuming = password.is_some_and(|p| p.starts_with(crate::RESUME_TOKEN));
@@ -441,7 +489,9 @@ impl LanTry {
         let usable = !tag.is_empty() && nuvira_discovery::valid_id(device_id);
         // Not usable: as without a password.
         let password = if usable { password } else { String::new() };
-        let remembered = remembered.filter(|_| !password.is_empty());
+        if password.is_empty() {
+            remembered.clear();
+        }
         let credentials = Arc::new(LanCredentials { own_id: own_id(identity, &tag), password });
         LanTry { search: None, tag, device_id: device_id.to_string(), credentials, remembered, resuming }
     }
@@ -449,7 +499,7 @@ impl LanTry {
     /// The window last reached the computer on the local network: [`LanTry::fast`]
     /// together with the server.
     fn first(&self) -> bool {
-        self.remembered.is_some()
+        !self.remembered.is_empty()
     }
 
     /// The error shown when neither the local network (`lan`) nor the server
@@ -506,14 +556,17 @@ impl LanTry {
             "no connection through the server: the computer is on the local network, connecting directly"
         );
         let mut attempts = tokio::task::JoinSet::new();
-        for peer in peers {
-            attempts.spawn(direct(identity.clone(), self.credentials.clone(), peer, None));
+        for peer in &peers {
+            attempts.spawn(direct(identity.clone(), self.credentials.clone(), peer.clone(), None));
         }
         let first = async {
             let (mut refused, mut failed) = (None, None);
             while let Some(done) = attempts.join_next().await {
                 match done {
-                    Ok(Ok(opened)) => return Ok(opened),
+                    Ok(Ok(mut opened)) => {
+                        opened.3.lan_announced = peers;
+                        return Ok(opened);
+                    }
                     Ok(Err(e)) if decisive(&e) => refused = Some(e),
                     Ok(Err(e)) => failed = Some(e),
                     Err(e) => tracing::debug!("attempt on the local network interrupted: {e}"),
@@ -546,11 +599,17 @@ impl LanTry {
         S: Fn(Duration) -> F,
         F: std::future::Future<Output = Vec<nuvira_discovery::Found>> + Send + 'static,
     {
-        let Some(first) = self.remembered.clone() else { bail!("not reached on the local network before") };
-        info!(addrs = ?first.addrs, "last reached on the local network: reconnecting there first");
+        if self.remembered.is_empty() {
+            bail!("not reached on the local network before");
+        }
+        let addrs: Vec<&Vec<SocketAddr>> = self.remembered.iter().map(|p| &p.addrs).collect();
+        info!(?addrs, "last reached on the local network: reconnecting there first");
         let deadline = tokio::time::Instant::now() + LAN_FIRST_WAIT;
         let mut attempts = tokio::task::JoinSet::new();
-        let mut places = vec![Place::new(first)];
+        // Every place remembered at once, as every place announced.
+        let mut places: Vec<Place> = self.remembered.iter().cloned().map(Place::new).collect();
+        // The places announced by the searches, for the memory.
+        let mut announced: Vec<LanPeer> = Vec::new();
         // One search at a time, never aborted: a search stopped halfway would leave
         // the system's DNS-SD request behind (Windows: freed while still in use).
         // Dropped at the end, it finishes by itself.
@@ -574,7 +633,10 @@ impl LanTry {
             let next_dial = places.iter().filter_map(|p| p.next(now)).min();
             tokio::select! {
                 Some(done) = attempts.join_next() => match done {
-                    Ok((_, Ok(opened))) => return Ok(opened),
+                    Ok((_, Ok(mut opened))) => {
+                        opened.3.lan_announced = announced;
+                        return Ok(opened);
+                    }
                     Ok((i, Err(e))) => {
                         let place = &mut places[i];
                         place.in_flight -= 1;
@@ -602,6 +664,10 @@ impl LanTry {
                 found = async { search.as_mut().expect("search").await }, if search.is_some() => {
                     search = None;
                     for peer in self.peers_of(&found.unwrap_or_default()) {
+                        match announced.iter_mut().find(|p| p.same_place(&peer)) {
+                            Some(known) => known.add_addrs(&peer),
+                            None => announced.push(peer.clone()),
+                        }
                         match places.iter_mut().find(|p| p.peer.same_place(&peer)) {
                             // The same place, maybe with an address more.
                             Some(place) => place.peer.add_addrs(&peer),
@@ -781,7 +847,13 @@ async fn direct(
     }
     let remote = nuvira_transport::p2p::canonical(conn.remote_address());
     info!(%remote, "connected on the local network without the server");
-    let info = PathInfo { path: "lan", session_id: None, credentials: None, lan: Some(peer) };
+    let info = PathInfo {
+        path: "lan",
+        session_id: None,
+        credentials: None,
+        lan: Some(peer),
+        lan_announced: Vec::new(),
+    };
     Ok((conn, true, None, info))
 }
 
@@ -1101,7 +1173,7 @@ mod tests {
     fn lan_try(password: &str, remembered: Option<LanPeer>) -> LanTry {
         let path =
             std::env::temp_dir().join(format!("nuvira-lanfast-{}-none/viewer.key", std::process::id()));
-        LanTry::new(Some(&SERVER), ID, Some(password), &path, remembered)
+        LanTry::new(Some(&SERVER), ID, Some(password), &path, remembered.into_iter().collect())
     }
 
     /// Only this computer's announcement with a direct port, on this server.
@@ -1135,8 +1207,8 @@ mod tests {
         assert!(!lan_try(&format!("{}abc\n", crate::RESUME_TOKEN), Some(peer.clone())).first());
         // An alias, or a server never met: no.
         let path = std::env::temp_dir().join("nuvira-lanfast-none.key");
-        assert!(!LanTry::new(Some(&SERVER), "alias", Some("secret"), &path, Some(peer.clone())).first());
-        assert!(!LanTry::new(None, ID, Some("secret"), &path, Some(peer)).first());
+        assert!(!LanTry::new(Some(&SERVER), "alias", Some("secret"), &path, vec![peer.clone()]).first());
+        assert!(!LanTry::new(None, ID, Some("secret"), &path, vec![peer]).first());
     }
 
     /// Neither way connected: a refusal on the local network is shown, unless it
@@ -1157,10 +1229,85 @@ mod tests {
     fn the_memory_is_shared_by_the_clones() {
         let memory = LanMemory::default();
         let peer = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5000))], key: [3; 32] };
-        memory.clone().set(Some(peer.clone()));
-        assert_eq!(memory.get(), Some(peer));
-        memory.clone().set(None);
-        assert_eq!(memory.get(), None);
+        memory.clone().remember(Some(&peer), &[]);
+        assert_eq!(memory.get(), vec![peer]);
+        assert!(memory.remembered());
+        memory.clone().remember(None, &[]);
+        assert_eq!(memory.get(), Vec::new());
+        assert!(!memory.remembered());
+    }
+
+    /// The last places of the same agent key, newest first: a temporary port
+    /// reached does not push the usual one out (LAB 2026-12-18, bug B).
+    #[test]
+    fn the_last_places_are_remembered() {
+        let at = |port: u16| SocketAddr::from(([192, 168, 1, 5], port));
+        let place = |port: u16, key: u8| LanPeer { addrs: vec![at(port)], key: [key; 32] };
+        let (usual, temporary, other) = (place(50163, 3), place(56297, 3), place(57450, 3));
+        // The first time: the usual port, announced.
+        let held = remembered_places(&[], Some(&usual), std::slice::from_ref(&usual));
+        assert_eq!(held, vec![usual.clone()]);
+        // Reached on the temporary port while the usual one was announced (the
+        // agent before still held it): the temporary first, the usual one kept.
+        let held = remembered_places(&held, Some(&temporary), std::slice::from_ref(&usual));
+        assert_eq!(held, vec![temporary.clone(), usual.clone()]);
+        // Nothing announced, the usual one held before: kept too.
+        assert_eq!(
+            remembered_places(std::slice::from_ref(&usual), Some(&temporary), &[]),
+            vec![temporary.clone(), usual.clone()]
+        );
+        // Reached at the usual port again: it comes first, the temporary one stays
+        // behind it (by recency only).
+        let held = remembered_places(&held, Some(&usual), std::slice::from_ref(&usual));
+        assert_eq!(held, vec![usual.clone(), temporary.clone()]);
+        // Reached where it was announced: other places announced (records left
+        // behind by agents gone) are not taken in.
+        let held = remembered_places(&held, Some(&usual), &[usual.clone(), other.clone()]);
+        assert_eq!(held, vec![usual.clone(), temporary.clone()]);
+        // At most three, newest first.
+        let held = remembered_places(&held, Some(&other), &[]);
+        assert_eq!(held, vec![other.clone(), usual.clone(), temporary.clone()]);
+        let fourth = place(59539, 3);
+        assert_eq!(remembered_places(&held, Some(&fourth), &[]), vec![fourth, other.clone(), usual.clone()]);
+        // The same place with an address more: once, with both addresses.
+        let both = LanPeer { addrs: vec![at(50163), SocketAddr::from(([10, 0, 0, 5], 50163))], key: [3; 32] };
+        let held = remembered_places(&[both.clone(), temporary.clone()], Some(&usual), &[]);
+        assert_eq!(held, vec![both, temporary.clone()]);
+        // Another key (the computer installed again): the places before are dropped.
+        let new_key = place(50163, 4);
+        assert_eq!(remembered_places(&held, Some(&new_key), std::slice::from_ref(&usual)), vec![new_key]);
+        // Through the server: forgotten.
+        assert_eq!(remembered_places(&held, None, &[usual]), Vec::new());
+    }
+
+    /// Every place remembered is dialed at once: the temporary port of an agent
+    /// gone does not answer, the usual one does, without waiting for a search.
+    #[tokio::test]
+    async fn every_place_remembered_is_dialed_at_once() {
+        let (agent_id, viewer_id) = (identity("agent-remembered"), identity("viewer-remembered"));
+        let key = *agent_id.public_key();
+        let (port, agent_side) = agent(agent_id, "k7m2xq9d");
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let temporary = LanPeer { addrs: vec![silent.local_addr().unwrap()], key };
+        let usual = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))], key };
+        let path =
+            std::env::temp_dir().join(format!("nuvira-lanfast-{}-none/viewer.key", std::process::id()));
+        let lan = LanTry::new(Some(&SERVER), ID, Some("k7m2xq9d"), &path, vec![temporary, usual.clone()]);
+        let started = std::time::Instant::now();
+        // The searches find nothing (and take their time).
+        let (conn, _, _, info) = lan
+            .fast(viewer_id, |wait| async move {
+                tokio::time::sleep(wait).await;
+                Vec::new()
+            })
+            .await
+            .unwrap();
+        // Found only by the remembered places: the searches find nothing.
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(info.lan, Some(usual));
+        assert!(info.lan_announced.is_empty());
+        conn.close(0u32.into(), b"done");
+        assert_eq!(agent_side.await.unwrap(), Some(0));
     }
 
     /// A computer on the local network: `secret` accepted, on its own port.
@@ -1213,6 +1360,8 @@ mod tests {
         assert!(direct);
         assert_eq!(info.path, "lan");
         assert_eq!(info.lan.unwrap().addrs, vec![SocketAddr::from(([127, 0, 0, 1], port))]);
+        let announced: Vec<Vec<SocketAddr>> = info.lan_announced.into_iter().map(|p| p.addrs).collect();
+        assert_eq!(announced, vec![vec![SocketAddr::from(([127, 0, 0, 1], port))]]);
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
         conn.close(0u32.into(), b"done");
         assert_eq!(agent_side.await.unwrap(), Some(0));
