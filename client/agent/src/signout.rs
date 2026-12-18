@@ -18,7 +18,11 @@
 //! [`crate::ending::SIGNED_OUT_EXIT`], after which its service waits for the
 //! sign-in screen's session before starting the agent there. A sign-out cancelled
 //! (an app that keeps it) sends `WM_ENDSESSION` with `wParam` false: nothing then.
-//! A restart or a shut-down (no `ENDSESSION_LOGOFF`) is left as it was.
+//! A restart or a shut-down (no `ENDSESSION_LOGOFF`) closes the sessions with the
+//! same reason, so the viewers wait for the computer to come back (up to their
+//! 2 minutes) instead of taking the network-loss path ("connection lost" after
+//! 10 s of frozen picture); nothing is handed over to the agent after the restart
+//! ([`crate::SHUTTING_DOWN`]): the viewer is let in again by its password.
 //!
 //! The service also stops its agent when the session to show changes (a user
 //! switch, a disconnection, Remote Desktop) and when it stops itself: it then
@@ -184,27 +188,50 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         // The agent never holds a sign-out up.
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
-            if signing_out(wparam.0 != 0, lparam.0 as u32) {
-                info!(
-                    "the person signs out: the sessions are closed, the service starts the agent on the sign-in screen"
-                );
-                crate::LEAVE_EXIT.store(crate::ending::SIGNED_OUT_EXIT, Ordering::Relaxed);
-                crate::LEAVE.ask(crate::ending::AGENT_RESTARTING);
-                // The process exits from `cli` once the sessions are closed;
-                // returning sooner lets Windows end it before.
-                std::thread::sleep(HOLD);
+            match ending(wparam.0 != 0, lparam.0 as u32) {
+                Ending::SignOut => {
+                    info!(
+                        "the person signs out: the sessions are closed, the service starts the agent on the sign-in screen"
+                    );
+                    crate::LEAVE_EXIT.store(crate::ending::SIGNED_OUT_EXIT, Ordering::Relaxed);
+                }
+                Ending::Shutdown => {
+                    info!(
+                        "the computer restarts or shuts down: the sessions are closed, the viewers wait for it"
+                    );
+                    crate::SHUTTING_DOWN.store(true, Ordering::Relaxed);
+                }
+                Ending::None => return LRESULT(0),
             }
+            crate::LEAVE.ask(crate::ending::AGENT_RESTARTING);
+            // The process exits from `cli` once the sessions are closed;
+            // returning sooner lets Windows end it before.
+            std::thread::sleep(HOLD);
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
 }
 
-/// `WM_ENDSESSION` of a sign-out that goes ahead: `ending` (its `wParam`) and
-/// `ENDSESSION_LOGOFF` among its flags (`lParam`); not a restart or a shut-down,
-/// nor a sign-out cancelled.
-fn signing_out(ending: bool, flags: u32) -> bool {
-    ending && flags & ENDSESSION_LOGOFF != 0
+/// What a `WM_ENDSESSION` announces.
+#[derive(Debug, PartialEq)]
+enum Ending {
+    /// A sign-out that goes ahead.
+    SignOut,
+    /// A restart or a shut-down that goes ahead.
+    Shutdown,
+    /// Cancelled (an app kept the session): nothing ends.
+    None,
+}
+
+/// `ending` is the message's `wParam`, `flags` its `lParam`: `ENDSESSION_LOGOFF`
+/// among them for a sign-out, none of it for a restart or a shut-down.
+fn ending(ending: bool, flags: u32) -> Ending {
+    match (ending, flags & ENDSESSION_LOGOFF != 0) {
+        (false, _) => Ending::None,
+        (true, true) => Ending::SignOut,
+        (true, false) => Ending::Shutdown,
+    }
 }
 
 #[cfg(test)]
@@ -212,11 +239,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_sign_out_that_goes_ahead() {
+    fn what_the_end_of_the_session_announces() {
         // As seen on Windows 10 at a sign-out from the Start menu.
-        assert!(signing_out(true, 0x8000_0000));
-        assert!(signing_out(true, 0x8000_0000 | 0x1), "with ENDSESSION_CLOSEAPP too");
-        assert!(!signing_out(false, 0x8000_0000), "cancelled");
-        assert!(!signing_out(true, 0), "a restart or a shut-down");
+        assert_eq!(ending(true, 0x8000_0000), Ending::SignOut);
+        assert_eq!(ending(true, 0x8000_0000 | 0x1), Ending::SignOut, "with ENDSESSION_CLOSEAPP too");
+        assert_eq!(ending(false, 0x8000_0000), Ending::None, "cancelled");
+        assert_eq!(ending(true, 0), Ending::Shutdown, "a restart or a shut-down");
+        assert_eq!(ending(true, 0x1), Ending::Shutdown, "a restart that closes apps");
+        assert_eq!(ending(false, 0), Ending::None, "a shut-down cancelled");
     }
 }

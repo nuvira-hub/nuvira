@@ -667,6 +667,7 @@ pub(crate) fn after_session(
             // after telling it.
             if leaving
                 && ctx.unattended
+                && !crate::SHUTTING_DOWN.load(std::sync::atomic::Ordering::Relaxed)
                 && ctx.resume.hand_over(
                     &ctx.access_dir,
                     std::time::Instant::now(),

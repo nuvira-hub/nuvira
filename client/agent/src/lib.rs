@@ -725,6 +725,12 @@ pub(crate) fn at_signin_screen() -> bool {
 /// sessions until the service asks it to leave (`signout`).
 pub(crate) static SUCCEEDED: AtomicBool = AtomicBool::new(false);
 
+/// Windows: the computer restarts or shuts down (`signout`): the agent leaves as
+/// at a sign-out, but hands no session over to the agent after the restart (a
+/// restart starts afresh: the viewer connects again with its password). Never set
+/// on other systems.
+pub(crate) static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
 /// The exit code of an agent that left ([`LEAVE`]): 0 after its service's SIGTERM,
 /// the restart code when the leave came from [`leave_and_restart`].
 pub(crate) static LEAVE_EXIT: AtomicI32 = AtomicI32::new(0);
@@ -785,7 +791,7 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
     // second after the person's session takes the console (a user switch and
     // back), often before the end of the session is processed.
     #[cfg(windows)]
-    if ctx.unattended {
+    if ctx.unattended && !SHUTTING_DOWN.load(Ordering::Relaxed) {
         // Also a session lost a moment ago on the network, still waiting for its viewer.
         ctx.resume.lost_now(Instant::now());
         if ctx.resume.hand_over(&ctx.access_dir, Instant::now(), std::time::SystemTime::now()) {

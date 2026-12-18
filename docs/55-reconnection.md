@@ -94,8 +94,11 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   writes the handover at the start of its leave, and the next agent also takes a
   handover written after its own start (at the first `Auth.resume`). On the
   local network without the server there is no token: the permanent password
-  comes back by itself, a temporary password needs a new confirmation. See
-  [14](14-phase3-service.md).
+  comes back by itself, a temporary password needs a new confirmation. A
+  restart of the computer (2026-12-18) closes the sessions the same way: the
+  window waits with its note and is let in again by its password once the
+  computer is back (about 45-56 s on the test PC); nothing is handed over
+  across the restart. See [14](14-phase3-service.md).
 - **The web client** (NuviraHub Pro) does the same since 2026-12-04: token kept
   in its WebAssembly, its own 10 s watch, attempts every 2 s for 2 minutes, the
   notice in the page ([28-web-client.md](28-web-client.md)).

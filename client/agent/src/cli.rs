@@ -434,10 +434,11 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
             });
         }
         // Windows: the person signing out, seen by the service's agent of their
-        // session; its sessions are closed with `AGENT_RESTARTING` (the viewers
-        // connect again to the sign-in screen's agent) and it ends.
+        // session, or the computer restarting (also from the sign-in screen); the
+        // sessions are closed with `AGENT_RESTARTING` (the viewers connect again to
+        // the agent that comes next) and it ends.
         #[cfg(windows)]
-        if ipc && !crate::at_signin_screen() {
+        if ipc {
             crate::signout::watch();
         }
         // Windows: its service asks it to leave before ending it (another session
