@@ -95,10 +95,79 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   handover written after its own start (at the first `Auth.resume`). On the
   local network without the server there is no token: the permanent password
   comes back by itself, a temporary password needs a new confirmation. A
-  restart of the computer (2026-12-18) closes the sessions the same way: the
-  window waits with its note and is let in again by its password once the
-  computer is back (about 45-56 s on the test PC); nothing is handed over
-  across the restart. See [14](14-phase3-service.md).
+  restart of the computer (2026-12-18) closes the sessions the same way, but
+  first tells the viewers as after a restart they asked for (`RestartState`,
+  understood by every viewer with the restart, 0.99.17 included): the window
+  waits as for a restart (up to 10 minutes, attempts every 5 s, the restart's
+  note instead of the smooth one; the 2 minutes of an agent's restart were
+  outlasted by a slow VM, back after 2:06) and is let in again by its password
+  once the computer is back (about 45-56 s on the test PC, 67 s on the domain
+  VM); nothing is handed over across the restart, and a session that needed a
+  confirmation (`reconnect: false`) closes saying the computer restarts, as at
+  a restart asked from the viewer ([27](27-remote-restart.md)). The sign-in
+  screen's agent no longer waits for its service when its session leaves the
+  console (a switch back to a session already open): on
+  `WTS_CONSOLE_DISCONNECT` it closes its sessions with `@agent.signin_left`
+  itself and exits with code 77, and every close of an agent that leaves is
+  given 150 ms to go out before the session is taken down; before, Windows
+  ended that agent before the close went out in 2 of 6 switches back on a
+  domain PC (2026-12-18), and the viewer froze until its 10 s timeout.
+  See [14](14-phase3-service.md). A window whose
+  session went on the local network without the server (2026-12-18) tries the
+  local network first in these reconnections, together with the server: where
+  it reached the computer last (the next agent listens on the same port since
+  the second change of 2026-12-18), and searches one after the other for its
+  announcement; a busy or restarting answer there (the agent that is leaving)
+  is tried again, only a wrong password counts; a session there that ends with
+  a QUIC reset is waited for as the agent's restart and reopened with
+  `Hello.reopen` ([49](49-lan-discovery.md#without-the-server), "Reconnecting").
+- **Agent start-up without the encoder test in front** (2026-12-18): the
+  service's agent tried the encoders (a 1080p test, about 3 s, 5.6 s at boot)
+  before it registered, at every start: every sign-in, sign-out, user switch,
+  restart of the service and boot waited for it. It now registers and listens at
+  once and runs the test on a thread of its own (`client/agent/src/encoder_plan.rs`);
+  a session that gets there first waits for the result after the viewer's Hello
+  ("the encoder test is still running: the session waits for it"). The result
+  is kept next to the device key (`encoder-test.txt`) with the program (version,
+  size and time of the executable), the settings, the first graphics card and
+  its driver version: the next agent with the same ones takes it at once
+  ("encoder as tested before on this graphics card and driver"), for at most 7
+  days; anything different runs the test again. Windows only (elsewhere there
+  is no card key: the test runs, in the background, every time). The app's own
+  agent and switch sides still test before they start, as before. A slow answer
+  to the viewer's Hello (over 1 s up to its password) is now logged with its
+  slow steps ("slow from the viewer's Hello to its password"), for the 7.7 s
+  seen once through the WebSocket after a Win+L (cause not known).
+- **After the Windows 11 run of 2026-12-18** (Lenovo, `fix/handover-domain`):
+  (1) *Ready means ready.* Without the encoder test in front, the person's
+  agent said "ready" at once and the sign-in screen's agent left 0.2-0.4 s
+  after the PIN; the new agent then took 3-5 s in Windows' welcome phase to
+  start its first session (the Media Foundation encoder alone 2-3.2 s), so the
+  picture stood still 5-7 s (1.4-3.2 s before). A service's agent now
+  registers at once as before but sets `nuvira-ready-<pid>` only once it has
+  the encoder plan and has started that encoder once on a 1080p picture
+  (`nuvira_codec::warm_up_encoder`, kept 30 s so that what it loaded stays
+  loaded), at most 6 s after registering (the service waits up to 15 s);
+  logged as "encoder started once: ready for the viewers" with `took_ms`. A
+  restart of the service and a boot keep their gain (nobody waits for the
+  event there). Capture is not warmed (the person's desktop is not there yet
+  in the welcome phase). (2) *Quick attempts after an agent that left for the
+  next one*: a request reached the server 0.13 s before the next agent
+  registered and the next one came 3.5 s later. `Rejoin::SignIn`/`Agent` now
+  try every 0.4 s for the first 3 s, every 1 s up to 12 s, then every 6 s (a
+  server's allowance per address: 10 a minute, 15 at once; the test simulates
+  3 minutes of attempts that fail at once). (3) *The local network never holds
+  the server back while the window waits*: for 12 s after it started waiting,
+  an attempt the server refused uses the local network only if it answers
+  within 0.3 s (a search takes 2.5 s); after that, as before, but the places
+  found get 2.5 s instead of 5. (4) The slow-answer log now runs from the
+  viewer's Hello to the start of the session (video format sent) or the
+  refusal, with the steps "access decided", "answer sent", "capture and
+  encoder started" ("slow from the viewer's Hello to the start of its
+  session"; not when the person at the PC was asked); the password exchange on
+  the local network is logged when it takes 300 ms or more. The 1.6 s seen
+  after the password on the local network at a sign-in is not explained yet:
+  the next run's log will say which step.
 - **The web client** (NuviraHub Pro) does the same since 2026-12-04: token kept
   in its WebAssembly, its own 10 s watch, attempts every 2 s for 2 minutes, the
   notice in the page ([28-web-client.md](28-web-client.md)).

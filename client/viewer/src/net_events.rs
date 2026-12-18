@@ -140,6 +140,7 @@ impl App {
                 self.adapt.display = 0;
                 // Back after a network loss: the next token comes with this session.
                 self.resuming = None;
+                self.reopening = false;
                 if let Some(since) = self.restarting.take() {
                     let rejoin = std::mem::take(&mut self.rejoin);
                     info!(
@@ -1035,6 +1036,26 @@ impl App {
                 self.resuming = self.resume_token.take();
                 self.wait_for_restart(&reason, self.rejoin.timing().0);
             }
+            // A session on the local network without the server (no token) ended
+            // with a QUIC reset: the agent ended it and its close did not arrive,
+            // as seen when an agent left at a sign-in, a sign-out or a restart
+            // (LAB 2026-12-18). Waited for as the agent's restart, reopening it
+            // with `Hello.reopen` ([`crate::REOPEN`]): an agent where it ended
+            // normally (the person at the PC ended it) refuses, and the window
+            // says so; a lost network is a timeout, not a reset.
+            NetEvent::Disconnected { reason, reset: true, .. }
+                if self.restarting.is_none()
+                    && !self.restarted
+                    && !self.closing
+                    && self.resume_token.is_none()
+                    && self.connect.as_ref().is_some_and(|(target, _)| target.last_on_lan()) =>
+            {
+                warn!("the connection on the local network was reset ({reason}): waiting for the agent");
+                self.rejoin = Rejoin::Agent;
+                self.restarting = Some(Instant::now());
+                self.reopening = true;
+                self.wait_for_restart(&reason, self.rejoin.timing().0);
+            }
             // The agent ended and another takes the same ID a moment later, with the
             // same password (`Hello.signin_reconnect`): the sign-in screen's after a
             // sign-in (the desktop's), or the agent of the person's session started
@@ -1062,7 +1083,17 @@ impl App {
                 let first = self.input.is_some() && self.notice.is_none() && !self.rejoin.smooth();
                 let waited = self.restarting.map_or(Duration::ZERO, |since| since.elapsed());
                 let rate_limited = reason == t("server.rate_limited");
-                self.wait_for_restart(&reason, self.rejoin.pause(first, waited, rate_limited));
+                // An attempt that tried the local network first, for how long.
+                let lan_round = self
+                    .connect
+                    .as_ref()
+                    .filter(|(target, _)| target.last_on_lan())
+                    .and(self.attempt_started)
+                    .map(|started| started.elapsed());
+                self.wait_for_restart(
+                    &reason,
+                    self.rejoin.pause_after(first, waited, rate_limited, lan_round),
+                );
             }
             NetEvent::Disconnected { reason, .. } if self.restarting.is_some() || self.restarted => {
                 let after = self.rejoin.after();

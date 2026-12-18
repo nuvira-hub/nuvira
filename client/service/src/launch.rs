@@ -47,8 +47,9 @@ use windows::core::{HSTRING, PWSTR};
 /// process ID (the same in nuvira-agent `signout`).
 const LEAVE_EVENT: &str = r"Global\nuvira-leave-";
 
-/// The event an agent sets once registered on its server, followed by its
-/// process ID (the same in nuvira-agent `signout`): the next agent is ready.
+/// The event an agent sets once registered on its server and its encoder started
+/// once, followed by its process ID (the same in nuvira-agent `signout`): the
+/// next agent is ready.
 const READY_EVENT: &str = r"Global\nuvira-ready-";
 
 /// The event by which an agent is told that the next one is starting, followed
@@ -239,7 +240,8 @@ impl AgentProcess {
         self.wait(Duration::from_secs(5));
     }
 
-    /// Registered on its server ([`READY_EVENT`]); an older agent never says so.
+    /// Registered on its server and able to show the screen ([`READY_EVENT`]); an
+    /// older agent never says so.
     pub fn ready(&self) -> bool {
         let name = HSTRING::from(format!("{READY_EVENT}{}", self.pid));
         match unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) } {

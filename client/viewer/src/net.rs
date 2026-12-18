@@ -21,6 +21,8 @@ mod transfer;
 mod video;
 
 use session::session;
+pub use connect::LanMemory;
+pub(crate) use connect::LAN_FIRST_WAIT;
 pub use transfer::part_path;
 
 /// Events from the network to the window.
@@ -269,11 +271,13 @@ pub enum NetEvent {
     /// The session ended, with the reason; `retry` when the computer may only be
     /// unreachable for now (e.g. restarting), not when the agent refused the access;
     /// `lost` when the connection was lost (nothing from the agent for 10 s, a
-    /// reset), not ended by either side.
+    /// reset), not ended by either side; `reset` when it was a QUIC stateless
+    /// reset (the agent's endpoint no longer knew the connection).
     Disconnected {
         reason: String,
         retry: bool,
         lost: bool,
+        reset: bool,
     },
     /// The agent's token for reopening this session after a network loss (never
     /// logged), valid for `valid_s` seconds from the loss.
@@ -406,7 +410,26 @@ pub enum Target {
         server_ws: Option<String>,
         device_id: String,
         identity: std::path::PathBuf,
+        /// Where the window last reached the computer on the local network
+        /// without the server, for its reconnections.
+        lan: LanMemory,
     },
+}
+
+impl Target {
+    /// The window last reached the computer on the local network without the
+    /// server: its reconnections try there first (`connect::LanTry::fast`).
+    pub(crate) fn last_on_lan(&self) -> bool {
+        matches!(self, Target::Server { lan, .. } if lan.remembered())
+    }
+
+    /// The window waits to connect again by itself since `since` (`None`: no
+    /// longer): its attempts give the local network less time (`connect`).
+    pub(crate) fn rejoining(&self, since: Option<std::time::Instant>) {
+        if let Target::Server { lan, .. } = self {
+            lan.rejoining(since);
+        }
+    }
 }
 
 /// What the window sends to the session: input, control messages, files, where the
@@ -516,25 +539,31 @@ pub fn start(
                 Ok(rt) => rt,
                 Err(e) => {
                     let reason = format!("cannot start the network runtime: {e}");
-                    let _ = proxy.send_event(NetEvent::Disconnected { reason, retry: false, lost: false });
+                    let _ = proxy.send_event(NetEvent::Disconnected {
+                        reason,
+                        retry: false,
+                        lost: false,
+                        reset: false,
+                    });
                     return;
                 }
             };
             let channels = (input_rx, control_rx, files_rx, session_downloads, (terminals_rx, tunnels_rx, systools_rx, camera_rx));
             let mode = (terminal_only, no_screen);
-            let (reason, retry, lost) = match rt.block_on(session(target, password, proxy.clone(), (slot, recording), channels, mode)) {
-                Ok(()) => ("session ended".to_string(), true, false),
+            let (reason, retry, lost, reset) = match rt.block_on(session(target, password, proxy.clone(), (slot, recording), channels, mode)) {
+                Ok(()) => ("session ended".to_string(), true, false, false),
                 // A computer still restarting refuses with "@agent.restarting": it will be back.
                 Err(e) => {
                     let retry = e.downcast_ref::<Denied>().is_none_or(|d| d.0 == "@agent.restarting");
-                    (format!("{e:#}"), retry, connection_lost(&e))
+                    (format!("{e:#}"), retry, connection_lost(&e), connection_reset(&e))
                 }
             };
-            let _ = proxy.send_event(NetEvent::Disconnected { reason, retry, lost });
+            let _ = proxy.send_event(NetEvent::Disconnected { reason, retry, lost, reset });
         })
         .map_err(|e| {
             let reason = format!("cannot start the network thread: {e}");
-            let _ = failed.send_event(NetEvent::Disconnected { reason, retry: false, lost: false });
+            let _ =
+                failed.send_event(NetEvent::Disconnected { reason, retry: false, lost: false, reset: false });
         })
         .ok();
     Session { input: input_tx, control: control_tx, files: files_tx, downloads, terminals: terminals_tx, tunnels: tunnels_tx, systools: systools_tx, camera: camera_tx, thread }
@@ -546,13 +575,27 @@ pub fn start(
 /// closed it because nothing had arrived from here (its own watch).
 pub(crate) fn connection_lost(e: &anyhow::Error) -> bool {
     use quinn::ConnectionError as C;
-    let lost = |c: &C| match c {
+    ended_with(e, |c: &C| match c {
         C::TimedOut | C::Reset => true,
         C::ApplicationClosed(a) => {
             a.error_code == quinn::VarInt::from_u32(nuvira_transport::liveness::SILENT_PEER_CODE)
         }
         _ => false,
-    };
+    })
+}
+
+/// The connection ended with a QUIC stateless reset: the agent's endpoint got a
+/// packet of a connection it no longer knows. Nothing lost on the way does that
+/// (that is a timeout): the agent ended the connection and its close did not
+/// arrive, e.g. an agent leaving at a sign-in, a sign-out or a restart.
+pub(crate) fn connection_reset(e: &anyhow::Error) -> bool {
+    ended_with(e, |c| matches!(c, quinn::ConnectionError::Reset))
+}
+
+/// `e` comes from the connection ending with an error that `lost` picks.
+fn ended_with(e: &anyhow::Error, lost: impl Fn(&quinn::ConnectionError) -> bool) -> bool {
+    use quinn::ConnectionError as C;
+    let lost = |c: &C| lost(c);
     e.chain().any(|cause| {
         cause.downcast_ref::<C>().is_some_and(lost)
             || cause.downcast_ref::<quinn::ReadError>().is_some_and(|r| matches!(r, quinn::ReadError::ConnectionLost(c) if lost(c)))

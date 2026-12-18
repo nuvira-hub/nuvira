@@ -316,6 +316,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
                 .identity
                 .clone()
                 .unwrap_or_else(|| nuvira_transport::identity::data_dir().join("viewer.key")),
+            lan: Default::default(),
         },
         None => net::Target::Direct {
             addr: nuvira_transport::resolve_addr(&args.agent, nuvira_transport::DEFAULT_PORT)?,
@@ -497,6 +498,8 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|token| token.trim().to_string())
             .filter(|token| !token.is_empty()),
+        reopening: false,
+        attempt_started: None,
     };
     for spec in &args.tunnel {
         app.tunnels.add_spec(spec).with_context(|| format!("--tunnel {spec}"))?;

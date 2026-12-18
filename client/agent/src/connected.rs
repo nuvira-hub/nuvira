@@ -70,6 +70,14 @@ pub(crate) async fn run_session(
     if let Some(gate) = gate {
         gate.refuse_reopen(&hello)?;
     }
+    // How long the agent takes to answer the viewer's Hello: logged when slow
+    // (a WebSocket session after a Win+L waited 7.7 s before its password was
+    // looked at, LAB 2026-12-18, cause not known).
+    let mut slow = SlowSteps::new();
+    // The encoder test may still be running in the background (`encoder_plan`).
+    let tested = crate::encoder_plan::ready(config).await;
+    let config = tested.as_ref().unwrap_or(config);
+    slow.step("encoder test");
     let viewer_protocol = hello.protocol_version;
     let terminal_only = hello.terminal_only;
     // With terminal_only: a session without the screen with all the tools, if
@@ -85,6 +93,7 @@ pub(crate) async fn run_session(
         .filter(|_| nuvira_capture::wallpaper::available())
         .map(|g| g.ctx.access_dir.join(WALLPAPER_STATE));
     let _wallpaper = RestoreWallpaper(wallpaper_state.clone());
+    slow.step("wallpaper");
     // The technician's drawings on this screen (any viewer of the session, each in
     // a window of its own): where the system can show them.
     let annotations_offered = !terminal_only && config.synthetic.is_none() && nuvira_annotate::available();
@@ -164,6 +173,7 @@ pub(crate) async fn run_session(
         && reverse.is_none()
         && gate.is_some_and(|g| !g.request.join && g.ctx.app);
     let has_camera = camera_possible && camera::any_camera().await;
+    slow.step("cameras");
     let camera_off = off.clone();
     let camera_refused = move || -> Option<&'static str> {
         camera::refusal(
@@ -186,6 +196,7 @@ pub(crate) async fn run_session(
         && config.synthetic.is_none()
         && gate.is_some_and(|g| !g.request.join && g.local.is_none())
         && credentials::supported();
+    slow.step("credentials");
     let credentials_off = off.clone();
     let credentials_refused = move || -> Option<&'static str> {
         credentials::refusal(
@@ -213,6 +224,7 @@ pub(crate) async fn run_session(
         && !policy.no_microphone
         && config.synthetic.is_none()
         && nuvira_audio::player::available();
+    slow.step("sound output");
     // Safe mode with networking: Windows, the service's agent (it comes back).
     let safe_mode_offered = restart_available
         && !terminal_only
@@ -240,12 +252,14 @@ pub(crate) async fn run_session(
         true => printer::listen(),
         false => None,
     };
+    slow.step("printer");
     // Adapting the screen's resolution to the viewer's window.
     let resolution_offered = !terminal_only
         && !config.view_only
         && config.synthetic.is_none()
         && !policy.no_resolution
         && nuvira_capture::resolution::supported();
+    slow.step("resolution");
     // Video as datagrams with error correction, when the viewer asks for it.
     let video_datagrams = hello.video_datagrams && conn.max_datagram_size().is_some();
     // The pointer apart from the picture, to viewers that draw it (Linux, and not
@@ -267,6 +281,7 @@ pub(crate) async fn run_session(
         && config.synthetic.is_none()
         && conn.max_datagram_size().is_some()
         && nuvira_audio::capture::available();
+    slow.step("sound capture");
     let hello = Hello {
         password_required: gate.is_some() || reverse.is_some(),
         file_manager: !config.view_only
@@ -360,8 +375,10 @@ pub(crate) async fn run_session(
     let switch_offered = hello.switch_sides;
     let (switch_tx, mut switch_rx) = mpsc::unbounded_channel::<nuvira_proto::v1::SwitchSides>();
     ctrl_tx.send(&control(Msg::Hello(hello))).await?;
+    slow.step("Hello sent");
     if let Some(gate) = gate {
         let given = read_auth(&mut ctrl_rx).await?;
+        slow.step("password received");
         // A viewer that does not record cannot work here (older ones, the web client).
         if recording_required && !viewer_records {
             let message = "@agent.recording_required".to_string();
@@ -371,12 +388,22 @@ pub(crate) async fn run_session(
         }
         let (tx, rx) = (&mut ctrl_tx, &mut ctrl_rx);
         let verdict = authorize_with_code(gate, given, viewer_two_factor, viewer_protocol, tx, rx).await?;
+        // The person at the PC was asked: their time is not the agent's.
+        if matches!(
+            *gate.access.lock().expect("access"),
+            "confirmed" | "support" | "not_accepted" | "no_answer"
+        ) {
+            slow.asked();
+        }
+        slow.step("access decided");
         let (ok, message) = match &verdict {
             Ok(()) => (true, String::new()),
             Err(reason) => (false, reason.clone()),
         };
         ctrl_tx.send(&control(Msg::AuthResult(AuthResult { ok, message }))).await?;
+        slow.step("answer sent");
         if let Err(reason) = verdict {
+            slow.report();
             // The reason must reach the viewer before the connection closes; with a
             // wrong password the pause is longer, against rapid-fire attempts (not when
             // refused without checking it: the attempt frees its slot at once).
@@ -462,6 +489,8 @@ pub(crate) async fn run_session(
     // Terminal only: no capture, no video, nothing on the screen.
     if terminal_only {
         ctrl_tx.send(&tell_permissions(0)).await?;
+        slow.step("permissions sent");
+        slow.report();
         let refused = (&terminal_refused, &tunnel_refused, &system_refused);
         let view_only = config.view_only || config.synthetic.is_some();
         let tools = Tools { no_screen, view_only, no_files: policy.no_files };
@@ -527,6 +556,7 @@ pub(crate) async fn run_session(
         stats: stats.clone(),
     };
     let (mut display, first) = source.start(config.display).await?;
+    slow.step("capture and encoder started");
     // Opened with the first drawing, closed with the session.
     let mut annotations: Option<nuvira_annotate::Overlay> = None;
     let mut annotations_failed = false;
@@ -536,6 +566,8 @@ pub(crate) async fn run_session(
     }
     // After the video format: older viewers want it right after AuthResult.
     ctrl_tx.send(&tell_permissions(off.mask())).await?;
+    slow.step("video format sent");
+    slow.report();
     // The token for reconnecting by itself after a network loss: to a first
     // viewer that does (Hello.auto_reconnect), in sessions through the server
     // (its ID and key are the server's word), see `resume`.
@@ -543,8 +575,7 @@ pub(crate) async fn run_session(
         && let Some(key) = g.viewer_key
     {
         // A reopened session keeps how the first one was let in.
-        let resumed = g.resumed.lock().expect("resumed").as_ref().map(|b| b.access);
-        let access = resumed.unwrap_or_else(|| *g.access.lock().expect("access"));
+        let access = g.first_access();
         let profile_off = g.profile_off.load(Ordering::Relaxed);
         let token = g.ctx.resume.issue(g.session_id, &g.request.viewer_id, key, access, profile_off, off.clone());
         let valid_s = crate::resume::RESUME_VALID.as_secs() as u32;
@@ -876,6 +907,12 @@ pub(crate) async fn run_session(
             Some(g) if mic_offered => g.ctx.mic_muted.subscribe(),
             _ => unmuted,
         };
+        // Windows: the computer restarts or shuts down from inside (`leave`).
+        let (_never_restarting, not_restarting) = tokio::sync::watch::channel(false);
+        let mut computer_restarting_rx = match gate {
+            Some(g) if !g.request.join => g.ctx.computer_restarting.subscribe(),
+            _ => not_restarting,
+        };
         let mut idle_warned = false;
         let mut bytes_seen = 0u64;
         // Samples (time, bytes sent) of the last 2 s, for the rate actually used.
@@ -926,6 +963,16 @@ pub(crate) async fn run_session(
                 }
                 Some(state) = switch_rx.recv() => {
                     ctrl_tx.send(&control(Msg::SwitchSides(state))).await?;
+                    continue;
+                }
+                Ok(()) = computer_restarting_rx.changed() => {
+                    if *computer_restarting_rx.borrow_and_update() {
+                        let reconnect = gate.is_some_and(Gate::back_after_restart);
+                        info!(reconnect, "the computer restarts or shuts down: the viewer is told as at its own restart");
+                        let state =
+                            nuvira_proto::v1::RestartState { ok: true, reconnect, ..Default::default() };
+                        ctrl_tx.send(&control(Msg::RestartState(state))).await?;
+                    }
                     continue;
                 }
                 Ok(()) = mic_muted_rx.changed() => {
@@ -1618,9 +1665,8 @@ pub(crate) async fn run_session(
                                 state.ok = true;
                                 // Back without anyone at the computer: the permanent
                                 // password, with no confirmation asked.
-                                state.reconnect = gate.is_some_and(|g| {
-                                    matches!(*g.access.lock().expect("access"), "permanent" | "profile")
-                                });
+                                // Also a session reopened after a sign-in or a switch.
+                                state.reconnect = gate.is_some_and(Gate::back_after_restart);
                                 if let Some(g) = gate {
                                     *g.ctx.restarting.lock().expect("restarting") = Some(Instant::now());
                                 }
@@ -2271,5 +2317,81 @@ impl Drop for ClearSwitches<'_> {
         if let Some(ctx) = self.0 {
             *ctx.switches.lock().expect("switches") = None;
         }
+    }
+}
+
+/// The steps between the viewer's Hello and the start of its session (the video
+/// format sent, [`run_session`]) or its refusal, logged when they took
+/// [`SLOW_HELLO`] or more, with those of [`SLOW_STEP`] or more. Not when the
+/// person at the PC was asked (their time is not the agent's). Up to the
+/// password only before: 1.6 s seen after it on the local network at a sign-in
+/// were not logged (Lenovo W11, 2026-12-18).
+struct SlowSteps {
+    start: Instant,
+    last: Instant,
+    steps: Vec<(&'static str, u64)>,
+    asked: bool,
+    reported: bool,
+}
+
+const SLOW_HELLO: Duration = Duration::from_secs(1);
+const SLOW_STEP: Duration = Duration::from_millis(200);
+
+impl SlowSteps {
+    fn new() -> Self {
+        let now = Instant::now();
+        SlowSteps { start: now, last: now, steps: Vec::new(), asked: false, reported: false }
+    }
+
+    fn step(&mut self, name: &'static str) {
+        let now = Instant::now();
+        let took = now - self.last;
+        if took >= SLOW_STEP {
+            self.steps.push((name, took.as_millis() as u64));
+        }
+        self.last = now;
+    }
+
+    fn asked(&mut self) {
+        self.asked = true;
+    }
+
+    /// Whether it is logged (once).
+    fn report(&mut self) -> bool {
+        let took = self.start.elapsed();
+        let slow = took >= SLOW_HELLO && !self.asked && !std::mem::replace(&mut self.reported, true);
+        if slow {
+            info!(
+                took_ms = took.as_millis() as u64,
+                steps = ?self.steps,
+                "slow from the viewer's Hello to the start of its session"
+            );
+        }
+        slow
+    }
+}
+
+#[cfg(test)]
+mod slow_steps_tests {
+    use super::*;
+
+    /// Slow up to the start of the session: logged once, with the slow steps;
+    /// not when the person at the PC was asked.
+    #[test]
+    fn slow_steps_up_to_the_session() {
+        let mut slow = SlowSteps::new();
+        slow.step("quick");
+        slow.start -= SLOW_HELLO;
+        slow.last -= SLOW_STEP;
+        slow.step("access decided");
+        assert_eq!(slow.steps.iter().map(|(n, _)| *n).collect::<Vec<_>>(), ["access decided"]);
+        assert!(slow.report());
+        assert!(!slow.report(), "once");
+        let mut asked = SlowSteps::new();
+        asked.start -= SLOW_HELLO * 5;
+        asked.asked();
+        assert!(!asked.report());
+        let mut quick = SlowSteps::new();
+        assert!(!quick.report());
     }
 }

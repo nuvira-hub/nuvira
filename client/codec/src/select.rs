@@ -82,6 +82,28 @@ fn measure_with(mut encode: impl FnMut(usize) -> anyhow::Result<()>) -> anyhow::
     Ok(total.as_micros() as f64 / (FRAMES - WARMUP) as f64)
 }
 
+/// Creates `plan`'s encoder once and encodes one 1080p picture with it, the way a
+/// session does (from a GPU texture with `HardwareGpu` on Windows): the first
+/// encoder of a process takes the longest to start (Media Foundation and the
+/// card's encoder loaded, 2-3.2 s on an Intel HD 630 at a sign-in), the next
+/// ones less. The encoder is returned, to keep those loaded while it lives.
+pub(crate) fn warm_up(plan: EncoderPlan, settings: EncoderSettings) -> anyhow::Result<Box<dyn VideoEncoder>> {
+    let (w, h) = (1920u32, 1080u32);
+    let frame = vec![0x40u8; (w * h * 4) as usize];
+    #[cfg(windows)]
+    if plan == EncoderPlan::HardwareGpu {
+        let device = crate::gpu::create_device()?;
+        let texture = crate::gpu::GpuTexture(crate::gpu::upload_bgra(&device, w, h, &frame)?);
+        let mut encoder = crate::create_encoder(plan, settings, Some(crate::GpuDevice(device)))?;
+        encoder.encode_texture(&texture, (w, h), (w, h), true)?;
+        return Ok(encoder);
+    }
+    let mut encoder = crate::create_encoder(plan, settings, None)?;
+    let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &frame };
+    encoder.encode(&image, true)?;
+    Ok(encoder)
+}
+
 /// Encoding plan in automatic mode (computed only once per process, with the
 /// first session's settings).
 pub(crate) fn auto_plan(settings: EncoderSettings) -> EncoderPlan {
@@ -132,4 +154,121 @@ pub(crate) fn auto_plan(settings: EncoderSettings) -> EncoderPlan {
         );
         plan
     })
+}
+
+/// The automatic choice as kept in `file` by an earlier process of the same
+/// program on the same graphics card and driver ([`test_key`]), for at most
+/// [`KEPT_FOR`]: the agent of a Windows service starts again at every sign-in,
+/// sign-out and user switch, and the test took ~3 s each time (5.6 s at boot)
+/// before the agent registered. Without a key (other systems, no card) or an
+/// entry that matches, the test runs as before and its result is kept.
+pub(crate) fn kept_auto_plan(settings: EncoderSettings, file: &std::path::Path) -> EncoderPlan {
+    let Some(key) = test_key(settings) else { return auto_plan(settings) };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Some(plan) = std::fs::read_to_string(file).ok().and_then(|text| read_kept(&text, &key, now)) {
+        info!("encoder as tested before on this graphics card and driver: {plan:?}");
+        return plan;
+    }
+    let plan = auto_plan(settings);
+    if let Err(e) = std::fs::write(file, format!("{key}\n{plan:?}\n{now}\n")) {
+        tracing::warn!("encoder test result not kept: {e}");
+    }
+    plan
+}
+
+/// How long a kept test result is used (then the test runs again).
+const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// The plan in a kept entry (`key`, plan, when, one per line), if it is for
+/// `key` and not older than [`KEPT_FOR`] at `now` (seconds since 1970).
+fn read_kept(text: &str, key: &str, now: u64) -> Option<EncoderPlan> {
+    let mut lines = text.lines();
+    if lines.next()? != key {
+        return None;
+    }
+    let plan = match lines.next()? {
+        "Software" => EncoderPlan::Software,
+        "Hardware" => EncoderPlan::Hardware,
+        "HardwareGpu" => EncoderPlan::HardwareGpu,
+        _ => return None,
+    };
+    let when: u64 = lines.next()?.parse().ok()?;
+    (when <= now && now - when < KEPT_FOR.as_secs()).then_some(plan)
+}
+
+/// What the test's result depends on: this program (version, size and time of
+/// the executable), the settings, the graphics card the test uses (the
+/// system's first) and its driver's version. `None` where they are not known.
+fn test_key(settings: EncoderSettings) -> Option<String> {
+    let exe = std::env::current_exe().ok()?.metadata().ok()?;
+    let modified = exe.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let card = graphics_card()?;
+    Some(format!(
+        "v{} exe {} {modified} bps {} fps {} card {card}",
+        env!("CARGO_PKG_VERSION"),
+        exe.len(),
+        settings.bitrate_bps,
+        settings.max_fps
+    ))
+}
+
+/// The first graphics card (the one `D3D11CreateDevice` takes) and its driver.
+#[cfg(windows)]
+fn graphics_card() -> Option<String> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1};
+    use windows::core::Interface;
+    // SAFETY: plain DXGI queries on objects this function owns.
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let adapter = factory.EnumAdapters1(0).ok()?;
+        let desc = adapter.GetDesc1().ok()?;
+        let driver = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).ok()?;
+        let len = desc.Description.iter().position(|c| *c == 0).unwrap_or(desc.Description.len());
+        let name = String::from_utf16_lossy(&desc.Description[..len]);
+        Some(format!(
+            "{:04x}:{:04x}:{:08x}:{:x} driver {driver:x} {}",
+            desc.VendorId,
+            desc.DeviceId,
+            desc.SubSysId,
+            desc.Revision,
+            name.trim()
+        ))
+    }
+}
+
+/// Elsewhere the result is not kept: the test runs in every process.
+#[cfg(not(windows))]
+fn graphics_card() -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_result_only_for_the_same_key_and_not_too_old() {
+        let text = "k1\nHardwareGpu\n1000\n";
+        assert_eq!(read_kept(text, "k1", 1000), Some(EncoderPlan::HardwareGpu));
+        assert_eq!(read_kept(text, "k1", 1000 + KEPT_FOR.as_secs() - 1), Some(EncoderPlan::HardwareGpu));
+        assert_eq!(read_kept(text, "k1", 1000 + KEPT_FOR.as_secs()), None, "too old");
+        assert_eq!(read_kept(text, "k1", 999), None, "from the future (clock changed)");
+        assert_eq!(read_kept(text, "k2", 1000), None, "another card, driver or program");
+        assert_eq!(read_kept("k1\nSoftware\n5\n", "k1", 6), Some(EncoderPlan::Software));
+        assert_eq!(read_kept("k1\nHardware\n5\n", "k1", 6), Some(EncoderPlan::Hardware));
+        assert_eq!(read_kept("k1\nOther\n5\n", "k1", 6), None);
+        assert_eq!(read_kept("k1\nSoftware\n", "k1", 6), None);
+        assert_eq!(read_kept("", "k1", 6), None);
+    }
+
+    /// On Windows the key names the card and its driver; it is the same twice.
+    #[test]
+    fn the_key_is_stable() {
+        let settings = EncoderSettings::default();
+        assert_eq!(test_key(settings), test_key(settings));
+        if cfg!(windows) && graphics_card().is_some() {
+            let key = test_key(settings).unwrap();
+            assert!(key.contains("driver"), "{key}");
+        }
+    }
 }

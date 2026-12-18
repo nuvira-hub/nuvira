@@ -276,15 +276,58 @@ impl Snapshot {
 }
 
 /// Agent side: forwards events and commands to the connected app. Ends when `events` closes.
+///
+/// The sign-in screen's agent leaves the channel to the person's agent that
+/// starts in the same session after a sign-in there ([`crate::SUCCEEDED`]):
+/// otherwise the person's app found the sign-in screen's agent on the pipe, and
+/// the person's agent could not create it ("Access is denied") until that one
+/// ended. Its events are then handled as without an app until it ends.
 #[cfg(windows)]
 pub async fn serve(
     server: String,
     mut events: mpsc::UnboundedReceiver<AgentEvent>,
     commands: mpsc::UnboundedSender<AgentCommand>,
 ) -> Result<()> {
+    let mut snapshot = Snapshot::default();
+    tokio::select! {
+        r = serve_pipe(&server, &mut events, &commands, &mut snapshot) => return r,
+        () = next_agent_here() => {}
+    }
+    info!("the person's agent is starting in this session: the app's channel is left to it");
+    snapshot.reject_pending(&commands);
+    while let Some(event) = events.recv().await {
+        without_app(&event, &mut snapshot, &commands);
+    }
+    Ok(())
+}
+
+/// How often an agent tries again to create its pipe while another process has
+/// the name (the agent that leaves, see [`serve`]).
+#[cfg(windows)]
+const PIPE_RETRY: Duration = Duration::from_millis(500);
+
+/// Returns once the person's agent starts in this session after the sign-in
+/// screen's ([`serve`]); never for any other agent (a person's agent is followed
+/// by one in another session, with a pipe of its own).
+#[cfg(windows)]
+async fn next_agent_here() {
+    if !crate::at_signin_screen() {
+        return std::future::pending().await;
+    }
+    while !crate::SUCCEEDED.load(std::sync::atomic::Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[cfg(windows)]
+async fn serve_pipe(
+    server: &str,
+    events: &mut mpsc::UnboundedReceiver<AgentEvent>,
+    commands: &mpsc::UnboundedSender<AgentCommand>,
+    snapshot: &mut Snapshot,
+) -> Result<()> {
     let session = current_session();
     let name = pipe_name(session);
-    let mut snapshot = Snapshot::default();
     // The first instance is created only if the name is free (no other process has
     // taken it); afterwards a new one is always prepared before using the connected
     // one, so the name stays ours even while an app disconnects.
@@ -299,15 +342,15 @@ pub async fn serve(
                     pipe
                 }
                 Err(e) => {
-                    warn!("creating {name} failed: {e:#}; retrying in 2 s");
-                    let pause = tokio::time::sleep(Duration::from_secs(2));
+                    warn!("creating {name} failed: {e:#}; retrying in {} ms", PIPE_RETRY.as_millis());
+                    let pause = tokio::time::sleep(PIPE_RETRY);
                     tokio::pin!(pause);
                     loop {
                         tokio::select! {
                             _ = &mut pause => break,
                             event = events.recv() => {
                                 let Some(event) = event else { return Ok(()) };
-                                without_app(&event, &mut snapshot, &commands);
+                                without_app(&event, snapshot, commands);
                             }
                         }
                     }
@@ -324,7 +367,7 @@ pub async fn serve(
                     r = &mut connect => break r,
                     event = events.recv() => {
                         let Some(event) = event else { return Ok(()) };
-                        without_app(&event, &mut snapshot, &commands);
+                        without_app(&event, snapshot, commands);
                     }
                 }
             }
@@ -348,11 +391,11 @@ pub async fn serve(
             continue;
         }
         info!("app connected");
-        if let Err(e) = serve_app(pipe, &server, &mut snapshot, &mut events, &commands).await {
+        if let Err(e) = serve_app(pipe, server, snapshot, events, commands).await {
             debug!("channel with the app: {e:#}");
         }
         info!("app disconnected");
-        snapshot.reject_pending(&commands);
+        snapshot.reject_pending(commands);
     }
 }
 

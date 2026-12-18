@@ -372,7 +372,7 @@
   "viewer.smooth_signin_back": "Desktop von {agent}",
   "viewer.smooth_agent": "Einen Moment: {agent} wechselt die Sitzung…",
   "viewer.smooth_agent_back": "Mit {agent} verbunden",
-  "viewer.agent_not_back": "{agent} ist nach dem Neustart seines Agenten nicht mehr erreichbar: {reason}",
+  "viewer.agent_not_back": "{agent} ist nicht mehr erreichbar, nachdem sein Agent beendet wurde: {reason}",
   "viewer.waiting_closing": "Die vorherige Sitzung auf {agent} wird noch beendet: Du bekommst gleich eine neue Sitzung…",
   "viewer.title_closing": "NuviraHub — {agent}: Warten auf das Ende der vorherigen Sitzung…",
   "viewer.closing_back": "In einer neuen Sitzung mit {agent} verbunden",

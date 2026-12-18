@@ -132,6 +132,12 @@ pub const HANDOVER_TOKEN: &str = "\u{1}handover:";
 /// (`ResumeToken`), then a newline and the password; the viewer sends it as
 /// `Auth.resume` with `Auth.password`.
 pub const RESUME_TOKEN: &str = "\u{1}resume:";
+/// Before all of that: this reconnection reopens by itself a session whose end
+/// did not arrive here (a QUIC reset on the local network), with `Hello.reopen`:
+/// an agent where it ended normally (the person at the PC ended it) refuses it
+/// (`@agent.ended_at_computer`), the next agent after a sign-in, a sign-out or a
+/// restart takes it. Never sent: only between the window and its network thread.
+pub(crate) const REOPEN: &str = "\u{1}reopen\n";
 /// How long after a network loss the viewer tries to get its session back (the
 /// agent keeps the token as long, from when it saw the loss).
 const LOST_WAIT: Duration = Duration::from_secs(120);
@@ -161,6 +167,28 @@ const CLOSING_WAIT: Duration = Duration::from_secs(20);
 /// The first attempt after an agent that leaves for the next one (`Rejoin::SignIn`,
 /// `Rejoin::Agent`): a Windows service has it ready already.
 const SMOOTH_FIRST_TRY: Duration = Duration::from_millis(300);
+
+/// After an agent that leaves for the next one ([`Rejoin::smooth`]): the pause
+/// between attempts for the first [`SMOOTH_QUICK`] (the next agent registers a
+/// moment after the attempt that just missed it: a request reached the server
+/// 0.13 s before it and the next one came 3.5 s later, Lenovo W11 2026-12-18),
+/// then up to [`SMOOTH_STEADY`], then as often as a server's allowance lets an
+/// address ask for ever (10 a minute, 15 at once).
+const SMOOTH_QUICK: Duration = Duration::from_secs(3);
+const SMOOTH_QUICK_RETRY: Duration = Duration::from_millis(400);
+const SMOOTH_STEADY: Duration = Duration::from_secs(12);
+const SMOOTH_SLOW_RETRY: Duration = Duration::from_secs(6);
+
+/// The pause of [`SMOOTH_QUICK`] and the rest after `waited`.
+fn smooth_retry(waited: Duration) -> Duration {
+    if waited < SMOOTH_QUICK {
+        SMOOTH_QUICK_RETRY
+    } else if waited < SMOOTH_STEADY {
+        Duration::from_secs(1)
+    } else {
+        SMOOTH_SLOW_RETRY
+    }
+}
 
 /// What the viewer waits for before connecting again by itself (`App::restarting`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -225,10 +253,27 @@ impl Rejoin {
 
     /// The pause before the next attempt: `first` or not (see [`Rejoin::timing`]),
     /// slower after [`LOST_FAST`] of a lost connection, and never under
-    /// [`RATE_LIMITED_RETRY`] after the server said too many requests.
-    fn pause(self, first: bool, waited: Duration, rate_limited: bool) -> Duration {
+    /// [`RATE_LIMITED_RETRY`] after the server said too many requests. After an
+    /// attempt of `lan_round` that tried the local network first
+    /// (`connect::LanTry::fast`): when it lasted the whole
+    /// [`net::LAN_FIRST_WAIT`] the next one starts at once (the computer may
+    /// announce itself any moment there), which asks the server no more often
+    /// than 4 s of searching and the 1 s pause did before.
+    fn pause_after(
+        self,
+        first: bool,
+        waited: Duration,
+        rate_limited: bool,
+        lan_round: Option<Duration>,
+    ) -> Duration {
         let (first_try, retry, _) = self.timing();
         let mut pause = if first { first_try } else { retry };
+        if !first && self.smooth() {
+            pause = smooth_retry(waited);
+        }
+        if !first && self.smooth() && lan_round.is_some_and(|r| r >= net::LAN_FIRST_WAIT) {
+            pause = Duration::ZERO;
+        }
         if self == Rejoin::Lost && waited >= LOST_FAST {
             pause = pause.max(LOST_SLOW_RETRY);
         }
@@ -715,6 +760,10 @@ struct App {
     resume_token: Option<String>,
     /// Reconnecting after a loss with this token (`Rejoin::Lost`).
     resuming: Option<String>,
+    /// Reconnecting after a reset on the local network ([`REOPEN`]).
+    reopening: bool,
+    /// When the last attempt to connect started (`start_session`).
+    attempt_started: Option<Instant>,
 }
 
 impl App {
@@ -833,6 +882,11 @@ impl App {
             Some(token) => Some(format!("{RESUME_TOKEN}{token}\n{}", password.unwrap_or_default())),
             None => password,
         };
+        let password = match self.reopening {
+            true => Some(format!("{REOPEN}{}", password.unwrap_or_default())),
+            false => password,
+        };
+        self.attempt_started = Some(Instant::now());
         let session = net::start(
             target,
             password,
@@ -1035,6 +1089,9 @@ impl App {
             pause.as_millis()
         );
         self.drop_session();
+        if let Some((target, _)) = &self.connect {
+            target.rejoining(self.restarting);
+        }
         if self.rejoin.smooth() {
             self.notice(&tf(self.rejoin.smooth_texts()[0], &[("agent", &self.shown())]), true);
             if let Some(toolbar) = &self.toolbar {
@@ -1532,12 +1589,12 @@ mod tests {
     #[test]
     fn reconnection_pace_stays_within_the_server_allowance() {
         let s = Duration::from_secs;
-        assert_eq!(Rejoin::Lost.pause(true, s(0), false), s(1));
-        assert_eq!(Rejoin::Lost.pause(false, s(10), false), s(2));
-        assert_eq!(Rejoin::Lost.pause(false, s(25), false), s(6));
-        assert_eq!(Rejoin::Lost.pause(false, s(5), true), s(7));
-        assert_eq!(Rejoin::Restart.pause(false, s(300), false), s(5));
-        assert_eq!(Rejoin::Restart.pause(false, s(300), true), s(7));
+        assert_eq!(Rejoin::Lost.pause_after(true, s(0), false, None), s(1));
+        assert_eq!(Rejoin::Lost.pause_after(false, s(10), false, None), s(2));
+        assert_eq!(Rejoin::Lost.pause_after(false, s(25), false, None), s(6));
+        assert_eq!(Rejoin::Lost.pause_after(false, s(5), true, None), s(7));
+        assert_eq!(Rejoin::Restart.pause_after(false, s(300), false, None), s(5));
+        assert_eq!(Rejoin::Restart.pause_after(false, s(300), true, None), s(7));
         // The attempts of 2 minutes against a bucket of 15, 10 a minute.
         let (mut t, mut tokens, mut refused) = (0.0f64, 15.0f64, 0);
         let mut last = 0.0;
@@ -1545,9 +1602,30 @@ mod tests {
             tokens = (tokens + (t - last) / 6.0).min(15.0);
             last = t;
             if tokens >= 1.0 { tokens -= 1.0 } else { refused += 1 }
-            t += Rejoin::Lost.pause(t == 0.0, Duration::from_secs_f64(t), false).as_secs_f64();
+            t += Rejoin::Lost.pause_after(t == 0.0, Duration::from_secs_f64(t), false, None).as_secs_f64();
         }
         assert_eq!(refused, 0);
+        // After an agent that leaves for the next one: quick at first, then within
+        // the allowance for the 3 minutes of a slow sign-in, with attempts that
+        // fail at once (the server says the computer is not there yet).
+        for rejoin in [Rejoin::SignIn, Rejoin::Agent] {
+            let (mut t, mut tokens, mut refused, mut asked) = (0.0f64, 15.0f64, 0, 0);
+            let mut last = 0.0;
+            t += rejoin.pause_after(true, s(0), false, None).as_secs_f64();
+            while t < 180.0 {
+                tokens = (tokens + (t - last) / 6.0).min(15.0);
+                last = t;
+                if tokens >= 1.0 { tokens -= 1.0 } else { refused += 1 }
+                asked += 1;
+                t += 0.1;
+                t += rejoin.pause_after(false, Duration::from_secs_f64(t), false, None).as_secs_f64();
+            }
+            assert_eq!(refused, 0, "{rejoin:?}");
+            assert!(asked >= 5, "{rejoin:?}: {asked}");
+        }
+        let quick = Rejoin::Agent.pause_after(false, Duration::from_millis(500), false, None);
+        assert_eq!(quick, SMOOTH_QUICK_RETRY);
+        assert!(SMOOTH_QUICK_RETRY <= Duration::from_millis(500));
     }
 
     /// The person at the PC ended the session (Phase 7 F-END-MSG): the window and
@@ -1616,5 +1694,42 @@ mod tests {
         let read = anyhow::Error::new(quinn::ReadError::ConnectionLost(ConnectionError::TimedOut));
         assert!(net::connection_lost(&read));
         assert!(!net::connection_lost(&anyhow::anyhow!("the session was ended at the remote computer")));
+    }
+
+    /// A reset (the agent's endpoint no longer knew the connection) is told
+    /// apart from a timeout: on the local network it means the agent ended it.
+    #[test]
+    fn a_reset_is_not_a_timeout() {
+        use quinn::ConnectionError;
+        let reset = |e: ConnectionError| {
+            net::connection_reset(&anyhow::Error::new(e).context("streams from the agent"))
+        };
+        assert!(reset(ConnectionError::Reset));
+        assert!(!reset(ConnectionError::TimedOut));
+        assert!(!reset(ConnectionError::LocallyClosed));
+        let read = anyhow::Error::new(quinn::ReadError::ConnectionLost(ConnectionError::Reset));
+        assert!(net::connection_reset(&read));
+    }
+
+    /// After an attempt that searched the local network for the whole time the
+    /// next one starts at once; the server is still asked no more often than
+    /// every 5 s (as 4 s and a 1 s pause before), and a refusal for too many
+    /// requests still waits.
+    #[test]
+    fn after_a_whole_search_on_the_local_network_at_once() {
+        let s = Duration::from_secs;
+        let round = Some(net::LAN_FIRST_WAIT);
+        assert!(net::LAN_FIRST_WAIT >= s(5));
+        assert_eq!(Rejoin::Agent.pause_after(false, s(10), false, round), Duration::ZERO);
+        assert_eq!(Rejoin::SignIn.pause_after(false, s(10), false, round), Duration::ZERO);
+        assert_eq!(Rejoin::Agent.pause_after(false, s(10), true, round), s(7));
+        // A shorter attempt (the server answered first), or none on the local network.
+        assert_eq!(Rejoin::Agent.pause_after(false, s(10), false, Some(s(1))), s(1));
+        assert_eq!(Rejoin::Agent.pause_after(false, s(10), false, None), s(1));
+        assert_eq!(Rejoin::Agent.pause_after(false, s(1), false, None), SMOOTH_QUICK_RETRY);
+        assert_eq!(Rejoin::SignIn.pause_after(false, s(60), false, None), SMOOTH_SLOW_RETRY);
+        // Not for a restart of the computer, nor the first attempt.
+        assert_eq!(Rejoin::Restart.pause_after(false, s(30), false, round), s(5));
+        assert_eq!(Rejoin::Agent.pause_after(true, s(0), false, round), SMOOTH_FIRST_TRY);
     }
 }

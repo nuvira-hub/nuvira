@@ -20,6 +20,7 @@ mod diagnostics;
 mod display_awake;
 #[cfg(windows)]
 pub mod clip_user;
+mod encoder_plan;
 mod ending;
 mod error_reports;
 mod files;
@@ -785,7 +786,32 @@ pub(crate) async fn end_requested(ctx: &SessionContext) {
 /// the ID next), and given a moment to close.
 async fn leave(ctx: &SessionContext, key: &'static str) {
     info!(sessions = ctx.attempts.load(Ordering::Relaxed), "the agent ends: its sessions are closed first");
+    // Windows: a restart or a shut-down from inside the computer (`signout`). The
+    // viewers are told as after a restart they asked for (`RestartState`, which
+    // every viewer with the restart understands): they wait up to 10 minutes for
+    // the computer instead of the 2 of an agent's restart, which a slow restart
+    // outlasted (W11 VM, back after 2:06, 2026-12-18). The answer goes first,
+    // then the close; and no new session meanwhile.
+    #[cfg(windows)]
+    if SHUTTING_DOWN.load(Ordering::Relaxed) {
+        *ctx.restarting.lock().expect("restarting") = Some(Instant::now());
+        ctx.computer_restarting.send_replace(true);
+        if ctx.busy.load(Ordering::Relaxed) > 0 {
+            tokio::time::sleep(RESTART_NOTICE_WAIT).await;
+        }
+    }
     *ctx.leaving.lock().expect("leaving") = Some(key);
+    // The announcement on the local network is withdrawn meanwhile (Windows keeps
+    // one not withdrawn until the computer restarts: the next agent's got another
+    // name, and a fresh viewer dialed a dead port), waited for at the end.
+    let withdrawn = lan::withdraw(ctx, LAN_WITHDRAW_WAIT);
+    let withdrawn = async {
+        if let Some(w) = withdrawn {
+            w.await
+        }
+    };
+    let mut withdrawn = std::pin::pin!(withdrawn);
+    let mut withdrawn_done = false;
     // Windows: the record for the next agent is written before the sessions are
     // closed. The sign-in screen's session is closed by Windows less than a
     // second after the person's session takes the console (a user switch and
@@ -801,11 +827,42 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
     ctx.end_session.notify_waiters();
     let deadline = Instant::now() + LEAVE_WAIT;
     while ctx.attempts.load(Ordering::Relaxed) > 0 && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            () = &mut withdrawn, if !withdrawn_done => withdrawn_done = true,
+        }
     }
-    // The close of a direct connection on the local network is not waited for.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The closes of the direct connections on the local network go out before the
+    // process exits (a session through the server waits for its own endpoint):
+    // without it the viewer got a QUIC stateless reset ("reset by peer") instead
+    // of the close with its reason, and closed its window instead of waiting for
+    // the next agent (LAB, 2026-12-18).
+    lan::closes_sent(ctx, LAN_CLOSE_WAIT).await;
+    if !withdrawn_done {
+        withdrawn.await;
+    }
 }
+
+/// How long an agent that leaves waits for the system to confirm the withdrawal
+/// of its announcement on the local network (it goes on meanwhile).
+const LAN_WITHDRAW_WAIT: Duration = Duration::from_millis(600);
+
+/// How long the viewers are given to get the notice of a restart from inside the
+/// computer before their sessions are closed ([`leave`]); the same pause as after
+/// a restart asked by the viewer (`connected`).
+#[cfg(windows)]
+const RESTART_NOTICE_WAIT: Duration = Duration::from_millis(300);
+
+/// A session closed because the agent leaves: how long its close is given to go
+/// out before the session is taken down (`signalling`, `lan`). Taking it down can
+/// hold the runtime's thread (the capture of a desktop going away), and the close
+/// waited behind it while Windows ended the sign-in screen's agent less than a
+/// second after a switch back: its viewer froze until its 10 s timeout.
+const CLOSE_FLUSH: Duration = Duration::from_millis(150);
+
+/// How long an agent that leaves waits for the closes of its direct connections
+/// on the local network to go out (within the 3 s it has, see `cli`).
+const LAN_CLOSE_WAIT: Duration = Duration::from_millis(800);
 
 /// Registers the device with nuvira-server and accepts the incoming sessions.
 /// If the server goes away, it reconnects. It ends only when `commands` is closed.
@@ -887,9 +944,12 @@ pub async fn serve_via_server(
         features: Mutex::new(Vec::new()),
         unattended: opts.unattended,
         restarting: Mutex::new(None),
+        computer_restarting: tokio::sync::watch::channel(false).0,
         switches: Mutex::new(None),
         lan_id: Mutex::new(None),
         lan_wake: Notify::new(),
+        lan_listeners: Mutex::new(Vec::new()),
+        lan_announcer: Mutex::new(None),
     });
     // The ID and the rules last known for this server, then the computer on the
     // local network, also while the server cannot be reached.
@@ -1027,6 +1087,10 @@ struct SessionContext {
     /// computer restarted. After [`RESTART_GIVEN_UP`] the restart did not happen
     /// (on macOS an app with unsaved work can stop it) and sessions are accepted again.
     restarting: Mutex<Option<Instant>>,
+    /// Windows: the computer restarts or shuts down from inside (`signout`): each
+    /// session's control loop tells its viewer as after a restart it asked for
+    /// (`RestartState`), so that it waits for the computer as long (see [`leave`]).
+    computer_restarting: tokio::sync::watch::Sender<bool>,
     /// Switches of the session in progress ([`AgentCommand::Switch`]).
     switches: Mutex<Option<Arc<switches::Switches>>>,
     /// The session in progress, which other viewers can join ([`shared`]).
@@ -1061,6 +1125,12 @@ struct SessionContext {
     lan_id: Mutex<Option<lan::LanId>>,
     /// Something [`lan::run`] depends on changed (setting, rules, ID).
     lan_wake: Notify,
+    /// The listeners for direct connections on the local network ([`lan::run`]):
+    /// an agent that leaves waits for their closes to go out ([`leave`]).
+    lan_listeners: Mutex<Vec<quinn::Endpoint>>,
+    /// The announcement on the local network ([`lan::run`]): an agent that leaves
+    /// withdraws it and waits for the system to confirm it ([`leave`]).
+    lan_announcer: Mutex<Option<nuvira_discovery::Announcer>>,
 }
 
 /// The end-of-session reports waiting for the connection to the server. They

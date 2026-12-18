@@ -153,14 +153,60 @@ pub fn this_os() -> &'static str {
     std::env::consts::OS
 }
 
-/// An announcement in progress: it ends when this is dropped.
+/// An announcement in progress: it ends when this is dropped, or with
+/// [`Announcer::withdraw`].
 pub struct Announcer {
     #[cfg(windows)]
-    _inner: windows_dns::Registration,
+    inner: windows_dns::Registration,
     #[cfg(target_os = "linux")]
     _inner: avahi::Registration,
     #[cfg(target_os = "macos")]
     _inner: bonjour::Registration,
+}
+
+/// What the system's DNS-SD service said of an announcement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnnounceState {
+    /// Not said yet (Windows answers a moment later).
+    Pending,
+    /// Announced.
+    Announced,
+    /// Refused, with the service's status.
+    Refused(u32),
+}
+
+impl Announcer {
+    /// What the system's service said of it. Windows says it a moment after
+    /// [`announce`]; Avahi and Bonjour as they accept it.
+    pub fn state(&self) -> AnnounceState {
+        #[cfg(windows)]
+        {
+            match self.inner.status() {
+                None => AnnounceState::Pending,
+                Some(0) => AnnounceState::Announced,
+                Some(status) => AnnounceState::Refused(status),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            AnnounceState::Announced
+        }
+    }
+
+    /// Ends the announcement and waits up to `wait` for the system's service to
+    /// confirm it (Windows; Avahi and Bonjour end it when the connection to them
+    /// closes, at once). An agent that leaves withdraws it this way: on Windows a
+    /// record never withdrawn stays until the computer restarts, with a port
+    /// nobody listens on any more.
+    pub async fn withdraw(self, wait: Duration) {
+        #[cfg(windows)]
+        self.inner.withdraw(wait).await;
+        #[cfg(not(windows))]
+        {
+            let _ = wait;
+            drop(self);
+        }
+    }
 }
 
 /// Announces this computer on the local network until the [`Announcer`] is dropped.
@@ -168,7 +214,7 @@ pub async fn announce(a: &Announcement) -> Result<Announcer> {
     anyhow::ensure!(valid_id(&a.id), "not an ID: {}", a.id);
     #[cfg(windows)]
     {
-        Ok(Announcer { _inner: windows_dns::register(a)? })
+        Ok(Announcer { inner: windows_dns::register(a)? })
     }
     #[cfg(target_os = "linux")]
     {
@@ -184,9 +230,38 @@ pub async fn announce(a: &Announcement) -> Result<Announcer> {
     }
 }
 
+/// Before the first announcement of `id` by this agent: withdraws what agents
+/// before it left behind (Windows: the DNS Client service keeps a record that
+/// was not withdrawn until the computer restarts, also under the names it gives
+/// on a clash, "<ID>(1)"...), waiting up to `wait`. Nothing to do elsewhere
+/// (Avahi and Bonjour end an announcement with the program that made it). The
+/// names withdrawn.
+pub async fn withdraw_leftovers(id: &str, wait: Duration) -> Vec<String> {
+    if !valid_id(id) {
+        return Vec::new();
+    }
+    #[cfg(windows)]
+    {
+        windows_dns::withdraw_leftovers(id, wait).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = wait;
+        Vec::new()
+    }
+}
+
 /// The computers that announce themselves on the local network, gathered for
-/// `wait`, sorted by name; each ID once.
+/// `wait`, sorted by name; each ID once (for a list of computers).
 pub async fn scan(wait: Duration) -> Result<Vec<Found>> {
+    Ok(tidy(scan_all(wait).await?))
+}
+
+/// Every announcement seen in `wait`, also several of the same ID (an agent
+/// that is starting and one that is leaving, or records left behind with a port
+/// nobody listens on any more): for connecting, where each place is tried.
+/// Identical ones once.
+pub async fn scan_all(wait: Duration) -> Result<Vec<Found>> {
     #[cfg(windows)]
     let found = windows_dns::browse(wait).await?;
     #[cfg(target_os = "linux")]
@@ -198,7 +273,17 @@ pub async fn scan(wait: Duration) -> Result<Vec<Found>> {
         let _ = wait;
         anyhow::bail!("no DNS-SD on this system")
     };
-    Ok(tidy(found))
+    Ok(distinct(found))
+}
+
+fn distinct(found: Vec<Found>) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::with_capacity(found.len());
+    for f in found {
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out
 }
 
 fn tidy(mut found: Vec<Found>) -> Vec<Found> {
@@ -273,6 +358,17 @@ mod tests {
     #[test]
     fn server_tag_is_short_hex() {
         assert_eq!(server_tag(&[0xab, 0x01, 0xff, 0x10, 0x99]), "ab01ff10");
+    }
+
+    #[test]
+    fn every_place_of_an_id_is_kept_for_connecting() {
+        let mut stale = sample();
+        stale.port = 50001;
+        let mut live = sample();
+        live.port = 64272;
+        let out = distinct(vec![stale.clone(), live.clone(), stale.clone()]);
+        assert_eq!(out, vec![stale, live.clone()]);
+        assert_eq!(tidy(out).len(), 1, "the list shows the computer once");
     }
 
     #[test]

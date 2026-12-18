@@ -2,6 +2,8 @@
 //! through nuvira-server), the handshake (password, confirmation, two-factor code) and
 //! how the connection is closed.
 
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -20,6 +22,105 @@ pub(super) struct PathInfo {
     pub(super) session_id: Option<String>,
     /// The server has saved credentials (S6): how to ask it for them.
     pub(super) credentials: Option<crate::credentials::Access>,
+    /// Reached on the local network without the server (`path` is `lan`): where.
+    pub(super) lan: Option<LanPeer>,
+    /// The places the computer was announced at while it was reached there: the
+    /// agent announces only its usual port ([`LanMemory::remember`]).
+    pub(super) lan_announced: Vec<LanPeer>,
+}
+
+/// Where a computer was reached on the local network without the server: its
+/// listener's addresses and its device key, as announced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LanPeer {
+    addrs: Vec<SocketAddr>,
+    key: [u8; 32],
+}
+
+/// The computer of a session window was last reached on the local network
+/// without the server ([`LanPeer`]): its reconnections (a sign-in or a sign-out
+/// there, the agent started again, a restart) try that first instead of after
+/// the server, and come back in a moment. The last [`LAN_REMEMBERED`] places of
+/// the same agent key are kept, newest first, and all dialed at once: a viewer
+/// that reached the next agent on its temporary port (the agent before still
+/// held the usual one) dialed only that dead port at the next sign-in and found
+/// the usual one by search 2.4 s later (LAB 2026-12-18). Shared by the clones
+/// of a [`Target`], so it lasts as long as the window.
+#[derive(Clone, Default)]
+pub struct LanMemory(Arc<Mutex<Vec<LanPeer>>>, Arc<Mutex<Option<std::time::Instant>>>);
+
+/// Places of the computer on the local network a window remembers.
+const LAN_REMEMBERED: usize = 3;
+
+impl LanMemory {
+    pub(crate) fn remembered(&self) -> bool {
+        !self.0.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// The window waits to connect again by itself since `since` (an agent that
+    /// left for the next one, a restart, a lost connection): see
+    /// [`LanMemory::rejoining_lately`].
+    pub(crate) fn rejoining(&self, since: Option<std::time::Instant>) {
+        *self.1.lock().unwrap_or_else(|e| e.into_inner()) = since;
+    }
+
+    /// The window started waiting to connect again less than
+    /// [`LAN_BRIEF_WHILE_REJOINING`] ago: its attempts follow one another
+    /// quickly, and the server is asked again sooner than a search on the local
+    /// network takes ([`open_connection`]).
+    fn rejoining_lately(&self) -> bool {
+        self.1
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|since| since.elapsed() < LAN_BRIEF_WHILE_REJOINING)
+    }
+
+    fn get(&self) -> Vec<LanPeer> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// A connection was opened: `reached` where on the local network (`None`:
+    /// through the server, the places are forgotten), `announced` the places the
+    /// computer was announced at meanwhile.
+    fn remember(&self, reached: Option<&LanPeer>, announced: &[LanPeer]) {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let places = remembered_places(&held, reached, announced);
+        if *held != places {
+            match places.is_empty() {
+                false => {
+                    let addrs: Vec<&Vec<SocketAddr>> = places.iter().map(|p| &p.addrs).collect();
+                    info!(?addrs, "reconnections try the local network first");
+                }
+                true => info!("reconnections go through the server first again"),
+            }
+            *held = places;
+        }
+    }
+}
+
+/// The places [`LanMemory`] keeps after a connection: the one `reached` first;
+/// then, when it was not announced (an agent listens on a temporary port while
+/// the one before still holds the usual one, and announces only the usual one),
+/// the places of the same key announced (the usual port); then the places held
+/// before with the same key. Each place once, at most [`LAN_REMEMBERED`].
+fn remembered_places(held: &[LanPeer], reached: Option<&LanPeer>, announced: &[LanPeer]) -> Vec<LanPeer> {
+    let Some(reached) = reached else { return Vec::new() };
+    let mut places = vec![reached.clone()];
+    let usual: &[LanPeer] = match announced.iter().any(|a| a.same_place(reached)) {
+        true => &[],
+        false => announced,
+    };
+    for peer in usual.iter().chain(held) {
+        if peer.key != reached.key {
+            continue;
+        }
+        match places.iter_mut().find(|p| p.same_place(peer)) {
+            Some(place) => place.add_addrs(peer),
+            None => places.push(peer.clone()),
+        }
+    }
+    places.truncate(LAN_REMEMBERED);
+    places
 }
 
 /// Connection to the agent: direct, or asking nuvira-server for the route.
@@ -32,10 +133,25 @@ pub(super) async fn open_connection(
     use nuvira_transport::{identity::Identity, p2p, signal};
     match target {
         Target::Direct { addr, fingerprint } => {
-            let info = PathInfo { path: "direct", session_id: None, credentials: None };
+            let info = PathInfo {
+                path: "direct",
+                session_id: None,
+                credentials: None,
+                lan: None,
+                lan_announced: Vec::new(),
+            };
             Ok((nuvira_transport::connect(addr, fingerprint).await?, true, None, info))
         }
-        Target::Server { server, server_name, server_key, transport, server_ws, device_id, identity } => {
+        Target::Server {
+            server,
+            server_name,
+            server_key,
+            transport,
+            server_ws,
+            device_id,
+            identity,
+            lan: memory,
+        } => {
             let identity_path = identity.clone();
             // On a blocking thread: it may wait up to 20 s for a locked keyring
             // (review NET-14).
@@ -58,11 +174,14 @@ pub(super) async fn open_connection(
                     None => e,
                 }
             })?;
+            let identity = Arc::new(identity);
             let expected = server_key.or_else(|| signal::known_server::get(&server_name));
             let reconnecting = password.is_some_and(|p| p.starts_with(crate::RESUME_TOKEN));
             // The computer may also be announced on the local network: reached there
-            // directly when the server does not answer (docs/49-lan-discovery.md).
-            let mut lan = LanTry::start(expected.as_ref(), &device_id, password, &identity_path);
+            // directly when the server does not answer (docs/49-lan-discovery.md),
+            // or first when this window last reached it there.
+            let mut lan =
+                LanTry::start(expected.as_ref(), &device_id, password, &identity_path, memory.get());
             let via_server = async {
                 let name = nuvira_transport::device_name();
                 // The viewer receives no connections: several session windows can coexist.
@@ -90,8 +209,12 @@ pub(super) async fn open_connection(
                 let wait_route = async {
                     loop {
                         match sig.rx.recv().await? {
-                            Some(server_message::Msg::Route(r)) if r.role() == Role::Viewer => break anyhow::Ok(r),
-                            Some(server_message::Msg::Error(e)) => bail!("{}", nuvira_i18n::message(&e.message)),
+                            Some(server_message::Msg::Route(r)) if r.role() == Role::Viewer => {
+                                break anyhow::Ok(r);
+                            }
+                            Some(server_message::Msg::Error(e)) => {
+                                bail!("{}", nuvira_i18n::message(&e.message))
+                            }
                             Some(_) => {}
                             None => bail!("nuvira-server closed the connection"),
                         }
@@ -101,12 +224,13 @@ pub(super) async fn open_connection(
                 // agent's old connection (dead with the network) and hand it the
                 // request, which nobody answers (a server answers that only after
                 // 60 s): asked again instead. A live agent answers in a moment.
-                let route = match reconnecting {
-                    true => tokio::time::timeout(RECONNECT_ROUTE_WAIT, wait_route)
-                        .await
-                        .unwrap_or_else(|_| Err(anyhow::anyhow!("{}", nuvira_i18n::message("@agent.no_answer"))))?,
-                    false => wait_route.await?,
-                };
+                let route =
+                    match reconnecting {
+                        true => tokio::time::timeout(RECONNECT_ROUTE_WAIT, wait_route).await.unwrap_or_else(
+                            |_| Err(anyhow::anyhow!("{}", nuvira_i18n::message("@agent.no_answer"))),
+                        )?,
+                        false => wait_route.await?,
+                    };
                 let session_id = route.session_id.clone();
                 let peer_id = route.peer_id.clone();
                 let route = p2p::Route {
@@ -173,25 +297,77 @@ pub(super) async fn open_connection(
                     },
                     session_id: Some(session_id),
                     credentials,
+                    lan: None,
+                    lan_announced: Vec::new(),
                 };
                 anyhow::Ok((conn, path == p2p::Path::Direct, upload, info))
             };
             tokio::pin!(via_server);
-            let early = tokio::select! {
-                r = &mut via_server => Some(r),
-                () = tokio::time::sleep(LAN_AFTER) => None,
+            let opened = if lan.first() {
+                // Last reached on the local network: there at once, the server at the
+                // same time; the first to connect is used, the other one dropped (a
+                // connection without a session yet, closed at once).
+                let fast = lan.fast(identity.clone(), |wait| async move {
+                    nuvira_discovery::scan_all(wait).await.unwrap_or_default()
+                });
+                tokio::pin!(fast);
+                tokio::select! {
+                    r = &mut via_server => match r {
+                        Ok(done) => Ok(done),
+                        Err(e) => fast.await.map_err(|l| lan.worse(l, e)),
+                    },
+                    r = &mut fast => match r {
+                        Ok(done) => Ok(done),
+                        Err(l) => {
+                            info!("not on the local network as before ({l:#}): through the server");
+                            via_server.await.map_err(|e| lan.worse(l, e))
+                        }
+                    },
+                }
+            } else {
+                let early = tokio::select! {
+                    r = &mut via_server => Some(r),
+                    () = tokio::time::sleep(LAN_AFTER) => None,
+                };
+                match early {
+                    Some(Ok(done)) => Ok(done),
+                    // The window is waiting for the computer and asks the server again
+                    // in a moment (an agent that left for the next one): a search on
+                    // the local network would hold that back by up to 2.5 s, and a
+                    // place that does not answer by 5 s more (8.5 s between two
+                    // requests at a boot, Lenovo W11 2026-12-18). Only a search
+                    // already over is used.
+                    Some(Err(e)) if memory.rejoining_lately() => {
+                        match tokio::time::timeout(LAN_GRACE_WHILE_REJOINING, lan.connect(&identity, None))
+                            .await
+                        {
+                            Ok(Some(r)) => r.map_err(|l| if lan.resuming { e } else { l }),
+                            Ok(None) | Err(_) => Err(e),
+                        }
+                    }
+                    // The server failed: the local network, if the computer is there;
+                    // the places found are given little time (a live agent answers in
+                    // a moment there), the server is asked again after it.
+                    Some(Err(e)) => match lan.connect(&identity, Some(LAN_DIAL_AFTER_SERVER)).await {
+                        Some(r) => r.map_err(|l| if lan.resuming { e } else { l }),
+                        None => Err(e),
+                    },
+                    // No answer from the server yet: the local network if the computer
+                    // is there, otherwise the server is waited for.
+                    None => match lan.connect(&identity, None).await {
+                        Some(Ok(done)) => Ok(done),
+                        Some(Err(l)) if !lan.resuming => Err(l),
+                        // With a token the computer does not take on the local network
+                        // (a session through the server): the server still decides.
+                        Some(Err(_)) | None => via_server.await,
+                    },
+                }
             };
-            match early {
-                Some(Ok(done)) => Ok(done),
-                // The server failed: the local network, if the computer is there.
-                Some(Err(e)) => lan.connect(&identity).await.unwrap_or(Err(e)),
-                // No answer from the server yet: the local network if the computer is
-                // there, otherwise the server is waited for.
-                None => match lan.connect(&identity).await {
-                    Some(r) => r,
-                    None => via_server.await,
-                },
+            // Remembered for this window's next reconnection.
+            if let Ok((_, _, _, info)) = &opened {
+                memory.remember(info.lan.as_ref(), &info.lan_announced);
             }
+            opened
         }
     }
 }
@@ -203,6 +379,18 @@ const RECONNECT_ROUTE_WAIT: Duration = Duration::from_secs(10);
 /// Without an answer from the server within this time, a computer announced on
 /// the local network is reached directly.
 const LAN_AFTER: Duration = Duration::from_secs(5);
+
+/// A window waiting to connect again: for this long after it started waiting,
+/// an attempt the server refused uses the local network only if it answers
+/// within [`LAN_GRACE_WHILE_REJOINING`] (`open_connection`); later the whole
+/// search again, in case only the local network reaches the computer.
+const LAN_BRIEF_WHILE_REJOINING: Duration = Duration::from_secs(12);
+const LAN_GRACE_WHILE_REJOINING: Duration = Duration::from_millis(300);
+
+/// The server refused: how long the places found on the local network are given
+/// to answer (a live agent there answers in milliseconds; QUIC repeats a lost
+/// first packet after ~1 s).
+const LAN_DIAL_AFTER_SERVER: Duration = Duration::from_millis(2500);
 
 type Opened = (nuvira_transport::Connection, bool, Option<crate::upload::Target>, PathInfo);
 
@@ -229,14 +417,37 @@ fn own_id(identity: &std::path::Path, tag: &str) -> String {
     }
 }
 
+/// What the viewer proves and says on the local network: its password and its ID.
+struct LanCredentials {
+    password: String,
+    own_id: String,
+}
+
+/// The password for the exchange on the local network: the password itself, or
+/// the one after a reconnection token ([`crate::RESUME_TOKEN`]); `None` for a
+/// support ticket or a hand-over token (they need the server) and an empty one.
+fn lan_password(password: &str) -> Option<&str> {
+    let password = match password.strip_prefix(crate::RESUME_TOKEN) {
+        Some(rest) => rest.split_once('\n').map_or("", |(_, p)| p),
+        None => password,
+    };
+    // Tickets and tokens all start with \u{1}, a password never does.
+    (!password.is_empty() && !password.starts_with('\u{1}')).then_some(password)
+}
+
 /// The search on the local network, started together with the connection to the
 /// server.
 struct LanTry {
     search: Option<tokio::task::JoinHandle<Vec<nuvira_discovery::Found>>>,
     tag: String,
     device_id: String,
-    password: String,
-    own_id: String,
+    credentials: Arc<LanCredentials>,
+    /// Where this window last reached the computer on the local network, newest
+    /// first, when it can be used again ([`LanTry::first`]).
+    remembered: Vec<LanPeer>,
+    /// A reconnection with a token: the computer does not take it on the local
+    /// network (only through the server), so a refusal there decides nothing.
+    resuming: bool,
 }
 
 impl LanTry {
@@ -245,63 +456,416 @@ impl LanTry {
         device_id: &str,
         password: Option<&str>,
         identity: &std::path::Path,
+        remembered: Vec<LanPeer>,
+    ) -> Self {
+        let mut lan = Self::new(expected, device_id, password, identity, remembered);
+        // The usual search, for when the server does not answer; reconnecting to
+        // where it was reached last, `fast` searches by itself.
+        if lan.usable() && lan.remembered.is_empty() {
+            lan.search = Some(tokio::spawn(async {
+                nuvira_discovery::scan_all(Duration::from_millis(2500)).await.unwrap_or_default()
+            }));
+        }
+        lan
+    }
+
+    fn usable(&self) -> bool {
+        !self.credentials.password.is_empty()
+    }
+
+    /// [`LanTry::start`] without the search.
+    fn new(
+        expected: Option<&nuvira_transport::Fingerprint>,
+        device_id: &str,
+        password: Option<&str>,
+        identity: &std::path::Path,
+        mut remembered: Vec<LanPeer>,
     ) -> Self {
         let tag = expected.map(|f| nuvira_discovery::server_tag(f)).unwrap_or_default();
+        let resuming = password.is_some_and(|p| p.starts_with(crate::RESUME_TOKEN));
         // Only by ID (not an alias), for a server already known, with a password (a
         // support ticket or a hand-over token need the server).
-        let password = password
-            .filter(|p| {
-                !p.starts_with(crate::SUPPORT_TICKET)
-                    && !p.starts_with(crate::HANDOVER_TOKEN)
-                    && !p.starts_with(crate::RESUME_TOKEN)
-            })
-            .unwrap_or_default()
-            .to_string();
-        let usable = !tag.is_empty() && nuvira_discovery::valid_id(device_id) && !password.is_empty();
-        let search = usable.then(|| {
-            tokio::spawn(async {
-                nuvira_discovery::scan(Duration::from_millis(2500)).await.unwrap_or_default()
-            })
-        });
-        LanTry { search, own_id: own_id(identity, &tag), tag, device_id: device_id.to_string(), password }
+        let password = password.and_then(lan_password).unwrap_or_default().to_string();
+        let usable = !tag.is_empty() && nuvira_discovery::valid_id(device_id);
+        // Not usable: as without a password.
+        let password = if usable { password } else { String::new() };
+        if password.is_empty() {
+            remembered.clear();
+        }
+        let credentials = Arc::new(LanCredentials { own_id: own_id(identity, &tag), password });
+        LanTry { search: None, tag, device_id: device_id.to_string(), credentials, remembered, resuming }
+    }
+
+    /// The window last reached the computer on the local network: [`LanTry::fast`]
+    /// together with the server.
+    fn first(&self) -> bool {
+        !self.remembered.is_empty()
+    }
+
+    /// The error shown when neither the local network (`lan`) nor the server
+    /// connected: a refusal by the computer on the local network when it counts
+    /// (a wrong password: [`LanTry::fast`] gives no other), otherwise the
+    /// server's.
+    fn worse(&self, lan: anyhow::Error, server: anyhow::Error) -> anyhow::Error {
+        match lan.downcast_ref::<Denied>().is_some() && !self.resuming {
+            true => lan,
+            false => server,
+        }
+    }
+
+    /// Where `found` can be reached without the server, if it is this computer.
+    fn peer_of(&self, found: &nuvira_discovery::Found) -> Option<LanPeer> {
+        if found.id != self.device_id || found.server != self.tag || found.port == 0 {
+            return None;
+        }
+        let key = found.key_bytes()?;
+        let addrs = found.addrs.iter().map(|a| SocketAddr::from((*a, found.port))).collect::<Vec<_>>();
+        (!addrs.is_empty()).then_some(LanPeer { addrs, key })
+    }
+
+    /// Every place this computer is announced at, each once.
+    fn peers_of(&self, found: &[nuvira_discovery::Found]) -> Vec<LanPeer> {
+        let mut peers: Vec<LanPeer> = Vec::new();
+        for peer in found.iter().filter_map(|f| self.peer_of(f)) {
+            if !peers.contains(&peer) {
+                peers.push(peer);
+            }
+        }
+        peers
     }
 
     /// `None` when the computer is not announced here for a direct connection.
-    async fn connect(&mut self, identity: &nuvira_transport::identity::Identity) -> Option<Result<Opened>> {
+    /// Every place it is announced at is dialed at once and the first that
+    /// connects is used: Windows kept records of agents gone (another name, a
+    /// port nobody listens on any more) and a fresh viewer that took the first
+    /// one found closed after 5 s without an answer (4 of 4, Lenovo W11
+    /// 2026-12-18). `limit`: how long the places are given.
+    async fn connect(
+        &mut self,
+        identity: &Arc<nuvira_transport::identity::Identity>,
+        limit: Option<Duration>,
+    ) -> Option<Result<Opened>> {
         let found = self.search.take()?.await.ok()?;
-        let pc = found.into_iter().find(|f| f.id == self.device_id && f.server == self.tag && f.port != 0)?;
-        let key = pc.key_bytes()?;
-        let addrs: Vec<std::net::SocketAddr> =
-            pc.addrs.iter().map(|a| std::net::SocketAddr::from((*a, pc.port))).collect();
-        info!(?addrs, "no connection through the server: the computer is on the local network, connecting directly");
-        Some(self.direct(identity, &addrs, key).await)
+        let peers = self.peers_of(&found);
+        if peers.is_empty() {
+            return None;
+        }
+        let addrs: Vec<&SocketAddr> = peers.iter().flat_map(|p| p.addrs.iter()).collect();
+        info!(
+            ?addrs,
+            "no connection through the server: the computer is on the local network, connecting directly"
+        );
+        let mut attempts = tokio::task::JoinSet::new();
+        for peer in &peers {
+            attempts.spawn(direct(identity.clone(), self.credentials.clone(), peer.clone(), None));
+        }
+        let first = async {
+            let (mut refused, mut failed) = (None, None);
+            while let Some(done) = attempts.join_next().await {
+                match done {
+                    Ok(Ok(mut opened)) => {
+                        opened.3.lan_announced = peers;
+                        return Ok(opened);
+                    }
+                    Ok(Err(e)) if decisive(&e) => refused = Some(e),
+                    Ok(Err(e)) => failed = Some(e),
+                    Err(e) => tracing::debug!("attempt on the local network interrupted: {e}"),
+                }
+            }
+            Err(refused
+                .or(failed)
+                .unwrap_or_else(|| anyhow::anyhow!("the computer did not answer on the local network")))
+        };
+        Some(match limit {
+            Some(limit) => tokio::time::timeout(limit, first).await.unwrap_or_else(|_| {
+                Err(anyhow::anyhow!("the computer did not answer on the local network in time"))
+            }),
+            None => first.await,
+        })
     }
 
-    async fn direct(
-        &self,
-        identity: &nuvira_transport::identity::Identity,
-        addrs: &[std::net::SocketAddr],
-        key: [u8; 32],
-    ) -> Result<Opened> {
-        use nuvira_transport::lan;
-        let conn = lan::connect(identity, addrs, key).await?;
-        let (send, recv) = conn.open_bi().await?;
-        let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
-        let hello = nuvira_proto::v1::LanHello {
-            viewer_id: self.own_id.clone(),
-            viewer_name: nuvira_transport::device_name(),
-            app_version: env!("CARGO_PKG_VERSION").into(),
-        };
-        lan::send_hello(&mut tx, hello).await?;
-        if let Err(message) = lan::viewer_exchange(&conn, &mut tx, &mut rx, &self.password).await? {
-            conn.close(0u32.into(), b"refused");
-            // Nothing matched: a wrong password, or not the computer it claims to be.
-            let message = if message.is_empty() { "@viewer.lan_refused".to_string() } else { message };
-            return Err(Denied(message).into());
+    /// Reconnecting to a computer last reached on the local network: straight to
+    /// where it was, and meanwhile searches (`scan`) one after the other in case
+    /// it moved (the agent that takes over after a sign-in or a sign-out, or
+    /// started again, may listen on another port, and announces itself only once
+    /// it runs). A place that does not answer yet is tried again every
+    /// [`LAN_REDIAL`] (the next agent starts listening there a moment later),
+    /// one that failed or refused for now ([`decisive`] says which refusals
+    /// count) after [`LAN_RETRY`]: the agent that is leaving may still answer
+    /// there, busy or restarting. The first that connects is used; the others
+    /// are dropped. Gives up after [`LAN_FIRST_WAIT`].
+    async fn fast<S, F>(&self, identity: Arc<nuvira_transport::identity::Identity>, scan: S) -> Result<Opened>
+    where
+        S: Fn(Duration) -> F,
+        F: std::future::Future<Output = Vec<nuvira_discovery::Found>> + Send + 'static,
+    {
+        if self.remembered.is_empty() {
+            bail!("not reached on the local network before");
         }
-        let remote = nuvira_transport::p2p::canonical(conn.remote_address());
-        info!(%remote, "connected on the local network without the server");
-        Ok((conn, true, None, PathInfo { path: "lan", session_id: None, credentials: None }))
+        let addrs: Vec<&Vec<SocketAddr>> = self.remembered.iter().map(|p| &p.addrs).collect();
+        info!(?addrs, "last reached on the local network: reconnecting there first");
+        let deadline = tokio::time::Instant::now() + LAN_FIRST_WAIT;
+        let mut attempts = tokio::task::JoinSet::new();
+        // Every place remembered at once, as every place announced.
+        let mut places: Vec<Place> = self.remembered.iter().cloned().map(Place::new).collect();
+        // The places announced by the searches, for the memory.
+        let mut announced: Vec<LanPeer> = Vec::new();
+        // One search at a time, never aborted: a search stopped halfway would leave
+        // the system's DNS-SD request behind (Windows: freed while still in use).
+        // Dropped at the end, it finishes by itself.
+        let mut search = Some(tokio::spawn(scan(LAN_QUICK_SCAN)));
+        let mut last_scan = tokio::time::Instant::now();
+        // When the next search starts, once this one is over.
+        let mut next_scan = None;
+        let mut refused: Option<anyhow::Error> = None;
+        let mut failed: Option<anyhow::Error> = None;
+        loop {
+            let now = tokio::time::Instant::now();
+            for (i, place) in places.iter_mut().enumerate() {
+                if place.due(now) {
+                    place.dialed(now);
+                    let (identity, credentials, peer) =
+                        (identity.clone(), self.credentials.clone(), place.peer.clone());
+                    let answered = Some(place.answered.clone());
+                    attempts.spawn(async move { (i, direct(identity, credentials, peer, answered).await) });
+                }
+            }
+            let next_dial = places.iter().filter_map(|p| p.next(now)).min();
+            tokio::select! {
+                Some(done) = attempts.join_next() => match done {
+                    Ok((_, Ok(mut opened))) => {
+                        opened.3.lan_announced = announced;
+                        return Ok(opened);
+                    }
+                    Ok((i, Err(e))) => {
+                        let place = &mut places[i];
+                        place.in_flight -= 1;
+                        if e.downcast_ref::<Superseded>().is_some() {
+                            // Another attempt at this place answered first.
+                            continue;
+                        }
+                        // The one that answered failed: the next one may go on.
+                        place.answered.store(false, std::sync::atomic::Ordering::Relaxed);
+                        if decisive(&e) && !self.resuming {
+                            // A wrong password: said, if the server does not connect.
+                            info!(addrs = ?place.peer.addrs, "refused on the local network: {e:#}");
+                            place.refused = true;
+                            refused = Some(e);
+                        } else {
+                            // Silence, busy or restarting (the agent leaving there):
+                            // as if nobody answered yet.
+                            info!(addrs = ?place.peer.addrs, "not connected on the local network yet: {e:#}");
+                            place.failed = Some(tokio::time::Instant::now());
+                            failed = Some(anyhow::anyhow!("{e:#}"));
+                        }
+                    }
+                    Err(e) => tracing::debug!("attempt on the local network interrupted: {e}"),
+                },
+                found = async { search.as_mut().expect("search").await }, if search.is_some() => {
+                    search = None;
+                    for peer in self.peers_of(&found.unwrap_or_default()) {
+                        match announced.iter_mut().find(|p| p.same_place(&peer)) {
+                            Some(known) => known.add_addrs(&peer),
+                            None => announced.push(peer.clone()),
+                        }
+                        match places.iter_mut().find(|p| p.peer.same_place(&peer)) {
+                            // The same place, maybe with an address more.
+                            Some(place) => place.peer.add_addrs(&peer),
+                            None => {
+                                info!(addrs = ?peer.addrs, "the computer is announced at another place: connecting there");
+                                places.push(Place::new(peer));
+                            }
+                        }
+                    }
+                    // Searched again at once until the end (an agent just started
+                    // announces itself a moment later), not more often than every
+                    // LAN_QUICK_SCAN (a search that fails at once).
+                    let next = (last_scan + LAN_QUICK_SCAN).max(tokio::time::Instant::now());
+                    next_scan = (next + LAN_SHORTEST_SCAN <= deadline).then_some(next);
+                }
+                () = tokio::time::sleep_until(next_scan.unwrap_or(deadline)), if next_scan.is_some() => {
+                    next_scan = None;
+                    last_scan = tokio::time::Instant::now();
+                    let length = LAN_QUICK_SCAN.min(deadline.saturating_duration_since(last_scan));
+                    search = Some(tokio::spawn(scan(length)));
+                }
+                () = tokio::time::sleep_until(next_dial.unwrap_or(deadline)), if next_dial.is_some() => {}
+                () = tokio::time::sleep_until(deadline) => break,
+            }
+        }
+        Err(refused
+            .or(failed)
+            .unwrap_or_else(|| anyhow::anyhow!("the computer did not answer on the local network")))
+    }
+}
+
+/// A place where [`LanTry::fast`] tries to reach the computer, and how it went.
+struct Place {
+    peer: LanPeer,
+    /// Attempts under way.
+    in_flight: u32,
+    /// When the last attempt started, and how many there were.
+    last: Option<tokio::time::Instant>,
+    dials: u32,
+    /// When the last attempt failed for now (silence, busy, restarting).
+    failed: Option<tokio::time::Instant>,
+    /// Refused for good (a wrong password): not tried again.
+    refused: bool,
+    /// One of its attempts got an answer: the others under way stop there
+    /// ([`Superseded`]) instead of each going through the whole exchange (2-3
+    /// at once when the next agent started listening, Lenovo W11 2026-12-18).
+    answered: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Place {
+    fn new(peer: LanPeer) -> Self {
+        Place {
+            peer,
+            in_flight: 0,
+            last: None,
+            dials: 0,
+            failed: None,
+            refused: false,
+            answered: Default::default(),
+        }
+    }
+
+    /// When the next attempt is due: at once the first time, [`LAN_RETRY`] after
+    /// one that failed for now, [`LAN_REDIAL`] after one still without an answer
+    /// (the computer may start listening there meanwhile); at most
+    /// [`LAN_MAX_DIALS`].
+    fn next(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        if self.refused || self.dials >= LAN_MAX_DIALS {
+            return None;
+        }
+        let Some(last) = self.last else { return Some(now) };
+        match (self.in_flight, self.failed) {
+            (0, Some(failed)) => Some(failed + LAN_RETRY),
+            (0, None) => Some(last + LAN_RETRY),
+            _ => Some(last + LAN_REDIAL),
+        }
+    }
+
+    fn due(&self, now: tokio::time::Instant) -> bool {
+        self.next(now).is_some_and(|t| t <= now)
+    }
+
+    fn dialed(&mut self, now: tokio::time::Instant) {
+        self.last = Some(now);
+        self.dials += 1;
+        self.in_flight += 1;
+        self.failed = None;
+    }
+}
+
+/// A refusal on the local network that counts (shown if the server does not
+/// connect either): a wrong password, or nothing matched. Busy, restarting, a
+/// session closing there come from an agent that is leaving as often as not
+/// during a reconnection: tried again.
+fn decisive(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Denied>()
+        .is_some_and(|d| matches!(d.0.as_str(), "@agent.wrong_password" | "@viewer.lan_refused"))
+}
+
+/// Reconnecting to a computer last reached on the local network: how long it is
+/// tried there (the server is tried at the same time). The window starts the
+/// next attempt at once after it (`Rejoin`): the server is asked no more often
+/// than before (4 s here, then a 1 s pause).
+pub(crate) const LAN_FIRST_WAIT: Duration = Duration::from_secs(5);
+
+/// Each of the searches of [`LanTry::fast`], one after the other.
+const LAN_QUICK_SCAN: Duration = Duration::from_millis(700);
+/// No search shorter than this is started before the end.
+const LAN_SHORTEST_SCAN: Duration = Duration::from_millis(300);
+/// A place without an answer yet is tried again after this, next to the attempt
+/// under way (QUIC repeats its first packet only after ~1 s, then 2 s).
+const LAN_REDIAL: Duration = Duration::from_millis(500);
+/// A place that failed or refused for now is tried again after this.
+const LAN_RETRY: Duration = Duration::from_millis(250);
+/// Attempts at one place at most, in [`LAN_FIRST_WAIT`] (one every
+/// [`LAN_REDIAL`] while none answers: an attempt sent before the computer
+/// listened is answered only when QUIC repeats it).
+const LAN_MAX_DIALS: u32 = 10;
+
+impl LanPeer {
+    /// The same agent's listener: the same key and an address in common (an
+    /// announcement may list the addresses in another order, or one more).
+    fn same_place(&self, other: &LanPeer) -> bool {
+        self.key == other.key && self.addrs.iter().any(|a| other.addrs.contains(a))
+    }
+
+    fn add_addrs(&mut self, other: &LanPeer) {
+        for a in &other.addrs {
+            if !self.addrs.contains(a) {
+                self.addrs.push(*a);
+            }
+        }
+    }
+}
+
+/// An attempt that stopped because another one at the same place got there
+/// first ([`Place::answered`]).
+#[derive(Debug)]
+struct Superseded;
+
+impl std::fmt::Display for Superseded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another attempt at the same place answered first")
+    }
+}
+
+impl std::error::Error for Superseded {}
+
+/// The connection to the computer at `peer` without the server: the password
+/// proven with SPAKE2 (docs/49-lan-discovery.md). `answered`: shared by the
+/// attempts at the same place; only the first that connects goes on.
+async fn direct(
+    identity: Arc<nuvira_transport::identity::Identity>,
+    credentials: Arc<LanCredentials>,
+    peer: LanPeer,
+    answered: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<Opened> {
+    use nuvira_transport::lan;
+    let conn = lan::connect(&identity, &peer.addrs, peer.key).await?;
+    if answered.is_some_and(|a| a.swap(true, std::sync::atomic::Ordering::Relaxed)) {
+        conn.close(0u32.into(), b"superseded");
+        return Err(Superseded.into());
+    }
+    let (send, recv) = conn.open_bi().await?;
+    let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+    let hello = nuvira_proto::v1::LanHello {
+        viewer_id: credentials.own_id.clone(),
+        viewer_name: nuvira_transport::device_name(),
+        app_version: env!("CARGO_PKG_VERSION").into(),
+    };
+    lan::send_hello(&mut tx, hello).await?;
+    if let Err(message) = lan::viewer_exchange(&conn, &mut tx, &mut rx, &credentials.password).await? {
+        conn.close(0u32.into(), b"refused");
+        // Nothing matched: a wrong password, or not the computer it claims to be.
+        let message = if message.is_empty() { "@viewer.lan_refused".to_string() } else { message };
+        return Err(Denied(message).into());
+    }
+    let remote = nuvira_transport::p2p::canonical(conn.remote_address());
+    info!(%remote, "connected on the local network without the server");
+    let info = PathInfo {
+        path: "lan",
+        session_id: None,
+        credentials: None,
+        lan: Some(peer),
+        lan_announced: Vec::new(),
+    };
+    Ok((conn, true, None, info))
+}
+
+/// The window's [`crate::REOPEN`] mark before `password`: whether there was one,
+/// and the password without it.
+pub(super) fn split_reopen(password: Option<String>) -> (bool, Option<String>) {
+    match password {
+        Some(p) => match p.strip_prefix(crate::REOPEN) {
+            Some(rest) => (true, Some(rest.to_string()).filter(|r| !r.is_empty())),
+            None => (false, Some(p)),
+        },
+        None => (false, None),
     }
 }
 
@@ -361,6 +925,7 @@ pub(super) async fn handshake(
     proxy: &EventLoopProxy<NetEvent>,
     (terminal_only, no_screen): (bool, bool),
     audio: bool,
+    reopen: bool,
 ) -> Result<(FramedSend, FramedRecv, Option<FramedSend>, Option<FramedRecv>, bool, bool)> {
     let (send, recv) = conn.open_bi().await?;
     let mut ctrl_tx = FramedSend::new(send);
@@ -413,6 +978,9 @@ pub(super) async fn handshake(
             // After a network loss it connects again by itself with the agent's
             // token (ResumeToken), for up to 2 minutes.
             auto_reconnect: !terminal_only,
+            // Reopening by itself a session whose end did not arrive
+            // ([`crate::REOPEN`]): refused if it ended at the computer.
+            reopen,
             ..Default::default()
         })))
         .await?;
@@ -549,7 +1117,7 @@ pub(super) async fn handshake(
 
 #[cfg(test)]
 mod tests {
-    use super::auth_of;
+    use super::*;
 
     /// After a network loss the token and the password both go: the agent takes
     /// the token, or else checks the password without asking anyone.
@@ -566,5 +1134,461 @@ mod tests {
         assert_eq!((auth.resume.as_str(), auth.password.as_str()), ("", "plain"));
         let auth = auth_of(&format!("{}tok", crate::HANDOVER_TOKEN));
         assert_eq!(auth.handover, "tok");
+    }
+
+    /// On the local network the password is proven before anything else: after a
+    /// reconnection token the password that follows it; never a ticket or a token.
+    #[test]
+    fn the_local_network_proves_the_password_after_the_token() {
+        assert_eq!(lan_password("secret"), Some("secret"));
+        assert_eq!(lan_password(&format!("{}abc\nsecret", crate::RESUME_TOKEN)), Some("secret"));
+        assert_eq!(lan_password(&format!("{}abc\n", crate::RESUME_TOKEN)), None);
+        assert_eq!(lan_password(&format!("{}abc", crate::RESUME_TOKEN)), None);
+        let taken = format!("{}abc\n{}tok", crate::RESUME_TOKEN, crate::HANDOVER_TOKEN);
+        assert_eq!(lan_password(&taken), None);
+        assert_eq!(lan_password(&format!("{}tok", crate::HANDOVER_TOKEN)), None);
+        assert_eq!(lan_password(&format!("{}t", crate::SUPPORT_TICKET)), None);
+        assert_eq!(lan_password(""), None);
+    }
+
+    const ID: &str = "123456789";
+    const SERVER: [u8; 32] = [7; 32];
+
+    fn identity(name: &str) -> Arc<nuvira_transport::identity::Identity> {
+        let dir = std::env::temp_dir().join(format!("nuvira-lanfast-{}-{name}", std::process::id()));
+        Arc::new(nuvira_transport::identity::Identity::load_or_create(&dir.join("device.key")).unwrap())
+    }
+
+    fn found(port: u16, key: &[u8; 32]) -> nuvira_discovery::Found {
+        nuvira_discovery::Found {
+            id: ID.into(),
+            server: nuvira_discovery::server_tag(&SERVER),
+            port,
+            key: key.iter().map(|b| format!("{b:02x}")).collect(),
+            addrs: vec![std::net::Ipv4Addr::LOCALHOST],
+            ..Default::default()
+        }
+    }
+
+    fn lan_try(password: &str, remembered: Option<LanPeer>) -> LanTry {
+        let path =
+            std::env::temp_dir().join(format!("nuvira-lanfast-{}-none/viewer.key", std::process::id()));
+        LanTry::new(Some(&SERVER), ID, Some(password), &path, remembered.into_iter().collect())
+    }
+
+    /// Only this computer's announcement with a direct port, on this server.
+    #[test]
+    fn only_this_computer_is_reached() {
+        let lan = lan_try("secret", None);
+        let key = [3; 32];
+        let peer = lan.peer_of(&found(5000, &key)).unwrap();
+        assert_eq!(peer, LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5000))], key });
+        assert_eq!(lan.peer_of(&found(0, &key)), None, "no direct connection");
+        assert_eq!(
+            lan.peer_of(&nuvira_discovery::Found { id: "987654321".into(), ..found(5000, &key) }),
+            None
+        );
+        assert_eq!(
+            lan.peer_of(&nuvira_discovery::Found { server: "other".into(), ..found(5000, &key) }),
+            None
+        );
+        assert_eq!(lan.peer_of(&nuvira_discovery::Found { key: String::new(), ..found(5000, &key) }), None);
+    }
+
+    /// Reached first on the local network only when the window was there last
+    /// and the password can be proven there.
+    #[test]
+    fn the_local_network_first_only_after_being_there() {
+        let peer = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5000))], key: [3; 32] };
+        assert!(!lan_try("secret", None).first());
+        assert!(lan_try("secret", Some(peer.clone())).first());
+        assert!(!lan_try(&format!("{}tok", crate::HANDOVER_TOKEN), Some(peer.clone())).first());
+        assert!(lan_try(&format!("{}abc\nsecret", crate::RESUME_TOKEN), Some(peer.clone())).first());
+        assert!(!lan_try(&format!("{}abc\n", crate::RESUME_TOKEN), Some(peer.clone())).first());
+        // An alias, or a server never met: no.
+        let path = std::env::temp_dir().join("nuvira-lanfast-none.key");
+        assert!(!LanTry::new(Some(&SERVER), "alias", Some("secret"), &path, vec![peer.clone()]).first());
+        assert!(!LanTry::new(None, ID, Some("secret"), &path, vec![peer]).first());
+    }
+
+    /// Neither way connected: a refusal on the local network is shown, unless it
+    /// is a reconnection with a token (taken only through the server).
+    #[test]
+    fn the_error_that_counts() {
+        let denied = || anyhow::Error::from(Denied("@agent.wrong_password".into()));
+        let server = || anyhow::anyhow!("server");
+        let silent = || anyhow::anyhow!("silent");
+        let lan = lan_try("secret", None);
+        assert!(lan.worse(denied(), server()).downcast_ref::<Denied>().is_some());
+        assert_eq!(lan.worse(silent(), server()).to_string(), "server");
+        let lan = lan_try(&format!("{}abc\nsecret", crate::RESUME_TOKEN), None);
+        assert_eq!(lan.worse(denied(), server()).to_string(), "server");
+    }
+
+    #[test]
+    fn the_memory_is_shared_by_the_clones() {
+        let memory = LanMemory::default();
+        let peer = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5000))], key: [3; 32] };
+        memory.clone().remember(Some(&peer), &[]);
+        assert_eq!(memory.get(), vec![peer]);
+        assert!(memory.remembered());
+        memory.clone().remember(None, &[]);
+        assert_eq!(memory.get(), Vec::new());
+        assert!(!memory.remembered());
+    }
+
+    /// The last places of the same agent key, newest first: a temporary port
+    /// reached does not push the usual one out (LAB 2026-12-18, bug B).
+    #[test]
+    fn the_last_places_are_remembered() {
+        let at = |port: u16| SocketAddr::from(([192, 168, 1, 5], port));
+        let place = |port: u16, key: u8| LanPeer { addrs: vec![at(port)], key: [key; 32] };
+        let (usual, temporary, other) = (place(50163, 3), place(56297, 3), place(57450, 3));
+        // The first time: the usual port, announced.
+        let held = remembered_places(&[], Some(&usual), std::slice::from_ref(&usual));
+        assert_eq!(held, vec![usual.clone()]);
+        // Reached on the temporary port while the usual one was announced (the
+        // agent before still held it): the temporary first, the usual one kept.
+        let held = remembered_places(&held, Some(&temporary), std::slice::from_ref(&usual));
+        assert_eq!(held, vec![temporary.clone(), usual.clone()]);
+        // Nothing announced, the usual one held before: kept too.
+        assert_eq!(
+            remembered_places(std::slice::from_ref(&usual), Some(&temporary), &[]),
+            vec![temporary.clone(), usual.clone()]
+        );
+        // Reached at the usual port again: it comes first, the temporary one stays
+        // behind it (by recency only).
+        let held = remembered_places(&held, Some(&usual), std::slice::from_ref(&usual));
+        assert_eq!(held, vec![usual.clone(), temporary.clone()]);
+        // Reached where it was announced: other places announced (records left
+        // behind by agents gone) are not taken in.
+        let held = remembered_places(&held, Some(&usual), &[usual.clone(), other.clone()]);
+        assert_eq!(held, vec![usual.clone(), temporary.clone()]);
+        // At most three, newest first.
+        let held = remembered_places(&held, Some(&other), &[]);
+        assert_eq!(held, vec![other.clone(), usual.clone(), temporary.clone()]);
+        let fourth = place(59539, 3);
+        assert_eq!(remembered_places(&held, Some(&fourth), &[]), vec![fourth, other.clone(), usual.clone()]);
+        // The same place with an address more: once, with both addresses.
+        let both = LanPeer { addrs: vec![at(50163), SocketAddr::from(([10, 0, 0, 5], 50163))], key: [3; 32] };
+        let held = remembered_places(&[both.clone(), temporary.clone()], Some(&usual), &[]);
+        assert_eq!(held, vec![both, temporary.clone()]);
+        // Another key (the computer installed again): the places before are dropped.
+        let new_key = place(50163, 4);
+        assert_eq!(remembered_places(&held, Some(&new_key), std::slice::from_ref(&usual)), vec![new_key]);
+        // Through the server: forgotten.
+        assert_eq!(remembered_places(&held, None, &[usual]), Vec::new());
+    }
+
+    /// Every place remembered is dialed at once: the temporary port of an agent
+    /// gone does not answer, the usual one does, without waiting for a search.
+    #[tokio::test]
+    async fn every_place_remembered_is_dialed_at_once() {
+        let (agent_id, viewer_id) = (identity("agent-remembered"), identity("viewer-remembered"));
+        let key = *agent_id.public_key();
+        let (port, agent_side) = agent(agent_id, "k7m2xq9d");
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let temporary = LanPeer { addrs: vec![silent.local_addr().unwrap()], key };
+        let usual = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))], key };
+        let path =
+            std::env::temp_dir().join(format!("nuvira-lanfast-{}-none/viewer.key", std::process::id()));
+        let lan = LanTry::new(Some(&SERVER), ID, Some("k7m2xq9d"), &path, vec![temporary, usual.clone()]);
+        let started = std::time::Instant::now();
+        // The searches find nothing (and take their time).
+        let (conn, _, _, info) = lan
+            .fast(viewer_id, |wait| async move {
+                tokio::time::sleep(wait).await;
+                Vec::new()
+            })
+            .await
+            .unwrap();
+        // Found only by the remembered places: the searches find nothing.
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(info.lan, Some(usual));
+        assert!(info.lan_announced.is_empty());
+        conn.close(0u32.into(), b"done");
+        assert_eq!(agent_side.await.unwrap(), Some(0));
+    }
+
+    /// A computer on the local network: `secret` accepted, on its own port.
+    fn agent(
+        identity: Arc<nuvira_transport::identity::Identity>,
+        secret: &str,
+    ) -> (u16, tokio::task::JoinHandle<Option<usize>>) {
+        use nuvira_transport::lan;
+        let endpoint = lan::listener(&identity).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        let secret = secret.to_string();
+        let task = tokio::spawn(async move {
+            let conn = endpoint.accept().await.unwrap().await.unwrap();
+            let (send, recv) = conn.accept_bi().await.unwrap();
+            let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+            lan::receive_hello(&mut rx).await.unwrap();
+            let secrets = [lan::AgentSecret::Plain(secret)];
+            let proved = lan::agent_exchange(&conn, &mut tx, &mut rx, &secrets).await.unwrap();
+            let verdict = proved.map(|_| ()).ok_or_else(|| "@agent.wrong_password".to_string());
+            lan::send_result(&mut tx, verdict).await.unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+            proved
+        });
+        (port, task)
+    }
+
+    /// The agent that took over after a sign-in listens on another port: the old
+    /// place does not answer, the search finds the new one at once, and the
+    /// password after the reconnection token is the one proven.
+    #[tokio::test]
+    async fn a_reconnection_finds_the_computer_where_it_moved() {
+        let (agent_id, viewer_id) = (identity("agent"), identity("viewer"));
+        let key = *agent_id.public_key();
+        let (port, agent_side) = agent(agent_id, "k7m2xq9d");
+        // The old place: a socket that never answers.
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let old = LanPeer { addrs: vec![silent.local_addr().unwrap()], key };
+        let password = format!("{}abc\nk7m2xq9d", crate::RESUME_TOKEN);
+        let lan = lan_try(&password, Some(old));
+        assert!(lan.first());
+        let announced = found(port, &key);
+        let started = std::time::Instant::now();
+        let (conn, direct, _, info) = lan
+            .fast(viewer_id, move |_| {
+                let announced = announced.clone();
+                async move { vec![announced] }
+            })
+            .await
+            .unwrap();
+        assert!(direct);
+        assert_eq!(info.path, "lan");
+        assert_eq!(info.lan.unwrap().addrs, vec![SocketAddr::from(([127, 0, 0, 1], port))]);
+        let announced: Vec<Vec<SocketAddr>> = info.lan_announced.into_iter().map(|p| p.addrs).collect();
+        assert_eq!(announced, vec![vec![SocketAddr::from(([127, 0, 0, 1], port))]]);
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        conn.close(0u32.into(), b"done");
+        assert_eq!(agent_side.await.unwrap(), Some(0));
+    }
+
+    /// The agent leaving there answers busy (or restarting) a moment, then the
+    /// next one takes the connection at the same place: tried again, not shown.
+    #[tokio::test]
+    async fn a_busy_refusal_while_reconnecting_is_tried_again() {
+        use nuvira_transport::lan;
+        let (agent_id, viewer_id) = (identity("agent3"), identity("viewer3"));
+        let key = *agent_id.public_key();
+        let endpoint = lan::listener(&agent_id).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        let agent_side = tokio::spawn(async move {
+            let mut refusals = 0;
+            loop {
+                let conn = endpoint.accept().await.unwrap().await.unwrap();
+                let (send, recv) = conn.accept_bi().await.unwrap();
+                let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+                lan::receive_hello(&mut rx).await.unwrap();
+                if refusals < 2 {
+                    refusals += 1;
+                    let busy = if refusals == 1 { "@agent.busy" } else { "@agent.restarting" };
+                    lan::send_result(&mut tx, Err(busy.into())).await.unwrap();
+                    let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+                    continue;
+                }
+                let secrets = [lan::AgentSecret::Plain("k7m2xq9d".into())];
+                let proved = lan::agent_exchange(&conn, &mut tx, &mut rx, &secrets).await.unwrap();
+                lan::send_result(&mut tx, proved.map(|_| ()).ok_or_else(|| "@agent.wrong_password".into()))
+                    .await
+                    .unwrap();
+                let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+                return refusals;
+            }
+        });
+        let here = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))], key };
+        let lan = lan_try("k7m2xq9d", Some(here));
+        let started = std::time::Instant::now();
+        let (conn, _, _, info) = lan.fast(viewer_id, |_| async { Vec::new() }).await.unwrap();
+        assert_eq!(info.path, "lan");
+        // Two refusals and 0.25 s after each, well before the end of the attempt.
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        conn.close(0u32.into(), b"done");
+        assert_eq!(agent_side.await.unwrap(), 2);
+    }
+
+    /// The next agent starts listening where the one before did a moment after
+    /// the window tried there: tried again, found there without any search.
+    #[tokio::test]
+    async fn the_place_is_tried_again_until_the_next_agent_listens_there() {
+        use nuvira_transport::lan;
+        let (agent_id, viewer_id) = (identity("agent4"), identity("viewer4"));
+        let key = *agent_id.public_key();
+        // A free port, nobody listening on it for now.
+        let port = {
+            let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            probe.local_addr().unwrap().port()
+        };
+        let agent_side = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let endpoint = lan::listener_on(&agent_id, port).unwrap();
+            let conn = endpoint.accept().await.unwrap().await.unwrap();
+            let (send, recv) = conn.accept_bi().await.unwrap();
+            let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+            lan::receive_hello(&mut rx).await.unwrap();
+            let secrets = [lan::AgentSecret::Plain("k7m2xq9d".into())];
+            let proved = lan::agent_exchange(&conn, &mut tx, &mut rx, &secrets).await.unwrap();
+            lan::send_result(&mut tx, proved.map(|_| ()).ok_or_else(|| "@agent.wrong_password".into()))
+                .await
+                .unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+        });
+        let here = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))], key };
+        let lan = lan_try("k7m2xq9d", Some(here));
+        let started = std::time::Instant::now();
+        let (conn, _, _, info) = lan.fast(viewer_id, |_| async { Vec::new() }).await.unwrap();
+        assert_eq!(info.path, "lan");
+        // Within a redial of the moment it listened, not QUIC's own 1 s, 2 s.
+        assert!(started.elapsed() < Duration::from_millis(2700), "{:?}", started.elapsed());
+        conn.close(0u32.into(), b"done");
+        agent_side.await.unwrap();
+    }
+
+    /// Searches go on one after the other until the end: an agent announced
+    /// late in the attempt is still found in it.
+    #[tokio::test]
+    async fn an_agent_announced_late_is_found() {
+        let (agent_id, viewer_id) = (identity("agent5"), identity("viewer5"));
+        let key = *agent_id.public_key();
+        let (port, agent_side) = agent(agent_id, "k7m2xq9d");
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let old = LanPeer { addrs: vec![silent.local_addr().unwrap()], key };
+        let lan = lan_try("k7m2xq9d", Some(old));
+        let started = std::time::Instant::now();
+        let announced = found(port, &key);
+        let (conn, _, _, _) = lan
+            .fast(viewer_id, move |wait| {
+                let announced = announced.clone();
+                async move {
+                    // Announced 3.6 s into the attempt: a search under way then
+                    // sees it (and ends there, whatever the load of the tests).
+                    let at = started + Duration::from_millis(3600);
+                    tokio::time::sleep(wait.min(at.saturating_duration_since(std::time::Instant::now())))
+                        .await;
+                    match started.elapsed() >= Duration::from_millis(3600) {
+                        true => vec![announced],
+                        false => Vec::new(),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert!(started.elapsed() < LAN_FIRST_WAIT, "{:?}", started.elapsed());
+        conn.close(0u32.into(), b"done");
+        assert_eq!(agent_side.await.unwrap(), Some(0));
+    }
+
+    /// When each place is tried: at once, again after 0.5 s without an answer,
+    /// 0.25 s after a failure for now, never after a wrong password, 10 times
+    /// at most.
+    #[test]
+    fn when_a_place_is_tried() {
+        let peer = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5000))], key: [3; 32] };
+        let t0 = tokio::time::Instant::now();
+        let mut place = Place::new(peer);
+        assert!(place.due(t0), "at once");
+        place.dialed(t0);
+        assert!(!place.due(t0 + LAN_RETRY));
+        assert!(place.due(t0 + LAN_REDIAL), "no answer yet");
+        place.in_flight -= 1;
+        place.failed = Some(t0 + Duration::from_millis(100));
+        assert!(!place.due(t0 + Duration::from_millis(300)));
+        assert!(place.due(t0 + Duration::from_millis(100) + LAN_RETRY), "failed for now");
+        for _ in 1..LAN_MAX_DIALS {
+            place.dialed(t0);
+        }
+        assert_eq!(place.next(t0 + Duration::from_secs(9)), None, "enough");
+        let mut refused = Place::new(place.peer.clone());
+        refused.refused = true;
+        assert!(!refused.due(t0));
+    }
+
+    #[test]
+    fn the_reopen_mark_is_taken_off() {
+        assert_eq!(split_reopen(None), (false, None));
+        assert_eq!(split_reopen(Some("pw".into())), (false, Some("pw".into())));
+        assert_eq!(split_reopen(Some(format!("{}pw", crate::REOPEN))), (true, Some("pw".into())));
+        assert_eq!(split_reopen(Some(crate::REOPEN.into())), (true, None));
+        let token = format!("{}{}abc\npw", crate::REOPEN, crate::RESUME_TOKEN);
+        assert_eq!(split_reopen(Some(token)), (true, Some(format!("{}abc\npw", crate::RESUME_TOKEN))));
+    }
+
+    /// Where it was, with a password it no longer takes: refused, and said so.
+    #[tokio::test]
+    async fn a_refusal_on_the_local_network_is_kept() {
+        let (agent_id, viewer_id) = (identity("agent2"), identity("viewer2"));
+        let key = *agent_id.public_key();
+        let (port, agent_side) = agent(agent_id, "k7m2xq9d");
+        let here = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))], key };
+        let lan = lan_try("another1", Some(here));
+        let e = lan.fast(viewer_id, |_| async { Vec::new() }).await.err().unwrap();
+        assert_eq!(e.downcast_ref::<Denied>().map(|d| d.0.as_str()), Some("@viewer.lan_refused"));
+        assert_eq!(agent_side.await.unwrap(), None);
+    }
+
+    /// A fresh connection on the local network: records of agents gone (a port
+    /// nobody listens on) come before the live one; every place is dialed at
+    /// once and the live one connects at once, not after 5 s.
+    #[tokio::test]
+    async fn every_place_announced_is_dialed_at_once() {
+        let (agent_id, viewer_id) = (identity("agent6"), identity("viewer6"));
+        let key = *agent_id.public_key();
+        let (port, agent_side) = agent(agent_id, "k7m2xq9d");
+        let dead = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        let mut lan = lan_try("k7m2xq9d", None);
+        let records = vec![found(dead_port, &key), found(port, &key), found(dead_port, &key)];
+        assert_eq!(lan.peers_of(&records).len(), 2, "each place once");
+        lan.search = Some(tokio::spawn(async move { records }));
+        let started = std::time::Instant::now();
+        let (conn, _, _, info) = lan.connect(&viewer_id, None).await.unwrap().unwrap();
+        assert_eq!(info.lan.unwrap().addrs, vec![SocketAddr::from(([127, 0, 0, 1], port))]);
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        conn.close(0u32.into(), b"done");
+        assert_eq!(agent_side.await.unwrap(), Some(0));
+        // Only dead places, with a limit: given up at the limit.
+        let mut lan = lan_try("k7m2xq9d", None);
+        let records = vec![found(dead_port, &key)];
+        lan.search = Some(tokio::spawn(async move { records }));
+        let started = std::time::Instant::now();
+        let r = lan.connect(&identity("viewer6b"), Some(Duration::from_millis(400))).await.unwrap();
+        assert!(r.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        // Not announced: nothing to try.
+        let mut lan = lan_try("k7m2xq9d", None);
+        lan.search = Some(tokio::spawn(async { Vec::new() }));
+        assert!(lan.connect(&identity("viewer6c"), None).await.is_none());
+    }
+
+    /// An announcement of the place already tried, with its addresses in another
+    /// order or one more, is the same place; another port is another place.
+    #[test]
+    fn the_same_place_announced_again() {
+        let a = |port| SocketAddr::from(([192, 168, 1, 20], port));
+        let b = |port| SocketAddr::from(([10, 0, 0, 7], port));
+        let mut here = LanPeer { addrs: vec![a(5000)], key: [3; 32] };
+        let again = LanPeer { addrs: vec![b(5000), a(5000)], key: [3; 32] };
+        assert!(here.same_place(&again));
+        here.add_addrs(&again);
+        assert_eq!(here.addrs, vec![a(5000), b(5000)]);
+        assert!(!here.same_place(&LanPeer { addrs: vec![a(5001)], key: [3; 32] }), "another port");
+        assert!(!here.same_place(&LanPeer { addrs: vec![a(5000)], key: [4; 32] }), "another key");
+    }
+
+    /// While the window has just started waiting to connect again, the server is
+    /// not held back by the local network; later it is, as before.
+    #[test]
+    fn the_local_network_is_brief_while_rejoining() {
+        let memory = LanMemory::default();
+        assert!(!memory.rejoining_lately());
+        memory.clone().rejoining(Some(std::time::Instant::now()));
+        assert!(memory.rejoining_lately());
+        let long_ago =
+            std::time::Instant::now().checked_sub(LAN_BRIEF_WHILE_REJOINING + Duration::from_secs(1));
+        memory.rejoining(long_ago);
+        assert!(long_ago.is_none() || !memory.rejoining_lately());
     }
 }

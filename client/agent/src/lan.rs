@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
 
-use nuvira_discovery::{Announcement, Announcer};
+use nuvira_discovery::{AnnounceState, Announcement};
 use nuvira_transport::identity::{Identity, PublicKey};
 use nuvira_transport::lan::{self as direct, AgentSecret};
 use nuvira_transport::{FramedRecv, FramedSend};
@@ -29,6 +29,8 @@ use crate::handshake::control_channel;
 use crate::signalling::{LocalReport, Outcome, after_session};
 use crate::{MAX_PENDING_SESSIONS, Request, SessionContext, WRONG_PASSWORD, access};
 
+/// The refusal of an agent that is leaving: the viewer tries again.
+const LEAVING: &str = "@agent.restarting";
 /// The ID on a server: `<server tag> <ID>`.
 const ID_FILE: &str = "lan-id.txt";
 /// The viewers met through the server: ID → device key ([`remember_viewer`]).
@@ -127,11 +129,19 @@ pub(crate) fn remember_viewer(ctx: &SessionContext, viewer_id: &str, key: &Publi
 /// Announces the computer and listens for direct connections while the setting
 /// and the rules allow, whether the server is reachable or not. Runs as long as
 /// the agent.
+///
+/// The listener's port is kept next to the ID ([`PORT_FILE`]): the agent that
+/// comes next (a sign-in or a sign-out on Windows, the agent started again)
+/// listens on the same port, so a viewer reconnecting "where it was" finds it
+/// there at once instead of waiting for its announcement. While the agent before
+/// still holds the port (Windows starts the next agent first), this one listens
+/// on another port and also takes the usual one as soon as it is free, and
+/// announces that one ([`PORT_CLAIM`]).
 pub(crate) async fn run(ctx: Arc<SessionContext>, identity: Arc<Identity>) {
     let name = nuvira_transport::device_name();
     let key = nuvira_secret::hex(identity.public_key());
-    let mut listener: Option<(quinn::Endpoint, tokio::task::JoinHandle<()>)> = None;
-    let mut held: Option<(Announcement, Announcer)> = None;
+    let mut listeners = Listeners::default();
+    let mut announced = Announced::default();
     let mut failed = (false, false);
     loop {
         let (no_discovery, no_direct) = {
@@ -140,15 +150,15 @@ pub(crate) async fn run(ctx: Arc<SessionContext>, identity: Arc<Identity>) {
         };
         let visible = ctx.allow_lan.load(Ordering::Relaxed) && !no_discovery;
         let lan_id = ctx.lan_id.lock().expect("lan id").clone();
-        // The listener: only for a visible computer whose rules allow it.
+        // The listener: only for a visible computer whose rules allow it. An agent
+        // that is leaving keeps it until it exits (its sessions get their close),
+        // but takes no other port.
         let want_direct = visible && !no_direct && lan_id.is_some();
-        match (want_direct, listener.is_some()) {
-            (true, false) => match direct::listener(&identity) {
-                Ok(endpoint) => {
-                    let port = endpoint.local_addr().map(|a| a.port()).unwrap_or(0);
+        let leaving = ctx.leaving.lock().expect("leaving").is_some();
+        match (want_direct, listeners.is_empty()) {
+            (true, true) => match listeners.start(&ctx, &identity) {
+                Ok(port) => {
                     info!(port, "listening for direct connections on the local network");
-                    let accept = tokio::spawn(accept(ctx.clone(), endpoint.clone()));
-                    listener = Some((endpoint, accept));
                     failed.1 = false;
                 }
                 Err(e) => {
@@ -158,18 +168,27 @@ pub(crate) async fn run(ctx: Arc<SessionContext>, identity: Arc<Identity>) {
                     failed.1 = true;
                 }
             },
-            (false, true) => {
-                if let Some((endpoint, accept)) = listener.take() {
-                    accept.abort();
-                    endpoint.close(0u32.into(), b"direct connections off");
-                    info!("no longer listening for direct connections");
+            (true, false) if !leaving => {
+                if let Some(port) = listeners.claim(&ctx, &identity) {
+                    info!(port, "now also listening on the usual port for direct connections");
                 }
+            }
+            (false, false) => {
+                listeners.stop(&ctx);
+                info!("no longer listening for direct connections");
             }
             _ => {}
         }
+        // While the usual port is still held by the agent before, nothing is
+        // announced: announcing the other port then left a record under another
+        // name ("<ID>(1)") that Windows kept until the computer restarted, and a
+        // fresh viewer dialed it after its port was gone (Lenovo W11, 2026-12-18).
+        // A viewer reconnecting dials the usual port anyway. The agent that leaves
+        // withdraws its own ([`withdraw`]), and touches it no more.
+        let settled = !leaving && !listeners.claiming();
         let wanted = match (visible, lan_id) {
             (true, Some(lan_id)) => {
-                let port = listener.as_ref().and_then(|(e, _)| e.local_addr().ok()).map_or(0, |a| a.port());
+                let port = listeners.announced_port();
                 let mut addrs = if port != 0 { crate::netscan::own_addresses() } else { Vec::new() };
                 addrs.truncate(nuvira_discovery::MAX_ADDRS);
                 Some(Announcement {
@@ -184,36 +203,260 @@ pub(crate) async fn run(ctx: Arc<SessionContext>, identity: Arc<Identity>) {
             }
             _ => None,
         };
-        if held.as_ref().map(|(a, _)| a) != wanted.as_ref() {
-            // Withdrawn first: the new one has the same name on the network.
-            let was = held.take().is_some();
+        // Refused by the system's service (Windows answers a moment later): tried
+        // again, a few times.
+        if settled && let Some(state) = announced.state(&ctx) {
+            match state {
+                AnnounceState::Refused(status) if announced.retries < ANNOUNCE_RETRIES => {
+                    warn!(status, "announcement on the local network refused: trying again");
+                    announced.retries += 1;
+                    announced.withdraw(&ctx).await;
+                }
+                AnnounceState::Refused(status) => {
+                    if announced.reported_refusal() {
+                        warn!(status, "announcement on the local network refused: given up");
+                    }
+                }
+                AnnounceState::Announced => announced.confirmed(),
+                AnnounceState::Pending => {}
+            }
+        }
+        if settled && announced.current.as_ref() != wanted.as_ref() {
+            // Withdrawn first, waiting for the system to confirm it: the new one has
+            // the same name on the network.
+            let was = announced.withdraw(&ctx).await;
             match wanted {
-                Some(a) => match nuvira_discovery::announce(&a).await {
-                    Ok(announcer) => {
-                        info!(direct = a.port != 0, "announced on the local network");
-                        held = Some((a, announcer));
-                        failed.0 = false;
-                    }
-                    Err(e) => {
-                        if !failed.0 {
-                            warn!("not announced on the local network: {e:#}");
+                Some(a) => {
+                    // The first time: what agents before this one left behind.
+                    if !std::mem::replace(&mut announced.cleaned, true) {
+                        let gone = nuvira_discovery::withdraw_leftovers(&a.id, LEFTOVERS_WAIT).await;
+                        if !gone.is_empty() {
+                            info!(?gone, "announcements left on the local network withdrawn");
                         }
-                        failed.0 = true;
                     }
-                },
+                    match nuvira_discovery::announce(&a).await {
+                        Ok(announcer) => {
+                            info!(direct = a.port != 0, port = a.port, "announced on the local network");
+                            *ctx.lan_announcer.lock().expect("lan announcer") = Some(announcer);
+                            announced.current = Some(a);
+                            announced.since = Some(std::time::Instant::now());
+                            failed.0 = false;
+                        }
+                        Err(e) => {
+                            if !failed.0 {
+                                warn!("not announced on the local network: {e:#}");
+                            }
+                            failed.0 = true;
+                        }
+                    }
+                }
                 None if was => info!("no longer announced on the local network"),
                 None => {}
             }
         }
+        // While the usual port is being waited for, looked at often.
+        let next = match (listeners.claiming() || announced.waiting(&ctx)) && !leaving {
+            true => PORT_RETRY,
+            false => RECHECK,
+        };
         tokio::select! {
             () = ctx.lan_wake.notified() => {}
-            () = tokio::time::sleep(RECHECK) => {}
+            () = tokio::time::sleep(next) => {}
+        }
+    }
+}
+
+/// Times an announcement refused by the system's service is tried again.
+const ANNOUNCE_RETRIES: u32 = 5;
+/// How long the withdrawal of an announcement is waited for before the next one
+/// (the same name), and that of the records left behind before the first.
+const WITHDRAW_WAIT: Duration = Duration::from_millis(1000);
+const LEFTOVERS_WAIT: Duration = Duration::from_millis(1000);
+/// How long the system's answer to an announcement is looked for often.
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+/// The announcement of [`run`]: what was announced (its announcer is in
+/// `SessionContext::lan_announcer`, for [`withdraw`]), and its refusals.
+#[derive(Default)]
+struct Announced {
+    current: Option<Announcement>,
+    /// When it was announced.
+    since: Option<std::time::Instant>,
+    retries: u32,
+    /// The records left by agents before were withdrawn.
+    cleaned: bool,
+    refusal_reported: bool,
+}
+
+impl Announced {
+    /// What the system said of the announcement in place, if there is one.
+    fn state(&self, ctx: &SessionContext) -> Option<AnnounceState> {
+        ctx.lan_announcer.lock().expect("lan announcer").as_ref().map(|a| a.state())
+    }
+
+    /// The system has not said yet (for a few seconds), or refused and it is
+    /// tried again: looked at again soon.
+    fn waiting(&self, ctx: &SessionContext) -> bool {
+        match self.state(ctx) {
+            Some(AnnounceState::Pending) => self.since.is_some_and(|t| t.elapsed() < ANSWER_WAIT),
+            Some(AnnounceState::Refused(_)) => self.retries < ANNOUNCE_RETRIES,
+            _ => false,
+        }
+    }
+
+    fn confirmed(&mut self) {
+        self.retries = 0;
+        self.refusal_reported = false;
+    }
+
+    fn reported_refusal(&mut self) -> bool {
+        !std::mem::replace(&mut self.refusal_reported, true)
+    }
+
+    /// Withdraws the announcement in place, waiting for the system; whether there
+    /// was one.
+    async fn withdraw(&mut self, ctx: &SessionContext) -> bool {
+        self.current = None;
+        let announcer = ctx.lan_announcer.lock().expect("lan announcer").take();
+        match announcer {
+            Some(a) => {
+                a.withdraw(WITHDRAW_WAIT).await;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// An agent that leaves: its announcement is withdrawn (the future waits for
+/// the system to confirm it, at most `wait`); `None` when there is none. The
+/// announcement loop of [`run`] touches it no more once the agent is leaving.
+pub(crate) fn withdraw(
+    ctx: &SessionContext,
+    wait: Duration,
+) -> Option<impl std::future::Future<Output = ()> + use<>> {
+    let announcer = ctx.lan_announcer.lock().expect("lan announcer").take()?;
+    info!("the announcement on the local network is withdrawn: the agent leaves");
+    Some(announcer.withdraw(wait))
+}
+
+/// The port of the listener, kept for the agent that comes next ([`run`]).
+const PORT_FILE: &str = "lan-port.txt";
+/// How long an agent that could not listen on the usual port (the agent before
+/// still holds it) keeps trying to take it as well, every [`PORT_RETRY`].
+const PORT_CLAIM: Duration = Duration::from_secs(60);
+const PORT_RETRY: Duration = Duration::from_millis(250);
+
+/// The usual port of the direct connections ([`PORT_FILE`]), if one was kept.
+fn usual_port(dir: &std::path::Path) -> Option<u16> {
+    std::fs::read_to_string(dir.join(PORT_FILE)).ok()?.trim().parse().ok().filter(|p| *p != 0)
+}
+
+/// The listeners for direct connections: the first one, and the one on the
+/// usual port when the first could not have it.
+#[derive(Default)]
+struct Listeners {
+    open: Vec<(quinn::Endpoint, tokio::task::JoinHandle<()>)>,
+    /// The usual port, while it is being waited for, and until when.
+    claim: Option<(u16, std::time::Instant)>,
+}
+
+impl Listeners {
+    fn is_empty(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    fn port_of(endpoint: &quinn::Endpoint) -> u16 {
+        endpoint.local_addr().map_or(0, |a| a.port())
+    }
+
+    fn add(&mut self, ctx: &Arc<SessionContext>, endpoint: quinn::Endpoint) {
+        let accept = tokio::spawn(accept(ctx.clone(), endpoint.clone()));
+        ctx.lan_listeners.lock().expect("lan listeners").push(endpoint.clone());
+        self.open.push((endpoint, accept));
+    }
+
+    /// Listens on the usual port, or on another one while it is taken. The
+    /// port is kept as the usual one when there was none.
+    fn start(&mut self, ctx: &Arc<SessionContext>, identity: &Identity) -> anyhow::Result<u16> {
+        let usual = usual_port(&ctx.access_dir);
+        let endpoint = match usual.map(|p| direct::listener_on(identity, p)) {
+            Some(Ok(endpoint)) => endpoint,
+            Some(Err(e)) => {
+                info!(port = usual, "the usual port is taken for now ({e:#}): another one meanwhile");
+                self.claim = usual.map(|p| (p, std::time::Instant::now() + PORT_CLAIM));
+                direct::listener(identity)?
+            }
+            None => direct::listener(identity)?,
+        };
+        let port = Self::port_of(&endpoint);
+        if usual.is_none()
+            && port != 0
+            && let Err(e) = std::fs::write(ctx.access_dir.join(PORT_FILE), format!("{port}\n"))
+        {
+            warn!("port for the local network not kept: {e}");
+        }
+        self.add(ctx, endpoint);
+        Ok(port)
+    }
+
+    fn claiming(&self) -> bool {
+        self.claim.is_some()
+    }
+
+    /// One more try at the usual port; `Some` with it once taken.
+    fn claim(&mut self, ctx: &Arc<SessionContext>, identity: &Identity) -> Option<u16> {
+        let (port, until) = self.claim?;
+        if std::time::Instant::now() >= until {
+            info!(port, "the usual port stayed taken: only the other one");
+            self.claim = None;
+            return None;
+        }
+        let endpoint = direct::listener_on(identity, port).ok()?;
+        self.claim = None;
+        self.add(ctx, endpoint);
+        Some(port)
+    }
+
+    /// The port announced: the usual one once held, else the first listener's.
+    fn announced_port(&self) -> u16 {
+        self.open.last().map_or(0, |(e, _)| Self::port_of(e))
+    }
+
+    fn stop(&mut self, ctx: &SessionContext) {
+        self.claim = None;
+        ctx.lan_listeners.lock().expect("lan listeners").clear();
+        for (endpoint, accept) in self.open.drain(..) {
+            accept.abort();
+            endpoint.close(0u32.into(), b"direct connections off");
+        }
+    }
+}
+
+/// An agent that leaves: the closes of its direct connections on the local
+/// network go out before the process exits (at most `wait`), as a session
+/// through the server waits for its endpoint (`signalling`).
+pub(crate) async fn closes_sent(ctx: &SessionContext, wait: Duration) {
+    let endpoints = ctx.lan_listeners.lock().expect("lan listeners").clone();
+    let deadline = tokio::time::Instant::now() + wait;
+    for endpoint in endpoints {
+        if tokio::time::timeout_at(deadline, endpoint.wait_idle()).await.is_err() {
+            info!("the closes on the local network were not all confirmed in time");
+            return;
         }
     }
 }
 
 async fn accept(ctx: Arc<SessionContext>, endpoint: quinn::Endpoint) {
     while let Some(incoming) = endpoint.accept().await {
+        // An agent that is leaving takes no new connection: refused at once, so
+        // that a viewer reconnecting tries again (the agent that comes next)
+        // instead of being told busy by this one.
+        if ctx.leaving.lock().expect("leaving").is_some() {
+            info!(peer = %incoming.remote_address(), "direct connection on the local network refused: the agent is leaving");
+            incoming.refuse();
+            continue;
+        }
         let ctx = ctx.clone();
         tokio::spawn(async move {
             let conn = match incoming.await {
@@ -281,9 +524,23 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
         refuse(conn, &mut tx, WRONG_PASSWORD).await;
         anyhow::bail!(WRONG_PASSWORD);
     }
+    // Leaving (a sign-in or a sign-out there, a restart): the viewer is told to
+    // try again, as it does after "restarting" (the agent that comes next takes
+    // it), not that the computer is busy.
+    if ctx.leaving.lock().expect("leaving").is_some() {
+        info!(viewer = viewer_id, "direct connection refused: the agent is leaving");
+        refuse(conn, &mut tx, LEAVING).await;
+        anyhow::bail!(LEAVING);
+    }
     if ctx.busy.load(Ordering::Relaxed) > 0 || ctx.attempts.load(Ordering::Relaxed) >= MAX_PENDING_SESSIONS {
         // Said before any password is asked: nothing secret is at stake (a shared
         // session is joined only through the server).
+        info!(
+            viewer = viewer_id,
+            busy = ctx.busy.load(Ordering::Relaxed),
+            attempts = ctx.attempts.load(Ordering::Relaxed),
+            "direct connection refused: busy"
+        );
         refuse(conn, &mut tx, "@agent.busy").await;
         anyhow::bail!("@agent.busy");
     }
@@ -299,7 +556,12 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     let local = || LocalReport { viewer_id: viewer_id.clone(), viewer_name: viewer_name.clone(), started };
     ctx.attempts.fetch_add(1, Ordering::Relaxed);
     let mut outcome = Outcome { direct: true, ..Default::default() };
+    let exchange = std::time::Instant::now();
     let proved = direct::agent_exchange(conn, &mut tx, &mut rx, &secrets(ctx)).await;
+    // The part before the session's own steps (`connected`, logged when slow).
+    if exchange.elapsed() >= Duration::from_millis(300) {
+        info!(took_ms = exchange.elapsed().as_millis() as u64, "slow password exchange on the local network");
+    }
     let proved = match proved {
         Ok(p) => p,
         Err(e) => {
@@ -350,6 +612,9 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
                 () = crate::end_requested(ctx) => {
                     ended_by = crate::ended_by_notice(ctx);
                     conn.close(0u32.into(), &gate.close_reason(&Ok(()), ended_by));
+                    // Out before the session is taken down (`CLOSE_FLUSH`); the
+                    // listener is shared, so a pause rather than its idleness.
+                    tokio::time::sleep(crate::CLOSE_FLUSH).await;
                     Ok(())
                 }
             }
@@ -366,4 +631,24 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     }
     after_session(ctx, &request, session_id, &outcome, result, Some(local()));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_usual_port_is_read_back() {
+        let dir = std::env::temp_dir().join(format!("nuvira-lan-port-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join(PORT_FILE));
+        assert_eq!(usual_port(&dir), None, "none kept yet");
+        std::fs::write(dir.join(PORT_FILE), "50123\n").unwrap();
+        assert_eq!(usual_port(&dir), Some(50123));
+        for bad in ["0\n", "x\n", "70000\n", ""] {
+            std::fs::write(dir.join(PORT_FILE), bad).unwrap();
+            assert_eq!(usual_port(&dir), None, "{bad:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

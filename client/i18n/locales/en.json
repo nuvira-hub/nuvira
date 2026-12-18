@@ -372,7 +372,7 @@
   "viewer.smooth_signin_back": "Desktop of {agent}",
   "viewer.smooth_agent": "One moment: {agent} is changing session…",
   "viewer.smooth_agent_back": "Connected to {agent}",
-  "viewer.agent_not_back": "{agent} could not be reached again after its agent restarted: {reason}",
+  "viewer.agent_not_back": "{agent} could not be reached again after its agent stopped: {reason}",
   "viewer.waiting_closing": "The previous session on {agent} is still closing: you'll get a new one in a moment…",
   "viewer.title_closing": "NuviraHub — {agent}: waiting for the previous session to close…",
   "viewer.closing_back": "Connected to {agent} in a new session",
