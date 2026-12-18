@@ -557,7 +557,8 @@ impl LanTry {
         );
         let mut attempts = tokio::task::JoinSet::new();
         for peer in &peers {
-            attempts.spawn(direct(identity.clone(), self.credentials.clone(), peer.clone(), None));
+            let dial = Dial { identity: identity.clone(), dialer: None, answered: None, heard: None };
+            attempts.spawn(direct(dial, self.credentials.clone(), peer.clone()));
         }
         let first = async {
             let (mut refused, mut failed) = (None, None);
@@ -619,27 +620,63 @@ impl LanTry {
         let mut next_scan = None;
         let mut refused: Option<anyhow::Error> = None;
         let mut failed: Option<anyhow::Error> = None;
+        // An attempt was answered ([`Place::drop_unheard_if_heard`]).
+        let wake = Arc::new(tokio::sync::Notify::new());
         loop {
             let now = tokio::time::Instant::now();
             for (i, place) in places.iter_mut().enumerate() {
+                // Answered at one attempt: the others there go before they reach
+                // the agent too. Every attempt sent while nobody listened there
+                // used to reach the next agent once it did, 4-6 handshakes it
+                // then saw aborted per sign-out (LAB and Lenovo 2026-12-18).
+                place.drop_unheard_if_heard();
                 if place.due(now) {
-                    place.dialed(now);
-                    let (identity, credentials, peer) =
-                        (identity.clone(), self.credentials.clone(), place.peer.clone());
-                    let answered = Some(place.answered.clone());
-                    attempts.spawn(async move { (i, direct(identity, credentials, peer, answered).await) });
+                    // At most LAN_LIVE at a place: the oldest goes once it had QUIC's
+                    // first repetition (a first packet can be lost: seen on the
+                    // NUC's loopback; replaced sooner, an attempt never got through).
+                    if place.live.len() >= LAN_LIVE {
+                        let oldest = place.live.remove(0);
+                        oldest.abort.abort();
+                    }
+                    // From the same socket each time (a new one is a new flow for
+                    // the firewall); a fresh one if it could not be made.
+                    if place.dialer.is_none() {
+                        match nuvira_transport::lan::Dialer::new(&identity, place.peer.key) {
+                            Ok(dialer) => place.dialer = Some(Arc::new(dialer)),
+                            Err(e) => tracing::debug!("no endpoint for the local network: {e:#}"),
+                        }
+                    }
+                    let heard = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let on_heard: nuvira_transport::lan::Heard = {
+                        let (heard, wake) = (heard.clone(), wake.clone());
+                        Arc::new(move || {
+                            heard.store(true, std::sync::atomic::Ordering::Relaxed);
+                            wake.notify_one();
+                        })
+                    };
+                    let dial = Dial {
+                        identity: identity.clone(),
+                        dialer: place.dialer.clone(),
+                        answered: Some(place.answered.clone()),
+                        heard: Some(on_heard),
+                    };
+                    let (credentials, peer) = (self.credentials.clone(), place.peer.clone());
+                    let abort = attempts.spawn(async move { (i, direct(dial, credentials, peer).await) });
+                    place.dialed(now, Attempt { id: abort.id(), abort, heard, started: now });
                 }
             }
             let next_dial = places.iter().filter_map(|p| p.next(now)).min();
             tokio::select! {
-                Some(done) = attempts.join_next() => match done {
-                    Ok((_, Ok(mut opened))) => {
+                Some(done) = attempts.join_next_with_id() => match done {
+                    Ok((_, (_, Ok(mut opened)))) => {
                         opened.3.lan_announced = announced;
                         return Ok(opened);
                     }
-                    Ok((i, Err(e))) => {
+                    Ok((id, (i, Err(e)))) => {
                         let place = &mut places[i];
-                        place.in_flight -= 1;
+                        // An attempt dropped meanwhile (it ended before its abort).
+                        let Some(at) = place.live.iter().position(|a| a.id == id) else { continue };
+                        place.live.remove(at);
                         if e.downcast_ref::<Superseded>().is_some() {
                             // Another attempt at this place answered first.
                             continue;
@@ -659,7 +696,15 @@ impl LanTry {
                             failed = Some(anyhow::anyhow!("{e:#}"));
                         }
                     }
-                    Err(e) => tracing::debug!("attempt on the local network interrupted: {e}"),
+                    // Dropped ones end so; a live one only if it panicked.
+                    Err(e) => {
+                        for place in &mut places {
+                            place.live.retain(|a| a.id != e.id());
+                        }
+                        if !e.is_cancelled() {
+                            tracing::debug!("attempt on the local network interrupted: {e}");
+                        }
+                    }
                 },
                 found = async { search.as_mut().expect("search").await }, if search.is_some() => {
                     search = None;
@@ -690,6 +735,7 @@ impl LanTry {
                     search = Some(tokio::spawn(scan(length)));
                 }
                 () = tokio::time::sleep_until(next_dial.unwrap_or(deadline)), if next_dial.is_some() => {}
+                () = wake.notified() => {}
                 () = tokio::time::sleep_until(deadline) => break,
             }
         }
@@ -699,11 +745,28 @@ impl LanTry {
     }
 }
 
+/// The attempt under way at a [`Place`].
+struct Attempt {
+    id: tokio::task::Id,
+    abort: tokio::task::AbortHandle,
+    /// The computer answered it: it is waited for.
+    heard: Arc<std::sync::atomic::AtomicBool>,
+    started: tokio::time::Instant,
+}
+
+impl Attempt {
+    fn heard(&self) -> bool {
+        self.heard.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// A place where [`LanTry::fast`] tries to reach the computer, and how it went.
 struct Place {
     peer: LanPeer,
-    /// Attempts under way.
-    in_flight: u32,
+    /// The endpoint of its attempts, one after the other.
+    dialer: Option<Arc<nuvira_transport::lan::Dialer>>,
+    /// The attempts under way, oldest first, at most [`LAN_LIVE`].
+    live: Vec<Attempt>,
     /// When the last attempt started, and how many there were.
     last: Option<tokio::time::Instant>,
     dials: u32,
@@ -721,7 +784,8 @@ impl Place {
     fn new(peer: LanPeer) -> Self {
         Place {
             peer,
-            in_flight: 0,
+            dialer: None,
+            live: Vec::new(),
             last: None,
             dials: 0,
             failed: None,
@@ -732,17 +796,35 @@ impl Place {
 
     /// When the next attempt is due: at once the first time, [`LAN_RETRY`] after
     /// one that failed for now, [`LAN_REDIAL`] after one still without an answer
-    /// (the computer may start listening there meanwhile); at most
-    /// [`LAN_MAX_DIALS`].
+    /// (the computer may start listening there meanwhile), never while one the
+    /// computer answered goes on; at most [`LAN_MAX_DIALS`].
     fn next(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
         if self.refused || self.dials >= LAN_MAX_DIALS {
             return None;
         }
         let Some(last) = self.last else { return Some(now) };
-        match (self.in_flight, self.failed) {
-            (0, Some(failed)) => Some(failed + LAN_RETRY),
-            (0, None) => Some(last + LAN_RETRY),
-            _ => Some(last + LAN_REDIAL),
+        if self.live.iter().any(Attempt::heard) {
+            return None;
+        }
+        match (self.live.first(), self.failed) {
+            (Some(oldest), _) if self.live.len() >= LAN_LIVE => {
+                Some((last + LAN_REDIAL).max(oldest.started + LAN_STALE))
+            }
+            (Some(_), _) => Some(last + LAN_REDIAL),
+            (None, Some(failed)) => Some(failed + LAN_RETRY),
+            (None, None) => Some(last + LAN_RETRY),
+        }
+    }
+
+    /// One attempt was answered: the ones that were not are dropped.
+    fn drop_unheard_if_heard(&mut self) {
+        if self.live.iter().any(Attempt::heard) {
+            self.live.retain(|a| {
+                if !a.heard() {
+                    a.abort.abort();
+                }
+                a.heard()
+            });
         }
     }
 
@@ -750,10 +832,10 @@ impl Place {
         self.next(now).is_some_and(|t| t <= now)
     }
 
-    fn dialed(&mut self, now: tokio::time::Instant) {
+    fn dialed(&mut self, now: tokio::time::Instant, attempt: Attempt) {
         self.last = Some(now);
         self.dials += 1;
-        self.in_flight += 1;
+        self.live.push(attempt);
         self.failed = None;
     }
 }
@@ -782,6 +864,11 @@ const LAN_SHORTEST_SCAN: Duration = Duration::from_millis(300);
 const LAN_REDIAL: Duration = Duration::from_millis(500);
 /// A place that failed or refused for now is tried again after this.
 const LAN_RETRY: Duration = Duration::from_millis(250);
+/// Attempts under way at one place at most ([`LanTry::fast`]); the oldest
+/// without an answer is replaced once it is [`LAN_STALE`] old (QUIC repeats a
+/// first packet after ~1 s, then ~2 s later).
+const LAN_LIVE: usize = 3;
+const LAN_STALE: Duration = Duration::from_millis(2500);
 /// Attempts at one place at most, in [`LAN_FIRST_WAIT`] (one every
 /// [`LAN_REDIAL`] while none answers: an attempt sent before the computer
 /// listened is answered only when QUIC repeats it).
@@ -816,17 +903,26 @@ impl std::fmt::Display for Superseded {
 
 impl std::error::Error for Superseded {}
 
-/// The connection to the computer at `peer` without the server: the password
-/// proven with SPAKE2 (docs/49-lan-discovery.md). `answered`: shared by the
-/// attempts at the same place; only the first that connects goes on.
-async fn direct(
+/// How [`direct`] dials: from `dialer` (else an endpoint of its own); `answered`
+/// is shared by the attempts at the same place (only the first that connects
+/// goes on), `heard` set once the computer answers.
+struct Dial {
     identity: Arc<nuvira_transport::identity::Identity>,
-    credentials: Arc<LanCredentials>,
-    peer: LanPeer,
+    dialer: Option<Arc<nuvira_transport::lan::Dialer>>,
     answered: Option<Arc<std::sync::atomic::AtomicBool>>,
-) -> Result<Opened> {
+    heard: Option<nuvira_transport::lan::Heard>,
+}
+
+/// The connection to the computer at `peer` without the server: the password
+/// proven with SPAKE2 (docs/49-lan-discovery.md).
+async fn direct(dial: Dial, credentials: Arc<LanCredentials>, peer: LanPeer) -> Result<Opened> {
     use nuvira_transport::lan;
-    let conn = lan::connect(&identity, &peer.addrs, peer.key).await?;
+    let Dial { identity, dialer, answered, heard } = dial;
+    let dialer = match dialer {
+        Some(dialer) => dialer,
+        None => Arc::new(lan::Dialer::new(&identity, peer.key)?),
+    };
+    let conn = dialer.connect(&peer.addrs, heard).await?;
     if answered.is_some_and(|a| a.swap(true, std::sync::atomic::Ordering::Relaxed)) {
         conn.close(0u32.into(), b"superseded");
         return Err(Superseded.into());
@@ -1310,6 +1406,17 @@ mod tests {
         assert_eq!(agent_side.await.unwrap(), Some(0));
     }
 
+    /// The next connection that gets through its handshake: an attempt the
+    /// viewer dropped meanwhile (another one at the same place was answered
+    /// first) fails at the agent, as the agent's own accept loop logs it.
+    async fn accepted(endpoint: &quinn::Endpoint) -> quinn::Connection {
+        loop {
+            if let Ok(conn) = endpoint.accept().await.unwrap().await {
+                return conn;
+            }
+        }
+    }
+
     /// A computer on the local network: `secret` accepted, on its own port.
     fn agent(
         identity: Arc<nuvira_transport::identity::Identity>,
@@ -1320,7 +1427,7 @@ mod tests {
         let port = endpoint.local_addr().unwrap().port();
         let secret = secret.to_string();
         let task = tokio::spawn(async move {
-            let conn = endpoint.accept().await.unwrap().await.unwrap();
+            let conn = accepted(&endpoint).await;
             let (send, recv) = conn.accept_bi().await.unwrap();
             let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
             lan::receive_hello(&mut rx).await.unwrap();
@@ -1379,7 +1486,7 @@ mod tests {
         let agent_side = tokio::spawn(async move {
             let mut refusals = 0;
             loop {
-                let conn = endpoint.accept().await.unwrap().await.unwrap();
+                let conn = accepted(&endpoint).await;
                 let (send, recv) = conn.accept_bi().await.unwrap();
                 let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
                 lan::receive_hello(&mut rx).await.unwrap();
@@ -1411,7 +1518,8 @@ mod tests {
     }
 
     /// The next agent starts listening where the one before did a moment after
-    /// the window tried there: tried again, found there without any search.
+    /// the window tried there: tried again, found there without any search, and
+    /// only the last attempts reach it.
     #[tokio::test]
     async fn the_place_is_tried_again_until_the_next_agent_listens_there() {
         use nuvira_transport::lan;
@@ -1425,7 +1533,21 @@ mod tests {
         let agent_side = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1500)).await;
             let endpoint = lan::listener_on(&agent_id, port).unwrap();
-            let conn = endpoint.accept().await.unwrap().await.unwrap();
+            let conn = accepted(&endpoint).await;
+            // Every other handshake that reaches the agent from now on.
+            let others = tokio::spawn({
+                let endpoint = endpoint.clone();
+                async move {
+                    let mut others = 0;
+                    while tokio::time::timeout(Duration::from_millis(2500), endpoint.accept())
+                        .await
+                        .is_ok_and(|i| i.is_some())
+                    {
+                        others += 1;
+                    }
+                    others
+                }
+            });
             let (send, recv) = conn.accept_bi().await.unwrap();
             let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
             lan::receive_hello(&mut rx).await.unwrap();
@@ -1435,6 +1557,7 @@ mod tests {
                 .await
                 .unwrap();
             let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+            others.await.unwrap()
         });
         let here = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))], key };
         let lan = lan_try("k7m2xq9d", Some(here));
@@ -1444,7 +1567,13 @@ mod tests {
         // Within a redial of the moment it listened, not QUIC's own 1 s, 2 s.
         assert!(started.elapsed() < Duration::from_millis(2700), "{:?}", started.elapsed());
         conn.close(0u32.into(), b"done");
-        agent_side.await.unwrap();
+        // Of the attempts sent while nobody listened there, only the ones still
+        // under way reach it afterwards, and those dropped once one was answered
+        // only with their close (an incoming connection that fails at once, at
+        // most two for each): 2 here, 5 at times; before, every attempt went on
+        // (2-9, typically 9, on the NUC's loopback).
+        let others = agent_side.await.unwrap();
+        assert!(others <= 2 * (LAN_LIVE - 1) + 1, "{others} more handshakes");
     }
 
     /// Searches go on one after the other until the end: an agent announced
@@ -1481,24 +1610,43 @@ mod tests {
         assert_eq!(agent_side.await.unwrap(), Some(0));
     }
 
-    /// When each place is tried: at once, again after 0.5 s without an answer,
-    /// 0.25 s after a failure for now, never after a wrong password, 10 times
-    /// at most.
+    /// When each place is tried: at once, again after 0.5 s without an answer
+    /// (three at most under way, the oldest replaced at 2.5 s), not while an
+    /// attempt the computer answered goes on (the others then dropped), 0.25 s
+    /// after a failure for now, never after a wrong password, 10 times at most.
     #[test]
     fn when_a_place_is_tried() {
         let peer = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5000))], key: [3; 32] };
         let t0 = tokio::time::Instant::now();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let attempt = |started| {
+            let abort = rt.spawn(std::future::pending::<()>()).abort_handle();
+            Attempt { id: abort.id(), abort, heard: Default::default(), started }
+        };
         let mut place = Place::new(peer);
         assert!(place.due(t0), "at once");
-        place.dialed(t0);
+        place.dialed(t0, attempt(t0));
         assert!(!place.due(t0 + LAN_RETRY));
-        assert!(place.due(t0 + LAN_REDIAL), "no answer yet");
-        place.in_flight -= 1;
+        assert!(place.due(t0 + LAN_REDIAL), "no answer yet: another one");
+        place.dialed(t0 + LAN_REDIAL, attempt(t0 + LAN_REDIAL));
+        place.dialed(t0 + 2 * LAN_REDIAL, attempt(t0 + 2 * LAN_REDIAL));
+        assert_eq!(
+            place.next(t0 + 3 * LAN_REDIAL),
+            Some(t0 + LAN_STALE),
+            "three under way: the oldest stale first"
+        );
+        place.live[1].heard.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(place.next(t0 + LAN_REDIAL), None, "answered: waited for");
+        place.drop_unheard_if_heard();
+        assert_eq!(place.live.len(), 1, "the others dropped");
+        assert!(place.live[0].heard());
+        place.live.clear();
+        place.dials = 1;
         place.failed = Some(t0 + Duration::from_millis(100));
         assert!(!place.due(t0 + Duration::from_millis(300)));
         assert!(place.due(t0 + Duration::from_millis(100) + LAN_RETRY), "failed for now");
         for _ in 1..LAN_MAX_DIALS {
-            place.dialed(t0);
+            place.dialed(t0, attempt(t0));
         }
         assert_eq!(place.next(t0 + Duration::from_secs(9)), None, "enough");
         let mut refused = Place::new(place.peer.clone());

@@ -71,43 +71,75 @@ pub fn listener_on(identity: &Identity, port: u16) -> Result<Endpoint> {
 /// The viewer's connection to an agent announced on the network: only to the key
 /// it announced, at the first of its addresses that answers.
 pub async fn connect(identity: &Identity, addrs: &[SocketAddr], agent_key: PublicKey) -> Result<Connection> {
-    let (certs, key) = identity.tls_cert();
-    let verifier = PeerKey { expected: Some(agent_key), provider: provider() };
-    let mut tls = rustls::ClientConfig::builder_with_provider(provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_client_auth_cert(certs, key)?;
-    tls.alpn_protocols = vec![ALPN.to_vec()];
-    let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-    config.transport_config(session_transport_config());
-    let socket = crate::p2p::session_udp("0.0.0.0:0".parse().expect("address"))?;
-    let mut endpoint = Endpoint::new(EndpointConfig::default(), None, socket, Arc::new(TokioRuntime))?;
-    endpoint.set_default_client_config(config);
-    let mut attempts = tokio::task::JoinSet::new();
-    for &addr in addrs {
-        match endpoint.connect(addr, "nuvira-device") {
-            Ok(connecting) => {
-                attempts.spawn(async move { connecting.await.map_err(|e| (addr, e)) });
-            }
-            Err(e) => debug!(%addr, "direct attempt skipped: {e}"),
-        }
+    Dialer::new(identity, agent_key)?.connect(addrs, None).await
+}
+
+/// Called by [`Dialer::connect`] when the agent answers.
+pub type Heard = Arc<dyn Fn() + Send + Sync>;
+
+/// The viewer's endpoint towards one agent key ([`connect`]), kept for several
+/// attempts at the same place: they go out from the same UDP socket (a new
+/// socket is a new flow for a firewall or an antivirus that looks at each one).
+pub struct Dialer {
+    endpoint: Endpoint,
+}
+
+impl Dialer {
+    pub fn new(identity: &Identity, agent_key: PublicKey) -> Result<Self> {
+        let (certs, key) = identity.tls_cert();
+        let verifier = PeerKey { expected: Some(agent_key), provider: provider() };
+        let mut tls = rustls::ClientConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_client_auth_cert(certs, key)?;
+        tls.alpn_protocols = vec![ALPN.to_vec()];
+        let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+        config.transport_config(session_transport_config());
+        let socket = crate::p2p::session_udp("0.0.0.0:0".parse().expect("address"))?;
+        let mut endpoint = Endpoint::new(EndpointConfig::default(), None, socket, Arc::new(TokioRuntime))?;
+        endpoint.set_default_client_config(config);
+        Ok(Self { endpoint })
     }
-    let deadline = tokio::time::sleep(Duration::from_secs(5));
-    tokio::pin!(deadline);
-    let mut last = None;
-    loop {
-        tokio::select! {
-            r = attempts.join_next() => match r {
-                Some(Ok(Ok(conn))) => return Ok(conn),
-                Some(Ok(Err((addr, e)))) => {
-                    debug!(%addr, "no direct connection: {e}");
-                    last = Some(format!("{addr}: {e}"));
+
+    /// A connection at the first of `addrs` that answers, within 5 s. `heard` is
+    /// called as soon as the agent answers at one of them (its first handshake
+    /// packets arrived), before the handshake ends: such an attempt is worth
+    /// waiting for rather than adding another one.
+    pub async fn connect(&self, addrs: &[SocketAddr], heard: Option<Heard>) -> Result<Connection> {
+        let mut attempts = tokio::task::JoinSet::new();
+        for &addr in addrs {
+            match self.endpoint.connect(addr, "nuvira-device") {
+                Ok(mut connecting) => {
+                    let heard = heard.clone();
+                    attempts.spawn(async move {
+                        if let Some(heard) = heard
+                            && connecting.handshake_data().await.is_ok()
+                        {
+                            heard();
+                        }
+                        connecting.await.map_err(|e| (addr, e))
+                    });
                 }
-                Some(Err(e)) => debug!("attempt interrupted: {e}"),
-                None => bail!("the computer did not answer on the local network ({})", last.unwrap_or_default()),
-            },
-            () = &mut deadline => bail!("the computer did not answer on the local network within 5 s"),
+                Err(e) => debug!(%addr, "direct attempt skipped: {e}"),
+            }
+        }
+        let deadline = tokio::time::sleep(Duration::from_secs(5));
+        tokio::pin!(deadline);
+        let mut last = None;
+        loop {
+            tokio::select! {
+                r = attempts.join_next() => match r {
+                    Some(Ok(Ok(conn))) => return Ok(conn),
+                    Some(Ok(Err((addr, e)))) => {
+                        debug!(%addr, "no direct connection: {e}");
+                        last = Some(format!("{addr}: {e}"));
+                    }
+                    Some(Err(e)) => debug!("attempt interrupted: {e}"),
+                    None => bail!("the computer did not answer on the local network ({})", last.unwrap_or_default()),
+                },
+                () = &mut deadline => bail!("the computer did not answer on the local network within 5 s"),
+            }
         }
     }
 }
