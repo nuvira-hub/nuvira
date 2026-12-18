@@ -14,10 +14,10 @@
 //! macOS) and writes the PDF; without a session it cancels the job by itself.
 
 #[cfg(windows)]
-pub use windows_impl::listen;
+pub use windows_impl::{Listener, listen};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use cups_impl::listen;
+pub use cups_impl::{Listener, listen};
 
 /// Larger documents are not sent.
 const MAX_DOCUMENT: u64 = 512 << 20;
