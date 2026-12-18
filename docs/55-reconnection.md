@@ -156,12 +156,45 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   `..::saying_it_holds_a_token_gives_no_free_guesses`, viewer
   `connect::tests::the_token_alone_only_to_the_key_of_the_session_lost`,
   `..::an_impostor_offering_the_empty_password_is_not_used`,
-  `..::a_refused_password_is_tried_once_while_reconnecting`. Residual: a
-  window with a password the agent no longer takes still costs one wrong
-  password per reconnection (5 in 10 minutes lock its key there); an agent's
-  device key and the handover file together let one pretend to be that
-  computer to the window of the lost session for 2 minutes. Not tried yet on
-  two PCs.
+  `..::a_refused_password_is_tried_once_while_reconnecting`.
+  *Second review (of cbf151e):* (a) only a refusal by the device key of the
+  session lost makes the window give up its password on the local network;
+  a device announcing the computer's ID with another key that refuses is left
+  for that attempt and the password is kept (before, any such device could
+  make LAN reconnection fail for 2 minutes when the real agent kept no lost
+  session for this key); (b) after the switch to the token alone, the places
+  found by the searches are taken with the credentials in use (no attempts
+  every 250 ms at other keys with nothing to prove); (c) the agent takes the
+  LAN secret of the handover file only at exactly 32 bytes (else the record
+  offers nothing on the local network, the session still reopens through the
+  server); (d) *the known key first*: a window that has reached the computer
+  (its key from the server's route, or proven on the local network) dials only
+  places with that key while one is announced or remembered; other keys only
+  when none is (the computer may have a new key), then with the rule of one
+  decisive refusal; and the password goes into one plain secret only (the
+  first: the computer offers one, its temporary password), so a device
+  announcing itself with its own key gets one guess at a plain password per
+  exchange instead of up to 8. The index of the matching secret in
+  `LanFinish` stays: the agent (also 0.99.17) checks the confirmation with
+  that secret's key, and a match shows anyway (the exchange goes on). Tests:
+  viewer `connect::tests::the_known_key_is_preferred`,
+  `..::the_known_key_wins_over_an_impostor_announced_too`,
+  `..::a_refusal_by_another_key_keeps_the_password`,
+  `..::after_the_switch_to_the_token_other_keys_are_not_added`,
+  `nuvira_transport::lan::tests::only_the_first_plain_secret_gets_the_password`,
+  `resume::tests::a_lan_secret_of_another_length_is_ignored`.
+  Residual: a window with a password the agent no longer takes still costs one
+  wrong password per reconnection (5 in 10 minutes lock its key there); an
+  agent's device key and the handover file together let one pretend to be that
+  computer to the window of the lost session for 2 minutes. A window that has
+  not reached the computer yet (a fresh one, the server not answering) knows
+  no key: a device announcing the computer's ID with its own key is dialed
+  like the computer and, if it knows the password (one shared with the
+  computer), can win the race and get the session with the password in
+  `Auth`; each dial still lets it test one plain guess and one per derived
+  secret it offers (up to 7, PBKDF2 at 100 000 iterations or more). The same
+  when the computer is not announced while the device is (the key may be the
+  computer's new one). Not tried yet on two PCs.
 - **Windows sign-out and user switch** (2026-12-17): the agent of the session
   that ends closes its sessions with `@agent.agent_restarting` (not as a loss)
   and keeps the tokens of its first viewers as after a loss; it writes them to
@@ -260,7 +293,26 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   (RAM) and 189-209 ms instead of 341-398 (GPU); keeping the second MFT costs
   0.19 s after "ready". What is not taken within 30 s is let go. The gain at a
   real Windows 11 sign-in, where the same steps took 2.4 s, is not measured
-  yet (Lenovo: the time of that log line and the frozen picture at the PIN). (2) *Quick attempts after an agent that left for the
+  yet (Lenovo: the time of that log line and the frozen picture at the PIN).
+  *Race fixed after PC-RTX (2026-12-18, NVENC through Media Foundation):*
+  "ready" is said before the warm-up's encoder is handed over (with GPU input
+  that closes its session and activates another MFT, 0.1-0.2 s), and a
+  session's encoder that started 32 ms after "ready" found nothing yet and
+  opened its own NVENC (121 ms instead of 30). Now, from the end of the
+  warm-up's first picture until `hand_over` is done (`mf::Parking`), a
+  session's encoder waits for it, at most 0.3 s, and then takes it over.
+  "ready" itself is not moved after the hand-over: that would delay the
+  previous agent's leave by the 0.1-0.2 s every time. A session that arrives
+  while the warm-up's encoder is still being created (before "ready", 4 of 6
+  LAN runs there) still opens its own: waiting for the creation could cost
+  more than it saves (NVENC from scratch 0.12-0.19 s). Cold case (no
+  `encoder-test.txt`): a session that had to wait for the encoder test starts
+  its own encoder the moment the test ends, so the warm-up is left out
+  (`encoder_plan::a_session_waited`) instead of starting a second encoder that
+  is never used. Tests: `mf::tests::a_session_waits_for_the_warm_up_being_handed_over`,
+  `mf::tests::a_session_in_the_hand_over_gap_takes_the_warm_up` (`--ignored`,
+  needs a hardware MFT), `encoder_plan::tests::a_session_waits_for_the_test`.
+  Not measured on PC-RTX again yet. (2) *Quick attempts after an agent that left for the
   next one*: a request reached the server 0.13 s before the next agent
   registered and the next one came 3.5 s later. `Rejoin::SignIn`/`Agent` now
   try every 0.4 s for the first 3 s, every 1 s up to 12 s, then every 6 s (a
