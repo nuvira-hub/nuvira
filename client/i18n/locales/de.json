@@ -381,6 +381,7 @@
   "viewer.title_lost": "NuviraHub — {agent}: Verbindung wird wiederhergestellt…",
   "viewer.lost_back": "Wieder mit {agent} verbunden",
   "viewer.lost_not_back": "Die Verbindung zu {agent} konnte nicht innerhalb von 2 Minuten wiederhergestellt werden. Verbinde dich erneut: Hatte die Person am Computer die Sitzung angenommen, muss sie sie erneut bestätigen. ({reason})",
+  "viewer.lost_refused": "{agent} hat die Wiederherstellung der Verbindung abgelehnt. Verbinde dich erneut: Hatte die Person am Computer die Sitzung angenommen, muss sie sie erneut bestätigen. ({reason})",
   "app.waiting_confirmation": "Warten, bis die Person am entfernten Computer die Verbindung annimmt…",
   "viewer.title": "NuviraHub — {agent} · {fps} fps · Latenz {latency} · RTT {rtt} ms · {mbps} Mbit/s · Enc. {enc} ms · Dec. {dec} ms",
   "viewer.file_dialog": "Dateien an den entfernten Computer senden",
@@ -414,6 +415,7 @@
   "tn.invalid": "Adresse und Port eingeben",
   "viewer.password_required": "das Gerät verlangt ein Passwort",
   "viewer.lan_refused": "Falsches Passwort, oder im lokalen Netzwerk ist dieser Computer nicht der, für den er sich ausgibt (der Server war zur Prüfung nicht erreichbar)",
+  "viewer.lan_no_token_here": "im lokalen Netzwerk bietet der Computer nicht an, dieses Fenster wieder zu verbinden",
   "viewer.access_denied": "Zugriff verweigert: {reason}",
 
   "agent.wrong_password": "falsches Passwort",

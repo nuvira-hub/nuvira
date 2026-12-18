@@ -47,8 +47,11 @@ const RESUME_LABEL: &[u8] = b"nuvira lan resume v2";
 /// (an agent of 0.99.17 or before, one that does not keep its lost session, an
 /// impostor): the exchange is left before the proof, so no agent counts it as a
 /// wrong password. Not a refusal for good: an agent that takes over may offer
-/// the secret a moment later.
-pub const NOTHING_TO_PROVE: &str = "@agent.reconnect_expired";
+/// the secret a moment later. A key of its own, not the agent's
+/// "@agent.reconnect_expired" (an agent that keeps no session for the token
+/// says so before any offer): the viewer ends its reconnection on that one,
+/// never on this (an agent of 0.99.17 takes the token through the server).
+pub const NOTHING_TO_PROVE: &str = "@viewer.lan_no_token_here";
 
 /// The secret proven with SPAKE2 for a reconnection token: HMAC-SHA256 keyed
 /// with the token itself, of [`RESUME_LABEL`]. The agent computes it when it

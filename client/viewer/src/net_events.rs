@@ -1102,12 +1102,14 @@ impl App {
                     self.rejoin.pause_after(first, waited, rate_limited, lan_round),
                 );
             }
-            NetEvent::Disconnected { reason, .. } if self.restarting.is_some() || self.restarted => {
+            NetEvent::Disconnected { reason, retry, .. } if self.restarting.is_some() || self.restarted => {
                 let after = self.rejoin.after();
                 info!("disconnected after {after}: {reason}");
                 self.exit_reason = Some(format!("disconnected after {after}: {reason}"));
                 let message = match self.restarting {
-                    Some(_) => tf(self.rejoin.texts()[3], &[("agent", &self.shown()), ("reason", &reason)]),
+                    Some(_) => {
+                        tf(self.rejoin.not_back_text(retry), &[("agent", &self.shown()), ("reason", &reason)])
+                    }
                     None => tf("viewer.restarted", &[("agent", &self.shown())]),
                 };
                 self.close_saying(event_loop, message, false);

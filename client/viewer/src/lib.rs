@@ -294,8 +294,21 @@ impl Rejoin {
                 (false, false) => RESTART_RETRY,
             };
         }
-        if self == Rejoin::Lost && waited >= LOST_FAST {
-            pause = pause.max(LOST_SLOW_RETRY);
+        if self == Rejoin::Lost {
+            // A session on the local network: an attempt that searched and dialed
+            // there for its whole time is followed at once, after LOST_FAST 1 s
+            // later (the server is then asked at most every 6 s, as with
+            // LOST_SLOW_RETRY); the local network costs no server allowance.
+            // After LOST_FAST the 6 s pause alone left 11 s between the dials
+            // there, and the window came back 6.6 s after the network
+            // (LAB 2026-12-18).
+            let whole_search = !first && lan_round.is_some_and(|r| r >= net::LAN_FIRST_WAIT);
+            pause = match (waited >= LOST_FAST, whole_search) {
+                (false, true) => Duration::ZERO,
+                (true, true) => Duration::from_secs(1),
+                (false, false) => pause,
+                (true, false) => pause.max(LOST_SLOW_RETRY),
+            };
         }
         if rate_limited {
             pause = pause.max(RATE_LIMITED_RETRY);
@@ -320,6 +333,18 @@ impl Rejoin {
                 ["viewer.waiting_closing", "viewer.title_closing", "viewer.closing_back", "viewer.closing_not_back"]
             }
             Rejoin::Lost => ["viewer.waiting_lost", "viewer.title_lost", "viewer.lost_back", "viewer.lost_not_back"],
+        }
+    }
+
+    /// The message when the window did not come back: the wait ran out
+    /// (`retry`, the computer could not be reached) or the computer refused.
+    /// After a network loss a refusal can come at once (the token expired, the
+    /// viewer no longer allowed), and "within 2 minutes" read wrong there
+    /// (LAB 2026-12-18: refused 21 s after the loss).
+    fn not_back_text(self, retry: bool) -> &'static str {
+        match (self, retry) {
+            (Rejoin::Lost, false) => "viewer.lost_refused",
+            _ => self.texts()[3],
         }
     }
 
@@ -1613,6 +1638,15 @@ mod tests {
         assert_eq!(Rejoin::Lost.pause_after(false, s(10), false, None), s(2));
         assert_eq!(Rejoin::Lost.pause_after(false, s(25), false, None), s(6));
         assert_eq!(Rejoin::Lost.pause_after(false, s(5), true, None), s(7));
+        // A session on the local network: searched there the whole attempt.
+        let round = Some(net::LAN_FIRST_WAIT);
+        assert_eq!(Rejoin::Lost.pause_after(false, s(10), false, round), s(0));
+        assert_eq!(Rejoin::Lost.pause_after(false, s(25), false, round), s(1));
+        assert_eq!(Rejoin::Lost.pause_after(false, s(25), true, round), s(7), "rate limited");
+        // A short round (refused, or the server answered): as before.
+        let short = Some(Duration::from_millis(300));
+        assert_eq!(Rejoin::Lost.pause_after(false, s(10), false, short), s(2));
+        assert_eq!(Rejoin::Lost.pause_after(false, s(25), false, short), s(6));
         assert_eq!(Rejoin::Restart.pause_after(false, s(300), false, None), s(6));
         assert_eq!(Rejoin::Restart.pause_after(false, s(300), true, None), s(7));
         assert_eq!(Rejoin::Restart.pause_after(true, s(0), false, None), RESTART_FIRST_TRY);
@@ -1723,6 +1757,15 @@ mod tests {
             assert_ne!(t(key), key, "{key} exists");
         }
         assert!(tf(Rejoin::Lost.texts()[3], &[("agent", "pc-1"), ("reason", "x")]).contains("pc-1"));
+        // Refused rather than not reached: no "within 2 minutes".
+        assert_eq!(Rejoin::Lost.not_back_text(true), "viewer.lost_not_back");
+        assert_eq!(Rejoin::Lost.not_back_text(false), "viewer.lost_refused");
+        assert_eq!(Rejoin::Restart.not_back_text(false), "viewer.restart_not_back");
+        let refused = tf("viewer.lost_refused", &[("agent", "pc-1"), ("reason", "expired")]);
+        assert!(
+            refused.contains("pc-1") && refused.contains("expired") && !refused.contains('2'),
+            "{refused}"
+        );
         assert_ne!(t("agent.reconnect_expired"), "agent.reconnect_expired");
         assert_eq!(Rejoin::of_reason(&nuvira_i18n::message("@agent.reconnect_expired")), None, "an end");
     }

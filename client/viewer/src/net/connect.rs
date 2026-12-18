@@ -348,6 +348,8 @@ pub(super) async fn open_connection(
                     },
                     r = &mut fast => match r {
                         Ok(done) => Ok(done),
+                        // Neither the password nor the token: the server is not asked.
+                        Err(l) if lan.ends_it(&l) => Err(l),
                         Err(l) => {
                             info!("not on the local network as before ({l:#}): through the server");
                             via_server.await.map_err(|e| lan.worse(l, e))
@@ -608,6 +610,21 @@ impl LanTry {
         token_only.resume.is_some().then(|| Arc::new(token_only))
     }
 
+    /// `e` ends the reconnection: the computer of the session lost, which
+    /// refused this window's password already ([`LanTry::password_refused`]),
+    /// says it keeps no session for its token either ("@agent.reconnect_expired":
+    /// the 2 minutes are over, the session was ended there). Nothing is left to
+    /// try, through the server neither (it would count the password wrong again):
+    /// the window closes with that. Before, it kept dialing every
+    /// [`LAN_RETRY`] until the end of its wait (domain VM 2026-12-18: 10
+    /// attempts in 3 s, 5 wrong passwords, the key locked, and the 2-minute
+    /// message instead of the agent's).
+    fn ends_it(&self, e: &anyhow::Error) -> bool {
+        self.resuming
+            && self.resume_state.lock().unwrap_or_else(|e| e.into_inner()).password_refused
+            && e.downcast_ref::<Denied>().is_some_and(|d| d.0 == RECONNECT_EXPIRED)
+    }
+
     /// The window last reached the computer on the local network: [`LanTry::fast`]
     /// together with the server.
     fn first(&self) -> bool {
@@ -619,7 +636,7 @@ impl LanTry {
     /// (a wrong password: [`LanTry::fast`] gives no other), otherwise the
     /// server's.
     fn worse(&self, lan: anyhow::Error, server: anyhow::Error) -> anyhow::Error {
-        match lan.downcast_ref::<Denied>().is_some() && !self.resuming {
+        match (lan.downcast_ref::<Denied>().is_some() && !self.resuming) || self.ends_it(&lan) {
             true => lan,
             false => server,
         }
@@ -820,6 +837,11 @@ impl LanTry {
                         }
                         // The one that answered failed: the next one may go on.
                         place.answered.store(false, std::sync::atomic::Ordering::Relaxed);
+                        if credentials.resume_key == Some(place.peer.key) && self.ends_it(&e) {
+                            // Password and token both refused there: the end.
+                            info!(addrs = ?place.peer.addrs, "refused on the local network, the token too: {e:#}");
+                            return Err(e);
+                        }
                         if decisive(&e) && !self.resuming {
                             // A wrong password: said, if the server does not connect.
                             info!(addrs = ?place.peer.addrs, "refused on the local network: {e:#}");
@@ -1084,6 +1106,9 @@ const LAN_RETRY: Duration = Duration::from_millis(250);
 /// first packet after ~1 s, then ~2 s later).
 const LAN_LIVE: usize = 3;
 const LAN_STALE: Duration = Duration::from_millis(2500);
+/// The agent keeps no session for the token offered (`resume::RECONNECT_EXPIRED`).
+const RECONNECT_EXPIRED: &str = "@agent.reconnect_expired";
+
 /// Attempts at one place at most, in [`LAN_FIRST_WAIT`] (one every
 /// [`LAN_REDIAL`] while none answers: an attempt sent before the computer
 /// listened is answered only when QUIC repeats it).
@@ -2104,6 +2129,77 @@ secret",
         memory.remember(Some(&place), &[], Some(key));
         assert!(!memory.2.lock().unwrap().password_refused);
         assert!(!lan_try_in(&password, Some(place), memory.2.clone()).credentials.password.is_empty());
+        agent_side.abort();
+    }
+
+    /// Domain finding A (2026-12-18): reconnecting after the 2 minutes, with a
+    /// temporary password changed meanwhile. The agent checks the password
+    /// (its token expired) and counts it wrong once; the window then offers the
+    /// token alone, which the agent refuses as expired without counting; that
+    /// ends the reconnection at once with the agent's reason (no more dialing,
+    /// no server), also at the window's next attempt.
+    #[tokio::test]
+    async fn an_expired_token_and_a_changed_password_end_it_at_once() {
+        use nuvira_transport::lan;
+        let (agent_id, viewer_id) = (identity("agent11"), identity("viewer11"));
+        let key = *agent_id.public_key();
+        let endpoint = lan::listener(&agent_id).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let expired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (c, x) = (counted.clone(), expired.clone());
+        // As the agent's `local_session`: no session kept for this key.
+        let agent_side = tokio::spawn(async move {
+            loop {
+                let conn = accepted(&endpoint).await;
+                let (c, x) = (c.clone(), x.clone());
+                tokio::spawn(async move {
+                    let Ok((send, recv)) = conn.accept_bi().await else { return };
+                    let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+                    let Ok(hello) = lan::receive_hello(&mut rx).await else { return };
+                    if hello.resume && hello.no_password {
+                        x.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let _ = lan::send_result(&mut tx, Err(RECONNECT_EXPIRED.into())).await;
+                    } else {
+                        let secrets = [lan::AgentSecret::Plain("new-temp-2".into())];
+                        if let Ok(proved) = lan::agent_exchange(&conn, &mut tx, &mut rx, &secrets).await {
+                            assert!(proved.is_none());
+                            c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let _ = lan::send_result(&mut tx, Err("@agent.wrong_password".into())).await;
+                        }
+                    }
+                    let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+                });
+            }
+        });
+        let place = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))], key };
+        let password = format!("{}{}\nold-temp-1", crate::RESUME_TOKEN, "e5".repeat(32));
+        let memory = LanMemory::default();
+        *memory.2.lock().unwrap() = LanResume { agent_key: Some(key), password_refused: false };
+        let lan = lan_try_in(&password, Some(place.clone()), memory.2.clone());
+        let started = std::time::Instant::now();
+        let Err(e) = lan.fast(viewer_id.clone(), |_| async { Vec::new() }).await else { panic!("connected") };
+        assert!(started.elapsed() < Duration::from_secs(2), "at once: {:?}", started.elapsed());
+        assert_eq!(e.downcast_ref::<Denied>().map(|d| d.0.as_str()), Some(RECONNECT_EXPIRED), "{e:#}");
+        assert!(lan.ends_it(&e));
+        // The server's error loses to it.
+        assert!(lan.worse(e, anyhow::anyhow!("server")).downcast_ref::<Denied>().is_some());
+        assert_eq!(counted.load(std::sync::atomic::Ordering::Relaxed), 1, "one wrong password");
+        assert_eq!(expired.load(std::sync::atomic::Ordering::Relaxed), 1, "the token alone once");
+        // The window's next attempt (if any): the token alone, ended the same way.
+        let lan = lan_try_in(&password, Some(place), memory.2.clone());
+        assert!(lan.credentials.password.is_empty());
+        let Err(e) = lan.fast(viewer_id, |_| async { Vec::new() }).await else { panic!("connected") };
+        assert!(lan.ends_it(&e));
+        assert_eq!(counted.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(expired.load(std::sync::atomic::Ordering::Relaxed), 2);
+        // A window that never had its password refused (token alone from the
+        // start, a support ticket) is not ended by it: the next agent may
+        // still take its token.
+        let memory = LanMemory::default();
+        *memory.2.lock().unwrap() = LanResume { agent_key: Some(key), password_refused: false };
+        let lan = lan_try_in(&password, None, memory.2.clone());
+        assert!(!lan.ends_it(&anyhow::Error::from(Denied(RECONNECT_EXPIRED.into()))));
         agent_side.abort();
     }
 
