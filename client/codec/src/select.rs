@@ -95,23 +95,30 @@ pub(crate) fn warm_up(plan: EncoderPlan, settings: EncoderSettings) -> anyhow::R
     let frame = vec![0x40u8; (w * h * 4) as usize];
     #[cfg(windows)]
     if matches!(plan, EncoderPlan::Hardware | EncoderPlan::HardwareGpu) {
+        // From now until it is handed over, a session's encoder waits for it
+        // (at most `mf::PARKING_WAIT`): also one that starts while this one
+        // starts, once it has run a while (`mf::worth_waiting`); such a session
+        // opened a second encoder from scratch next to it, 1.1-1.7 s at the
+        // Lenovo's sign-in screen, 0.7 s before this one was ready (2026-12-18).
+        // Let go if the warm-up fails.
+        let parking = crate::mf::Parking::start();
         let mut encoder = match plan {
             EncoderPlan::HardwareGpu => {
                 let device = crate::gpu::create_device()?;
                 let texture = crate::gpu::GpuTexture(crate::gpu::upload_bgra(&device, w, h, &frame)?);
-                let mut encoder = crate::MfEncoder::with_device(settings, crate::GpuDevice(device))?;
+                let mut encoder =
+                    crate::MfEncoder::with_device(settings, crate::GpuDevice(device))?.for_warm_up();
                 encoder.encode_texture(&texture, (w, h), (w, h), true)?;
                 encoder
             }
-            _ => crate::MfEncoder::new(settings)?,
+            _ => crate::MfEncoder::new(settings)?.for_warm_up(),
         };
         if plan == EncoderPlan::Hardware {
             let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &frame };
             encoder.encode(&image, true)?;
         }
-        // From now until it is handed over, a session's encoder waits for it.
-        let parking = Some(crate::mf::Parking::start());
-        return Ok(crate::WarmEncoder { encoder: None, mf: Some(encoder), parking });
+        parking.handing_over();
+        return Ok(crate::WarmEncoder { encoder: None, mf: Some(encoder), parking: Some(parking) });
     }
     let mut encoder = crate::create_encoder(plan, settings, None)?;
     let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &frame };

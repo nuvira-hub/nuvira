@@ -275,7 +275,12 @@ fn set_types(
             // Trust mode 1 ("trust until"): the encoder may refer to every long-term
             // reference until told to use only some (`use_ltr`).
             let control = (1u32 << 16) | LTR_SLOTS as u32;
-            set_codec_value(api, &CODECAPI_AVEncVideoLTRBufferControl, VARIANT::from(control), "long-term references");
+            set_codec_value(
+                api,
+                &CODECAPI_AVEncVideoLTRBufferControl,
+                VARIANT::from(control),
+                "long-term references",
+            );
         }
     }
     unsafe {
@@ -360,6 +365,7 @@ impl Session {
     ) -> Result<Self> {
         let timer = FineTimer::new();
         let t0 = Instant::now();
+        let warm = activated.is_some();
         let transform = match activated {
             Some(transform) => transform,
             None => activate_transform(activate)?,
@@ -430,14 +436,29 @@ impl Session {
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
         }
-        debug!(
-            ?t_activate,
-            ?t_manager,
-            ?t_types,
-            ?t_converter,
-            total = ?t0.elapsed(),
-            "hardware encoder session opened"
-        );
+        // Said when slow or from the warm-up's MFT: a take-over still took
+        // 0.7-2.2 s at the Lenovo's sign-ins (2026-12-18), the steps unknown.
+        let total = t0.elapsed();
+        if warm || total >= SLOW_OPEN {
+            info!(
+                ?t_activate,
+                ?t_manager,
+                ?t_types,
+                ?t_converter,
+                ?total,
+                warm,
+                "hardware encoder session opened"
+            );
+        } else {
+            debug!(
+                ?t_activate,
+                ?t_manager,
+                ?t_types,
+                ?t_converter,
+                ?total,
+                "hardware encoder session opened"
+            );
+        }
 
         Ok(Self {
             activate: activate.clone(),
@@ -717,47 +738,96 @@ pub(crate) fn park_warm(mut encoder: MfEncoder) -> Result<()> {
     Ok(())
 }
 
-/// The warm-up's encoder is started and on its way to [`park_warm`] (with GPU
-/// input that closes its session and activates another MFT, 0.1-0.2 s): set by
-/// a [`Parking`] while it lives. A session's encoder that starts meanwhile
-/// waits for it ([`take_warm`]) instead of opening one of its own from scratch:
-/// one started 32 ms after the warm-up said it was ready opened its own NVENC
-/// in 121 ms instead of taking the warm-up's in 30 (PC-RTX 2026-12-18).
-static PARKING: Mutex<bool> = Mutex::new(false);
+/// The warm-up's encoder is starting, or started and on its way to
+/// [`park_warm`] (with GPU input that closes its session and activates another
+/// MFT, 0.1-0.2 s): set by a [`Parking`] while it lives. A session's encoder
+/// that starts meanwhile waits for it ([`take_warm`], [`worth_waiting`])
+/// instead of opening one of its own from scratch: one started 32 ms after the
+/// warm-up said it was ready opened its own NVENC in 121 ms instead of taking
+/// the warm-up's in 30 (PC-RTX 2026-12-18); one started 0.7 s before the
+/// warm-up was ready opened its own Quick Sync MFT in 1.1-1.7 s next to it
+/// (Lenovo W11 sign-in screen).
+static PARKING: Mutex<Option<Phase>> = Mutex::new(None);
 static PARKED: std::sync::Condvar = std::sync::Condvar::new();
 
-/// The longest a session's encoder waits for the warm-up's to be parked.
-const PARKING_WAIT: Duration = Duration::from_millis(300);
+/// Where the warm-up's encoder is ([`PARKING`]).
+#[derive(Clone, Copy, Debug)]
+struct Phase {
+    /// When it started.
+    since: Instant,
+    /// Its first picture is out: only the hand-over is left.
+    handing_over: bool,
+}
+
+/// A session that took this long to open says how long each step took.
+const SLOW_OPEN: Duration = Duration::from_millis(400);
+
+/// The longest a session's encoder waits for the warm-up's to be parked. Past
+/// it, it opens its own: a warm-up that slow (the Lenovo's at boot, 5.6 s)
+/// would cost the session more. The warm-up takes 0.2-0.9 s on LAB, 0.3-0.4 s
+/// on PC-RTX, 1.1-1.9 s on the Lenovo; a session there that waits for the rest
+/// of it and takes it over (0.1-0.2 s at its sign-in screen) is still sooner
+/// than its own encoder started next to it (1.1-1.7 s).
+const PARKING_WAIT: Duration = Duration::from_millis(1200);
+
+/// A warm-up still starting is waited for only once it has run this long: the
+/// rest of it plus the hand-over is then shorter than an encoder of the
+/// session's own (which takes about as long as the warm-up's whole start).
+/// Sooner, the session opens its own: a session 30 ms into the warm-up waited
+/// 0.63 s for it and had its first picture after 0.77-0.88 s, against
+/// 0.47-0.51 s from scratch (NUC Quick Sync, 2026-12-18).
+const WORTH_WAITING_AFTER: Duration = Duration::from_millis(300);
+
+/// Whether a session's encoder waits for the warm-up in `phase`, at `now`.
+fn worth_waiting(phase: Phase, now: Instant) -> bool {
+    phase.handing_over || now.saturating_duration_since(phase.since) >= WORTH_WAITING_AFTER
+}
 
 /// [`PARKING`] while this lives.
 pub(crate) struct Parking(());
 
 impl Parking {
     pub(crate) fn start() -> Self {
-        *PARKING.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        *PARKING.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Phase { since: Instant::now(), handing_over: false });
         Parking(())
+    }
+
+    /// The warm-up's first picture is out: only the hand-over is left.
+    pub(crate) fn handing_over(&self) {
+        if let Some(phase) = PARKING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            phase.handing_over = true;
+        }
     }
 }
 
 impl Drop for Parking {
     fn drop(&mut self) {
-        *PARKING.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        *PARKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
         PARKED.notify_all();
     }
 }
 
-/// Waits at most `limit` while the warm-up's encoder is being parked: `true`
-/// when there was something to wait for.
+/// Waits at most `limit` while the warm-up's encoder is being started or
+/// parked, when [`worth_waiting`]: `true` when it waited.
 fn wait_parking(limit: Duration) -> bool {
     let parking = PARKING.lock().unwrap_or_else(|e| e.into_inner());
-    if !*parking {
+    let Some(phase) = *parking else { return false };
+    if !worth_waiting(phase, Instant::now()) {
+        let ms = phase.since.elapsed().as_millis() as u64;
+        info!(ms, "the warm-up's hardware encoder has only just started: the session opens its own");
         return false;
     }
     let t = Instant::now();
-    let (parking, _) = PARKED.wait_timeout_while(parking, limit, |p| *p).unwrap_or_else(|e| e.into_inner());
+    let (parking, _) =
+        PARKED.wait_timeout_while(parking, limit, |p| p.is_some()).unwrap_or_else(|e| e.into_inner());
     let ms = t.elapsed().as_millis() as u64;
-    match *parking {
-        false => info!(ms, "waited for the warm-up's hardware encoder to be handed over"),
+    match parking.is_some() {
+        false => info!(
+            ms,
+            handing_over = phase.handing_over,
+            "waited for the warm-up's hardware encoder to be handed over"
+        ),
         true => info!(ms, "the warm-up's hardware encoder was not handed over in time"),
     }
     true
@@ -769,17 +839,30 @@ pub(crate) fn release_warm() -> bool {
     warm.is_some()
 }
 
-/// What [`park_warm`] kept, for the encoder `name` with GPU input or not.
+/// What [`park_warm`] kept, for the encoder `name` with GPU input or not
+/// ([`fits`]).
 fn take_warm(name: &str, gpu: bool) -> Option<Kept> {
     wait_parking(PARKING_WAIT);
     let mut slot = WARM.lock().unwrap_or_else(|e| e.into_inner());
-    let fits = slot
-        .as_ref()
-        .is_some_and(|w| w.name == name && matches!(w.kept, Some(Kept::Activated { .. })) == gpu);
-    if !fits {
+    if !slot.as_ref().is_some_and(|w| w.name == name && fits(w.kept.as_ref(), gpu)) {
         return None;
     }
     slot.take().and_then(|mut warm| warm.kept.take())
+}
+
+/// Whether what the warm-up kept serves a session with GPU input (`gpu`) or
+/// images from RAM. An MFT only activated has no device manager and no types
+/// yet: the session gives it its own (or none, from RAM) and its own size, as
+/// to one it activates itself, so it fits both. A session from RAM refused it
+/// when the warm-up had GPU input and opened its own MFT, 0.5-2.3 s at a sign-in
+/// where the capture gave images in RAM (Lenovo W11 2026-12-18, frozen picture
+/// up to 4.9 s). A warm-up's running session took images from RAM only.
+fn fits(kept: Option<&Kept>, gpu: bool) -> bool {
+    match kept {
+        Some(Kept::Activated { .. }) => true,
+        Some(Kept::Session(_)) => !gpu,
+        None => false,
+    }
 }
 
 pub struct MfEncoder {
@@ -809,6 +892,9 @@ pub struct MfEncoder {
     reader: TextureReader,
     readback: Vec<u8>,
     scaled: Vec<u8>,
+    /// The warm-up's own encoder ([`MfEncoder::for_warm_up`]): it neither waits
+    /// for itself ([`Parking`]) nor takes what a warm-up left.
+    warm_up: bool,
 }
 
 // Used by one thread at a time; MF objects are MTA.
@@ -839,7 +925,14 @@ impl MfEncoder {
             reader: TextureReader::default(),
             readback: Vec::new(),
             scaled: Vec::new(),
+            warm_up: false,
         })
+    }
+
+    /// This is the warm-up's encoder (`select::warm_up`).
+    pub(crate) fn for_warm_up(mut self) -> Self {
+        self.warm_up = true;
+        self
     }
 
     /// Encoder taking textures of `device` (capture on the GPU, see [`crate::gpu`]).
@@ -944,7 +1037,8 @@ impl MfEncoder {
             self.outputs.clear();
             // The first session of the process may take over what the warm-up left.
             let t = Instant::now();
-            let (kept, activated) = match take_warm(&self.name, self.device.is_some()) {
+            let warm = if self.warm_up { None } else { take_warm(&self.name, self.device.is_some()) };
+            let (kept, activated) = match warm {
                 Some(Kept::Session(mut session)) => {
                     match session.reconfigure(input, (w, h), self.settings, None) {
                         Ok(()) => (Some(*session), None),
@@ -1015,12 +1109,18 @@ impl MfEncoder {
         if let Some(api) = session.codec_api.as_ref().filter(|_| self.settings.ltr && !force_keyframe) {
             if let Some(slot) = use_ {
                 let value = (1u32 << 16) | (1u32 << slot);
-                tag.1 = set_codec_value(api, &CODECAPI_AVEncVideoUseLTRFrame, VARIANT::from(value), "use LTR")
-                    .then_some(slot);
+                tag.1 =
+                    set_codec_value(api, &CODECAPI_AVEncVideoUseLTRFrame, VARIANT::from(value), "use LTR")
+                        .then_some(slot);
             }
             if let Some(slot) = mark {
-                tag.0 = set_codec_value(api, &CODECAPI_AVEncVideoMarkLTRFrame, VARIANT::from(slot as u32), "mark LTR")
-                    .then_some(slot);
+                tag.0 = set_codec_value(
+                    api,
+                    &CODECAPI_AVEncVideoMarkLTRFrame,
+                    VARIANT::from(slot as u32),
+                    "mark LTR",
+                )
+                .then_some(slot);
             }
         }
         let waited_input = t_wait.elapsed();
@@ -1510,6 +1610,9 @@ mod tests {
     fn a_session_waits_for_the_warm_up_being_handed_over() {
         assert!(!wait_parking(PARKING_WAIT), "nothing to wait for");
         let parking = Parking::start();
+        // Only just started: not waited for.
+        assert!(!wait_parking(PARKING_WAIT), "only just started");
+        parking.handing_over();
         let t = Instant::now();
         let handing = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(60));
@@ -1521,11 +1624,24 @@ mod tests {
         handing.join().unwrap();
         // Never handed over: the wait ends at the limit.
         let parking = Parking::start();
+        parking.handing_over();
         let t = Instant::now();
         assert!(wait_parking(Duration::from_millis(80)));
         assert!(t.elapsed() >= Duration::from_millis(70));
         drop(parking);
         assert!(!wait_parking(PARKING_WAIT));
+    }
+
+    /// A warm-up still starting is waited for once it has run a while, not
+    /// sooner; one handing over always.
+    #[test]
+    fn when_a_warm_up_is_worth_waiting_for() {
+        let t0 = Instant::now();
+        let starting = Phase { since: t0, handing_over: false };
+        assert!(!worth_waiting(starting, t0 + Duration::from_millis(30)));
+        assert!(worth_waiting(starting, t0 + WORTH_WAITING_AFTER));
+        assert!(worth_waiting(Phase { handing_over: true, ..starting }, t0));
+        assert!(WORTH_WAITING_AFTER < PARKING_WAIT);
     }
 
     /// The race seen on PC-RTX (2026-12-18): a session's encoder that starts
@@ -1574,6 +1690,127 @@ mod tests {
             let took = session.join().unwrap();
             eprintln!("{plan:?}: the session's first picture after {took:?}");
             assert!(WARM.lock().unwrap().is_none(), "{plan:?}: taken over by the session");
+            drop(warm);
+        }
+    }
+
+    /// Encodes `frames` RAM images of `w`x`h` with `enc` until OpenH264 decodes
+    /// one: its size.
+    fn first_ram_picture(enc: &mut MfEncoder, (w, h): (u32, u32)) -> Option<(u32, u32)> {
+        let data: Vec<u8> = (0..w * h * 4).map(|i| (i % 249) as u8).collect();
+        let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &data };
+        let mut decoder = crate::OpenH264Decoder::new().unwrap();
+        for i in 0..20 {
+            if let Some(frame) = enc.encode(&image, i == 0).unwrap()
+                && let Some(yuv) = crate::VideoDecoder::decode(&mut decoder, &frame.data).unwrap()
+            {
+                return Some((yuv.width, yuv.height));
+            }
+        }
+        None
+    }
+
+    /// The Lenovo's case (2026-12-18): the warm-up had GPU input and left an
+    /// MFT only activated, the session's capture gave images in RAM. The session
+    /// takes that MFT (no device manager: types for RAM input at its own size,
+    /// not the warm-up's 1080p) and its pictures decode at its size; then, for
+    /// comparison, a session from RAM opened anew. Needs a hardware MFT:
+    /// `--ignored`.
+    #[test]
+    #[ignore]
+    fn a_session_from_ram_takes_the_gpu_warm_up() {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_test_writer()
+            .try_init();
+        let settings = EncoderSettings { max_fps: 30, ..EncoderSettings::default() };
+        for (w, h) in [(1366, 768), (1920, 1080), (1280, 1024)] {
+            let mut warm =
+                crate::select::warm_up(crate::EncoderPlan::HardwareGpu, settings).expect("warm-up");
+            warm.hand_over();
+            assert!(
+                matches!(
+                    WARM.lock().unwrap().as_ref().and_then(|w| w.kept.as_ref()),
+                    Some(Kept::Activated { .. })
+                ),
+                "an MFT activated for GPU input kept apart"
+            );
+            let t = Instant::now();
+            let mut enc = MfEncoder::new(settings).unwrap();
+            let size = first_ram_picture(&mut enc, (w, h));
+            let warm_took = t.elapsed();
+            assert_eq!(size, Some((w, h)), "decoded at the session's size");
+            assert!(WARM.lock().unwrap().is_none(), "taken over by the session from RAM");
+            assert!(enc.fallback.is_none());
+            // The same encoder goes on, also at another size.
+            let other = (w - 2 * 64, h - 2 * 32);
+            assert_eq!(first_ram_picture(&mut enc, other), Some(other), "reconfigured");
+            drop(enc);
+            let t = Instant::now();
+            let mut fresh = MfEncoder::new(settings).unwrap();
+            assert_eq!(first_ram_picture(&mut fresh, (w, h)), Some((w, h)));
+            eprintln!(
+                "{w}x{h} from RAM: first picture {warm_took:?} on the warm-up's MFT, {:?} on its own",
+                t.elapsed()
+            );
+            drop(warm);
+        }
+    }
+
+    /// The Lenovo's sign-in screen (2026-12-18): a session's encoder that starts
+    /// while the warm-up's is still starting, once that has run a while
+    /// ([`WORTH_WAITING_AFTER`]), waits for it and takes it over instead of
+    /// opening a second one next to it; one that starts at once opens its own.
+    /// Images from RAM and textures from the GPU, the warm-up with GPU input.
+    /// Needs a hardware MFT: `--ignored`.
+    #[test]
+    #[ignore]
+    fn a_session_during_the_warm_up_takes_it() {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_test_writer()
+            .try_init();
+        let settings = EncoderSettings { max_fps: 30, ..EncoderSettings::default() };
+        let (w, h) = (1366, 768);
+        let delays = [Duration::from_millis(30), WORTH_WAITING_AFTER + Duration::from_millis(30)];
+        for (delay, gpu) in delays.into_iter().flat_map(|d| [(d, false), (d, true)]) {
+            let t0 = Instant::now();
+            let warming = std::thread::spawn(move || {
+                let mut warm =
+                    crate::select::warm_up(crate::EncoderPlan::HardwareGpu, settings).expect("warm-up");
+                let ready = t0.elapsed();
+                warm.hand_over();
+                (warm, ready, t0.elapsed())
+            });
+            // The session's first picture a moment after the warm-up started.
+            std::thread::sleep(delay);
+            let t = Instant::now();
+            if gpu {
+                let device = crate::gpu::create_device().expect("D3D11 device");
+                let mut enc = MfEncoder::with_device(settings, GpuDevice(device.clone())).unwrap();
+                let (refusals, decoded, size) = encode_like_the_pipeline(&mut enc, &device, (w, h), 1);
+                assert!(refusals.is_empty() && decoded == 1 && size == Some((w, h)));
+            } else {
+                let mut enc = MfEncoder::new(settings).unwrap();
+                assert_eq!(first_ram_picture(&mut enc, (w, h)), Some((w, h)));
+            }
+            let took = t.elapsed();
+            let (warm, ready, handed) = warming.join().unwrap();
+            let taken = WARM.lock().unwrap().is_none();
+            eprintln!(
+                "{} session {delay:?} into the warm-up: first picture after {took:?}, warm-up's taken {taken}; warm-up ready at {ready:?}, handed over at {handed:?}",
+                if gpu { "GPU" } else { "RAM" }
+            );
+            // Taken when waited for, and then only if the warm-up was handed
+            // over within the wait.
+            if delay >= WORTH_WAITING_AFTER && handed < delay + PARKING_WAIT {
+                assert!(taken, "taken over by the session");
+            }
+            if delay < WORTH_WAITING_AFTER {
+                assert!(!taken, "the session opened its own");
+            }
             drop(warm);
         }
     }
