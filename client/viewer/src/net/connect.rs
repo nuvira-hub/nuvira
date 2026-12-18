@@ -510,6 +510,10 @@ struct LanTry {
     resuming: bool,
     /// The window's [`LanResume`], shared with its next attempts.
     resume_state: Arc<Mutex<LanResume>>,
+    /// The device key this window last reached the computer with (the server's
+    /// word, or proven on the local network): while a place with it is announced
+    /// or remembered, only such places are dialed ([`prefer_known`]).
+    known_key: Option<[u8; 32]>,
 }
 
 impl LanTry {
@@ -582,6 +586,7 @@ impl LanTry {
             remembered,
             resuming,
             resume_state,
+            known_key: state.agent_key,
         }
     }
 
@@ -589,8 +594,12 @@ impl LanTry {
     /// a password (`refused` is [`decisive`]): the password is not tried there
     /// again until a connection opens, only the token; `None` when the token
     /// cannot be proven there either (nothing more to try on the local network).
-    fn password_refused(&self, credentials: &LanCredentials) -> Option<Arc<LanCredentials>> {
-        if !self.resuming || credentials.password.is_empty() {
+    /// Only a refusal by the key of the session lost counts (`key`): a device
+    /// announcing the computer's ID with another key (an impostor, or a
+    /// computer elsewhere with the same ID) cannot make the window give up its
+    /// password on the local network.
+    fn password_refused(&self, credentials: &LanCredentials, key: [u8; 32]) -> Option<Arc<LanCredentials>> {
+        if !self.resuming || credentials.password.is_empty() || credentials.resume_key != Some(key) {
             return None;
         }
         self.resume_state.lock().unwrap_or_else(|e| e.into_inner()).password_refused = true;
@@ -616,14 +625,14 @@ impl LanTry {
         }
     }
 
-    /// Where `found` can be reached without the server, if it is this computer.
-    fn peer_of(&self, found: &nuvira_discovery::Found) -> Option<LanPeer> {
+    /// Where `found` can be reached without the server with `credentials`, if
+    /// it is this computer.
+    fn peer_of(&self, found: &nuvira_discovery::Found, credentials: &LanCredentials) -> Option<LanPeer> {
         if found.id != self.device_id || found.server != self.tag || found.port == 0 {
             return None;
         }
         let key = found.key_bytes()?;
         // The token alone proves nothing to another key: not dialed.
-        let credentials = &self.credentials;
         if credentials.password.is_empty()
             && (credentials.resume.is_none() || Some(key) != credentials.resume_key)
         {
@@ -633,15 +642,17 @@ impl LanTry {
         (!addrs.is_empty()).then_some(LanPeer { addrs, key })
     }
 
-    /// Every place this computer is announced at, each once.
-    fn peers_of(&self, found: &[nuvira_discovery::Found]) -> Vec<LanPeer> {
+    /// Every place this computer is announced at that `credentials` can be
+    /// proven to, each once; only those with the key it is known by when one
+    /// of them is announced ([`prefer_known`]).
+    fn peers_of(&self, found: &[nuvira_discovery::Found], credentials: &LanCredentials) -> Vec<LanPeer> {
         let mut peers: Vec<LanPeer> = Vec::new();
-        for peer in found.iter().filter_map(|f| self.peer_of(f)) {
+        for peer in found.iter().filter_map(|f| self.peer_of(f, credentials)) {
             if !peers.contains(&peer) {
                 peers.push(peer);
             }
         }
-        peers
+        prefer_known(peers, self.known_key)
     }
 
     /// `None` when the computer is not announced here for a direct connection.
@@ -656,7 +667,7 @@ impl LanTry {
         limit: Option<Duration>,
     ) -> Option<Result<Opened>> {
         let found = self.search.take()?.await.ok()?;
-        let peers = self.peers_of(&found);
+        let peers = self.peers_of(&found, &self.credentials);
         if peers.is_empty() {
             return None;
         }
@@ -668,24 +679,33 @@ impl LanTry {
         let mut attempts = tokio::task::JoinSet::new();
         for peer in &peers {
             let dial = Dial { identity: identity.clone(), dialer: None, answered: None, heard: None };
-            attempts.spawn(direct(dial, self.credentials.clone(), peer.clone()));
+            let (credentials, peer) = (self.credentials.clone(), peer.clone());
+            attempts.spawn(async move { (peer.key, direct(dial, credentials, peer).await) });
         }
         let first = async {
             let (mut refused, mut failed) = (None, None);
+            // The key whose refusal counts for the window ([`LanTry::password_refused`]).
+            let mut refused_by = None;
             while let Some(done) = attempts.join_next().await {
                 match done {
-                    Ok(Ok(mut opened)) => {
+                    Ok((_, Ok(mut opened))) => {
                         opened.3.lan_announced = peers;
                         return Ok(opened);
                     }
-                    Ok(Err(e)) if decisive(&e) => refused = Some(e),
-                    Ok(Err(e)) => failed = Some(e),
+                    Ok((key, Err(e))) if decisive(&e) => {
+                        if refused_by.is_none() || Some(key) == self.credentials.resume_key {
+                            refused_by = Some(key);
+                        }
+                        refused = Some(e);
+                    }
+                    Ok((_, Err(e))) => failed = Some(e),
                     Err(e) => tracing::debug!("attempt on the local network interrupted: {e}"),
                 }
             }
-            if refused.is_some() {
-                // Not tried with the password again while reconnecting.
-                self.password_refused(&self.credentials);
+            if let Some(key) = refused_by {
+                // Not tried with the password again while reconnecting, if the
+                // computer of the session lost refused it.
+                self.password_refused(&self.credentials, key);
             }
             Err(refused
                 .or(failed)
@@ -805,6 +825,14 @@ impl LanTry {
                             info!(addrs = ?place.peer.addrs, "refused on the local network: {e:#}");
                             place.refused = true;
                             refused = Some(e);
+                        } else if decisive(&e) && credentials.resume_key != Some(place.peer.key) {
+                            // Reconnecting, refused by a device with another key than
+                            // the session lost's (an impostor, or the same ID
+                            // elsewhere): that place is left, the window keeps its
+                            // password for the computer (review of cbf151e).
+                            info!(addrs = ?place.peer.addrs, "refused on the local network by another device key: {e:#}");
+                            place.refused = true;
+                            failed = Some(e);
                         } else if decisive(&e) {
                             // Reconnecting with a token: nothing matched. Each wrong
                             // password counts at the agent, so it is not tried again:
@@ -813,7 +841,7 @@ impl LanTry {
                             // that refused the token alone too is left.
                             info!(addrs = ?place.peer.addrs, "refused on the local network while reconnecting: {e:#}");
                             place.failed = Some(tokio::time::Instant::now());
-                            match self.password_refused(&credentials) {
+                            match self.password_refused(&credentials, place.peer.key) {
                                 Some(token_only) => credentials = token_only,
                                 None => place.refused = true,
                             }
@@ -852,20 +880,31 @@ impl LanTry {
                 },
                 found = async { search.as_mut().expect("search").await }, if search.is_some() => {
                     search = None;
-                    for peer in self.peers_of(&found.unwrap_or_default()) {
+                    // With the credentials in use now: after the switch to the token
+                    // alone, places of another key are not even added (they were
+                    // dialed every LAN_RETRY for nothing to prove).
+                    for peer in self.peers_of(&found.unwrap_or_default(), &credentials) {
                         match announced.iter_mut().find(|p| p.same_place(&peer)) {
                             Some(known) => known.add_addrs(&peer),
                             None => announced.push(peer.clone()),
                         }
+                        // Another key while the known one is there: not dialed.
+                        let held_back = self
+                            .known_key
+                            .is_some_and(|k| peer.key != k && places.iter().any(|p| p.peer.key == k));
                         match places.iter_mut().find(|p| p.peer.same_place(&peer)) {
                             // The same place, maybe with an address more.
                             Some(place) => place.peer.add_addrs(&peer),
+                            None if held_back => {}
                             None => {
                                 info!(addrs = ?peer.addrs, "the computer is announced at another place: connecting there");
                                 places.push(Place::new(peer));
                             }
                         }
                     }
+                    // The known key announced at last: the places of other keys
+                    // found before it stop (left before their proof).
+                    hold_back_other_keys(&mut places, self.known_key);
                     // Searched again at once until the end (an agent just started
                     // announces itself a moment later), not more often than every
                     // LAN_QUICK_SCAN (a search that fails at once).
@@ -886,6 +925,38 @@ impl LanTry {
         Err(refused
             .or(failed)
             .unwrap_or_else(|| anyhow::anyhow!("the computer did not answer on the local network")))
+    }
+}
+
+/// Only the places with `known` (the device key the window last reached the
+/// computer with) when there is one among `peers`, otherwise all of them: a
+/// device announcing the computer's ID with its own key while the computer is
+/// announced too gets no attempt (each attempt would let it try up to
+/// `MAX_SECRETS` guesses at the password, and one that knows a password shared
+/// with the computer would be in the race for the session).
+fn prefer_known(mut peers: Vec<LanPeer>, known: Option<[u8; 32]>) -> Vec<LanPeer> {
+    if let Some(known) = known
+        && peers.iter().any(|p| p.key == known)
+    {
+        peers.retain(|p| p.key == known);
+    }
+    peers
+}
+
+/// [`prefer_known`] for the places of [`LanTry::fast`]: once a place with the
+/// known key is there, the places of other keys are left, their attempts under
+/// way stopped.
+fn hold_back_other_keys(places: &mut [Place], known: Option<[u8; 32]>) {
+    let Some(known) = known else { return };
+    if !places.iter().any(|p| p.peer.key == known) {
+        return;
+    }
+    for place in places.iter_mut().filter(|p| p.peer.key != known && !p.refused) {
+        info!(addrs = ?place.peer.addrs, "another device key while the computer's is announced: left");
+        for attempt in place.live.drain(..) {
+            attempt.abort.abort();
+        }
+        place.refused = true;
     }
 }
 
@@ -1448,18 +1519,30 @@ mod tests {
     fn only_this_computer_is_reached() {
         let lan = lan_try("secret", None);
         let key = [3; 32];
-        let peer = lan.peer_of(&found(5000, &key)).unwrap();
+        let peer = lan.peer_of(&found(5000, &key), &lan.credentials).unwrap();
         assert_eq!(peer, LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5000))], key });
-        assert_eq!(lan.peer_of(&found(0, &key)), None, "no direct connection");
+        assert_eq!(lan.peer_of(&found(0, &key), &lan.credentials), None, "no direct connection");
         assert_eq!(
-            lan.peer_of(&nuvira_discovery::Found { id: "987654321".into(), ..found(5000, &key) }),
+            lan.peer_of(
+                &nuvira_discovery::Found { id: "987654321".into(), ..found(5000, &key) },
+                &lan.credentials
+            ),
             None
         );
         assert_eq!(
-            lan.peer_of(&nuvira_discovery::Found { server: "other".into(), ..found(5000, &key) }),
+            lan.peer_of(
+                &nuvira_discovery::Found { server: "other".into(), ..found(5000, &key) },
+                &lan.credentials
+            ),
             None
         );
-        assert_eq!(lan.peer_of(&nuvira_discovery::Found { key: String::new(), ..found(5000, &key) }), None);
+        assert_eq!(
+            lan.peer_of(
+                &nuvira_discovery::Found { key: String::new(), ..found(5000, &key) },
+                &lan.credentials
+            ),
+            None
+        );
     }
 
     /// Reached first on the local network only when the window was there last
@@ -1645,6 +1728,173 @@ mod tests {
         (port, task)
     }
 
+    /// A device announcing the computer's ID on its own key, answering every
+    /// connection with `secret` (it may know a password shared with the
+    /// computer) and counting the connections it got.
+    fn impostor(
+        identity: Arc<nuvira_transport::identity::Identity>,
+        secret: &str,
+    ) -> (u16, Arc<std::sync::atomic::AtomicUsize>, tokio::task::JoinHandle<()>) {
+        use nuvira_transport::lan;
+        let endpoint = lan::listener(&identity).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        let contacted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (seen, secret) = (contacted.clone(), secret.to_string());
+        let task = tokio::spawn(async move {
+            loop {
+                let conn = accepted(&endpoint).await;
+                seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let secret = secret.clone();
+                tokio::spawn(async move {
+                    let Ok((send, recv)) = conn.accept_bi().await else { return };
+                    let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+                    if lan::receive_hello(&mut rx).await.is_err() {
+                        return;
+                    }
+                    let secrets = [lan::AgentSecret::Plain(secret)];
+                    let Ok(proved) = lan::agent_exchange(&conn, &mut tx, &mut rx, &secrets).await else {
+                        return;
+                    };
+                    let verdict = proved.map(|_| ()).ok_or_else(|| "@agent.wrong_password".to_string());
+                    let _ = lan::send_result(&mut tx, verdict).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+                });
+            }
+        });
+        (port, contacted, task)
+    }
+
+    /// The key the window last reached the computer with is preferred: while a
+    /// place with it is announced, places of other keys are not used; when none
+    /// is, every place as before; a window that knows no key takes every place.
+    #[test]
+    fn the_known_key_is_preferred() {
+        let (real, other) = ([3; 32], [4; 32]);
+        let place = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5001))], key: real };
+        let lan = lan_try("secret", Some(place));
+        let both = [found(5000, &other), found(5001, &real)];
+        let keys = |peers: Vec<LanPeer>| peers.into_iter().map(|p| p.key).collect::<Vec<_>>();
+        assert_eq!(keys(lan.peers_of(&both, &lan.credentials)), vec![real]);
+        assert_eq!(keys(lan.peers_of(&both[..1], &lan.credentials)), vec![other], "only another key");
+        let fresh = lan_try("secret", None);
+        assert_eq!(keys(fresh.peers_of(&both, &fresh.credentials)), vec![other, real]);
+    }
+
+    /// Review of cbf151e, finding 4: a device announcing the computer's ID with
+    /// its own key and knowing the password (one shared with the computer) is
+    /// announced next to the computer. The window that reached the computer
+    /// before dials only the computer's key and gets the computer; the other
+    /// device is never contacted. With only the other device announced, it is
+    /// dialed as before (its key may be the computer's new one).
+    #[tokio::test]
+    async fn the_known_key_wins_over_an_impostor_announced_too() {
+        let (agent_id, fake_id, viewer_id) = (identity("agent11"), identity("fake11"), identity("viewer11"));
+        let key = *agent_id.public_key();
+        let fake_key = *fake_id.public_key();
+        let (port, agent_side) = agent(agent_id, "k7m2xq9d");
+        let (fake_port, contacted, fake_side) = impostor(fake_id, "k7m2xq9d");
+        // The window reached the computer before (through the server: its key known).
+        let state = LanResume { agent_key: Some(key), password_refused: false };
+        let mut lan = lan_try_in("k7m2xq9d", None, Arc::new(Mutex::new(state)));
+        let records = vec![found(fake_port, &fake_key), found(port, &key)];
+        lan.search = Some(tokio::spawn(async move { records }));
+        let (conn, _, _, info) = lan.connect(&viewer_id, None).await.unwrap().unwrap();
+        assert_eq!(info.agent_key, Some(key));
+        conn.close(0u32.into(), b"done");
+        assert_eq!(agent_side.await.unwrap(), Some(0));
+        // Reconnecting where it was reached, the other device found by a search.
+        let (port, agent_side) = agent(identity("agent11"), "k7m2xq9d");
+        let place = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))], key };
+        let password = format!(
+            "{}{}
+k7m2xq9d",
+            crate::RESUME_TOKEN,
+            "e5".repeat(32)
+        );
+        let lan = lan_try(&password, Some(place));
+        let records = vec![found(fake_port, &fake_key), found(port, &key)];
+        let (conn, _, _, info) = lan
+            .fast(viewer_id.clone(), move |_| {
+                let records = records.clone();
+                async move { records }
+            })
+            .await
+            .unwrap();
+        assert_eq!(info.agent_key, Some(key));
+        conn.close(0u32.into(), b"done");
+        assert_eq!(agent_side.await.unwrap(), Some(0));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(contacted.load(std::sync::atomic::Ordering::Relaxed), 0, "never contacted");
+        // Only the other device announced: dialed as before.
+        let state = LanResume { agent_key: Some(key), password_refused: false };
+        let mut lan = lan_try_in("k7m2xq9d", None, Arc::new(Mutex::new(state)));
+        let records = vec![found(fake_port, &fake_key)];
+        lan.search = Some(tokio::spawn(async move { records }));
+        let (conn, _, _, info) = lan.connect(&viewer_id, None).await.unwrap().unwrap();
+        assert_eq!(info.agent_key, Some(fake_key));
+        conn.close(0u32.into(), b"done");
+        assert_eq!(contacted.load(std::sync::atomic::Ordering::Relaxed), 1);
+        fake_side.abort();
+    }
+
+    /// Review of cbf151e, finding 1: reconnecting with a token and a password,
+    /// a device with another key refuses (it does not know the password): the
+    /// window keeps its password for the computer (`password_refused` is set
+    /// only by the key of the session lost), and the place of the other key is
+    /// not dialed again.
+    #[tokio::test]
+    async fn a_refusal_by_another_key_keeps_the_password() {
+        let (fake_id, viewer_id) = (identity("fake12"), identity("viewer12"));
+        let fake_key = *fake_id.public_key();
+        let (fake_port, contacted, fake_side) = impostor(fake_id, "not-the-password");
+        let password = format!(
+            "{}{}
+k7m2xq9d",
+            crate::RESUME_TOKEN,
+            "f6".repeat(32)
+        );
+        // The computer of the session lost (key 7s) is not announced.
+        let memory = LanMemory::default();
+        *memory.2.lock().unwrap() = LanResume { agent_key: Some([7; 32]), password_refused: false };
+        let mut lan = lan_try_in(&password, None, memory.2.clone());
+        let records = vec![found(fake_port, &fake_key)];
+        lan.search = Some(tokio::spawn(async move { records }));
+        let e = lan.connect(&viewer_id, None).await.unwrap().err().expect("refused");
+        assert!(decisive(&e), "{e:#}");
+        assert!(!memory.2.lock().unwrap().password_refused, "kept for the computer");
+        // The same in `fast`, where the window knows no key of the session lost
+        // (the place of another key is left after its refusal, once, and the
+        // password is kept; before, any refusal set it).
+        let memory = LanMemory::default();
+        let place = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], fake_port))], key: fake_key };
+        let lan = lan_try_in(&password, Some(place), memory.2.clone());
+        assert!(lan.first() && lan.credentials.resume.is_none());
+        let before = contacted.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(lan.fast(viewer_id, |_| async { Vec::new() }).await.is_err());
+        assert_eq!(contacted.load(std::sync::atomic::Ordering::Relaxed) - before, 1, "dialed once");
+        assert!(!memory.2.lock().unwrap().password_refused, "kept for the computer");
+        fake_side.abort();
+    }
+
+    /// Review of cbf151e, finding 2: after the switch to the token alone, places
+    /// of another key found by the searches are not added (nothing to prove
+    /// there): no attempts every LAN_RETRY at them.
+    #[test]
+    fn after_the_switch_to_the_token_other_keys_are_not_added() {
+        let (key, other) = ([3; 32], [4; 32]);
+        let place = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5000))], key };
+        let password = format!(
+            "{}abc
+secret",
+            crate::RESUME_TOKEN
+        );
+        let lan = lan_try(&password, Some(place));
+        let records = [found(5001, &other)];
+        assert_eq!(lan.peers_of(&records, &lan.credentials).len(), 1, "with the password");
+        let token_only = lan.credentials.token_only();
+        assert!(lan.peers_of(&records, &token_only).is_empty(), "the token alone");
+    }
+
     /// The agent that took over after a sign-in listens on another port: the old
     /// place does not answer, the search finds the new one at once, and the
     /// password after the reconnection token is the one proven.
@@ -1727,8 +1977,8 @@ mod tests {
         let peer = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5000))], key };
         let alone = format!("{}abc\n", crate::RESUME_TOKEN);
         let lan = lan_try(&alone, Some(peer.clone()));
-        assert!(lan.peer_of(&found(5000, &key)).is_some());
-        assert_eq!(lan.peer_of(&found(5001, &other)), None, "another key");
+        assert!(lan.peer_of(&found(5000, &key), &lan.credentials).is_some());
+        assert_eq!(lan.peer_of(&found(5001, &other), &lan.credentials), None, "another key");
         let elsewhere = LanPeer { key: other, ..peer.clone() };
         assert_eq!(
             lan.credentials.resume_for(&peer),
@@ -1745,7 +1995,7 @@ mod tests {
         // With a password: any place, the token only to its key.
         let with = format!("{}abc\nsecret", crate::RESUME_TOKEN);
         let lan = lan_try(&with, Some(peer.clone()));
-        assert!(lan.peer_of(&found(5001, &other)).is_some());
+        assert!(lan.peer_of(&found(5001, &other), &lan.credentials).is_some());
         assert_eq!(lan.credentials.resume_for(&elsewhere), None);
     }
 
@@ -2121,7 +2371,7 @@ mod tests {
         let dead_port = dead.local_addr().unwrap().port();
         let mut lan = lan_try("k7m2xq9d", None);
         let records = vec![found(dead_port, &key), found(port, &key), found(dead_port, &key)];
-        assert_eq!(lan.peers_of(&records).len(), 2, "each place once");
+        assert_eq!(lan.peers_of(&records, &lan.credentials).len(), 2, "each place once");
         lan.search = Some(tokio::spawn(async move { records }));
         let started = std::time::Instant::now();
         let (conn, _, _, info) = lan.connect(&viewer_id, None).await.unwrap().unwrap();

@@ -337,18 +337,31 @@ pub async fn viewer_exchange_with(
     let no_password = password.is_empty();
     // PBKDF2 takes a fraction of a second each: off the runtime's threads.
     let password = password.to_string();
-    let salts: Vec<(Vec<u8>, u32, bool)> =
-        secrets.iter().map(|s| (s.salt.clone(), s.iterations, s.resume)).collect();
+    // The password goes into one plain secret only, the first: a computer offers
+    // one (its temporary password, first), so each more one would only be
+    // another guess at the password for a device announcing itself as the
+    // computer with its own key (the others get a random input below).
+    let first_plain = secrets.iter().position(|s| !s.resume && s.salt.is_empty());
+    let salts: Vec<(Vec<u8>, u32, bool, bool)> = secrets
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let plain_more = !s.resume && s.salt.is_empty() && Some(i) != first_plain;
+            (s.salt.clone(), s.iterations, s.resume, plain_more)
+        })
+        .collect();
     let inputs: Vec<Option<Vec<u8>>> = tokio::task::spawn_blocking(move || {
         salts
             .iter()
-            .map(|(salt, iterations, is_resume)| match (*is_resume, salt.is_empty()) {
+            .map(|(salt, iterations, is_resume, plain_more)| match (*is_resume, salt.is_empty()) {
                 // Without a token: a random input below, as for a secret it cannot derive.
                 (true, _) => resume.clone(),
                 // No password (a token alone): never "" as a secret, which anyone
                 // on the network could offer and prove (an impostor). A random
                 // input below instead.
                 (false, _) if no_password => None,
+                // A plain secret after the first: a random input below.
+                (false, true) if *plain_more => None,
                 (false, true) => Some(password.as_bytes().to_vec()),
                 (false, false) => nuvira_secret::derive(&password, salt, *iterations).map(|k| k.to_vec()),
             })
@@ -389,6 +402,13 @@ pub async fn viewer_exchange_with(
     let found = keys.iter().zip(&macs).zip(&secrets).position(|((k, tag), s)| {
         (s.resume || !no_password) && k.as_ref().is_some_and(|k| mac_ok(k, AGENT_SIDE, &exporter, tag))
     });
+    // The index of the secret that matched stays in `LanFinish`: the agent (also
+    // of 0.99.17) checks the viewer's confirmation with that secret's key only.
+    // It tells a device that guessed several passwords which guess was right,
+    // but a match itself already shows (the exchange goes on), and the guesses
+    // with the password are one plain secret and the derived ones (see
+    // `first_plain` above); the viewer dials only the key it knows for the
+    // computer when that is announced (`LanTry` in the viewer).
     // Answered also when nothing matched, so that the computer counts a wrong
     // password; its verdict is then not trusted (it proved nothing), only read.
     let finish = match found {
@@ -591,6 +611,34 @@ mod tests {
                 exchange_with(&impostor, &viewer, key, offer, "", Some(&token)).await.unwrap();
             assert_eq!((proved, verdict), (None, Err(String::new())));
         }
+    }
+
+    /// A device announcing itself as the computer with its own key offers
+    /// several plain secrets, each a guess at the password: only the first one
+    /// gets the password, so a guess in another place never matches (one guess
+    /// per exchange instead of up to [`MAX_SECRETS`]). The real computer offers
+    /// its temporary password first and is not affected.
+    #[tokio::test]
+    async fn only_the_first_plain_secret_gets_the_password() {
+        let (impostor, viewer) = (identity("impostor-guesses"), identity("viewer-guesses"));
+        let key = *impostor.public_key();
+        let guesses = |at: usize| {
+            let mut offer: Vec<AgentSecret> =
+                (0..MAX_SECRETS).map(|i| AgentSecret::Plain(format!("guess-{i}"))).collect();
+            offer[at] = AgentSecret::Plain("k7m2xq9d".into());
+            offer
+        };
+        for at in 1..MAX_SECRETS {
+            let (proved, verdict) = exchange(&impostor, &viewer, key, guesses(at), "k7m2xq9d").await.unwrap();
+            assert_eq!((proved, verdict), (None, Err(String::new())), "guess at {at}");
+        }
+        let (proved, verdict) = exchange(&impostor, &viewer, key, guesses(0), "k7m2xq9d").await.unwrap();
+        assert_eq!((proved, verdict), (Some(0), Ok(())), "the first plain secret");
+        // After a derived one, the first plain one still counts.
+        let mut offer = secrets();
+        offer.reverse();
+        let (proved, verdict) = exchange(&impostor, &viewer, key, offer, "k7m2xq9d").await.unwrap();
+        assert_eq!((proved, verdict), (Some(1), Ok(())));
     }
 
     /// An impostor on the network announces its own key, takes the viewer's
