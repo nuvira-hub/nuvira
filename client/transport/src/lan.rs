@@ -39,23 +39,27 @@ const STEP: Duration = Duration::from_secs(15);
 const EXPORTER_LABEL: &[u8] = b"nuvira lan pake";
 const VIEWER_SIDE: &[u8] = b"nuvira-viewer";
 const AGENT_SIDE: &[u8] = b"nuvira-agent";
-/// What the secret of a reconnection token is derived with ([`resume_secret`]).
-const RESUME_LABEL: &[u8] = b"nuvira lan resume v1";
+/// What the secret of a reconnection token is derived with ([`resume_secret_of_token`]).
+const RESUME_LABEL: &[u8] = b"nuvira lan resume v2";
 
-/// The secret proven with SPAKE2 for a reconnection token, from the token's
-/// SHA-256 in hexadecimal (all the agent keeps of it): HMAC-SHA256 with that as
-/// the key, of [`RESUME_LABEL`]. The token is 256 random bits, so the secret
-/// cannot be guessed; proving it opens only the exchange, the session itself
-/// still wants the token (`Auth.resume`), checked by the agent.
-pub fn resume_secret(token_hash: &str) -> Vec<u8> {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, token_hash.as_bytes());
-    hmac::sign(&key, RESUME_LABEL).as_ref().to_vec()
-}
+/// What the viewer's side of the exchange answers, without proving anything, when
+/// it has no password and the computer does not offer the secret of its token
+/// (an agent of 0.99.17 or before, one that does not keep its lost session, an
+/// impostor): the exchange is left before the proof, so no agent counts it as a
+/// wrong password. Not a refusal for good: an agent that takes over may offer
+/// the secret a moment later.
+pub const NOTHING_TO_PROVE: &str = "@agent.reconnect_expired";
 
-/// [`resume_secret`] of `token` itself (the viewer's side).
+/// The secret proven with SPAKE2 for a reconnection token: HMAC-SHA256 keyed
+/// with the token itself, of [`RESUME_LABEL`]. The agent computes it when it
+/// issues the token and keeps it next to the token's SHA-256 (which checks the
+/// token, `Auth.resume`): neither gives the other, so the hash alone (in the
+/// Windows handover file) proves nothing on the local network, and this secret
+/// alone does not open a session. The token is 256 random bits, so the secret
+/// cannot be guessed.
 pub fn resume_secret_of_token(token: &str) -> Vec<u8> {
-    let hash = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
-    resume_secret(&nuvira_secret::hex(hash.as_ref()))
+    let key = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
+    hmac::sign(&key, RESUME_LABEL).as_ref().to_vec()
 }
 
 /// The agent's listener: QUIC on a port of its own (dual stack where the system
@@ -175,7 +179,7 @@ pub enum AgentSecret {
     /// A permanent password's PBKDF2 key, with its salt and iterations.
     Derived { salt: Vec<u8>, iterations: u32, key: Vec<u8> },
     /// The secret of the reconnection token of the session this viewer lost
-    /// ([`resume_secret`]), offered only to its device key (`LanHello.resume`).
+    /// ([`resume_secret_of_token`]), offered only to its device key (`LanHello.resume`).
     Resume(Vec<u8>),
 }
 
@@ -325,6 +329,12 @@ pub async fn viewer_exchange_with(
     if secrets.is_empty() || secrets.len() > MAX_SECRETS {
         bail!("the computer offered {} passwords", secrets.len());
     }
+    // Without a password only the secret of a token can be proven: a computer that
+    // does not offer one is left before the proof (not a wrong password to it).
+    if password.is_empty() && !(resume.is_some() && secrets.iter().any(|s| s.resume)) {
+        return Ok(Err(NOTHING_TO_PROVE.into()));
+    }
+    let no_password = password.is_empty();
     // PBKDF2 takes a fraction of a second each: off the runtime's threads.
     let password = password.to_string();
     let salts: Vec<(Vec<u8>, u32, bool)> =
@@ -335,6 +345,10 @@ pub async fn viewer_exchange_with(
             .map(|(salt, iterations, is_resume)| match (*is_resume, salt.is_empty()) {
                 // Without a token: a random input below, as for a secret it cannot derive.
                 (true, _) => resume.clone(),
+                // No password (a token alone): never "" as a secret, which anyone
+                // on the network could offer and prove (an impostor). A random
+                // input below instead.
+                (false, _) if no_password => None,
                 (false, true) => Some(password.as_bytes().to_vec()),
                 (false, false) => nuvira_secret::derive(&password, salt, *iterations).map(|k| k.to_vec()),
             })
@@ -370,10 +384,11 @@ pub async fn viewer_exchange_with(
         bail!("expected the computer's confirmation")
     };
     let exporter = exporter(conn)?;
-    let found = keys
-        .iter()
-        .zip(&macs)
-        .position(|(k, tag)| k.as_ref().is_some_and(|k| mac_ok(k, AGENT_SIDE, &exporter, tag)));
+    // Without a password only a token's secret counts (the inputs of the others
+    // are random anyway).
+    let found = keys.iter().zip(&macs).zip(&secrets).position(|((k, tag), s)| {
+        (s.resume || !no_password) && k.as_ref().is_some_and(|k| mac_ok(k, AGENT_SIDE, &exporter, tag))
+    });
     // Answered also when nothing matched, so that the computer counts a wrong
     // password; its verdict is then not trusted (it proved nothing), only read.
     let finish = match found {
@@ -437,6 +452,10 @@ mod tests {
         exchange_with(agent, viewer, announced, secrets, password, None).await
     }
 
+    /// What [`exchange_with`] gives for the agent's side when the viewer left the
+    /// exchange before its proof (nothing proven, nothing counted).
+    const LEFT: Option<usize> = Some(usize::MAX);
+
     /// [`exchange`], the viewer holding reconnection token `token`.
     async fn exchange_with(
         agent: &Identity,
@@ -455,7 +474,10 @@ mod tests {
             let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
             let hello = receive_hello(&mut rx).await?;
             assert_eq!(hello.viewer_id, "123456789");
-            let proved = agent_exchange(&conn, &mut tx, &mut rx, &secrets).await?;
+            // The viewer may leave before its proof ([`NOTHING_TO_PROVE`]).
+            let Ok(proved) = agent_exchange(&conn, &mut tx, &mut rx, &secrets).await else {
+                return anyhow::Ok(LEFT);
+            };
             let verdict = proved.map(|_| ()).ok_or_else(|| "@agent.wrong_password".to_string());
             send_result(&mut tx, verdict).await?;
             let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
@@ -496,20 +518,27 @@ mod tests {
         assert_eq!((proved, verdict), (None, Err(String::new())));
     }
 
-    /// The secret of a reconnection token: the agent derives it from the token's
-    /// hash, the viewer from the token; it proves the exchange with a password
-    /// that is no longer right (another agent's temporary one), a wrong token
-    /// proves nothing, and a viewer without the token still proves its password.
+    /// The secret of a reconnection token: the agent keeps it from when it issued
+    /// the token, the viewer derives it from the token; it proves the exchange
+    /// with a password that is no longer right (another agent's temporary one),
+    /// a wrong token proves nothing, and a viewer without the token still proves
+    /// its password. It is not derived from the hash the agent checks the token
+    /// with (finding 3 of the review of 2026-12-18).
     #[tokio::test]
     async fn the_token_of_a_lost_session_proves_both_sides() {
         let (agent, viewer) = (identity("agent-resume"), identity("viewer-resume"));
         let key = *agent.public_key();
         let token = "5f".repeat(32);
         let hash = nuvira_secret::hex(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref());
-        assert_eq!(resume_secret(&hash), resume_secret_of_token(&token));
+        let secret = resume_secret_of_token(&token);
+        assert_ne!(
+            secret,
+            hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, hash.as_bytes()), RESUME_LABEL).as_ref()
+        );
+        assert_ne!(secret, hash.as_bytes());
         let with_token = || {
             let mut s = secrets();
-            s.push(AgentSecret::Resume(resume_secret(&hash)));
+            s.push(AgentSecret::Resume(secret.clone()));
             s
         };
         let (proved, verdict) =
@@ -521,6 +550,47 @@ mod tests {
         assert_eq!((proved, verdict), (None, Err(String::new())));
         let (proved, verdict) = exchange(&agent, &viewer, key, with_token(), "k7m2xq9d").await.unwrap();
         assert_eq!((proved, verdict), (Some(0), Ok(())));
+        // The token alone (no password: a session let in with a support ticket).
+        let (proved, verdict) =
+            exchange_with(&agent, &viewer, key, with_token(), "", Some(&token)).await.unwrap();
+        assert_eq!((proved, verdict), (Some(2), Ok(())));
+    }
+
+    /// A viewer without a password (only a token) against a device that announces
+    /// itself as the computer with its own key and offers the empty password (or
+    /// something marked as a token's secret): it never gets in. With nothing
+    /// marked as a token's secret the viewer leaves before its proof (no
+    /// wrong password counted anywhere); otherwise nothing matches, also where
+    /// the agent offers "" and the viewer has "" (finding 1 of the review of
+    /// 2026-12-18: "" was used as the SPAKE2 input of every plain secret).
+    #[tokio::test]
+    async fn an_impostor_offering_the_empty_password_gets_nowhere() {
+        let (impostor, viewer) = (identity("impostor-empty"), identity("viewer-empty"));
+        let key = *impostor.public_key();
+        let token = "7e".repeat(32);
+        let empty = || {
+            let d = nuvira_secret::derived(&nuvira_secret::hash("")).unwrap();
+            vec![
+                AgentSecret::Plain(String::new()),
+                AgentSecret::Derived { salt: d.salt, iterations: d.iterations, key: d.key },
+            ]
+        };
+        // Nothing marked as a token's secret: left before the proof.
+        let (proved, verdict) =
+            exchange_with(&impostor, &viewer, key, empty(), "", Some(&token)).await.unwrap();
+        assert_eq!((proved, verdict), (LEFT, Err(NOTHING_TO_PROVE.into())));
+        // Without a token either.
+        let (proved, verdict) = exchange(&impostor, &viewer, key, empty(), "").await.unwrap();
+        assert_eq!((proved, verdict), (LEFT, Err(NOTHING_TO_PROVE.into())));
+        // A token's secret it cannot know (also "" as one): nothing proven, and
+        // "" offered as a password no longer matches the viewer's empty one.
+        for fake in [Vec::new(), b"guess".to_vec()] {
+            let mut offer = empty();
+            offer.push(AgentSecret::Resume(fake));
+            let (proved, verdict) =
+                exchange_with(&impostor, &viewer, key, offer, "", Some(&token)).await.unwrap();
+            assert_eq!((proved, verdict), (None, Err(String::new())));
+        }
     }
 
     /// An impostor on the network announces its own key, takes the viewer's

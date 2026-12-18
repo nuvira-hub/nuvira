@@ -101,6 +101,9 @@ pub(crate) struct LocalViewer {
     /// Wrong passwords are counted under this (the viewer's key).
     pub(crate) guess_key: String,
     pub(crate) verified: bool,
+    /// The viewer takes reconnection tokens on the local network
+    /// (`LanHello.takes_tokens`, after 0.99.17): only then is it given one.
+    pub(crate) takes_tokens: bool,
 }
 
 /// A gate dropped with its claim still on (its session over) frees the computer.
@@ -137,9 +140,15 @@ impl Gate<'_> {
     /// (`ResumeToken`, see `resume`): a first viewer that does it
     /// (`Hello.auto_reconnect`), whose device key is known (the server's word,
     /// or proven by the TLS handshake of a direct connection on the local
-    /// network).
+    /// network). On the local network only to a viewer that says it takes one
+    /// there (`LanHello.takes_tokens`): a viewer of 0.99.17 would reconnect
+    /// after a reset without `Hello.reopen`, so that a session the person at the
+    /// PC ended would come back with a permanent password.
     pub(crate) fn gives_resume_token(&self) -> bool {
-        !self.request.join && self.auto_reconnect.load(Ordering::Relaxed) && self.viewer_key.is_some()
+        !self.request.join
+            && self.auto_reconnect.load(Ordering::Relaxed)
+            && self.viewer_key.is_some()
+            && self.local.as_ref().is_none_or(|l| l.takes_tokens)
     }
 
     pub(crate) fn first_access(&self) -> &'static str {
@@ -1139,7 +1148,8 @@ pub(crate) mod gate_characterisation {
         verified: bool,
     ) -> Gate<'a> {
         let mut g = gate(ctx, request, access, "lan-1");
-        g.local = Some(LocalViewer { guess_key: format!("lan:{}", nuvira_secret::hex(&key)), verified });
+        let guess_key = format!("lan:{}", nuvira_secret::hex(&key));
+        g.local = Some(LocalViewer { guess_key, verified, takes_tokens: true });
         g.viewer_key = Some(key);
         g
     }
@@ -1166,6 +1176,12 @@ pub(crate) mod gate_characterisation {
         let g = lan_gate(&f.ctx, &joined, &access, VIEWER_KEY, false);
         g.auto_reconnect.store(true, Ordering::Relaxed);
         assert!(!g.gives_resume_token(), "not to a guest");
+        drop(g);
+        // Not to a viewer of 0.99.17 (it does not say it takes tokens there).
+        let mut g = lan_gate(&f.ctx, &req, &access, VIEWER_KEY, false);
+        g.auto_reconnect.store(true, Ordering::Relaxed);
+        g.local.as_mut().unwrap().takes_tokens = false;
+        assert!(!g.gives_resume_token(), "a viewer of 0.99.17");
         drop(g);
         let lost = |f: &Fixture, age: Duration| {
             let (_switches, off) = switches::channel();

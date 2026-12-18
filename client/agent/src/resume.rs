@@ -12,7 +12,8 @@
 //!
 //! One record at a time: the computer has one first viewer. The token is 32
 //! random bytes (256 bits), compared in constant time, never logged; only its
-//! SHA-256 is kept.
+//! SHA-256 is kept, and apart from it the secret the viewer proves with it on the
+//! local network (`nuvira_transport::lan::resume_secret_of_token`).
 //!
 //! Windows: the service's agent that leaves because the person signs out (or the
 //! sign-in screen's, because someone signed in) hands its record over to the
@@ -67,6 +68,11 @@ struct Entry {
     viewer_key: [u8; 32],
     /// SHA-256 of the token, in hexadecimal.
     token_hash: String,
+    /// The SPAKE2 secret of the token on the local network
+    /// (`nuvira_transport::lan::resume_secret_of_token`), kept apart from the
+    /// hash: neither gives the other. `None` from a record of an agent before
+    /// it (not offered on the local network then).
+    lan_secret: Option<Vec<u8>>,
     access: &'static str,
     profile_off: u16,
     /// What the person at the PC switches off: read at the loss.
@@ -122,6 +128,7 @@ impl Resumes {
             viewer_id: viewer_id.to_string(),
             viewer_key,
             token_hash: token_hash(&token),
+            lan_secret: Some(nuvira_transport::lan::resume_secret_of_token(&token)),
             access,
             profile_off,
             off: Some(off),
@@ -176,7 +183,7 @@ impl Resumes {
         let age = now.saturating_duration_since(at);
         let Some(lost_at) = wall.checked_sub(age).filter(|_| age < RESUME_VALID) else { return false };
         let lost_ms = lost_at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        let record = serde_json::json!({
+        let mut record = serde_json::json!({
             "session_id": entry.session_id,
             "viewer_id": entry.viewer_id,
             "viewer_key": nuvira_secret::hex(&entry.viewer_key),
@@ -186,6 +193,10 @@ impl Resumes {
             "off": off,
             "lost_unix_ms": lost_ms,
         });
+        // Added after 0.99.17 (an agent before ignores it).
+        if let Some(secret) = &entry.lan_secret {
+            record["lan_secret"] = nuvira_secret::hex(secret).into();
+        }
         std::fs::write(&path, record.to_string()).is_ok()
     }
 
@@ -228,6 +239,7 @@ impl Resumes {
                     viewer_id: text("viewer_id")?,
                     viewer_key: key,
                     token_hash: text("token_hash")?,
+                    lan_secret: text("lan_secret").and_then(|t| nuvira_secret::unhex(&t)),
                     access: ACCESSES.iter().copied().find(|a| *a == access)?,
                     profile_off: u16::try_from(number("profile_off")?).ok()?,
                     off: None,
@@ -250,8 +262,8 @@ impl Resumes {
         let (at, _) = entry.lost?;
         let same_key =
             crate::same_secret(&nuvira_secret::hex(viewer_key), &nuvira_secret::hex(&entry.viewer_key));
-        (same_key && now.saturating_duration_since(at) < RESUME_VALID)
-            .then(|| nuvira_transport::lan::resume_secret(&entry.token_hash))
+        let secret = entry.lan_secret.as_ref()?;
+        (same_key && now.saturating_duration_since(at) < RESUME_VALID).then(|| secret.clone())
     }
 
     /// Whether `viewer_id`'s own session is the one in progress, its end not
@@ -426,6 +438,35 @@ mod tests {
         assert_eq!(next.lan_secret(&KEY, Instant::now()), Some(secret));
         assert!(next.take("111", Some(&KEY), &token, Instant::now()).is_ok());
         assert_eq!(next.lan_secret(&KEY, Instant::now()), None, "used");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The handover file keeps the token's hash (to check the token) and the
+    /// secret for the local network apart: the hash is no SPAKE2 credential
+    /// (review of 2026-12-18, finding 3). A record of an agent before, without
+    /// the secret, still reopens the session through the server, and offers
+    /// nothing on the local network.
+    #[test]
+    fn the_handover_file_keeps_the_hash_and_the_lan_secret_apart() {
+        let r = Resumes::default();
+        let (token, _switches) = issued(&r);
+        let t0 = Instant::now();
+        assert!(r.lost_now(t0));
+        let dir = handover_dir("lan-secret-apart");
+        assert!(r.hand_over(&dir, t0, SystemTime::now()));
+        let text = std::fs::read_to_string(dir.join(HANDOVER_FILE)).unwrap();
+        let mut record: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let hash = record["token_hash"].as_str().unwrap().to_string();
+        let secret = nuvira_transport::lan::resume_secret_of_token(&token);
+        assert_eq!(record["lan_secret"].as_str(), Some(nuvira_secret::hex(&secret).as_str()));
+        assert_ne!(nuvira_transport::lan::resume_secret_of_token(&hash), secret, "not from the hash");
+        assert!(!text.contains(&token), "never the token itself");
+        // As an agent of 0.99.17 writes it.
+        record.as_object_mut().unwrap().remove("lan_secret");
+        std::fs::write(dir.join(HANDOVER_FILE), record.to_string()).unwrap();
+        let next = Resumes::taken_over(&dir, Instant::now(), SystemTime::now());
+        assert_eq!(next.lan_secret(&KEY, Instant::now()), None);
+        assert!(next.take("111", Some(&KEY), &token, Instant::now()).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

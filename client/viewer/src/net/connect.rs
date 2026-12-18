@@ -27,6 +27,10 @@ pub(super) struct PathInfo {
     /// The places the computer was announced at while it was reached there: the
     /// agent announces only its usual port ([`LanMemory::remember`]).
     pub(super) lan_announced: Vec<LanPeer>,
+    /// The agent's device key (the server's word, or the one proven on the local
+    /// network): a reconnection with a token proves the token there only to this
+    /// key ([`LanResume`]).
+    pub(super) agent_key: Option<[u8; 32]>,
 }
 
 /// Where a computer was reached on the local network without the server: its
@@ -47,7 +51,24 @@ pub(crate) struct LanPeer {
 /// the usual one by search 2.4 s later (LAB 2026-12-18). Shared by the clones
 /// of a [`Target`], so it lasts as long as the window.
 #[derive(Clone, Default)]
-pub struct LanMemory(Arc<Mutex<Vec<LanPeer>>>, Arc<Mutex<Option<std::time::Instant>>>);
+pub struct LanMemory(Arc<Mutex<Vec<LanPeer>>>, Arc<Mutex<Option<std::time::Instant>>>, Arc<Mutex<LanResume>>);
+
+/// What a window's reconnection with a token may do on the local network
+/// (review of 2026-12-18, findings 1 and 2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LanResume {
+    /// The device key of the agent of the session opened last (the one lost):
+    /// the token's secret is proven only to it, and without a password only it
+    /// is dialed. A device announcing the computer's ID with another key (an
+    /// impostor) is not trusted on the token's account.
+    agent_key: Option<[u8; 32]>,
+    /// While reconnecting with a token, the password was refused on the local
+    /// network ("nothing matched"): it is not tried there again until a
+    /// connection opens, only the token (no wrong password to the agent). Each
+    /// wrong one counts there: 5 locked the window's key, 20 in 10 minutes the
+    /// computer to new viewers.
+    password_refused: bool,
+}
 
 /// Places of the computer on the local network a window remembers.
 const LAN_REMEMBERED: usize = 3;
@@ -82,7 +103,8 @@ impl LanMemory {
     /// A connection was opened: `reached` where on the local network (`None`:
     /// through the server, the places are forgotten), `announced` the places the
     /// computer was announced at meanwhile.
-    fn remember(&self, reached: Option<&LanPeer>, announced: &[LanPeer]) {
+    fn remember(&self, reached: Option<&LanPeer>, announced: &[LanPeer], agent_key: Option<[u8; 32]>) {
+        *self.2.lock().unwrap_or_else(|e| e.into_inner()) = LanResume { agent_key, password_refused: false };
         let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let places = remembered_places(&held, reached, announced);
         if *held != places {
@@ -139,6 +161,7 @@ pub(super) async fn open_connection(
                 credentials: None,
                 lan: None,
                 lan_announced: Vec::new(),
+                agent_key: None,
             };
             Ok((nuvira_transport::connect(addr, fingerprint).await?, true, None, info))
         }
@@ -180,8 +203,14 @@ pub(super) async fn open_connection(
             // The computer may also be announced on the local network: reached there
             // directly when the server does not answer (docs/49-lan-discovery.md),
             // or first when this window last reached it there.
-            let mut lan =
-                LanTry::start(expected.as_ref(), &device_id, password, &identity_path, memory.get());
+            let mut lan = LanTry::start(
+                expected.as_ref(),
+                &device_id,
+                password,
+                &identity_path,
+                memory.get(),
+                memory.2.clone(),
+            );
             let via_server = async {
                 let name = nuvira_transport::device_name();
                 // The viewer receives no connections: several session windows can coexist.
@@ -299,6 +328,7 @@ pub(super) async fn open_connection(
                     credentials,
                     lan: None,
                     lan_announced: Vec::new(),
+                    agent_key: Some(route.peer_public_key),
                 };
                 anyhow::Ok((conn, path == p2p::Path::Direct, upload, info))
             };
@@ -365,7 +395,7 @@ pub(super) async fn open_connection(
             };
             // Remembered for this window's next reconnection.
             if let Ok((_, _, _, info)) = &opened {
-                memory.remember(info.lan.as_ref(), &info.lan_announced);
+                memory.remember(info.lan.as_ref(), &info.lan_announced, info.agent_key);
             }
             opened
         }
@@ -424,6 +454,26 @@ struct LanCredentials {
     password: String,
     own_id: String,
     resume: Option<Vec<u8>>,
+    /// The only device key `resume` is proven to ([`LanResume::agent_key`]).
+    resume_key: Option<[u8; 32]>,
+}
+
+impl LanCredentials {
+    /// The secret of the token for the computer at `peer`: only for the key of
+    /// the session lost.
+    fn resume_for(&self, peer: &LanPeer) -> Option<Vec<u8>> {
+        self.resume.clone().filter(|_| self.resume_key == Some(peer.key))
+    }
+
+    /// The same without the password: the token alone.
+    fn token_only(&self) -> Self {
+        LanCredentials {
+            password: String::new(),
+            own_id: self.own_id.clone(),
+            resume: self.resume.clone(),
+            resume_key: self.resume_key,
+        }
+    }
 }
 
 /// The token of a session lost a moment ago in `password` ([`crate::RESUME_TOKEN`]).
@@ -458,6 +508,8 @@ struct LanTry {
     /// A reconnection with a token: an agent of 0.99.17 or before takes it only
     /// through the server, so a refusal on the local network decides nothing.
     resuming: bool,
+    /// The window's [`LanResume`], shared with its next attempts.
+    resume_state: Arc<Mutex<LanResume>>,
 }
 
 impl LanTry {
@@ -467,8 +519,9 @@ impl LanTry {
         password: Option<&str>,
         identity: &std::path::Path,
         remembered: Vec<LanPeer>,
+        resume_state: Arc<Mutex<LanResume>>,
     ) -> Self {
-        let mut lan = Self::new(expected, device_id, password, identity, remembered);
+        let mut lan = Self::new(expected, device_id, password, identity, remembered, resume_state);
         // The usual search, for when the server does not answer; reconnecting to
         // where it was reached last, `fast` searches by itself.
         if lan.usable() && lan.remembered.is_empty() {
@@ -490,23 +543,60 @@ impl LanTry {
         password: Option<&str>,
         identity: &std::path::Path,
         mut remembered: Vec<LanPeer>,
+        resume_state: Arc<Mutex<LanResume>>,
     ) -> Self {
         let tag = expected.map(|f| nuvira_discovery::server_tag(f)).unwrap_or_default();
         let resuming = password.is_some_and(|p| p.starts_with(crate::RESUME_TOKEN));
+        let state = *resume_state.lock().unwrap_or_else(|e| e.into_inner());
         // Only by ID (not an alias), for a server already known, with a password (a
         // support ticket or a hand-over token need the server).
         let token = password.and_then(resume_token);
         let password = password.and_then(lan_password).unwrap_or_default().to_string();
         let usable = !tag.is_empty() && nuvira_discovery::valid_id(device_id);
-        // Not usable: as without a password.
-        let password = if usable { password } else { String::new() };
-        // The token's secret, for an agent that takes it on the local network too.
-        let resume = token.filter(|_| usable).map(nuvira_transport::lan::resume_secret_of_token);
-        if password.is_empty() && resume.is_none() {
-            remembered.clear();
+        // Not usable: as without a password; refused there already while
+        // reconnecting: not tried again there ([`LanResume::password_refused`]).
+        let password = match usable && !(resuming && state.password_refused) {
+            true => password,
+            false => String::new(),
+        };
+        // The token's secret, for an agent that takes it on the local network too,
+        // only that of the session lost (its device key known).
+        let resume = token
+            .filter(|_| usable && state.agent_key.is_some())
+            .map(nuvira_transport::lan::resume_secret_of_token);
+        if password.is_empty() {
+            // The token alone: only where the session lost was.
+            remembered.retain(|p| resume.is_some() && Some(p.key) == state.agent_key);
         }
-        let credentials = Arc::new(LanCredentials { own_id: own_id(identity, &tag), password, resume });
-        LanTry { search: None, tag, device_id: device_id.to_string(), credentials, remembered, resuming }
+        let credentials = Arc::new(LanCredentials {
+            own_id: own_id(identity, &tag),
+            password,
+            resume,
+            resume_key: state.agent_key,
+        });
+        LanTry {
+            search: None,
+            tag,
+            device_id: device_id.to_string(),
+            credentials,
+            remembered,
+            resuming,
+            resume_state,
+        }
+    }
+
+    /// Nothing matched on the local network while reconnecting with a token and
+    /// a password (`refused` is [`decisive`]): the password is not tried there
+    /// again until a connection opens, only the token; `None` when the token
+    /// cannot be proven there either (nothing more to try on the local network).
+    fn password_refused(&self, credentials: &LanCredentials) -> Option<Arc<LanCredentials>> {
+        if !self.resuming || credentials.password.is_empty() {
+            return None;
+        }
+        self.resume_state.lock().unwrap_or_else(|e| e.into_inner()).password_refused = true;
+        info!("the password was refused on the local network: only the token is tried there now");
+        let token_only = credentials.token_only();
+        token_only.resume.is_some().then(|| Arc::new(token_only))
     }
 
     /// The window last reached the computer on the local network: [`LanTry::fast`]
@@ -532,6 +622,13 @@ impl LanTry {
             return None;
         }
         let key = found.key_bytes()?;
+        // The token alone proves nothing to another key: not dialed.
+        let credentials = &self.credentials;
+        if credentials.password.is_empty()
+            && (credentials.resume.is_none() || Some(key) != credentials.resume_key)
+        {
+            return None;
+        }
         let addrs = found.addrs.iter().map(|a| SocketAddr::from((*a, found.port))).collect::<Vec<_>>();
         (!addrs.is_empty()).then_some(LanPeer { addrs, key })
     }
@@ -586,6 +683,10 @@ impl LanTry {
                     Err(e) => tracing::debug!("attempt on the local network interrupted: {e}"),
                 }
             }
+            if refused.is_some() {
+                // Not tried with the password again while reconnecting.
+                self.password_refused(&self.credentials);
+            }
             Err(refused
                 .or(failed)
                 .unwrap_or_else(|| anyhow::anyhow!("the computer did not answer on the local network")))
@@ -633,6 +734,9 @@ impl LanTry {
         let mut next_scan = None;
         let mut refused: Option<anyhow::Error> = None;
         let mut failed: Option<anyhow::Error> = None;
+        // What the attempts prove: the token alone once the password was refused
+        // while reconnecting ([`LanTry::password_refused`]).
+        let mut credentials = self.credentials.clone();
         // An attempt was answered ([`Place::drop_unheard_if_heard`]).
         let wake = Arc::new(tokio::sync::Notify::new());
         loop {
@@ -673,7 +777,7 @@ impl LanTry {
                         answered: Some(place.answered.clone()),
                         heard: Some(on_heard),
                     };
-                    let (credentials, peer) = (self.credentials.clone(), place.peer.clone());
+                    let (credentials, peer) = (credentials.clone(), place.peer.clone());
                     let abort = attempts.spawn(async move { (i, direct(dial, credentials, peer).await) });
                     place.dialed(now, Attempt { id: abort.id(), abort, heard, started: now });
                 }
@@ -701,6 +805,33 @@ impl LanTry {
                             info!(addrs = ?place.peer.addrs, "refused on the local network: {e:#}");
                             place.refused = true;
                             refused = Some(e);
+                        } else if decisive(&e) {
+                            // Reconnecting with a token: nothing matched. Each wrong
+                            // password counts at the agent, so it is not tried again:
+                            // the token alone from now on, where it can be proven
+                            // (free for the agent: no password at stake); a place
+                            // that refused the token alone too is left.
+                            info!(addrs = ?place.peer.addrs, "refused on the local network while reconnecting: {e:#}");
+                            place.failed = Some(tokio::time::Instant::now());
+                            match self.password_refused(&credentials) {
+                                Some(token_only) => credentials = token_only,
+                                None => place.refused = true,
+                            }
+                            failed = Some(e);
+                            if credentials.password.is_empty() {
+                                for place in &mut places {
+                                    // The attempts still under way with the password
+                                    // stop (left before their proof: not counted).
+                                    for attempt in place.live.drain(..) {
+                                        attempt.abort.abort();
+                                    }
+                                    place.answered.store(false, std::sync::atomic::Ordering::Relaxed);
+                                    // The token proves nothing to another key.
+                                    if credentials.resume_for(&place.peer).is_none() {
+                                        place.refused = true;
+                                    }
+                                }
+                            }
                         } else {
                             // Silence, busy or restarting (the agent leaving there):
                             // as if nobody answered yet.
@@ -935,6 +1066,12 @@ struct Dial {
 async fn direct(dial: Dial, credentials: Arc<LanCredentials>, peer: LanPeer) -> Result<Opened> {
     use nuvira_transport::lan;
     let Dial { identity, dialer, answered, heard } = dial;
+    // The token's secret only to the key of the session lost; without a password
+    // nothing else could be proven: such a place is not even dialed.
+    let resume = credentials.resume_for(&peer);
+    if credentials.password.is_empty() && resume.is_none() {
+        bail!("nothing to prove to the device at {:?} on the local network", peer.addrs);
+    }
     let dialer = match dialer {
         Some(dialer) => dialer,
         None => Arc::new(lan::Dialer::new(&identity, peer.key)?),
@@ -950,10 +1087,12 @@ async fn direct(dial: Dial, credentials: Arc<LanCredentials>, peer: LanPeer) -> 
         viewer_id: credentials.own_id.clone(),
         viewer_name: nuvira_transport::device_name(),
         app_version: env!("CARGO_PKG_VERSION").into(),
-        resume: credentials.resume.is_some(),
+        resume: resume.is_some(),
+        takes_tokens: true,
+        no_password: credentials.password.is_empty(),
     };
     lan::send_hello(&mut tx, hello).await?;
-    let (password, resume) = (&credentials.password, credentials.resume.clone());
+    let password = &credentials.password;
     if let Err(message) = lan::viewer_exchange_with(&conn, &mut tx, &mut rx, password, resume).await? {
         conn.close(0u32.into(), b"refused");
         // Its own session there is still closing (this window, or the one before
@@ -972,6 +1111,7 @@ async fn direct(dial: Dial, credentials: Arc<LanCredentials>, peer: LanPeer) -> 
         path: "lan",
         session_id: None,
         credentials: None,
+        agent_key: Some(peer.key),
         lan: Some(peer),
         lan_announced: Vec::new(),
     };
@@ -1292,9 +1432,15 @@ mod tests {
     }
 
     fn lan_try(password: &str, remembered: Option<LanPeer>) -> LanTry {
+        // The session lost was there.
+        let state = LanResume { agent_key: remembered.as_ref().map(|p| p.key), password_refused: false };
+        lan_try_in(password, remembered, Arc::new(Mutex::new(state)))
+    }
+
+    fn lan_try_in(password: &str, remembered: Option<LanPeer>, state: Arc<Mutex<LanResume>>) -> LanTry {
         let path =
             std::env::temp_dir().join(format!("nuvira-lanfast-{}-none/viewer.key", std::process::id()));
-        LanTry::new(Some(&SERVER), ID, Some(password), &path, remembered.into_iter().collect())
+        LanTry::new(Some(&SERVER), ID, Some(password), &path, remembered.into_iter().collect(), state)
     }
 
     /// Only this computer's announcement with a direct port, on this server.
@@ -1335,10 +1481,27 @@ mod tests {
         assert_eq!(lan.credentials.resume, Some(nuvira_transport::lan::resume_secret_of_token("abc")));
         // An alias, or a server never met: no.
         let path = std::env::temp_dir().join("nuvira-lanfast-none.key");
-        assert!(!LanTry::new(Some(&SERVER), "alias", Some("secret"), &path, vec![peer.clone()]).first());
-        assert!(!LanTry::new(None, ID, Some("secret"), &path, vec![peer.clone()]).first());
+        assert!(
+            !LanTry::new(
+                Some(&SERVER),
+                "alias",
+                Some("secret"),
+                &path,
+                vec![peer.clone()],
+                Default::default()
+            )
+            .first()
+        );
+        assert!(
+            !LanTry::new(None, ID, Some("secret"), &path, vec![peer.clone()], Default::default()).first()
+        );
         let token = format!("{}abc\nsecret", crate::RESUME_TOKEN);
-        assert!(LanTry::new(None, ID, Some(&token), &path, vec![peer]).credentials.resume.is_none());
+        assert!(
+            LanTry::new(None, ID, Some(&token), &path, vec![peer], Default::default())
+                .credentials
+                .resume
+                .is_none()
+        );
     }
 
     /// Neither way connected: a refusal on the local network is shown, unless it
@@ -1359,10 +1522,10 @@ mod tests {
     fn the_memory_is_shared_by_the_clones() {
         let memory = LanMemory::default();
         let peer = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5000))], key: [3; 32] };
-        memory.clone().remember(Some(&peer), &[]);
+        memory.clone().remember(Some(&peer), &[], Some(peer.key));
         assert_eq!(memory.get(), vec![peer]);
         assert!(memory.remembered());
-        memory.clone().remember(None, &[]);
+        memory.clone().remember(None, &[], None);
         assert_eq!(memory.get(), Vec::new());
         assert!(!memory.remembered());
     }
@@ -1422,7 +1585,14 @@ mod tests {
         let usual = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))], key };
         let path =
             std::env::temp_dir().join(format!("nuvira-lanfast-{}-none/viewer.key", std::process::id()));
-        let lan = LanTry::new(Some(&SERVER), ID, Some("k7m2xq9d"), &path, vec![temporary, usual.clone()]);
+        let lan = LanTry::new(
+            Some(&SERVER),
+            ID,
+            Some("k7m2xq9d"),
+            &path,
+            vec![temporary, usual.clone()],
+            Default::default(),
+        );
         let started = std::time::Instant::now();
         // The searches find nothing (and take their time).
         let (conn, _, _, info) = lan
@@ -1543,6 +1713,148 @@ mod tests {
         assert!(direct);
         conn.close(0u32.into(), b"done");
         assert_eq!(agent_side.await.unwrap(), (true, Some(1)));
+    }
+
+    /// The token alone (no password: a session let in with a support ticket)
+    /// is proven only to the device key of the session lost: a device that
+    /// announces the computer's ID with another key is not dialed, a window
+    /// that does not know that key does not use the token on the local network,
+    /// and with a password every place counts as before (review of 2026-12-18,
+    /// finding 1).
+    #[test]
+    fn the_token_alone_only_to_the_key_of_the_session_lost() {
+        let (key, other) = ([3; 32], [4; 32]);
+        let peer = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5000))], key };
+        let alone = format!("{}abc\n", crate::RESUME_TOKEN);
+        let lan = lan_try(&alone, Some(peer.clone()));
+        assert!(lan.peer_of(&found(5000, &key)).is_some());
+        assert_eq!(lan.peer_of(&found(5001, &other)), None, "another key");
+        let elsewhere = LanPeer { key: other, ..peer.clone() };
+        assert_eq!(
+            lan.credentials.resume_for(&peer),
+            Some(nuvira_transport::lan::resume_secret_of_token("abc"))
+        );
+        assert_eq!(lan.credentials.resume_for(&elsewhere), None);
+        // The session lost was elsewhere (another key): not even the place remembered.
+        let state = LanResume { agent_key: Some(other), password_refused: false };
+        let lan = lan_try_in(&alone, Some(peer.clone()), Arc::new(Mutex::new(state)));
+        assert!(!lan.first());
+        // The key not known: the token is not used on the local network.
+        let lan = lan_try_in(&alone, Some(peer.clone()), Default::default());
+        assert!(!lan.first() && !lan.usable());
+        // With a password: any place, the token only to its key.
+        let with = format!("{}abc\nsecret", crate::RESUME_TOKEN);
+        let lan = lan_try(&with, Some(peer.clone()));
+        assert!(lan.peer_of(&found(5001, &other)).is_some());
+        assert_eq!(lan.credentials.resume_for(&elsewhere), None);
+    }
+
+    /// A device on the local network announcing the computer with its own key
+    /// offers the empty password to a window holding only a token: the window
+    /// does not dial it (another key), and where it did (the key of the session
+    /// lost, but no token's secret offered) it leaves before its proof, so the
+    /// device proves nothing (finding 1: "" was the SPAKE2 input, and the whole
+    /// session ran against the impostor).
+    #[tokio::test]
+    async fn an_impostor_offering_the_empty_password_is_not_used() {
+        use nuvira_transport::lan;
+        let (impostor, viewer) = (identity("impostor9"), identity("viewer9"));
+        let key = *impostor.public_key();
+        let endpoint = lan::listener(&impostor).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        let proved = Arc::new(Mutex::new(Vec::new()));
+        let seen = proved.clone();
+        let fake = tokio::spawn(async move {
+            loop {
+                let conn = accepted(&endpoint).await;
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let (send, recv) = conn.accept_bi().await.unwrap();
+                    let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+                    let _ = lan::receive_hello(&mut rx).await.unwrap();
+                    let secrets = [lan::AgentSecret::Plain(String::new())];
+                    let result = lan::agent_exchange(&conn, &mut tx, &mut rx, &secrets).await;
+                    seen.lock().unwrap().push(result.ok());
+                    let _ = lan::send_result(&mut tx, Ok(())).await;
+                });
+            }
+        });
+        let place = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))], key };
+        let alone = format!("{}{}\n", crate::RESUME_TOKEN, "ab".repeat(32));
+        // The session lost was on another key: not dialed at all.
+        let state = LanResume { agent_key: Some([5; 32]), password_refused: false };
+        let lan = lan_try_in(&alone, Some(place.clone()), Arc::new(Mutex::new(state)));
+        assert!(lan.fast(viewer.clone(), |_| async { Vec::new() }).await.is_err());
+        assert!(proved.lock().unwrap().is_empty(), "not dialed");
+        // On the same key (as if it were): left before the proof, nothing proven.
+        let credentials = Arc::new(lan_try(&alone, Some(place.clone())).credentials.as_ref().token_only());
+        let dial = Dial { identity: viewer.clone(), dialer: None, answered: None, heard: None };
+        let refused = direct(dial, credentials, place).await.err().expect("not connected");
+        assert!(refused.downcast_ref::<Denied>().is_some_and(|d| d.0 == lan::NOTHING_TO_PROVE));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(*proved.lock().unwrap(), vec![None], "the viewer left before its proof");
+        fake.abort();
+    }
+
+    /// Reconnecting with a token and a password the computer no longer takes
+    /// (an agent of 0.99.17, one on Linux or macOS after a sign-out, a token
+    /// expired): the password is tried once on the local network, then only the
+    /// token, which an agent without it never counts; also in the next attempts
+    /// of the window, until a connection opens (finding 2: 2 minutes of retries
+    /// locked the window's key and used up the computer's budget).
+    #[tokio::test]
+    async fn a_refused_password_is_tried_once_while_reconnecting() {
+        use nuvira_transport::lan;
+        let (agent_id, viewer_id) = (identity("agent10"), identity("viewer10"));
+        let key = *agent_id.public_key();
+        let endpoint = lan::listener(&agent_id).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        // Exchanges with a proof (a wrong password to count), and ones left before.
+        let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let left = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (c, l) = (counted.clone(), left.clone());
+        let agent_side = tokio::spawn(async move {
+            loop {
+                let conn = accepted(&endpoint).await;
+                let (c, l) = (c.clone(), l.clone());
+                tokio::spawn(async move {
+                    let (send, recv) = conn.accept_bi().await.unwrap();
+                    let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+                    // As an agent of 0.99.17: the flags are not read.
+                    let _ = lan::receive_hello(&mut rx).await.unwrap();
+                    let secrets = [lan::AgentSecret::Plain("new-temp-2".into())];
+                    match lan::agent_exchange(&conn, &mut tx, &mut rx, &secrets).await {
+                        Ok(_) => {
+                            c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let _ = lan::send_result(&mut tx, Err("@agent.wrong_password".into())).await;
+                            let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+                        }
+                        Err(_) => {
+                            l.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        let place = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))], key };
+        let password = format!("{}{}\nold-temp-1", crate::RESUME_TOKEN, "d4".repeat(32));
+        let memory = LanMemory::default();
+        *memory.2.lock().unwrap() = LanResume { agent_key: Some(key), password_refused: false };
+        let lan = lan_try_in(&password, Some(place.clone()), memory.2.clone());
+        assert!(lan.fast(viewer_id.clone(), |_| async { Vec::new() }).await.is_err());
+        assert_eq!(counted.load(std::sync::atomic::Ordering::Relaxed), 1, "the password once");
+        assert!(left.load(std::sync::atomic::Ordering::Relaxed) >= 1, "then the token alone");
+        assert!(memory.2.lock().unwrap().password_refused);
+        // The window's next attempt: the token alone from the start.
+        let lan = lan_try_in(&password, Some(place.clone()), memory.2.clone());
+        assert!(lan.credentials.password.is_empty() && lan.first());
+        assert!(lan.fast(viewer_id, |_| async { Vec::new() }).await.is_err());
+        assert_eq!(counted.load(std::sync::atomic::Ordering::Relaxed), 1);
+        // A connection opened: the password counts again.
+        memory.remember(Some(&place), &[], Some(key));
+        assert!(!memory.2.lock().unwrap().password_refused);
+        assert!(!lan_try_in(&password, Some(place), memory.2.clone()).credentials.password.is_empty());
+        agent_side.abort();
     }
 
     /// The agent leaving there answers busy (or restarting) a moment, then the

@@ -27,7 +27,7 @@ use crate::ending::{EndedBy, normal_end};
 use crate::gate::{Gate, LocalViewer};
 use crate::handshake::control_channel;
 use crate::signalling::{LocalReport, Outcome, after_session};
-use crate::{MAX_PENDING_SESSIONS, Request, SessionContext, WRONG_PASSWORD, access, reopen};
+use crate::{MAX_PENDING_SESSIONS, Request, SessionContext, WRONG_PASSWORD, access, reopen, resume};
 
 /// The refusal of an agent that is leaving: the viewer tries again.
 const LEAVING: &str = "@agent.restarting";
@@ -560,6 +560,10 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
     let hello = direct::receive_hello(&mut rx).await?;
     let resume = resume_secret(ctx, &key, hello.resume);
+    // A viewer with a token and no password: only the token's secret can be
+    // proven, so only that is offered (or nothing, below).
+    let token_only = hello.resume && hello.no_password;
+    let takes_tokens = hello.takes_tokens;
     let viewer_id =
         if nuvira_discovery::valid_id(&hello.viewer_id) { hello.viewer_id } else { String::new() };
     let viewer_name: String = hello.viewer_name.chars().filter(|c| !c.is_control()).take(64).collect();
@@ -603,6 +607,15 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
         refuse(conn, &mut tx, "@agent.busy").await;
         anyhow::bail!("@agent.busy");
     }
+    // A token alone, and no lost session of this key to reopen here (an agent that
+    // does not keep it, expired, used): said before any exchange, and no wrong
+    // password (none was at stake). The viewer may ask again: the agent that
+    // takes over may have it a moment later.
+    if token_only && resume.is_none() {
+        info!(viewer = viewer_id, "direct connection with a token alone: no session of its to reopen here");
+        refuse(conn, &mut tx, resume::RECONNECT_EXPIRED).await;
+        anyhow::bail!(resume::RECONNECT_EXPIRED);
+    }
     let started =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let request = Request {
@@ -617,7 +630,10 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     let mut outcome = Outcome { direct: true, ..Default::default() };
     let exchange = std::time::Instant::now();
     let resume_offered = resume.is_some();
-    let offered = secrets(ctx, resume);
+    let offered = match token_only {
+        true => resume.map(AgentSecret::Resume).into_iter().collect(),
+        false => secrets(ctx, resume),
+    };
     let proved = direct::agent_exchange(conn, &mut tx, &mut rx, &offered).await;
     // The part before the session's own steps (`connected`, logged when slow).
     if exchange.elapsed() >= Duration::from_millis(300) {
@@ -631,8 +647,14 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
         }
     };
     if proved.is_none() {
-        info!(viewer = viewer_id, "direct connection: no password proven");
-        ctx.guesses.lock().expect("guesses").wrong(&guess_key);
+        info!(viewer = viewer_id, token_only, "direct connection: no password proven");
+        // Only the token's secret was offered (256 random bits, to this key
+        // alone): no password was at stake, so none was guessed wrong. Anything
+        // else counts, also with a token (`LanHello.resume`): a viewer could say
+        // it holds one only to guess the passwords offered next to it.
+        if !token_only {
+            ctx.guesses.lock().expect("guesses").wrong(&guess_key);
+        }
         *outcome.access.lock().expect("access") = "wrong_password";
         refuse(conn, &mut tx, WRONG_PASSWORD).await;
         after_session(ctx, &request, session_id, &outcome, Ok(()), Some(local()));
@@ -662,7 +684,7 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
             throttled: AtomicBool::new(false),
             end_reason: AtomicBool::new(false),
             signin_reconnect: AtomicBool::new(false),
-            local: Some(LocalViewer { guess_key: guess_key.clone(), verified }),
+            local: Some(LocalViewer { guess_key: guess_key.clone(), verified, takes_tokens }),
             // The key proven by this connection's TLS handshake: the session in
             // progress is known as this viewer's (`busy_with`).
             viewer_key: Some(key),
@@ -757,6 +779,8 @@ mod direct_tests {
         let hello = nuvira_proto::v1::LanHello {
             viewer_id: "123456789".into(),
             resume: token.is_some(),
+            takes_tokens: true,
+            no_password: token.is_some() && password.is_empty(),
             ..Default::default()
         };
         direct::send_hello(&mut tx, hello).await.unwrap();
@@ -827,6 +851,76 @@ mod direct_tests {
         // The temporary password still works with or without a token.
         let conn = dial_with(&viewer, &agent, TEMPORARY, Some(&token)).await.expect("password");
         conn.close(0u32.into(), b"done");
+    }
+
+    /// A viewer with a token and no password (a session let in with a support
+    /// ticket): offered the token's secret alone, and in without a password
+    /// when its session can be reopened here; otherwise refused at once with
+    /// "reconnect expired", which is no wrong password however often it comes
+    /// (review of 2026-12-18, finding 2: one window reconnecting for 2 minutes
+    /// locked its key and used up the computer's budget).
+    #[tokio::test]
+    async fn a_token_alone_is_no_wrong_password() {
+        let agent = listening("resume-alone", false, true);
+        let viewer = identity("viewer-alone");
+        let guess_key = format!("lan:{}", nuvira_secret::hex(viewer.public_key()));
+        let token = "4d".repeat(32);
+        for _ in 0..crate::guesses::MAX_WRONG + 2 {
+            let refused = dial_with(&viewer, &agent, "", Some(&token)).await.err();
+            assert_eq!(refused.as_deref(), Some(resume::RECONNECT_EXPIRED));
+        }
+        assert!(agent.ctx.guesses.lock().unwrap().check(&guess_key).is_none(), "not counted");
+        // Its lost session: the token's secret alone is offered, and proven.
+        let (_switches, off) = crate::switches::channel();
+        let token = agent.ctx.resume.issue("lan-0", "123456789", *viewer.public_key(), "support", 0, off);
+        assert!(agent.ctx.resume.ended("lan-0", true, std::time::Instant::now()));
+        let other = identity("other-alone");
+        let refused = dial_with(&other, &agent, "", Some(&token)).await.err();
+        assert_eq!(refused.as_deref(), Some(resume::RECONNECT_EXPIRED), "another device");
+        let conn = dial_with(&viewer, &agent, "", Some(&token)).await.expect("its token");
+        conn.close(0u32.into(), b"done");
+        assert!(agent.ctx.guesses.lock().unwrap().check(&guess_key).is_none());
+    }
+
+    /// What the agent offers a viewer that says it holds a token and has no
+    /// password: the token's secret alone, so saying so gives no password to
+    /// guess at; a viewer that says it holds a token but tries a password has
+    /// its wrong passwords counted as any other (finding 2: the exemption must
+    /// not be a way to unlimited guesses).
+    #[tokio::test]
+    async fn saying_it_holds_a_token_gives_no_free_guesses() {
+        let agent = listening("resume-guess", false, true);
+        let viewer = identity("viewer-guess");
+        let (_switches, off) = crate::switches::channel();
+        let token = agent.ctx.resume.issue("lan-0", "123456789", *viewer.public_key(), "confirmed", 0, off);
+        assert!(agent.ctx.resume.ended("lan-0", true, std::time::Instant::now()));
+        // The offer to "a token alone": one secret, the token's.
+        let addrs = [std::net::SocketAddr::from(([127, 0, 0, 1], agent.port))];
+        let conn = direct::connect(&viewer, &addrs, agent.key).await.unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+        let hello = nuvira_proto::v1::LanHello {
+            viewer_id: "123456789".into(),
+            resume: true,
+            no_password: true,
+            takes_tokens: true,
+            ..Default::default()
+        };
+        direct::send_hello(&mut tx, hello).await.unwrap();
+        let offer = rx.recv::<nuvira_proto::v1::LanMessage>().await.unwrap().unwrap();
+        let Some(nuvira_proto::v1::lan_message::Msg::Offer(offer)) = offer.msg else { panic!("no offer") };
+        assert_eq!(offer.secrets.len(), 1);
+        assert!(offer.secrets[0].resume);
+        conn.close(0u32.into(), b"done");
+        // With a token and wrong passwords: counted, the key locked.
+        let other = identity("other-guess");
+        let guess_key = format!("lan:{}", nuvira_secret::hex(other.public_key()));
+        for _ in 0..crate::guesses::MAX_WRONG {
+            assert!(dial_with(&other, &agent, "guess-1", Some(&token)).await.is_err());
+        }
+        assert!(agent.ctx.guesses.lock().unwrap().check(&guess_key).is_some(), "counted");
+        let refused = dial_with(&other, &agent, TEMPORARY, Some(&token)).await.err();
+        assert_eq!(refused.as_deref(), Some(WRONG_PASSWORD), "locked");
     }
 
     /// Whether another agent can listen on `port` within `wait` (the agent that
