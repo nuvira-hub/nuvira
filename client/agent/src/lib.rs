@@ -903,7 +903,7 @@ pub async fn serve_via_server(
         chat: Mutex::new(None),
         busy: AtomicU32::new(0),
         attempts: AtomicU32::new(0),
-        claims: Mutex::new(()),
+        claims: Mutex::new(None),
         waiting: Mutex::new(None),
         end_session: Notify::new(),
         leaving: Mutex::new(None),
@@ -1032,8 +1032,12 @@ struct SessionContext {
     /// at most [`MAX_PENDING_SESSIONS`] are let in while none is `busy`.
     attempts: AtomicU32,
     /// Held while a session claims `busy` and while a session ends: the app never
-    /// hears of an attempt ending after another viewer's session started.
-    claims: Mutex<()>,
+    /// hears of an attempt ending after another viewer's session started. Holds
+    /// the device key of the viewer whose session is the one in progress, when
+    /// it is known (the server's word, or the key of a direct connection): the
+    /// same viewer back on the local network while that session is closing is
+    /// told so (`lan`), not that the computer is busy.
+    claims: Mutex<Option<nuvira_transport::identity::PublicKey>>,
     /// Viewer the agent is waiting for (its connection not open yet) and how to stop
     /// waiting: a new request from the same viewer (window closed while connecting,
     /// then reopened) replaces the attempt instead of finding the PC busy.

@@ -728,10 +728,11 @@ pub(crate) fn after_session(
         if outcome.claimed {
             lock_after(ctx, request, outcome.connected.is_some());
         }
-        let _claims = ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
+        let mut claims = ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
         ctx.attempts.fetch_sub(1, Ordering::Relaxed);
         if outcome.claimed {
             ctx.busy.fetch_sub(1, Ordering::Relaxed);
+            *claims = None;
             let _ = ctx.events.send(ended);
         } else if ctx.busy.load(Ordering::Relaxed) == 0 {
             // As before: nobody else is connected.

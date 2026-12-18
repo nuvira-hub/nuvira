@@ -903,6 +903,10 @@ impl std::fmt::Display for Superseded {
 
 impl std::error::Error for Superseded {}
 
+/// The agent's answer on the local network while this viewer's own session
+/// there is closing ([`direct`]).
+const PREVIOUS_CLOSING: &str = "@agent.previous_closing";
+
 /// How [`direct`] dials: from `dialer` (else an endpoint of its own); `answered`
 /// is shared by the attempts at the same place (only the first that connects
 /// goes on), `heard` set once the computer answers.
@@ -937,6 +941,12 @@ async fn direct(dial: Dial, credentials: Arc<LanCredentials>, peer: LanPeer) -> 
     lan::send_hello(&mut tx, hello).await?;
     if let Err(message) = lan::viewer_exchange(&conn, &mut tx, &mut rx, &credentials.password).await? {
         conn.close(0u32.into(), b"refused");
+        // Its own session there is still closing (this window, or the one before
+        // it, vanished a moment ago): asked again, as through the server
+        // (`Rejoin::Closing`), not refused (the agent answered busy before).
+        if message == PREVIOUS_CLOSING {
+            return Err(anyhow::anyhow!("{}", nuvira_i18n::message(&message)));
+        }
         // Nothing matched: a wrong password, or not the computer it claims to be.
         let message = if message.is_empty() { "@viewer.lan_refused".to_string() } else { message };
         return Err(Denied(message).into());
@@ -1513,6 +1523,55 @@ mod tests {
         assert_eq!(info.path, "lan");
         // Two refusals and 0.25 s after each, well before the end of the attempt.
         assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        conn.close(0u32.into(), b"done");
+        assert_eq!(agent_side.await.unwrap(), 2);
+    }
+
+    /// Its own session there is still closing: on a fresh window (no place
+    /// remembered) the refusal is no denial and reads as the closing session,
+    /// so the window waits and asks again (`Rejoin::Closing`); while
+    /// reconnecting it is tried again at once.
+    #[tokio::test]
+    async fn its_own_closing_session_is_asked_again() {
+        use nuvira_transport::lan;
+        let (agent_id, viewer_id) = (identity("agent7"), identity("viewer7"));
+        let key = *agent_id.public_key();
+        let endpoint = lan::listener(&agent_id).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        let agent_side = tokio::spawn(async move {
+            let mut refusals = 0;
+            loop {
+                let conn = accepted(&endpoint).await;
+                let (send, recv) = conn.accept_bi().await.unwrap();
+                let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+                lan::receive_hello(&mut rx).await.unwrap();
+                if refusals < 2 {
+                    refusals += 1;
+                    lan::send_result(&mut tx, Err(PREVIOUS_CLOSING.into())).await.unwrap();
+                    let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+                    continue;
+                }
+                let secrets = [lan::AgentSecret::Plain("k7m2xq9d".into())];
+                let proved = lan::agent_exchange(&conn, &mut tx, &mut rx, &secrets).await.unwrap();
+                lan::send_result(&mut tx, proved.map(|_| ()).ok_or_else(|| "@agent.wrong_password".into()))
+                    .await
+                    .unwrap();
+                let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+                return refusals;
+            }
+        });
+        // A fresh window: found by the search.
+        let mut lan = lan_try("k7m2xq9d", None);
+        let announced = found(port, &key);
+        lan.search = Some(tokio::spawn(async move { vec![announced] }));
+        let e = lan.connect(&viewer_id, None).await.unwrap().err().unwrap();
+        assert!(e.downcast_ref::<Denied>().is_none(), "{e:#}");
+        assert_eq!(crate::Rejoin::of_reason(&format!("{e:#}")), Some(crate::Rejoin::Closing));
+        // Reconnecting there: asked again at once.
+        let here = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))], key };
+        let lan = lan_try("k7m2xq9d", Some(here));
+        let (conn, _, _, info) = lan.fast(viewer_id, |_| async { Vec::new() }).await.unwrap();
+        assert_eq!(info.path, "lan");
         conn.close(0u32.into(), b"done");
         assert_eq!(agent_side.await.unwrap(), 2);
     }

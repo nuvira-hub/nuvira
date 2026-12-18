@@ -86,7 +86,8 @@ pub(crate) struct Gate<'a> {
     /// A direct connection on the local network without the server ([`crate::lan`]).
     pub(crate) local: Option<LocalViewer>,
     /// The viewer's device key, as the server vouched for it (sessions through
-    /// the server): a reconnection token is bound to it ([`resume`]).
+    /// the server) or as the TLS handshake of a direct connection on the local
+    /// network proved it: a reconnection token is bound to it ([`resume`]).
     pub(crate) viewer_key: Option<nuvira_transport::identity::PublicKey>,
     /// The viewer reconnects by itself after a network loss (`Hello.auto_reconnect`).
     pub(crate) auto_reconnect: AtomicBool,
@@ -106,8 +107,9 @@ pub(crate) struct LocalViewer {
 impl Drop for Gate<'_> {
     fn drop(&mut self) {
         if self.claimed.swap(false, Ordering::Relaxed) {
-            let _claims = self.ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
+            let mut claims = self.ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
             self.ctx.busy.fetch_sub(1, Ordering::Relaxed);
+            *claims = None;
         }
     }
 }
@@ -163,11 +165,12 @@ impl Gate<'_> {
         if self.request.join || self.claimed.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let _claims = self.ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
+        let mut claims = self.ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
         if self.ctx.busy.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).is_err() {
             info!("another viewer's session started first: refused as busy");
             return Err("@agent.busy".into());
         }
+        *claims = self.viewer_key;
         self.claimed.store(true, Ordering::Relaxed);
         // The transfer counters of the report are this session's.
         stats::reset();
@@ -517,7 +520,7 @@ pub(crate) mod gate_characterisation {
     use nuvira_proto::v1::Policy;
     use std::sync::OnceLock;
 
-    const TEMPORARY: &str = "abcd2345";
+    pub(crate) const TEMPORARY: &str = "abcd2345";
     const PERMANENT: &str = "the permanent one";
     const PROFILE: &str = "view only please";
     const VIEWER: &str = "111 222 333";
@@ -551,6 +554,17 @@ pub(crate) mod gate_characterisation {
     }
 
     pub(crate) fn fixture(tag: &str, permanent: bool, confirm: bool, rules: Option<&str>) -> Fixture {
+        let (ctx, events) = context(tag, permanent, confirm, rules);
+        Fixture { ctx, events }
+    }
+
+    /// The context of [`fixture`] on its own (its folder is the caller's to remove).
+    pub(crate) fn context(
+        tag: &str,
+        permanent: bool,
+        confirm: bool,
+        rules: Option<&str>,
+    ) -> (SessionContext, mpsc::UnboundedReceiver<AgentEvent>) {
         let dir = std::env::temp_dir().join(format!("nuvira-p2-gate-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -576,7 +590,7 @@ pub(crate) mod gate_characterisation {
             chat: Mutex::new(None),
             busy: AtomicU32::new(0),
             attempts: AtomicU32::new(0),
-            claims: Mutex::new(()),
+            claims: Mutex::new(None),
             waiting: Mutex::new(None),
             end_session: Notify::new(),
             leaving: Mutex::new(None),
@@ -619,7 +633,7 @@ pub(crate) mod gate_characterisation {
             lan_listeners: Mutex::new(Vec::new()),
             lan_announcer: Mutex::new(None),
         };
-        Fixture { ctx, events: rx }
+        (ctx, rx)
     }
 
     fn request(viewer: &str, join: bool) -> Request {

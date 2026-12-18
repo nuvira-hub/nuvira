@@ -27,7 +27,7 @@ use crate::ending::{EndedBy, normal_end};
 use crate::gate::{Gate, LocalViewer};
 use crate::handshake::control_channel;
 use crate::signalling::{LocalReport, Outcome, after_session};
-use crate::{MAX_PENDING_SESSIONS, Request, SessionContext, WRONG_PASSWORD, access};
+use crate::{MAX_PENDING_SESSIONS, Request, SessionContext, WRONG_PASSWORD, access, reopen};
 
 /// The refusal of an agent that is leaving: the viewer tries again.
 const LEAVING: &str = "@agent.restarting";
@@ -496,6 +496,12 @@ fn secrets(ctx: &SessionContext) -> Vec<AgentSecret> {
     out
 }
 
+/// The session in progress is that of the viewer with `key`.
+fn busy_with(ctx: &SessionContext, key: &PublicKey) -> bool {
+    let claims = ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
+    ctx.busy.load(Ordering::Relaxed) > 0 && claims.as_ref() == Some(key)
+}
+
 /// Sends a refusal and waits a little for the viewer to read it and close the
 /// connection: closing it at once could discard the message (the close overtakes
 /// what is still on the stream).
@@ -531,6 +537,17 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
         info!(viewer = viewer_id, "direct connection refused: the agent is leaving");
         refuse(conn, &mut tx, LEAVING).await;
         anyhow::bail!(LEAVING);
+    }
+    // Its own session is still in progress here, and silent: the viewer came back
+    // before the end of the session it lost was noticed (it ends at 10 s without
+    // packets), e.g. a window started again a moment after the one before was
+    // killed. Told so, as through the server, and it asks again: busy was a
+    // refusal for good (domain VM, 2026-12-18). Only for the same device key.
+    if busy_with(ctx, &key) && reopen::previous_closing(&ctx.hosts).await {
+        let closing = reopen::PREVIOUS_CLOSING;
+        info!(viewer = viewer_id, "its own session is still ending here: refused for now, {closing}");
+        refuse(conn, &mut tx, reopen::PREVIOUS_CLOSING).await;
+        anyhow::bail!(reopen::PREVIOUS_CLOSING);
     }
     if ctx.busy.load(Ordering::Relaxed) > 0 || ctx.attempts.load(Ordering::Relaxed) >= MAX_PENDING_SESSIONS {
         // Said before any password is asked: nothing secret is at stake (a shared
@@ -598,8 +615,9 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
             end_reason: AtomicBool::new(false),
             signin_reconnect: AtomicBool::new(false),
             local: Some(LocalViewer { guess_key: guess_key.clone(), verified }),
-            // No reconnection token without the server (`resume`).
-            viewer_key: None,
+            // The key proven by this connection's TLS handshake: the session in
+            // progress is known as this viewer's (`busy_with`).
+            viewer_key: Some(key),
             auto_reconnect: AtomicBool::new(false),
             resumed: Default::default(),
         };
@@ -631,6 +649,89 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     }
     after_session(ctx, &request, session_id, &outcome, result, Some(local()));
     Ok(())
+}
+
+#[cfg(test)]
+mod direct_tests {
+    use super::*;
+    use crate::gate::gate_characterisation::{TEMPORARY, context};
+
+    pub(crate) fn identity(name: &str) -> Arc<Identity> {
+        let dir = std::env::temp_dir().join(format!("nuvira-agent-lan-{}-{name}", std::process::id()));
+        Arc::new(Identity::load_or_create(&dir.join("device.key")).unwrap())
+    }
+
+    /// An agent listening for direct connections, as `run` makes it.
+    pub(crate) struct Listening {
+        pub(crate) ctx: Arc<SessionContext>,
+        pub(crate) port: u16,
+        pub(crate) key: PublicKey,
+        _endpoint: quinn::Endpoint,
+    }
+
+    impl Drop for Listening {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.ctx.access_dir);
+        }
+    }
+
+    pub(crate) fn listening(tag: &str, permanent: bool, confirm: bool) -> Listening {
+        let (ctx, _events) = context(tag, permanent, confirm, None);
+        let ctx = Arc::new(ctx);
+        let identity = identity(&format!("agent-{tag}"));
+        let endpoint = direct::listener(&identity).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        tokio::spawn(accept(ctx.clone(), endpoint.clone()));
+        Listening { ctx, port, key: *identity.public_key(), _endpoint: endpoint }
+    }
+
+    /// A viewer's direct connection up to the agent's verdict on the password:
+    /// the connection, or the refusal's message.
+    pub(crate) async fn dial(
+        viewer: &Identity,
+        agent: &Listening,
+        password: &str,
+    ) -> Result<quinn::Connection, String> {
+        let addrs = [std::net::SocketAddr::from(([127, 0, 0, 1], agent.port))];
+        let conn = direct::connect(viewer, &addrs, agent.key).await.unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+        let hello = nuvira_proto::v1::LanHello { viewer_id: "123456789".into(), ..Default::default() };
+        direct::send_hello(&mut tx, hello).await.unwrap();
+        match direct::viewer_exchange(&conn, &mut tx, &mut rx, password).await.unwrap() {
+            Ok(()) => Ok(conn),
+            Err(message) => Err(message),
+        }
+    }
+
+    /// The same viewer back while its own session there is silent (closing): told
+    /// so, and it asks again; another viewer is told busy, as before.
+    #[tokio::test]
+    async fn its_own_closing_session_is_said_not_busy() {
+        let agent = listening("closing", false, false);
+        let (viewer, other) = (identity("viewer-closing"), identity("other-closing"));
+        // The session in progress: this viewer's, its connection silent (gone).
+        let (endpoint, fingerprint) =
+            nuvira_transport::server_endpoint("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = endpoint.local_addr().unwrap();
+        let accepted = tokio::spawn(async move { endpoint.accept().await.unwrap().await.unwrap() });
+        let gone = nuvira_transport::connect(addr, Some(fingerprint)).await.unwrap();
+        let host = accepted.await.unwrap();
+        gone.close(0u32.into(), b"");
+        let _host = agent.ctx.hosts.add(&host);
+        agent.ctx.busy.store(1, Ordering::Relaxed);
+        *agent.ctx.claims.lock().unwrap() = Some(*viewer.public_key());
+        assert_eq!(dial(&other, &agent, TEMPORARY).await.err().as_deref(), Some("@agent.busy"));
+        let started = std::time::Instant::now();
+        let refused = dial(&viewer, &agent, TEMPORARY).await.err();
+        assert_eq!(refused.as_deref(), Some(reopen::PREVIOUS_CLOSING));
+        assert!(started.elapsed() < reopen::HOST_SILENT + Duration::from_secs(2), "{:?}", started.elapsed());
+        // Once that session ended, the viewer gets one of its own.
+        agent.ctx.busy.store(0, Ordering::Relaxed);
+        *agent.ctx.claims.lock().unwrap() = None;
+        let conn = dial(&viewer, &agent, TEMPORARY).await.expect("in");
+        conn.close(0u32.into(), b"done");
+    }
 }
 
 #[cfg(test)]
