@@ -15,8 +15,8 @@
 //! 8.9 instead of 15.6 ms per frame).
 
 use std::collections::VecDeque;
-use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -302,6 +302,27 @@ fn set_types(
     Ok(())
 }
 
+/// `activate`'s MFT, unlocked for asynchronous use with low latency.
+fn activate_transform(activate: &IMFActivate) -> Result<IMFTransform> {
+    let transform: IMFTransform = unsafe { activate.ActivateObject() }.context("ActivateObject")?;
+    unsafe {
+        let attrs = transform.GetAttributes()?;
+        attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).context("asynchronous MFT unlock")?;
+        let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+    }
+    Ok(transform)
+}
+
+/// Closes an MFT created from `activate` (see [`Session`]'s drop).
+fn shut_down(transform: &IMFTransform, activate: &IMFActivate) {
+    unsafe {
+        if let Ok(shutdown) = transform.cast::<IMFShutdown>() {
+            let _ = shutdown.Shutdown();
+        }
+        let _ = activate.ShutdownObject();
+    }
+}
+
 struct Session {
     activate: IMFActivate,
     transform: IMFTransform,
@@ -327,8 +348,11 @@ struct Session {
 }
 
 impl Session {
+    /// A session on `activate`'s MFT, `activated` already when given (the
+    /// warm-up's, [`WARM`]).
     fn new(
         activate: &IMFActivate,
+        activated: Option<IMFTransform>,
         input: (u32, u32),
         (width, height): (u32, u32),
         settings: EncoderSettings,
@@ -336,13 +360,11 @@ impl Session {
     ) -> Result<Self> {
         let timer = FineTimer::new();
         let t0 = Instant::now();
-        let transform: IMFTransform = unsafe { activate.ActivateObject() }.context("ActivateObject")?;
+        let transform = match activated {
+            Some(transform) => transform,
+            None => activate_transform(activate)?,
+        };
         let t_activate = t0.elapsed();
-        unsafe {
-            let attrs = transform.GetAttributes()?;
-            attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).context("asynchronous MFT unlock")?;
-            let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
-        }
         // With a D3D11 device the MFT reads the NV12 textures straight from the GPU.
         // The manager must be handed over before setting the input and output types.
         let manager = match device {
@@ -640,6 +662,79 @@ impl Drop for Session {
     }
 }
 
+/// What the warm-up (`select::warm_up`) leaves for the first encoder of a
+/// session ([`MfEncoder`]'s first frame), which kept the warm-up encoder alive
+/// only and still opened a session of its own: 2.4 s at a Windows 11 sign-in
+/// (Lenovo, 2026-12-18). Let go by [`release_warm`].
+static WARM: Mutex<Option<Warm>> = Mutex::new(None);
+
+struct Warm {
+    /// The hardware encoder it is ([`MfEncoder::device_name`]).
+    name: String,
+    /// `None` once taken.
+    kept: Option<Kept>,
+}
+
+enum Kept {
+    /// The warm-up's session, images from RAM: taken over as it is, its size and
+    /// settings changed as a running one's ([`Session::reconfigure`]).
+    Session(Box<Session>),
+    /// For textures from the GPU, an MFT activated and not yet given a device:
+    /// Quick Sync refuses a second device manager on one MFT (E_FAIL, NUC
+    /// 2026-12-18), and the session's device is the capture's, not the warm-up's.
+    Activated { activate: IMFActivate, transform: IMFTransform },
+}
+
+impl Drop for Warm {
+    fn drop(&mut self) {
+        if let Some(Kept::Activated { activate, transform }) = &self.kept {
+            shut_down(transform, activate);
+        }
+    }
+}
+
+// Used by one thread at a time; MF objects are MTA.
+unsafe impl Send for Warm {}
+
+/// Keeps what `encoder` started for the next encoder of this process (see
+/// [`WARM`]): its session, or, with GPU input, another MFT activated.
+pub(crate) fn park_warm(mut encoder: MfEncoder) -> Result<()> {
+    let kept = match encoder.device {
+        None => Kept::Session(Box::new(encoder.session.take().ok_or_else(|| anyhow!("no session"))?)),
+        Some(_) => {
+            // The warm-up's session is closed first: one MFT at a time.
+            encoder.session = None;
+            let (_, activate) = enumerate()?
+                .into_iter()
+                .find(|(name, _)| *name == encoder.name)
+                .ok_or_else(|| anyhow!("{} is gone", encoder.name))?;
+            let transform = activate_transform(&activate)?;
+            Kept::Activated { activate, transform }
+        }
+    };
+    *WARM.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(Warm { name: encoder.name.clone(), kept: Some(kept) });
+    Ok(())
+}
+
+/// What [`park_warm`] kept is let go, if no encoder took it.
+pub(crate) fn release_warm() -> bool {
+    let warm = WARM.lock().unwrap_or_else(|e| e.into_inner()).take();
+    warm.is_some()
+}
+
+/// What [`park_warm`] kept, for the encoder `name` with GPU input or not.
+fn take_warm(name: &str, gpu: bool) -> Option<Kept> {
+    let mut slot = WARM.lock().unwrap_or_else(|e| e.into_inner());
+    let fits = slot
+        .as_ref()
+        .is_some_and(|w| w.name == name && matches!(w.kept, Some(Kept::Activated { .. })) == gpu);
+    if !fits {
+        return None;
+    }
+    slot.take().and_then(|mut warm| warm.kept.take())
+}
+
 pub struct MfEncoder {
     activate: IMFActivate,
     /// Bitrate the current session was started with, and when.
@@ -800,8 +895,42 @@ impl MfEncoder {
         }
         if self.session.is_none() {
             self.outputs.clear();
-            let opened = Session::new(&self.activate, input, (w, h), self.settings, self.device.as_ref())
-                .with_context(|| format!("starting {}", self.name));
+            // The first session of the process may take over what the warm-up left.
+            let t = Instant::now();
+            let (kept, activated) = match take_warm(&self.name, self.device.is_some()) {
+                Some(Kept::Session(mut session)) => {
+                    match session.reconfigure(input, (w, h), self.settings, None) {
+                        Ok(()) => (Some(*session), None),
+                        Err(e) => {
+                            info!("hardware encoder session of the warm-up not taken over: {e:#}");
+                            (None, None)
+                        }
+                    }
+                }
+                Some(Kept::Activated { activate, transform }) => (None, Some((activate, transform))),
+                None => (None, None),
+            };
+            let warm = kept.is_some() || activated.is_some();
+            let opened = match (kept, activated) {
+                (Some(session), _) => Ok(session),
+                (None, Some((activate, transform))) => Session::new(
+                    &activate,
+                    Some(transform),
+                    input,
+                    (w, h),
+                    self.settings,
+                    self.device.as_ref(),
+                )
+                .with_context(|| format!("starting {} (activated by the warm-up)", self.name)),
+                (None, None) => {
+                    Session::new(&self.activate, None, input, (w, h), self.settings, self.device.as_ref())
+                        .with_context(|| format!("starting {}", self.name))
+                }
+            };
+            if warm && opened.is_ok() {
+                let ms = t.elapsed().as_millis() as u64;
+                info!(ms, "hardware encoder started from what the warm-up left");
+            }
             let session = match opened {
                 Ok(session) => session,
                 Err(e) => {
@@ -1264,6 +1393,68 @@ mod tests {
             }
         }
         (refusals, decoded, size_seen)
+    }
+
+    /// The first session's encoder takes over the warm-up's hardware session
+    /// (`select::warm_up`) on its own device and at its own size, and its
+    /// pictures decode at that size; then, for comparison, a session opened anew
+    /// on the same device. Prints the times. Needs a hardware MFT: `--ignored`.
+    #[test]
+    #[ignore]
+    fn the_first_session_takes_over_the_warm_up() {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_test_writer()
+            .try_init();
+        let settings = EncoderSettings { max_fps: 30, ..EncoderSettings::default() };
+        let (w, h) = (1366, 768);
+        // Textures from the GPU (the capture's own device), then images from RAM.
+        for plan in [crate::EncoderPlan::HardwareGpu, crate::EncoderPlan::Hardware] {
+            let t = Instant::now();
+            let mut warm = crate::select::warm_up(plan, settings).expect("warm-up");
+            eprintln!("{plan:?}: warm-up {:?}", t.elapsed());
+            let t = Instant::now();
+            warm.hand_over();
+            eprintln!("{plan:?}: kept for the first session in {:?}", t.elapsed());
+            assert!(WARM.lock().unwrap().is_some(), "kept apart");
+            let device = crate::gpu::create_device().expect("D3D11 device");
+            let first = |kept: bool| {
+                let t = Instant::now();
+                let (decoded, size) = match plan {
+                    crate::EncoderPlan::HardwareGpu => {
+                        let mut enc = MfEncoder::with_device(settings, GpuDevice(device.clone())).unwrap();
+                        let (refusals, decoded, size) =
+                            encode_like_the_pipeline(&mut enc, &device, (w, h), 1);
+                        assert!(refusals.is_empty() && enc.fallback.is_none());
+                        (decoded, size)
+                    }
+                    _ => {
+                        let mut enc = MfEncoder::new(settings).unwrap();
+                        let data: Vec<u8> = (0..w * h * 4).map(|i| (i % 249) as u8).collect();
+                        let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &data };
+                        let mut decoder = crate::OpenH264Decoder::new().unwrap();
+                        let mut found = (0, None);
+                        for i in 0..20 {
+                            if let Some(frame) = enc.encode(&image, i == 0).unwrap()
+                                && let Some(yuv) =
+                                    crate::VideoDecoder::decode(&mut decoder, &frame.data).unwrap()
+                            {
+                                found = (1, Some((yuv.width, yuv.height)));
+                                break;
+                            }
+                        }
+                        found
+                    }
+                };
+                eprintln!("{plan:?}: first picture {:?} (warm session {})", t.elapsed(), kept);
+                assert_eq!((decoded, size), (1, Some((w, h))));
+            };
+            first(true);
+            assert!(WARM.lock().unwrap().is_none(), "taken over");
+            first(false);
+            drop(warm);
+        }
     }
 
     /// The step-down after a size refusal on a real MFT: NVIDIA's takes at most 4096

@@ -151,7 +151,24 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   logged as "encoder started once: ready for the viewers" with `took_ms`. A
   restart of the service and a boot keep their gain (nobody waits for the
   event there). Capture is not warmed (the person's desktop is not there yet
-  in the welcome phase). (2) *Quick attempts after an agent that left for the
+  in the welcome phase). *Changed after the second round (2026-12-18):* the
+  warm encoder only kept alive did not spare the session its own: the first
+  session still opened a Media Foundation session at 1366x768 in 2.4 s and the
+  picture stood still 3-4.7 s at the PIN. Right after "ready" the warm-up now
+  leaves its work for the first encoder of a session (`WarmEncoder::hand_over`,
+  `mf::park_warm`): with images from RAM its session itself, which the
+  session's encoder takes over and sets to its size and bitrate as a running
+  one's (`Session::reconfigure`); with textures from the GPU (the usual plan on
+  Intel) a second MFT activated and not given a device yet, because Quick Sync
+  refuses a second device manager on one MFT (E_FAIL, tried) and the session's
+  device is the capture's. The session's encoder then skips the activation
+  ("hardware encoder started from what the warm-up left", with `ms`). Measured
+  on the NUC (Quick Sync, `mf::tests::the_first_session_takes_over_the_warm_up`,
+  `--ignored`, 4 runs): first picture at 1366x768 85-92 ms instead of 330-360
+  (RAM) and 189-209 ms instead of 341-398 (GPU); keeping the second MFT costs
+  0.19 s after "ready". What is not taken within 30 s is let go. The gain at a
+  real Windows 11 sign-in, where the same steps took 2.4 s, is not measured
+  yet (Lenovo: the time of that log line and the frozen picture at the PIN). (2) *Quick attempts after an agent that left for the
   next one*: a request reached the server 0.13 s before the next agent
   registered and the next one came 3.5 s later. `Rejoin::SignIn`/`Agent` now
   try every 0.4 s for the first 3 s, every 1 s up to 12 s, then every 6 s (a

@@ -86,22 +86,39 @@ fn measure_with(mut encode: impl FnMut(usize) -> anyhow::Result<()>) -> anyhow::
 /// session does (from a GPU texture with `HardwareGpu` on Windows): the first
 /// encoder of a process takes the longest to start (Media Foundation and the
 /// card's encoder loaded, 2-3.2 s on an Intel HD 630 at a sign-in), the next
-/// ones less. The encoder is returned, to keep those loaded while it lives.
-pub(crate) fn warm_up(plan: EncoderPlan, settings: EncoderSettings) -> anyhow::Result<Box<dyn VideoEncoder>> {
+/// ones less. The encoder is returned, to keep those loaded while it lives. On
+/// Windows the session of the hardware encoder is kept apart instead, for the
+/// first session's encoder to take over (`mf::park_warm`), until the returned
+/// encoder is dropped.
+pub(crate) fn warm_up(plan: EncoderPlan, settings: EncoderSettings) -> anyhow::Result<crate::WarmEncoder> {
     let (w, h) = (1920u32, 1080u32);
     let frame = vec![0x40u8; (w * h * 4) as usize];
     #[cfg(windows)]
-    if plan == EncoderPlan::HardwareGpu {
-        let device = crate::gpu::create_device()?;
-        let texture = crate::gpu::GpuTexture(crate::gpu::upload_bgra(&device, w, h, &frame)?);
-        let mut encoder = crate::create_encoder(plan, settings, Some(crate::GpuDevice(device)))?;
-        encoder.encode_texture(&texture, (w, h), (w, h), true)?;
-        return Ok(encoder);
+    if matches!(plan, EncoderPlan::Hardware | EncoderPlan::HardwareGpu) {
+        let mut encoder = match plan {
+            EncoderPlan::HardwareGpu => {
+                let device = crate::gpu::create_device()?;
+                let texture = crate::gpu::GpuTexture(crate::gpu::upload_bgra(&device, w, h, &frame)?);
+                let mut encoder = crate::MfEncoder::with_device(settings, crate::GpuDevice(device))?;
+                encoder.encode_texture(&texture, (w, h), (w, h), true)?;
+                encoder
+            }
+            _ => crate::MfEncoder::new(settings)?,
+        };
+        if plan == EncoderPlan::Hardware {
+            let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &frame };
+            encoder.encode(&image, true)?;
+        }
+        return Ok(crate::WarmEncoder { encoder: None, mf: Some(encoder) });
     }
     let mut encoder = crate::create_encoder(plan, settings, None)?;
     let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &frame };
     encoder.encode(&image, true)?;
-    Ok(encoder)
+    Ok(crate::WarmEncoder {
+        encoder: Some(encoder),
+        #[cfg(windows)]
+        mf: None,
+    })
 }
 
 /// Encoding plan in automatic mode (computed only once per process, with the

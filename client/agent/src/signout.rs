@@ -164,7 +164,9 @@ fn warm_up(
     let spawned = std::thread::Builder::new().name("encoder warm-up".into()).spawn(move || {
         let encoder = nuvira_codec::warm_up_encoder(plan, settings);
         let _ = tx.send(encoder.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
-        if let Ok(encoder) = encoder {
+        if let Ok(mut encoder) = encoder {
+            // Kept for the first session's encoder to take over, after "ready".
+            encoder.hand_over();
             std::thread::sleep(WARM_KEEP);
             drop(encoder);
         }
