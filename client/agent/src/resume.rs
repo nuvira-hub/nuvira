@@ -92,6 +92,11 @@ pub(crate) struct Resumes {
 #[cfg_attr(not(windows), allow(dead_code))]
 const HANDOVER_FILE: &str = "resume-handover.json";
 
+/// The length of a token's secret for the local network (an HMAC-SHA256,
+/// `nuvira_transport::lan::resume_secret_of_token`).
+#[cfg_attr(not(windows), allow(dead_code))]
+const LAN_SECRET_LEN: usize = 32;
+
 /// How a session can have been let in (`Gate`'s access), as the next agent
 /// reads it back from the record handed over.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -239,7 +244,13 @@ impl Resumes {
                     viewer_id: text("viewer_id")?,
                     viewer_key: key,
                     token_hash: text("token_hash")?,
-                    lan_secret: text("lan_secret").and_then(|t| nuvira_secret::unhex(&t)),
+                    // Exactly the 32 bytes of an HMAC-SHA256 ([`LAN_SECRET_LEN`]):
+                    // anything else (a record cut or tampered with) offers nothing
+                    // on the local network; the session still reopens through
+                    // the server.
+                    lan_secret: text("lan_secret")
+                        .and_then(|t| nuvira_secret::unhex(&t))
+                        .filter(|s| s.len() == LAN_SECRET_LEN),
                     access: ACCESSES.iter().copied().find(|a| *a == access)?,
                     profile_off: u16::try_from(number("profile_off")?).ok()?,
                     off: None,
@@ -467,6 +478,39 @@ mod tests {
         let next = Resumes::taken_over(&dir, Instant::now(), SystemTime::now());
         assert_eq!(next.lan_secret(&KEY, Instant::now()), None);
         assert!(next.take("111", Some(&KEY), &token, Instant::now()).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A LAN secret of another length in the handover file (cut, or written by
+    /// hand) is not offered on the local network: a short one would be a weak
+    /// SPAKE2 input. The session itself still reopens with the token.
+    #[test]
+    fn a_lan_secret_of_another_length_is_ignored() {
+        for bad in [String::new(), "ab".into(), "00".repeat(31), "00".repeat(33)] {
+            let r = Resumes::default();
+            let (token, _switches) = issued(&r);
+            let t0 = Instant::now();
+            assert!(r.lost_now(t0));
+            let dir = handover_dir(&format!("lan-secret-len-{}", bad.len()));
+            assert!(r.hand_over(&dir, t0, SystemTime::now()));
+            let text = std::fs::read_to_string(dir.join(HANDOVER_FILE)).unwrap();
+            let mut record: serde_json::Value = serde_json::from_str(&text).unwrap();
+            record["lan_secret"] = bad.clone().into();
+            std::fs::write(dir.join(HANDOVER_FILE), record.to_string()).unwrap();
+            let next = Resumes::taken_over(&dir, Instant::now(), SystemTime::now());
+            assert_eq!(next.lan_secret(&KEY, Instant::now()), None, "{} hex digits", bad.len());
+            assert!(next.take("111", Some(&KEY), &token, Instant::now()).is_ok());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        // The right length is taken.
+        let r = Resumes::default();
+        let (_token, _switches) = issued(&r);
+        let t0 = Instant::now();
+        assert!(r.lost_now(t0));
+        let dir = handover_dir("lan-secret-len-ok");
+        assert!(r.hand_over(&dir, t0, SystemTime::now()));
+        let next = Resumes::taken_over(&dir, Instant::now(), SystemTime::now());
+        assert_eq!(next.lan_secret(&KEY, Instant::now()).map(|s| s.len()), Some(LAN_SECRET_LEN));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
