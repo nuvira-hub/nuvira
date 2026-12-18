@@ -1385,7 +1385,7 @@ mod tests {
     /// once and the live one connects at once, not after 5 s.
     #[tokio::test]
     async fn every_place_announced_is_dialed_at_once() {
-        let (agent_id, viewer_id) = (identity("agent5"), identity("viewer5"));
+        let (agent_id, viewer_id) = (identity("agent6"), identity("viewer6"));
         let key = *agent_id.public_key();
         let (port, agent_side) = agent(agent_id, "k7m2xq9d");
         let dead = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -1405,13 +1405,13 @@ mod tests {
         let records = vec![found(dead_port, &key)];
         lan.search = Some(tokio::spawn(async move { records }));
         let started = std::time::Instant::now();
-        let r = lan.connect(&identity("viewer5b"), Some(Duration::from_millis(400))).await.unwrap();
+        let r = lan.connect(&identity("viewer6b"), Some(Duration::from_millis(400))).await.unwrap();
         assert!(r.is_err());
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
         // Not announced: nothing to try.
         let mut lan = lan_try("k7m2xq9d", None);
         lan.search = Some(tokio::spawn(async { Vec::new() }));
-        assert!(lan.connect(&identity("viewer5c"), None).await.is_none());
+        assert!(lan.connect(&identity("viewer6c"), None).await.is_none());
     }
 
     /// An announcement of the place already tried, with its addresses in another
