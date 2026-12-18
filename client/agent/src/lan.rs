@@ -155,8 +155,12 @@ pub(crate) async fn run(ctx: Arc<SessionContext>, identity: Arc<Identity>) {
         // but takes no other port.
         let want_direct = visible && !no_direct && lan_id.is_some();
         let leaving = ctx.leaving.lock().expect("leaving").is_some();
+        // Its listeners let go ([`released`]) are forgotten here too, and no new one.
+        if leaving {
+            listeners.forget_released(&ctx);
+        }
         match (want_direct, listeners.is_empty()) {
-            (true, true) => match listeners.start(&ctx, &identity) {
+            (true, true) if !leaving => match listeners.start(&ctx, &identity) {
                 Ok(port) => {
                     info!(port, "listening for direct connections on the local network");
                     failed.1 = false;
@@ -187,7 +191,7 @@ pub(crate) async fn run(ctx: Arc<SessionContext>, identity: Arc<Identity>) {
         // withdraws its own ([`withdraw`]), and touches it no more.
         let settled = !leaving && !listeners.claiming();
         let wanted = match (visible, lan_id) {
-            (true, Some(lan_id)) => {
+            (true, Some(lan_id)) if settled => {
                 let port = listeners.announced_port();
                 let mut addrs = if port != 0 { crate::netscan::own_addresses() } else { Vec::new() };
                 addrs.truncate(nuvira_discovery::MAX_ADDRS);
@@ -345,7 +349,7 @@ const PORT_FILE: &str = "lan-port.txt";
 /// How long an agent that could not listen on the usual port (the agent before
 /// still holds it) keeps trying to take it as well, every [`PORT_RETRY`].
 const PORT_CLAIM: Duration = Duration::from_secs(60);
-const PORT_RETRY: Duration = Duration::from_millis(250);
+const PORT_RETRY: Duration = Duration::from_millis(100);
 
 /// The usual port of the direct connections ([`PORT_FILE`]), if one was kept.
 fn usual_port(dir: &std::path::Path) -> Option<u16> {
@@ -423,6 +427,20 @@ impl Listeners {
         self.open.last().map_or(0, |(e, _)| Self::port_of(e))
     }
 
+    /// Drops the listeners let go by the agent that leaves ([`released`]): no
+    /// longer in `SessionContext::lan_listeners`.
+    fn forget_released(&mut self, ctx: &SessionContext) {
+        let kept: Vec<u16> =
+            ctx.lan_listeners.lock().expect("lan listeners").iter().map(Self::port_of).collect();
+        self.open.retain(|(endpoint, accept)| {
+            let keep = kept.contains(&Self::port_of(endpoint));
+            if !keep {
+                accept.abort();
+            }
+            keep
+        });
+    }
+
     fn stop(&mut self, ctx: &SessionContext) {
         self.claim = None;
         ctx.lan_listeners.lock().expect("lan listeners").clear();
@@ -433,17 +451,23 @@ impl Listeners {
     }
 }
 
-/// An agent that leaves: the closes of its direct connections on the local
-/// network go out before the process exits (at most `wait`), as a session
-/// through the server waits for its endpoint (`signalling`).
-pub(crate) async fn closes_sent(ctx: &SessionContext, wait: Duration) {
+/// An agent that leaves: each listener for direct connections is let go as soon
+/// as its connections are gone (their closes sent and confirmed, as a session
+/// through the server waits for its endpoint, `signalling`), at once when it has
+/// none. Its port is then free for the agent that comes next, which listened on
+/// another one meanwhile and tries the usual one every [`PORT_RETRY`]: before,
+/// the port was held until this process exited. The leaving agent waits for this
+/// at most a moment (`leave`); the closes not confirmed by then are lost with
+/// the process, as before.
+pub(crate) async fn released(ctx: &SessionContext) {
     let endpoints = ctx.lan_listeners.lock().expect("lan listeners").clone();
-    let deadline = tokio::time::Instant::now() + wait;
     for endpoint in endpoints {
-        if tokio::time::timeout_at(deadline, endpoint.wait_idle()).await.is_err() {
-            info!("the closes on the local network were not all confirmed in time");
-            return;
-        }
+        endpoint.wait_idle().await;
+        let port = Listeners::port_of(&endpoint);
+        endpoint.close(0u32.into(), b"agent leaving");
+        ctx.lan_listeners.lock().expect("lan listeners").retain(|e| Listeners::port_of(e) != port);
+        ctx.lan_wake.notify_one();
+        info!(port, "the port for direct connections is let go: the agent leaves");
     }
 }
 
@@ -718,7 +742,13 @@ mod direct_tests {
         let gone = nuvira_transport::connect(addr, Some(fingerprint)).await.unwrap();
         let host = accepted.await.unwrap();
         gone.close(0u32.into(), b"");
+        // Its close arrived before it is watched: nothing heard from it since.
+        host.closed().await;
         let _host = agent.ctx.hosts.add(&host);
+        // Its viewer comes back once it noticed the loss: by then the session has
+        // been silent a while (a newcomer a moment after the last packet is told
+        // busy, as through the server).
+        tokio::time::sleep(reopen::HOST_QUIET).await;
         agent.ctx.busy.store(1, Ordering::Relaxed);
         *agent.ctx.claims.lock().unwrap() = Some(*viewer.public_key());
         assert_eq!(dial(&other, &agent, TEMPORARY).await.err().as_deref(), Some("@agent.busy"));
@@ -731,6 +761,60 @@ mod direct_tests {
         *agent.ctx.claims.lock().unwrap() = None;
         let conn = dial(&viewer, &agent, TEMPORARY).await.expect("in");
         conn.close(0u32.into(), b"done");
+    }
+
+    /// Whether another agent can listen on `port` within `wait` (the agent that
+    /// comes next, trying the usual port).
+    async fn free_within(identity: &Identity, port: u16, wait: Duration) -> bool {
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            if let Ok(endpoint) = direct::listener_on(identity, port) {
+                endpoint.close(0u32.into(), b"");
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The agent that leaves lets its port go at once without a session there,
+    /// and right after its session's close went out with one: the next agent
+    /// takes it without waiting for the process to exit.
+    #[tokio::test]
+    async fn the_port_is_let_go_as_soon_as_the_sessions_are_gone() {
+        let (ctx, _events) = context("release", false, false, None);
+        let ctx = Arc::new(ctx);
+        let (agent, next) = (identity("agent-release"), identity("next-release"));
+        let start = |ctx: &Arc<SessionContext>| {
+            let endpoint = direct::listener(&agent).unwrap();
+            ctx.lan_listeners.lock().unwrap().push(endpoint.clone());
+            let port = endpoint.local_addr().unwrap().port();
+            (port, tokio::spawn(accept(ctx.clone(), endpoint)))
+        };
+        // No session: let go at once.
+        let (port, accepting) = start(&ctx);
+        assert!(!free_within(&next, port, Duration::from_millis(100)).await, "held while listening");
+        *ctx.leaving.lock().unwrap() = Some(crate::ending::AGENT_RESTARTING);
+        tokio::time::timeout(Duration::from_millis(500), released(&ctx)).await.expect("at once");
+        accepting.await.unwrap();
+        assert!(ctx.lan_listeners.lock().unwrap().is_empty());
+        assert!(free_within(&next, port, Duration::from_secs(1)).await, "let go");
+        // A session on it: held until its connection is gone.
+        *ctx.leaving.lock().unwrap() = None;
+        let (port, accepting) = start(&ctx);
+        let viewer = identity("viewer-release");
+        let addrs = [std::net::SocketAddr::from(([127, 0, 0, 1], port))];
+        let conn = direct::connect(&viewer, &addrs, *agent.public_key()).await.unwrap();
+        *ctx.leaving.lock().unwrap() = Some(crate::ending::AGENT_RESTARTING);
+        let mut releasing = std::pin::pin!(released(&ctx));
+        assert!(tokio::time::timeout(Duration::from_millis(300), &mut releasing).await.is_err(), "held");
+        assert!(!free_within(&next, port, Duration::from_millis(50)).await, "held with a session");
+        conn.close(0u32.into(), b"gone");
+        tokio::time::timeout(Duration::from_secs(3), releasing).await.expect("let go once closed");
+        accepting.await.unwrap();
+        assert!(free_within(&next, port, Duration::from_secs(1)).await, "let go");
     }
 }
 

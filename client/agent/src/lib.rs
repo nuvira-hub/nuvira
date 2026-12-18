@@ -812,6 +812,10 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
     };
     let mut withdrawn = std::pin::pin!(withdrawn);
     let mut withdrawn_done = false;
+    // The listeners on the local network are let go as soon as their sessions are
+    // gone (at once without any): the next agent can take the usual port sooner.
+    let mut released = std::pin::pin!(lan::released(ctx));
+    let mut released_done = false;
     // Windows: the record for the next agent is written before the sessions are
     // closed. The sign-in screen's session is closed by Windows less than a
     // second after the person's session takes the console (a user switch and
@@ -830,6 +834,7 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
         tokio::select! {
             () = tokio::time::sleep(Duration::from_millis(20)) => {}
             () = &mut withdrawn, if !withdrawn_done => withdrawn_done = true,
+            () = &mut released, if !released_done => released_done = true,
         }
     }
     // The closes of the direct connections on the local network go out before the
@@ -837,7 +842,9 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
     // without it the viewer got a QUIC stateless reset ("reset by peer") instead
     // of the close with its reason, and closed its window instead of waiting for
     // the next agent (LAB, 2026-12-18).
-    lan::closes_sent(ctx, LAN_CLOSE_WAIT).await;
+    if !released_done && tokio::time::timeout(LAN_CLOSE_WAIT, &mut released).await.is_err() {
+        info!("the closes on the local network were not all confirmed in time");
+    }
     if !withdrawn_done {
         withdrawn.await;
     }
