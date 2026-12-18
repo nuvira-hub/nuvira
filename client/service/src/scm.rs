@@ -39,6 +39,11 @@ const AGENT_SIGNED_IN: u32 = 75;
 /// (`SIGNED_OUT_EXIT` in nuvira-agent): started again once the sign-in screen's
 /// session takes the console ([`SessionEnding`]).
 const AGENT_SIGNED_OUT: u32 = 76;
+/// Exit code of the sign-in screen's agent when its session left the console (a
+/// switch back to a session already open; `SIGNIN_GONE_EXIT` in nuvira-agent): it
+/// closed its sessions before Windows ended it, and the agent starts again at once
+/// in the session that has the console.
+const AGENT_SIGNIN_GONE: u32 = 77;
 
 /// How long the agent that leaves keeps its viewers while the next one starts
 /// and registers on the server ([`take_over`]): it takes 3-4 s.
@@ -49,6 +54,12 @@ const TAKE_OVER_WAIT: Duration = Duration::from_secs(15);
 /// sign-out can take 20 s and more (seen 23 s on PC-LABORATORIO), and an agent
 /// started in a session that is ending is ended again at once.
 const SIGN_OUT_WAIT: Duration = Duration::from_secs(60);
+
+/// How long the service waits, after the sign-in screen's agent left because its
+/// session left the console ([`AGENT_SIGNIN_GONE`]), before it would start the
+/// agent in that session again: Windows ends it within a second; should it stay
+/// on the console after all, the agent comes back there after this.
+const SIGNIN_GONE_WAIT: Duration = Duration::from_secs(5);
 
 /// How long the agent keeps its viewers while the console has no session (a
 /// user switch in progress) before it leaves.
@@ -308,6 +319,23 @@ fn run() -> Result<()> {
                 continue;
             }
             if let Some(code) = running.wait(Duration::from_millis(500)) {
+                if code == AGENT_SIGNIN_GONE {
+                    info!(
+                        "the sign-in screen's session {} left the console: the agent starts in the next one",
+                        running.session
+                    );
+                    // Not again in the session Windows is ending, whatever the
+                    // console said a moment ago.
+                    ending = Some(SessionEnding {
+                        session: running.session,
+                        since: Instant::now(),
+                        wait: SIGNIN_GONE_WAIT,
+                    });
+                    agent = None;
+                    backoff = Duration::from_secs(1);
+                    next_start = Instant::now();
+                    continue;
+                }
                 if code == AGENT_SIGNED_IN {
                     info!("someone signed in to session {}: starting the agent again", running.session);
                     agent = None;

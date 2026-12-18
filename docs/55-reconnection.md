@@ -95,10 +95,24 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   handover written after its own start (at the first `Auth.resume`). On the
   local network without the server there is no token: the permanent password
   comes back by itself, a temporary password needs a new confirmation. A
-  restart of the computer (2026-12-18) closes the sessions the same way: the
-  window waits with its note and is let in again by its password once the
-  computer is back (about 45-56 s on the test PC); nothing is handed over
-  across the restart. See [14](14-phase3-service.md). A window whose
+  restart of the computer (2026-12-18) closes the sessions the same way, but
+  first tells the viewers as after a restart they asked for (`RestartState`,
+  understood by every viewer with the restart, 0.99.17 included): the window
+  waits as for a restart (up to 10 minutes, attempts every 5 s, the restart's
+  note instead of the smooth one; the 2 minutes of an agent's restart were
+  outlasted by a slow VM, back after 2:06) and is let in again by its password
+  once the computer is back (about 45-56 s on the test PC, 67 s on the domain
+  VM); nothing is handed over across the restart, and a session that needed a
+  confirmation (`reconnect: false`) closes saying the computer restarts, as at
+  a restart asked from the viewer ([27](27-remote-restart.md)). The sign-in
+  screen's agent no longer waits for its service when its session leaves the
+  console (a switch back to a session already open): on
+  `WTS_CONSOLE_DISCONNECT` it closes its sessions with `@agent.signin_left`
+  itself and exits with code 77, and every close of an agent that leaves is
+  given 150 ms to go out before the session is taken down; before, Windows
+  ended that agent before the close went out in 2 of 6 switches back on a
+  domain PC (2026-12-18), and the viewer froze until its 10 s timeout.
+  See [14](14-phase3-service.md). A window whose
   session went on the local network without the server (2026-12-18) tries the
   local network first in these reconnections, together with the server: where
   it reached the computer last (the next agent listens on the same port since

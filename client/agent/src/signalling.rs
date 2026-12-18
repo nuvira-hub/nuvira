@@ -841,7 +841,7 @@ async fn relayed_session(
             r = run => r,
             () = crate::end_requested(ctx) => {
                 ended_by = crate::ended_by_notice(ctx);
-                endpoint.close(0u32.into(), &gate.close_reason(&Ok(()), ended_by));
+                crate::ending::close_and_flush(&endpoint, &gate.close_reason(&Ok(()), ended_by)).await;
                 Ok(())
             }
         }

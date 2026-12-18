@@ -33,6 +33,17 @@
 //! the console) and [`crate::ending::AGENT_RESTARTING`] otherwise. An older
 //! service ends the agent at once, as before.
 //!
+//! The sign-in screen's agent does not wait for its service when its session
+//! leaves the console (a switch back to a session already open): Windows ends
+//! that session's processes less than a second later, and the service sees the
+//! change only at its next look (twice a second, after the moment without any
+//! console session). Ended before its close went out, its viewers froze until
+//! their 10 s timeout (2 of 6 switches back on a domain PC, 2026-12-18). The
+//! hidden window gets `WTS_CONSOLE_DISCONNECT` for its own session at once: the
+//! agent then leaves with [`crate::ending::SIGNIN_LEFT`] and
+//! [`crate::ending::SIGNIN_GONE_EXIT`], and its service starts the agent in the
+//! session that has the console.
+//!
 //! When the session to show changes (a user switch) or someone signs in to the
 //! sign-in screen's own session, the service starts the next agent first and
 //! tells this one ([`SUCCESSOR_EVENT`]): it keeps its viewers, but once the next
@@ -48,10 +59,12 @@ use std::time::Duration;
 use tracing::{info, warn};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, ENDSESSION_LOGOFF, GetMessageW, MSG, RegisterClassW,
-    TranslateMessage, WINDOW_EX_STYLE, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
+    TranslateMessage, WINDOW_EX_STYLE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WNDCLASSW,
+    WS_OVERLAPPED, WTS_CONSOLE_DISCONNECT,
 };
 use windows::core::{HSTRING, w};
 
@@ -157,7 +170,7 @@ fn run() -> windows::core::Result<()> {
     }
     // Top-level and never shown: a message-only window (HWND_MESSAGE) gets no
     // end-of-session messages.
-    let _window = unsafe {
+    let window = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class,
@@ -173,6 +186,10 @@ fn run() -> windows::core::Result<()> {
             None,
         )
     }?;
+    // Its own session leaving the console (see the module documentation).
+    if let Err(e) = unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } {
+        warn!("the console leaving this session is not seen (the service stops the agent): {e}");
+    }
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
         unsafe {
@@ -209,8 +226,26 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             std::thread::sleep(HOLD);
             LRESULT(0)
         }
+        WM_WTSSESSION_CHANGE => {
+            if leaves_with_console(wparam.0 as u32, crate::at_signin_screen(), crate::LEAVE.was_asked()) {
+                info!(
+                    "the sign-in screen's session left the console: the sessions are closed before Windows ends it"
+                );
+                crate::LEAVE_EXIT.store(crate::ending::SIGNIN_GONE_EXIT, Ordering::Relaxed);
+                crate::LEAVE.ask(crate::ending::SIGNIN_LEFT);
+            }
+            LRESULT(0)
+        }
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
+}
+
+/// A `WM_WTSSESSION_CHANGE` with `change` (its `wParam`) makes the agent leave:
+/// only the sign-in screen's (a person's agent keeps its viewers until the next
+/// agent is ready, see the module documentation), only when its session leaves
+/// the console, and not when it is leaving already.
+fn leaves_with_console(change: u32, signin_screen: bool, leaving: bool) -> bool {
+    change == WTS_CONSOLE_DISCONNECT && signin_screen && !leaving
 }
 
 /// What a `WM_ENDSESSION` announces.
@@ -247,5 +282,16 @@ mod tests {
         assert_eq!(ending(true, 0), Ending::Shutdown, "a restart or a shut-down");
         assert_eq!(ending(true, 0x1), Ending::Shutdown, "a restart that closes apps");
         assert_eq!(ending(false, 0), Ending::None, "a shut-down cancelled");
+    }
+
+    #[test]
+    fn the_signin_screen_leaves_with_the_console() {
+        assert!(leaves_with_console(WTS_CONSOLE_DISCONNECT, true, false));
+        assert!(!leaves_with_console(WTS_CONSOLE_DISCONNECT, false, false), "a person's agent waits");
+        assert!(!leaves_with_console(WTS_CONSOLE_DISCONNECT, true, true), "leaving already");
+        // WTS_CONSOLE_CONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGON.
+        for other in [1, 7, 5] {
+            assert!(!leaves_with_console(other, true, false), "{other}");
+        }
     }
 }

@@ -496,6 +496,9 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
                 () = crate::end_requested(ctx) => {
                     ended_by = crate::ended_by_notice(ctx);
                     conn.close(0u32.into(), &gate.close_reason(&Ok(()), ended_by));
+                    // Out before the session is taken down (`CLOSE_FLUSH`); the
+                    // listener is shared, so a pause rather than its idleness.
+                    tokio::time::sleep(crate::CLOSE_FLUSH).await;
                     Ok(())
                 }
             }

@@ -129,6 +129,20 @@ impl Gate<'_> {
         Ok(())
     }
 
+    /// How the session was let in: a reopened one (`Auth.resume`, a handover to
+    /// the next agent) keeps how the first one was.
+    pub(crate) fn first_access(&self) -> &'static str {
+        let resumed = self.resumed.lock().expect("resumed").as_ref().map(|b| b.access);
+        resumed.unwrap_or_else(|| *self.access.lock().expect("access"))
+    }
+
+    /// The same password lets this viewer in again after a restart of the
+    /// computer without anyone there (permanent password or access profile, no
+    /// confirmation): `RestartState.reconnect`.
+    pub(crate) fn back_after_restart(&self) -> bool {
+        matches!(self.first_access(), "permanent" | "profile")
+    }
+
     /// What this viewer reads when its session closes after ending `by` with
     /// `result`, after what its Hello said it shows.
     pub(crate) fn close_reason(&self, result: &Result<()>, by: crate::ending::EndedBy) -> Vec<u8> {
@@ -598,6 +612,7 @@ pub(crate) mod gate_characterisation {
             features: Mutex::new(Vec::new()),
             unattended: permanent,
             restarting: Mutex::new(None),
+            computer_restarting: tokio::sync::watch::channel(false).0,
             switches: Mutex::new(None),
             lan_id: Mutex::new(None),
             lan_wake: tokio::sync::Notify::new(),
@@ -1281,6 +1296,40 @@ pub(crate) mod gate_characterisation {
         assert_eq!(end_reason(&Err(anyhow!("timed out")), true), b"end of session".to_vec());
         // Still a normal end: recorded as such (an automatic reopen is refused after it).
         assert_eq!(reopen::Ended::of(&Ok(())), reopen::Ended::Normal);
+    }
+
+    /// After a restart of the computer the same password lets the viewer in again
+    /// only when nobody had to confirm it (`RestartState.reconnect`); a session
+    /// reopened after a sign-in or a switch (`Auth.resume`) counts as the first.
+    #[test]
+    fn back_after_a_restart_only_without_a_confirmation() {
+        let f = fixture("restart-back", false, false, None);
+        let req = request(VIEWER, false);
+        for (access, back) in [
+            ("permanent", true),
+            ("profile", true),
+            ("confirmed", false),
+            ("temporary", false),
+            ("support", false),
+            ("handover", false),
+        ] {
+            let access = std::sync::Mutex::new(access);
+            let gate = gate(&f.ctx, &req, &access, "s1");
+            assert_eq!(gate.back_after_restart(), back, "{access:?}");
+        }
+        let access = std::sync::Mutex::new("reconnect");
+        let gate = gate(&f.ctx, &req, &access, "s1");
+        assert!(!gate.back_after_restart(), "nothing known of the first session");
+        for (first, back) in [("permanent", true), ("confirmed", false)] {
+            *gate.resumed.lock().unwrap() = Some(crate::resume::Resumed {
+                access: first,
+                profile_off: 0,
+                off: Default::default(),
+                session_id: "s0".into(),
+            });
+            assert_eq!(gate.first_access(), first);
+            assert_eq!(gate.back_after_restart(), back, "{first}");
+        }
     }
 
     /// The agent at the sign-in screen ends (someone signed in): a viewer that

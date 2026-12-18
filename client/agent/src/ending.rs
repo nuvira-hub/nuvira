@@ -60,6 +60,14 @@ pub(crate) async fn video_stopped(conn: &Connection, e: anyhow::Error) -> anyhow
     }
 }
 
+/// Closes every connection of `endpoint` with `reason` (code 0) because the agent
+/// leaves, and gives the close [`crate::CLOSE_FLUSH`] to go out before the session
+/// is taken down (see there).
+pub(crate) async fn close_and_flush(endpoint: &quinn::Endpoint, reason: &[u8]) {
+    endpoint.close(0u32.into(), reason);
+    let _ = tokio::time::timeout(crate::CLOSE_FLUSH, endpoint.wait_idle()).await;
+}
+
 /// A session the viewer closed on purpose ended normally: `Ok`, so it is neither
 /// logged as a warning nor reported as an error (`SessionEnded`, session report).
 pub(crate) fn normal_end(result: Result<()>) -> Result<()> {
@@ -117,6 +125,13 @@ pub(crate) const SIGNED_IN_EXIT: i32 = 75;
 /// number), instead of starting it in the session that is ending.
 #[cfg(windows)]
 pub(crate) const SIGNED_OUT_EXIT: i32 = 76;
+
+/// Windows: the exit code of the sign-in screen's agent when its session left
+/// the console (a switch back to a session already open, `signout`): it left
+/// before its service noticed, and is started again at once in the session that
+/// has the console now (nuvira-service `scm`, which has the same number).
+#[cfg(windows)]
+pub(crate) const SIGNIN_GONE_EXIT: i32 = 77;
 
 /// The agent of a person's session is stopped by its service (SIGTERM): started
 /// again (at a sign-in the desktop's autostart restarts the one the system
@@ -238,6 +253,45 @@ mod video_end_tests {
         let e = video_stopped(&agent, e).await;
         assert!(!closed_normally(&e), "{e:#}");
         assert!(format!("{e:#}").contains("the viewer stopped the video"), "{e:#}");
+    }
+
+    /// The agent leaves and its thread is then held (the session taken down,
+    /// Windows ending the process): the close with its reason reaches the viewer
+    /// when it was given its moment first, not when the thread was held at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn the_close_goes_out_before_the_thread_is_held() {
+        for flushed in [true, false] {
+            let (endpoint, fingerprint) =
+                nuvira_transport::server_endpoint("127.0.0.1:0".parse().unwrap()).unwrap();
+            let addr = endpoint.local_addr().unwrap();
+            // The agent on a runtime of one thread of its own.
+            let agent = std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                rt.block_on(async {
+                    let conn = endpoint.accept().await.unwrap().await.unwrap();
+                    let _ = conn.accept_uni().await;
+                    match flushed {
+                        true => close_and_flush(&endpoint, b"@agent.signin_left").await,
+                        false => endpoint.close(0u32.into(), b"@agent.signin_left"),
+                    }
+                    // Held: nothing else runs on this thread for a while.
+                    std::thread::sleep(Duration::from_millis(1500));
+                    drop(conn);
+                });
+            });
+            let viewer = nuvira_transport::connect(addr, Some(fingerprint)).await.unwrap();
+            let mut first = viewer.open_uni().await.unwrap();
+            first.write_all(b"x").await.unwrap();
+            let closed = tokio::time::timeout(Duration::from_millis(800), viewer.closed()).await;
+            match (flushed, closed) {
+                (true, Ok(quinn::ConnectionError::ApplicationClosed(close))) => {
+                    assert_eq!(&close.reason[..], b"@agent.signin_left");
+                }
+                (false, Err(_)) => {}
+                (flushed, other) => panic!("flushed {flushed}: {other:?}"),
+            }
+            agent.join().unwrap();
+        }
     }
 
     #[tokio::test]

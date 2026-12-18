@@ -561,8 +561,7 @@ pub(crate) async fn run_session(
         && let Some(key) = g.viewer_key
     {
         // A reopened session keeps how the first one was let in.
-        let resumed = g.resumed.lock().expect("resumed").as_ref().map(|b| b.access);
-        let access = resumed.unwrap_or_else(|| *g.access.lock().expect("access"));
+        let access = g.first_access();
         let profile_off = g.profile_off.load(Ordering::Relaxed);
         let token = g.ctx.resume.issue(g.session_id, &g.request.viewer_id, key, access, profile_off, off.clone());
         let valid_s = crate::resume::RESUME_VALID.as_secs() as u32;
@@ -894,6 +893,12 @@ pub(crate) async fn run_session(
             Some(g) if mic_offered => g.ctx.mic_muted.subscribe(),
             _ => unmuted,
         };
+        // Windows: the computer restarts or shuts down from inside (`leave`).
+        let (_never_restarting, not_restarting) = tokio::sync::watch::channel(false);
+        let mut computer_restarting_rx = match gate {
+            Some(g) if !g.request.join => g.ctx.computer_restarting.subscribe(),
+            _ => not_restarting,
+        };
         let mut idle_warned = false;
         let mut bytes_seen = 0u64;
         // Samples (time, bytes sent) of the last 2 s, for the rate actually used.
@@ -944,6 +949,16 @@ pub(crate) async fn run_session(
                 }
                 Some(state) = switch_rx.recv() => {
                     ctrl_tx.send(&control(Msg::SwitchSides(state))).await?;
+                    continue;
+                }
+                Ok(()) = computer_restarting_rx.changed() => {
+                    if *computer_restarting_rx.borrow_and_update() {
+                        let reconnect = gate.is_some_and(Gate::back_after_restart);
+                        info!(reconnect, "the computer restarts or shuts down: the viewer is told as at its own restart");
+                        let state =
+                            nuvira_proto::v1::RestartState { ok: true, reconnect, ..Default::default() };
+                        ctrl_tx.send(&control(Msg::RestartState(state))).await?;
+                    }
                     continue;
                 }
                 Ok(()) = mic_muted_rx.changed() => {
@@ -1636,9 +1651,8 @@ pub(crate) async fn run_session(
                                 state.ok = true;
                                 // Back without anyone at the computer: the permanent
                                 // password, with no confirmation asked.
-                                state.reconnect = gate.is_some_and(|g| {
-                                    matches!(*g.access.lock().expect("access"), "permanent" | "profile")
-                                });
+                                // Also a session reopened after a sign-in or a switch.
+                                state.reconnect = gate.is_some_and(Gate::back_after_restart);
                                 if let Some(g) = gate {
                                     *g.ctx.restarting.lock().expect("restarting") = Some(Instant::now());
                                 }
