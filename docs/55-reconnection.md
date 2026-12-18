@@ -305,7 +305,8 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   previous agent's leave by the 0.1-0.2 s every time. A session that arrives
   while the warm-up's encoder is still being created (before "ready", 4 of 6
   LAN runs there) still opens its own: waiting for the creation could cost
-  more than it saves (NVENC from scratch 0.12-0.19 s). Cold case (no
+  more than it saves (NVENC from scratch 0.12-0.19 s). (Changed the same
+  evening for one 0.3 s into the warm-up or later, see below.) Cold case (no
   `encoder-test.txt`): a session that had to wait for the encoder test starts
   its own encoder the moment the test ends, so the warm-up is left out
   (`encoder_plan::a_session_waited`) instead of starting a second encoder that
@@ -329,6 +330,88 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   the local network is logged when it takes 300 ms or more. The 1.6 s seen
   after the password on the local network at a sign-in is not explained yet:
   the next run's log will say which step.
+- **After the real-machine runs of 2026-12-18 evening** (LAB W10, Lenovo W11,
+  domain VMs, PC-RTX; build a62ae12, before cbf151e):
+  (W) *Images from RAM take the warm-up's MFT too.* At 2 of 4 PIN sign-ins on
+  the Lenovo the session's capture gave images in RAM while the warm-up (GPU
+  input) had left an MFT only activated; the session refused it and opened its
+  own (0.5-2.3 s, frozen picture up to 4.9 s). An MFT only activated has no
+  device manager and no types, so it fits both inputs: the session gives it
+  its own types (RAM, its own size) as to one it activates itself
+  (`mf::fits`); a warm-up's running session (RAM input) still fits only RAM.
+  NUC (Quick Sync, `mf::tests::a_session_from_ram_takes_the_gpu_warm_up`,
+  `--ignored`, 3 runs): first picture from RAM on the warm-up's MFT 152-230 ms
+  against 434-598 ms on its own, at 1366x768, 1920x1080 and 1280x1024, decoded at the
+  session's size and reconfigured to another. *A session during the warm-up's
+  start:* the sign-in screen's agent on the Lenovo started its session's
+  encoder 0.7 s before the warm-up was ready (283347a waits only after the
+  warm-up's first picture) and opened a second one next to it. `mf::Parking`
+  now covers the warm-up from its start; a session's encoder waits for it once
+  the warm-up has run 0.3 s (`mf::worth_waiting`; sooner it opens its own,
+  which then costs about as much as the rest), at most 1.2 s. NUC
+  (`mf::tests::a_session_during_the_warm_up_takes_it`, `--ignored`, 3 runs):
+  30 ms into the warm-up the session opens its own (first picture 443-547 ms);
+  330 ms in, it waits for it and takes it (425-505 ms RAM, 459-473 ms GPU):
+  about even on the NUC, whose warm-up is short (0.37-0.57 s); the gain is
+  where the warm-up is slow (Lenovo 1.1-1.9 s, from scratch 1.1-1.7 s). On PC-RTX (NVENC from
+  scratch 0.12 s) a session 0.3-0.4 s into a warm-up may now wait up to
+  ~0.1-0.2 s more than before, once. *The take-over itself* still took
+  0.7-2.2 s at the Lenovo's LAN sign-ins (13-119 ms on LAB): the steps of
+  `Session::new` (activation, device manager, types, converter) are now logged
+  at info for every take-over and any session slower than 0.4 s ("hardware
+  encoder session opened ... warm=true"), and the wait for the warm-up with
+  `handing_over`; the next run says which step it is (on the NUC a GPU
+  take-over is device manager 76 ms + types 17 ms + converter 8 ms).
+  (OBS-1) *5.06 s before the agent's first line* at the first switch back of
+  each loop (LAB, twice, and 5.07 s the round before): no fixed 5 s wait in
+  the code between `CreateProcessAsUserW` and the agent's first line was found
+  (the service logs "agent started" right after the call; the agent's start
+  before its first line is the command line, logging, DPI awareness, COM
+  security, the runtime, then screens recovered, the server's address and the
+  device key). The service's agent now logs "agent running" with `ms` since
+  Windows created the process ("slow start of the process" from 1 s), and the
+  first steps when they take 1 s or more ("slow start: screens recovered,
+  server resolved, device key read"): the next run tells whether the 5 s pass
+  before the program runs (Windows, the session being reconnected) or in it.
+  (A) *An expired token and a password changed* (domain VMs, LAN): the window
+  dialed 10 times in 3 s, 5 counted as wrong passwords, and closed with its
+  2-minute text. Since cbf151e the password is tried once, then the token
+  alone, which the agent refuses with `@agent.reconnect_expired` without
+  counting; but that answer was "not connected yet" and was dialed every
+  250 ms until the end of the wait. Now, when the computer of the session lost
+  has refused the window's password already, its `@agent.reconnect_expired`
+  ends the reconnection at once with the agent's reason (no more dialing, the
+  server not asked: it would count the password again). The viewer's own
+  "nothing to prove here" (an agent of 0.99.17, which takes tokens only
+  through the server) has a key of its own now (`@viewer.lan_no_token_here`,
+  was the agent's key) and ends nothing. Test:
+  `connect::tests::an_expired_token_and_a_changed_password_end_it_at_once`
+  (one wrong password, one token refusal, ended in under 2 s, also at the
+  next attempt). Residual: the server path, if it answers first, still counts
+  the password once more.
+  (Text) A refusal while waiting after a loss closes with "{agent} refused to
+  restore the connection ... ({reason})" (`viewer.lost_refused`, 5 languages),
+  not "could not be restored within 2 minutes", which stays for a wait that
+  ran out (LAB: an access-list refusal 21 s after the loss).
+  (Pace) A session on the local network that waits after a loss: an attempt
+  that searched and dialed there its whole 5 s is followed at once in the
+  first 20 s, 1 s later after them (the server asked at most every 6 s, as
+  before); before, the 6 s pause after 20 s left 11 s between dials there and
+  the window came back 6.6 s after the network (LAB). A refused or short
+  attempt keeps the old pauses.
+  (0.99.17 viewers) A window of 0.99.17 on the local network gets no token
+  (cbf151e: only to viewers that say `LanHello.takes_tokens`), so it closes at
+  the loss as before this branch: its rejoin asks only the server, and through
+  an unreachable server it waits 2 minutes and closes (LAB and Lenovo T5, by
+  design of the old viewer). Through the server it reconnects with its token
+  as before. Its own session still closing there: the agent answers it
+  `@agent.busy` as before (it does not wait and ask again on the local
+  network), `@agent.previous_closing` only to viewers that take tokens there.
+  (Printer) At agents started by a PIN sign-in the printer's pipe was still the
+  leaving agent's ("remote printing not available: Access denied (os error
+  5)", Lenovo): the session now takes it once free (every 0.5 s for 20 s, then
+  every 5 s, info lines), printing works in that session; other failures warn
+  as before.
 - **The web client** (NuviraHub Pro) does the same since 2026-12-04: token kept
   in its WebAssembly, its own 10 s watch, attempts every 2 s for 2 minutes, the
   notice in the page ([28-web-client.md](28-web-client.md)).
