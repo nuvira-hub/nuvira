@@ -1164,6 +1164,7 @@
   "mobile.settings": "Réglages",
   "mobile.server": "Serveur",
   "mobile.server_hint": "Vide : le serveur public de NuviraHub.",
+  "mobile.server_locked": "Arrête le partage pour changer de serveur.",
   "mobile.done": "OK",
   "mobile.locked": "Trop de mots de passe erronés. Relance le partage pour obtenir un nouveau mot de passe.",
   "mobile.share_stopped": "Tu as arrêté de partager ton écran.",

@@ -110,7 +110,7 @@ struct ContentView: View {
                     .accessibilityLabel(L10n.t("mobile.settings"))
             }
             .sheet(isPresented: $showSettings) {
-                SettingsView { model.id = nil; model.register(force: true) }
+                SettingsView(sharing: model.sharing) { model.id = nil; model.register(force: true) }
             }
         }
         .onAppear { model.refresh(); model.register() }
@@ -119,7 +119,11 @@ struct ContentView: View {
         }
         // Locking the phone ends the broadcast (iOS): while sharing, the app on
         // screen keeps it awake (only while it is in the foreground).
-        .onChange(of: model.sharing) { UIApplication.shared.isIdleTimerDisabled = $0 }
+        .onChange(of: model.sharing) { sharing in
+            UIApplication.shared.isIdleTimerDisabled = sharing
+            // Back from a share: the ID of the server, if not known yet.
+            if !sharing { model.register() }
+        }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = model.sharing }
     }
 
@@ -280,6 +284,8 @@ struct BroadcastPicker: UIViewRepresentable {
 }
 
 struct SettingsView: View {
+    /// While sharing the server cannot change: the share in progress is on the old one.
+    var sharing: Bool
     var serverChanged: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var server = Nuvira.server
@@ -292,10 +298,11 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                        .disabled(sharing)
                 } header: {
                     Text(L10n.t("mobile.server"))
                 } footer: {
-                    Text(L10n.t("mobile.server_hint"))
+                    Text(L10n.t(sharing ? "mobile.server_locked" : "mobile.server_hint"))
                 }
             }
             .navigationTitle(L10n.t("mobile.settings"))
