@@ -8,6 +8,7 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import ImageIO
+import QuartzCore
 import VideoToolbox
 
 struct EncodedFrame {
@@ -129,13 +130,13 @@ final class ScreenEncoder {
         if let turn {
             if rotation == nil {
                 var session: VTPixelRotationSession?
-                VTPixelRotationSessionCreate(allocator: nil, pixelRotationSessionOut: &session)
+                VTPixelRotationSessionCreate(kCFAllocatorDefault, &session)
                 rotation = session
             }
             if rotatedPool == nil { rotatedPool = pool(width, height, format: format) }
             guard let rotation, let rotated = buffer(from: rotatedPool) else { return nil }
             VTSessionSetProperty(rotation, key: kVTPixelRotationPropertyKey_Rotation, value: turn)
-            guard VTPixelRotationSessionRotateImage(rotation, from: source, to: rotated) == noErr else { return nil }
+            guard VTPixelRotationSessionRotateImage(rotation, source, rotated) == noErr else { return nil }
             upright = rotated
         }
         // Turned and already small enough: that copy is ours. Otherwise scaled into
