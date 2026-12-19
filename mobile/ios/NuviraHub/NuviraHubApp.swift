@@ -1,0 +1,278 @@
+// NuviraHub for iPhone and iPad: shows the ID and the password to give the
+// technician, starts the screen share (the broadcast extension does the rest) and
+// keeps the chat of the session.
+
+import ReplayKit
+import SwiftUI
+
+@main
+struct NuviraHubApp: App {
+    init() {
+        Nuvira.start(logName: "app.log")
+    }
+
+    var body: some Scene {
+        WindowGroup { ContentView() }
+    }
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published var id: String? = Nuvira.cachedID
+    @Published var password = Nuvira.password
+    @Published var status = ShareStatus.current
+    @Published var chat = ChatStore.lines
+    @Published var registering = false
+    @Published var registerError: String?
+    private var observer: SignalObserver?
+
+    init() {
+        observer = Signal.status.observe { [weak self] in self?.refresh() }
+    }
+
+    var sharing: Bool { status.state != .idle && status.state != .locked }
+
+    func refresh() {
+        status = ShareStatus.current
+        chat = ChatStore.lines
+        password = Nuvira.password
+        if let id = status.id { self.id = id }
+    }
+
+    /// Learns the ID (first start, other server), unless sharing: the extension is
+    /// registered then.
+    func register(force: Bool = false) {
+        guard !sharing, !registering, force || id == nil else { return }
+        registering = true
+        registerError = nil
+        Task {
+            do {
+                id = try await Nuvira.register()
+            } catch {
+                registerError = error.localizedDescription
+            }
+            registering = false
+        }
+    }
+
+    func newPassword() {
+        guard !sharing else { return }
+        Nuvira.password = Nuvira.newPassword()
+        password = Nuvira.password
+    }
+
+    func endSession() { Signal.endSession.post() }
+
+    func send(_ text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        ChatStore.send(text)
+        chat = ChatStore.lines
+    }
+}
+
+struct ContentView: View {
+    @StateObject private var model = AppModel()
+    @Environment(\.scenePhase) private var phase
+    @State private var showSettings = false
+    @State private var draft = ""
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 20) {
+                    credentials
+                    shareButton
+                    statusLine
+                    if model.status.state == .connected { chatBox }
+                    Text(L10n.t("mobile.view_only_note"))
+                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    credits
+                }
+                .padding()
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity)
+            }
+            .navigationTitle("NuviraHub")
+            .toolbar {
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel(L10n.t("mobile.settings"))
+            }
+            .sheet(isPresented: $showSettings) {
+                SettingsView { model.id = nil; model.register(force: true) }
+            }
+        }
+        .onAppear { model.refresh(); model.register() }
+        .onChange(of: phase) { phase in
+            if phase == .active { model.refresh(); model.register() }
+        }
+    }
+
+    private var credentials: some View {
+        VStack(spacing: 12) {
+            labelled(L10n.t("mobile.your_id")) {
+                if let id = model.id {
+                    Text(grouped(id)).font(.system(size: 34, weight: .semibold, design: .monospaced))
+                        .textSelection(.enabled)
+                } else if model.registering {
+                    ProgressView()
+                } else {
+                    VStack(spacing: 6) {
+                        Text(L10n.t("mobile.no_id")).foregroundStyle(.secondary)
+                        if let error = model.registerError {
+                            Text(error).font(.caption).foregroundStyle(.red).multilineTextAlignment(.center)
+                        }
+                        Button(L10n.t("mobile.retry")) { model.register(force: true) }
+                    }
+                }
+            }
+            labelled(L10n.t("mobile.password")) {
+                HStack {
+                    Text(model.password).font(.system(size: 28, weight: .medium, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button { model.newPassword() } label: { Image(systemName: "arrow.clockwise") }
+                        .disabled(model.sharing)
+                        .accessibilityLabel(L10n.t("mobile.new_password"))
+                }
+            }
+        }
+    }
+
+    private func labelled<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(spacing: 4) {
+            Text(title).font(.subheadline).foregroundStyle(.secondary)
+            content()
+        }
+        .frame(maxWidth: .infinity)
+        .padding()
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color(.secondarySystemBackground)))
+    }
+
+    private func grouped(_ id: String) -> String {
+        guard id.count == 9, id.allSatisfy(\.isNumber) else { return id }
+        let chars = Array(id)
+        return "\(String(chars[0..<3])) \(String(chars[3..<6])) \(String(chars[6..<9]))"
+    }
+
+    private var shareButton: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                Text(model.sharing ? L10n.t("mobile.stop_sharing") : L10n.t("mobile.share_screen"))
+                    .font(.headline).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(Color(red: 0.075, green: 0.43, blue: 0.55)))
+                // The system's picker, invisible on top: only it may start a broadcast.
+                BroadcastPicker().frame(maxWidth: .infinity, minHeight: 54).opacity(0.02)
+            }
+            if !model.sharing {
+                Text(L10n.t("mobile.share_hint"))
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+        }
+    }
+
+    private var statusLine: some View {
+        let status = model.status
+        let text: String
+        switch status.state {
+        case .idle: text = L10n.t("mobile.status_idle")
+        case .offline: text = L10n.t("mobile.status_offline")
+        case .waiting: text = L10n.t("mobile.status_waiting")
+        case .connected: text = L10n.t("mobile.status_connected", ["viewer": status.viewer ?? ""])
+        case .locked: text = L10n.t("mobile.locked")
+        }
+        return VStack(spacing: 8) {
+            Label(text, systemImage: status.state == .connected ? "eye.fill" : "dot.radiowaves.left.and.right")
+                .font(.callout)
+            if status.state == .connected {
+                Button(L10n.t("mobile.end_session"), role: .destructive) { model.endSession() }
+                    .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private var chatBox: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.t("mobile.chat")).font(.headline)
+            ForEach(model.chat) { line in
+                Text(line.text)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 10)
+                        .fill(line.fromTechnician ? Color(.secondarySystemBackground) : Color.accentColor.opacity(0.18)))
+                    .frame(maxWidth: .infinity, alignment: line.fromTechnician ? .leading : .trailing)
+            }
+            HStack {
+                TextField(L10n.t("mobile.chat_placeholder"), text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(send)
+                Button(L10n.t("mobile.send"), action: send).disabled(draft.isEmpty)
+            }
+        }
+    }
+
+    private func send() {
+        model.send(draft)
+        draft = ""
+    }
+
+    /// Required by the licence's additional terms (ADDITIONAL-TERMS.md).
+    private var credits: some View {
+        HStack(spacing: 4) {
+            Text("NuviraHub © 2026 Alessandro Blason · AGPL-3.0 ·")
+            Link("Source code", destination: Nuvira.sourceURL)
+        }
+        .font(.caption2).foregroundStyle(.secondary)
+        .padding(.top, 12)
+    }
+}
+
+/// The system's broadcast picker, set to NuviraHub's extension.
+struct BroadcastPicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
+        let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 54, height: 54))
+        picker.preferredExtension = Nuvira.extensionID
+        picker.showsMicrophoneButton = false
+        return picker
+    }
+
+    func updateUIView(_ picker: RPSystemBroadcastPickerView, context: Context) {
+        // The picker's own button fills the area, so a tap anywhere opens it.
+        for case let button as UIButton in picker.subviews {
+            button.frame = picker.bounds
+            button.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        }
+    }
+}
+
+struct SettingsView: View {
+    var serverChanged: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var server = Nuvira.server
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("connect.nuvirahub.dev", text: $server)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                } header: {
+                    Text(L10n.t("mobile.server"))
+                } footer: {
+                    Text(L10n.t("mobile.server_hint"))
+                }
+            }
+            .navigationTitle(L10n.t("mobile.settings"))
+            .toolbar {
+                Button(L10n.t("mobile.done")) {
+                    if server.trimmingCharacters(in: .whitespaces) != Nuvira.server {
+                        Nuvira.server = server
+                        serverChanged()
+                    }
+                    dismiss()
+                }
+            }
+        }
+    }
+}

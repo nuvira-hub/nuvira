@@ -236,7 +236,11 @@ pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]
     let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
-    #[cfg(all(unix, not(target_os = "macos")))]
+    // iOS: the app sets NUVIRA_DATA_DIR to its App Group container; without it,
+    // the app's own sandbox.
+    #[cfg(target_os = "ios")]
+    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));

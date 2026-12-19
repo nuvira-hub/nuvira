@@ -1,0 +1,31 @@
+[package]
+name = "nuvira-mobile"
+description = "NuviraHub on phones: the Rust core of the iOS app and of its screen broadcast extension"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "nuvira_mobile"
+# staticlib: linked into the iOS app and its broadcast extension (Xcode);
+# lib: for the tests on any computer.
+crate-type = ["staticlib", "lib"]
+
+[dependencies]
+anyhow.workspace = true
+nuvira-proto.workspace = true
+nuvira-secret = { path = "../secret" }
+nuvira-transport.workspace = true
+prost.workspace = true
+quinn.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { workspace = true, features = ["net"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "test-util"] }
+# examples/share_demo: frames for the tests on a computer.
+nuvira-codec.workspace = true

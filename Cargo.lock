@@ -3945,6 +3945,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuvira-mobile"
+version = "0.99.18"
+dependencies = [
+ "anyhow",
+ "nuvira-codec",
+ "nuvira-proto",
+ "nuvira-secret",
+ "nuvira-transport",
+ "prost",
+ "quinn",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "nuvira-msi"
 version = "0.99.18"
 dependencies = [
