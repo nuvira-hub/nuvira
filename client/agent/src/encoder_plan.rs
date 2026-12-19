@@ -73,7 +73,8 @@ pub(crate) fn a_session_waited() -> bool {
 
 /// The plan, waiting on this thread for the test still running at most until
 /// `deadline`: `chosen` when no test runs in the background, `None` when it did
-/// not end in time.
+/// not end in time. Used by the Windows sign-out hand-over (`signout`).
+#[cfg(windows)]
 pub(crate) fn plan_by(chosen: EncoderPlan, deadline: std::time::Instant) -> Option<EncoderPlan> {
     if !STARTED.load(Ordering::Relaxed) {
         return Some(chosen);
@@ -81,6 +82,7 @@ pub(crate) fn plan_by(chosen: EncoderPlan, deadline: std::time::Instant) -> Opti
     poll_until(&PLAN, deadline)
 }
 
+#[cfg(any(windows, test))]
 fn poll_until(plan: &OnceLock<EncoderPlan>, deadline: std::time::Instant) -> Option<EncoderPlan> {
     loop {
         if let Some(plan) = plan.get() {
