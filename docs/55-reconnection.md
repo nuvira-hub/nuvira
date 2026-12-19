@@ -412,6 +412,61 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   5)", Lenovo): the session now takes it once free (every 0.5 s for 20 s, then
   every 5 s, info lines), printing works in that session; other failures warn
   as before.
+- **After the real-machine runs of 2026-12-18 night** (LAB W10, Lenovo W11,
+  PC-RTX; build 61a943e):
+  (T) *The take-over at a sign-in.* On the Lenovo every PIN sign-in took the
+  warm-up's MFT, but giving it the capture's device (the device manager step)
+  took 0.50-1.22 s (0-10 ms on LAB, 0.1 s at the Lenovo's sign-in screen),
+  once 1.19 s more to start streaming; frozen picture 2.1-5.1 s. With GPU
+  input the warm-up now encodes on the device the first capture then takes
+  (`nuvira_capture::warm_device`, made on the primary screen's adapter, taken
+  once by the first DXGI capture there, let go with the warm-up after 30 s), so
+  its whole session is kept, device manager set (`mf::Kept::Session` with its
+  device): the session only reconfigures it (size, bitrate). A session on
+  another device (the capture made its own, another adapter) lets that
+  session go and opens its own; images from RAM then open their own too (an
+  MFT only activated is no longer left with a shared device). NUC:
+  `mf::tests::a_session_on_the_warm_up_device_takes_its_whole_session`
+  (`--ignored`). (F1) *Always wait for a warm-up under way.* A session's
+  encoder starting in the warm-up's first 0.3 s opened its own next to it: on
+  PC-RTX its ActivateObject failed once (0x8000FFFF) and twice two NVENC
+  sessions ran, the warm-up needing 115-150 ms more. It now waits for any
+  warm-up under way (at most 1.2 s), and the wait line says since when
+  (`since_ms`).
+  (L) *Leaving refusals on the local network.* A viewer that dialed the
+  agent that is leaving was refused before the handshake (QUIC
+  CONNECTION_REFUSED, `nuvira_transport::lan::Refused`) and its next attempt
+  came 1.4 s later. After such a refusal (or "@agent.restarting") the place is
+  dialed every 150 ms for 2 s (at most 16, the oldest unanswered attempt
+  replaced) instead of waiting for QUIC's repetition of a packet sent while
+  nobody listened there. Attempts the agent answered "not now" (busy, closing,
+  leaving) no longer use up the 10 silent dials (at most 20 such): a window
+  refused "previous session closing" dialed its 10 in 2.5 s, then nothing.
+  (S) *The server not reached.* Reconnecting on the local network first, the
+  window waited for an unreachable server's whole timeout (UDP 3 s, a new
+  socket 1 s, then the WebSocket) before its next attempt: tries there came
+  every 5-6 s (PC-RTX). Once the local network gave up, a server not reached
+  yet gets 2 s more, then the window tries again (1 s later, the local network
+  first); one reached is waited for. A window that never reached the computer
+  on the local network but was refused there "not now" keeps that place, so
+  its next attempt dials it at once next to the server.
+  (H) *2.8 s between the password and the Hello* (Lenovo LAN, once): the viewer
+  opened its sound output before sending its Hello (2.6 s that time on the
+  Linux viewer). The player now opens on a thread of its own during the
+  handshake; the Hello asks for the sound (`Hello.audio`) and, if no output
+  opened, the viewer sends `SetAudio { on: false }`. Logged when slow: the
+  viewer's "slow from the connection to the Hello" (printer and microphone
+  checks apart), the agent's "slow from the direct connection to the viewer's
+  control channel" (checks, exchange, channel).
+  (J) *Joined a session already ended.* A request accepted to join the
+  session in progress whose session ended before its viewer connected was
+  refused "previous session closing" (LAB, one more refusal and 2 s): it now
+  becomes a session of its own (`signalling::joins_nothing`).
+  (R) *Restart of the computer.* PC-RTX came back after a restart through the
+  permanent password, not the token: as decided (`SHUTTING_DOWN`, above): no
+  record is handed over across a restart, and a session let in by a temporary
+  password or a confirmation is told `reconnect: false` and closes.
+  Not tried on real machines yet.
 - **The web client** (NuviraHub Pro) does the same since 2026-12-04: token kept
   in its WebAssembly, its own 10 s watch, attempts every 2 s for 2 minutes, the
   notice in the page ([28-web-client.md](28-web-client.md)).
