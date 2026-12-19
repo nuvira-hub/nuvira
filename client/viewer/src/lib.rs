@@ -1790,6 +1790,25 @@ mod tests {
         assert!(!net::connection_lost(&anyhow::anyhow!("the session was ended at the remote computer")));
     }
 
+    /// The datagram loops (sound, video as datagrams) end the session as a loss
+    /// when the agent's watch closed the connection, as the streams do; an end
+    /// by either side stays an end.
+    #[test]
+    fn the_agents_watch_ends_the_datagrams_as_a_loss() {
+        use quinn::{ApplicationClose, ConnectionError, VarInt};
+        let closed = |code: u32| ConnectionError::ApplicationClosed(ApplicationClose {
+            error_code: VarInt::from_u32(code),
+            reason: Default::default(),
+        });
+        let watch = net::datagrams_ended(closed(nuvira_transport::liveness::SILENT_PEER_CODE))
+            .expect_err("the agent's watch is a loss");
+        assert!(net::connection_lost(&watch.context("receiving video")));
+        assert!(net::datagrams_ended(closed(0)).is_ok(), "a normal end");
+        assert!(net::datagrams_ended(ConnectionError::LocallyClosed).is_ok(), "closed here");
+        let timed_out = net::datagrams_ended(ConnectionError::TimedOut).expect_err("a timeout");
+        assert!(net::connection_lost(&timed_out));
+    }
+
     /// A reset (the agent's endpoint no longer knew the connection) is told
     /// apart from a timeout: on the local network it means the agent ended it.
     #[test]

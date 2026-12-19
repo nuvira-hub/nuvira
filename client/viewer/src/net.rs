@@ -572,6 +572,27 @@ pub fn start(
     Session { input: input_tx, control: control_tx, files: files_tx, downloads, terminals: terminals_tx, tunnels: tunnels_tx, systools: systools_tx, camera: camera_tx, thread }
 }
 
+/// How a loop on the connection's datagrams (the sound, the video as datagrams)
+/// ends when reading fails: `Ok` for an end by either side (the session's other
+/// loops and the agent's reason say why), an error for a loss. The agent's own
+/// watch closing the connection (code
+/// [`nuvira_transport::liveness::SILENT_PEER_CODE`]) is a loss: taken for an
+/// end, it made the window close with "session ended" instead of reconnecting
+/// whenever the datagram loop saw that close first (a viewer back from more
+/// than 10 s without network or frozen, linux18 round 2026-12-19).
+pub(crate) fn datagrams_ended(e: quinn::ConnectionError) -> anyhow::Result<()> {
+    use quinn::ConnectionError as C;
+    match e {
+        C::ApplicationClosed(a)
+            if a.error_code == quinn::VarInt::from_u32(nuvira_transport::liveness::SILENT_PEER_CODE) =>
+        {
+            Err(C::ApplicationClosed(a).into())
+        }
+        C::ApplicationClosed(_) | C::LocallyClosed => Ok(()),
+        e => Err(e.into()),
+    }
+}
+
 /// The connection with the agent was lost, not closed by either side: nothing
 /// arrived for 10 s (this side's `liveness` watch, or QUIC's idle timeout), it
 /// was reset (the agent no longer knows it, a stateless reset), or the agent
