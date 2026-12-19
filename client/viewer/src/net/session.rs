@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use winit::event_loop::EventLoopProxy;
 
-use super::audio::{receive_audio, start_player};
+use super::audio::{Opening, receive_audio};
 use super::connect::{agent_reason, close, handshake, open_connection, split_reopen, viewer_gone};
 use super::streams::{ReverseHosting, forward, run_system, run_terminal};
 use super::transfer::{file_name, receive_download, send_file, send_upload};
@@ -56,10 +56,11 @@ async fn run_session(
     recording.set_upload(upload);
     // Before Connected (events arrive in order).
     let _ = proxy.send_event(NetEvent::CredentialAccess(path.credentials.take()));
-    // The remote computer's sound, played here (none without an output device).
-    let mut player = start_player(terminal_only);
+    // The remote computer's sound, played here (none without an output device):
+    // its player opens while the handshake goes on (`audio::Opening`).
+    let mut opening = Opening::start(terminal_only);
     let (mut ctrl_tx, mut ctrl_rx, mut input_tx, video_rx, agent_audio, agent_files) = tokio::select! {
-        r = handshake(&conn, direct, password, &proxy, (terminal_only, no_screen), player.is_some(), reopen) => match r {
+        r = handshake(&conn, direct, password, &proxy, (terminal_only, no_screen), &mut opening, reopen) => match r {
             Ok(channels) => channels,
             Err(e) => {
                 // The agent's own reason, unless it already gave it in its answer.
@@ -78,6 +79,16 @@ async fn run_session(
         }
     };
 
+    // Asked for in the Hello before the player was open: if it did not open (no
+    // output device), the computer is told to stop sending it.
+    let mut player = match opening.ready().await {
+        true => opening.take(),
+        false => None,
+    };
+    if agent_audio && opening.wanted() && player.is_none() {
+        info!("no sound here after all: the computer is asked not to send it");
+        ctrl_tx.send(&control(Msg::SetAudio(nuvira_proto::v1::SetAudio { on: false }))).await?;
+    }
     if !agent_audio {
         // An older agent, or one that cannot capture its sound.
         player = None;

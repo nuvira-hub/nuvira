@@ -28,11 +28,53 @@ pub(super) async fn receive_audio(
     }
 }
 
+/// The sound is wanted here: not for terminals nor with NUVIRA_NO_AUDIO.
+fn wanted(terminal_only: bool) -> bool {
+    !terminal_only && std::env::var_os("NUVIRA_NO_AUDIO").is_none()
+}
+
+/// The player, opened on a thread of its own while the connection's handshake
+/// goes on. Opened before the viewer's Hello, it held the Hello back: once
+/// 2.6 s on a Linux viewer (the output device slow to open), the whole wait of
+/// the agent's handshake at a sign-in (Lenovo W11 2026-12-18, others 0.03-0.08 s);
+/// [`nuvira_audio::player::Player::start`] waits up to 3 s for the device.
+pub(super) struct Opening {
+    wanted: bool,
+    task: Option<tokio::task::JoinHandle<Option<nuvira_audio::player::Player>>>,
+    player: Option<nuvira_audio::player::Player>,
+}
+
+impl Opening {
+    pub(super) fn start(terminal_only: bool) -> Self {
+        let wanted = wanted(terminal_only);
+        let task = wanted.then(|| tokio::task::spawn_blocking(move || start_player(terminal_only)));
+        Opening { wanted, task, player: None }
+    }
+
+    /// The sound is asked for (`Hello.audio`): told before the player is open.
+    pub(super) fn wanted(&self) -> bool {
+        self.wanted
+    }
+
+    /// Waits for the player: whether there is one.
+    pub(super) async fn ready(&mut self) -> bool {
+        if let Some(task) = self.task.take() {
+            self.player = task.await.ok().flatten();
+        }
+        self.player.is_some()
+    }
+
+    /// The player, once [`Opening::ready`].
+    pub(super) fn take(&mut self) -> Option<nuvira_audio::player::Player> {
+        self.player.take()
+    }
+}
+
 /// The player of the remote computer's sound: none for terminals, with
 /// NUVIRA_NO_AUDIO, or without an output device. NUVIRA_AUDIO_DUMP=file.wav also
 /// writes what is received (automated tests).
-pub(super) fn start_player(terminal_only: bool) -> Option<nuvira_audio::player::Player> {
-    if terminal_only || std::env::var_os("NUVIRA_NO_AUDIO").is_some() {
+fn start_player(terminal_only: bool) -> Option<nuvira_audio::player::Player> {
+    if !wanted(terminal_only) {
         return None;
     }
     let dump = std::env::var_os("NUVIRA_AUDIO_DUMP").map(std::path::PathBuf::from);

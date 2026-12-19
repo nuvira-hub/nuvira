@@ -29,6 +29,14 @@ use crate::handshake::control_channel;
 use crate::signalling::{LocalReport, Outcome, after_session};
 use crate::{MAX_PENDING_SESSIONS, Request, SessionContext, WRONG_PASSWORD, access, reopen, resume};
 
+/// A direct connection that took this long from the viewer's introduction to its
+/// control channel says how long each step took: the checks before the password
+/// (one waits for the session in progress, `reopen::previous_closing`), the
+/// password exchange, and the wait for the viewer's control channel (with its
+/// Hello: a viewer that opened its sound output first sent it 2.6 s late, Lenovo
+/// W11 2026-12-18).
+const SLOW_TO_CHANNEL: Duration = Duration::from_millis(1000);
+
 /// The refusal of an agent that is leaving: the viewer tries again.
 const LEAVING: &str = "@agent.restarting";
 /// The ID on a server: `<server tag> <ID>`.
@@ -572,6 +580,9 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     // Wrong passwords are counted by the viewer's key: its ID is only a claim.
     let guess_key = format!("lan:{}", nuvira_secret::hex(&key));
     info!(%peer, viewer = viewer_id, verified, "direct connection on the local network");
+    // From here to the viewer's control channel: said when slow, by steps
+    // ([`SLOW_TO_CHANNEL`]).
+    let t_conn = std::time::Instant::now();
     if ctx.guesses.lock().expect("guesses").check(&guess_key).is_some() {
         refuse(conn, &mut tx, WRONG_PASSWORD).await;
         anyhow::bail!(WRONG_PASSWORD);
@@ -633,6 +644,7 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     ctx.attempts.fetch_add(1, Ordering::Relaxed);
     let mut outcome = Outcome { direct: true, ..Default::default() };
     let exchange = std::time::Instant::now();
+    let checks = t_conn.elapsed();
     let resume_offered = resume.is_some();
     let offered = match token_only {
         true => resume.map(AgentSecret::Resume).into_iter().collect(),
@@ -669,8 +681,19 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
         info!(viewer = viewer_id, "direct connection: the secret of the lost session's token proven");
     }
     direct::send_result(&mut tx, Ok(())).await?;
+    let exchanged = exchange.elapsed();
     let result = async {
+        let t_channel = std::time::Instant::now();
         let streams = control_channel(conn).await?;
+        if t_conn.elapsed() >= SLOW_TO_CHANNEL {
+            info!(
+                took_ms = t_conn.elapsed().as_millis() as u64,
+                checks_ms = checks.as_millis() as u64,
+                exchange_ms = exchanged.as_millis() as u64,
+                channel_ms = t_channel.elapsed().as_millis() as u64,
+                "slow from the direct connection to the viewer's control channel"
+            );
+        }
         outcome.connected = Some(std::time::Instant::now());
         let _host = ctx.hosts.add(conn);
         let gate = Gate {
