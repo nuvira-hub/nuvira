@@ -3847,6 +3847,7 @@ dependencies = [
  "tracing-subscriber",
  "windows",
  "windows-core",
+ "wl-clipboard-rs",
  "x11rb",
 ]
 

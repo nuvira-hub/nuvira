@@ -23,6 +23,11 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use crate::share::{RemoteFiles, fetch_to_file};
 
+/// A target of ours beside the files' own: the compositor copies the X11
+/// targets onto the Wayland clipboard (KWin), so while this is there the
+/// Wayland clipboard still has the other side's files (see `Clipboard::poll`).
+pub const OFFER_MIME: &str = "application/x-nuvira-offer";
+
 enum Command {
     /// The files, and their paths in the FUSE file system when mounted.
     Set(RemoteFiles, Option<Vec<PathBuf>>),
@@ -97,6 +102,13 @@ impl X11Offer {
         self.owned.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Something else was copied on Wayland, where the X11 selection does not
+    /// hear of it yet: the files are no longer what the clipboard has. A paste
+    /// asking for them still gets them.
+    pub fn let_go(&self) {
+        self.owned.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Wakes the thread's event loop (it then reads the commands).
     fn poke(&self) {
         let event = ClientMessageEvent::new(32, self.window, self.wake, [0u32; 5]);
@@ -150,6 +162,7 @@ struct Atoms {
     uri_list: u32,
     gnome: u32,
     kde_cut: u32,
+    marker: u32,
 }
 
 fn atoms(conn: &RustConnection) -> Result<Atoms> {
@@ -162,6 +175,7 @@ fn atoms(conn: &RustConnection) -> Result<Atoms> {
         uri_list: intern(b"text/uri-list")?,
         gnome: intern(b"x-special/gnome-copied-files")?,
         kde_cut: intern(b"application/x-kde-cutselection")?,
+        marker: intern(OFFER_MIME.as_bytes())?,
     })
 }
 
@@ -262,12 +276,16 @@ fn run(
 fn answer(conn: &RustConnection, atoms: &Atoms, req: &SelectionRequestEvent, offer: &mut Offer) -> Result<bool> {
     let t = req.target;
     if t == atoms.targets {
-        let list = [atoms.targets, atoms.timestamp, atoms.gnome, atoms.uri_list, atoms.utf8];
+        let list = [atoms.targets, atoms.timestamp, atoms.gnome, atoms.uri_list, atoms.utf8, atoms.marker];
         conn.change_property32(PropMode::REPLACE, req.requestor, req.property, AtomEnum::ATOM, &list)?;
         return Ok(true);
     }
     if t == atoms.timestamp {
         conn.change_property32(PropMode::REPLACE, req.requestor, req.property, AtomEnum::INTEGER, &[0])?;
+        return Ok(true);
+    }
+    if t == atoms.marker {
+        conn.change_property8(PropMode::REPLACE, req.requestor, req.property, t, b"")?;
         return Ok(true);
     }
     if t == atoms.kde_cut {

@@ -96,6 +96,10 @@ pub struct Clipboard {
     virtual_files: Option<win_files::VirtualClipboard>,
     #[cfg(target_os = "linux")]
     x11_files: Option<x11_files::X11Offer>,
+    /// Linux on Wayland: the offer's marker was seen on the Wayland clipboard
+    /// ([`Clipboard::offer_replaced_on_wayland`]).
+    #[cfg(target_os = "linux")]
+    offer_on_wayland: bool,
     #[cfg(target_os = "macos")]
     mac_files: Option<mac_files::MacOffer>,
 }
@@ -125,6 +129,8 @@ impl Clipboard {
             virtual_files: None,
             #[cfg(target_os = "linux")]
             x11_files: None,
+            #[cfg(target_os = "linux")]
+            offer_on_wayland: false,
             #[cfg(target_os = "macos")]
             mac_files: None,
         })
@@ -148,7 +154,17 @@ impl Clipboard {
         // fetch them as if pasted and send them back.
         #[cfg(target_os = "linux")]
         if self.x11_files.as_ref().is_some_and(|x| x.is_owner()) {
-            return None;
+            if !self.offer_replaced_on_wayland() {
+                return None;
+            }
+            // KWin: a copy in a Wayland program reaches the X11 selection only
+            // when an X11 window gets the focus, so its owner did not hear of it
+            // and nothing copied here was sent any more (Kubuntu 2026-12-19).
+            debug!("something else copied on Wayland: the other side's files are off the clipboard");
+            if let Some(offer) = self.x11_files.as_ref() {
+                offer.let_go();
+            }
+            self.offer_on_wayland = false;
         }
         // Normal errors: clipboard held by another program, content of another kind.
         // Files first: a copied file often comes with its name as text too.
@@ -258,6 +274,27 @@ impl Clipboard {
         Ok(())
     }
 
+    /// On Wayland, whether the clipboard there no longer has the other side's
+    /// files: their marker ([`x11_files::OFFER_MIME`]) was seen on it and is
+    /// gone. Only the types are asked, not the files. `false` in an X11
+    /// session, without a data-control protocol (GNOME: the X11 selection
+    /// hears of every copy there) or before the compositor copied the offer.
+    #[cfg(target_os = "linux")]
+    fn offer_replaced_on_wayland(&mut self) -> bool {
+        use wl_clipboard_rs::paste::{ClipboardType, Seat, get_mime_types};
+        if self.seq.x11_session {
+            return false;
+        }
+        let Ok(types) = get_mime_types(ClipboardType::Regular, Seat::Unspecified) else {
+            return false;
+        };
+        if types.contains(x11_files::OFFER_MIME) {
+            self.offer_on_wayland = true;
+            return false;
+        }
+        self.offer_on_wayland
+    }
+
     #[cfg(target_os = "linux")]
     fn offer(&mut self, files: RemoteFiles) -> Result<()> {
         if files.files.is_empty() {
@@ -269,6 +306,7 @@ impl Clipboard {
             self.x11_files = Some(x11_files::X11Offer::spawn()?);
         }
         self.x11_files.as_ref().expect("spawned").set(files);
+        self.offer_on_wayland = false;
         // What the clipboard holds now (not read while offered: `poll`).
         self.seen = Seen::default();
         Ok(())
