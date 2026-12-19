@@ -70,10 +70,7 @@ pub(super) async fn receive_datagram_video(
                 tracing::trace!(bytes = p.len(), "video datagram");
                 p
             }
-            Err(quinn::ConnectionError::ApplicationClosed(_) | quinn::ConnectionError::LocallyClosed) => {
-                return Ok(());
-            }
-            Err(e) => return Err(e.into()),
+            Err(e) => return super::datagrams_ended(e),
         };
         if nuvira_audio::packet::is_audio(&packet) {
             if let Some((player, tap)) = audio

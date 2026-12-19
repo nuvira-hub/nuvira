@@ -13,10 +13,7 @@ pub(super) async fn receive_audio(
     loop {
         let packet = match conn.read_datagram().await {
             Ok(p) => p,
-            Err(quinn::ConnectionError::ApplicationClosed(_) | quinn::ConnectionError::LocallyClosed) => {
-                return Ok(());
-            }
-            Err(e) => return Err(e.into()),
+            Err(e) => return super::datagrams_ended(e),
         };
         match nuvira_audio::packet::decode(&packet) {
             Ok((seq, data)) => {
