@@ -135,6 +135,8 @@ enum Signal: String {
     case outbox = "dev.nuvirahub.app.outbox"
     /// App -> extension: end the session in progress.
     case endSession = "dev.nuvirahub.app.end-session"
+    /// App -> extension: stop sharing (one tap, without the system's picker).
+    case stopShare = "dev.nuvirahub.app.stop-share"
 
     func post() {
         CFNotificationCenterPostNotification(

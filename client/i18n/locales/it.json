@@ -1152,7 +1152,7 @@
   "mobile.new_password": "Nuova password",
   "mobile.share_screen": "Condividi lo schermo",
   "mobile.stop_sharing": "Smetti di condividere",
-  "mobile.share_hint": "Tocca Condividi lo schermo, poi Avvia trasmissione. Comunica ID e password al tecnico.",
+  "mobile.share_hint": "Tocca Condividi lo schermo e conferma nella finestra che si apre. Comunica ID e password al tecnico.",
   "mobile.status_idle": "Nessuna condivisione",
   "mobile.status_offline": "Condivisione: server non ancora raggiunto",
   "mobile.status_waiting": "Condivisione: in attesa del tecnico",
@@ -1166,6 +1166,7 @@
   "mobile.server_hint": "Vuoto: il server pubblico di NuviraHub.",
   "mobile.done": "Fine",
   "mobile.locked": "Troppe password sbagliate: condivisione interrotta. Riavviala per avere una nuova password.",
+  "mobile.share_stopped": "Hai smesso di condividere lo schermo.",
   "mobile.no_id": "ID non ancora disponibile",
   "mobile.retry": "Riprova",
   "mobile.view_only_note": "Il tecnico vede il tuo schermo ma non può toccarlo. Si vedono anche le notifiche e ciò che scrivi."

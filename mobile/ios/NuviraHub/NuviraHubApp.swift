@@ -63,6 +63,16 @@ final class AppModel: ObservableObject {
 
     func endSession() { Signal.endSession.post() }
 
+    /// Asks the extension to stop; if it does not answer (it is not running any
+    /// more, the status is stale), the system's picker stops the broadcast.
+    func stopSharing(fallback: @escaping () -> Void) {
+        Signal.stopShare.post()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.refresh()
+            if self?.sharing == true { fallback() }
+        }
+    }
+
     func send(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -157,7 +167,9 @@ struct ContentView: View {
 
     private var shareButton: some View {
         VStack(spacing: 8) {
-            Button { launcher.open() } label: {
+            Button {
+                if model.sharing { model.stopSharing(fallback: launcher.open) } else { launcher.open() }
+            } label: {
                 Text(model.sharing ? L10n.t("mobile.stop_sharing") : L10n.t("mobile.share_screen"))
                     .font(.headline).foregroundStyle(.white)
                     .frame(maxWidth: .infinity, minHeight: 54)

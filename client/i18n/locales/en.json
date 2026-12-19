@@ -1152,7 +1152,7 @@
   "mobile.new_password": "New password",
   "mobile.share_screen": "Share screen",
   "mobile.stop_sharing": "Stop sharing",
-  "mobile.share_hint": "Tap Share screen, then Start Broadcast. Give your ID and password to the technician.",
+  "mobile.share_hint": "Tap Share screen and confirm in the window that opens. Give your ID and password to the technician.",
   "mobile.status_idle": "Not sharing",
   "mobile.status_offline": "Sharing: no connection to the server yet",
   "mobile.status_waiting": "Sharing: waiting for the technician",
@@ -1166,6 +1166,7 @@
   "mobile.server_hint": "Empty: NuviraHub's public server.",
   "mobile.done": "Done",
   "mobile.locked": "Too many wrong passwords: sharing stopped. Start it again to get a new password.",
+  "mobile.share_stopped": "You stopped sharing your screen.",
   "mobile.no_id": "ID not known yet",
   "mobile.retry": "Try again",
   "mobile.view_only_note": "The technician sees your screen but cannot touch it. Notifications and what you type are visible too."

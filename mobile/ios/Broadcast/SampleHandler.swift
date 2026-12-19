@@ -33,6 +33,9 @@ final class SampleHandler: RPBroadcastSampleHandler {
             Signal.endSession.observe { [weak self] in
                 if let share = self?.share { nuvira_share_end_session(share) }
             },
+            Signal.stopShare.observe { [weak self] in
+                DispatchQueue.main.async { self?.finish(L10n.t("mobile.share_stopped"), state: .idle) }
+            },
         ]
     }
 
@@ -52,6 +55,17 @@ final class SampleHandler: RPBroadcastSampleHandler {
             orientation = value
         }
         encoder.encode(pixels, orientation: orientation)
+    }
+
+    /// Ends the broadcast from here (the system shows `message`), with a new password.
+    private func finish(_ message: String, state: ShareStatus.State) {
+        guard share != nil else { return }
+        stop()
+        Nuvira.password = Nuvira.newPassword()
+        update { $0 = ShareStatus(state: state, id: $0.id) }
+        let error = NSError(domain: "dev.nuvirahub.app", code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: message])
+        finishBroadcastWithError(error)
     }
 
     private func stop() {
@@ -123,12 +137,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         case "locked":
             DispatchQueue.main.async {
                 // Not on the core's thread here: stopping is allowed.
-                self.stop()
-                Nuvira.password = Nuvira.newPassword()
-                self.update { $0.state = .locked }
-                let error = NSError(domain: "dev.nuvirahub.app", code: 1,
-                                    userInfo: [NSLocalizedDescriptionKey: L10n.t("mobile.locked")])
-                self.finishBroadcastWithError(error)
+                self.finish(L10n.t("mobile.locked"), state: .locked)
             }
         default:
             break

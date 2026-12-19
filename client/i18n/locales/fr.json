@@ -1152,7 +1152,7 @@
   "mobile.new_password": "Nouveau mot de passe",
   "mobile.share_screen": "Partager l'écran",
   "mobile.stop_sharing": "Arrêter le partage",
-  "mobile.share_hint": "Touche Partager l'écran, puis Démarrer la diffusion. Donne ton identifiant et ton mot de passe au technicien.",
+  "mobile.share_hint": "Touche Partager l'écran et confirme dans la fenêtre qui s'ouvre. Donne ton identifiant et ton mot de passe au technicien.",
   "mobile.status_idle": "Aucun partage",
   "mobile.status_offline": "Partage : serveur pas encore joint",
   "mobile.status_waiting": "Partage : en attente du technicien",
@@ -1166,6 +1166,7 @@
   "mobile.server_hint": "Vide : le serveur public de NuviraHub.",
   "mobile.done": "OK",
   "mobile.locked": "Trop de mots de passe erronés : partage arrêté. Relance-le pour obtenir un nouveau mot de passe.",
+  "mobile.share_stopped": "Tu as arrêté de partager ton écran.",
   "mobile.no_id": "Identifiant pas encore connu",
   "mobile.retry": "Réessayer",
   "mobile.view_only_note": "Le technicien voit ton écran mais ne peut pas le toucher. Les notifications et ce que tu tapes sont visibles aussi."

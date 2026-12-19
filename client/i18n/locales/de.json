@@ -1152,7 +1152,7 @@
   "mobile.new_password": "Neues Passwort",
   "mobile.share_screen": "Bildschirm teilen",
   "mobile.stop_sharing": "Teilen beenden",
-  "mobile.share_hint": "Tippe auf Bildschirm teilen und dann auf Übertragung starten. Gib dem Techniker deine ID und dein Passwort.",
+  "mobile.share_hint": "Tippe auf Bildschirm teilen und bestätige im Fenster, das sich öffnet. Gib dem Techniker deine ID und dein Passwort.",
   "mobile.status_idle": "Kein Teilen aktiv",
   "mobile.status_offline": "Teilen: noch keine Verbindung zum Server",
   "mobile.status_waiting": "Teilen: wartet auf den Techniker",
@@ -1166,6 +1166,7 @@
   "mobile.server_hint": "Leer: der öffentliche Server von NuviraHub.",
   "mobile.done": "Fertig",
   "mobile.locked": "Zu viele falsche Passwörter: Teilen beendet. Starte es neu, um ein neues Passwort zu bekommen.",
+  "mobile.share_stopped": "Du hast das Teilen deines Bildschirms beendet.",
   "mobile.no_id": "ID noch nicht bekannt",
   "mobile.retry": "Erneut versuchen",
   "mobile.view_only_note": "Der Techniker sieht deinen Bildschirm, kann ihn aber nicht bedienen. Auch Mitteilungen und was du tippst sind sichtbar."
