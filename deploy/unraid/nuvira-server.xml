@@ -28,6 +28,8 @@ In the NuviraHub app, enter this server's address in Settings → Server. A sing
   <PostArgs/>
   <Requires>Forward port 21116 UDP (and TCP for the WebSocket fallback) from the router to Unraid, to reach the server from outside your network. Back up the Data folder: it holds the server's identity, which the apps pin.</Requires>
   <Changes>
+### 0.99.18 (2026-12-19)
+- The server sends each address book entry's computer name. New apps 0.99.18 (Windows sign-out and sign-in during a session, reconnection on the local network without the server, fixes): extract the new update zip into the updates folder.
 ### 0.99.17 (2026-12-17)
 - Relay: a server whose system refuses large network buffers now steps down and says so in its log, instead of dropping large relayed packets. New apps 0.99.17 (Windows key to the remote computer, a stalled direct connection hands over to the relay, many Mac fixes): extract the new update zip into the updates folder.
 ### 0.99.16 (2026-12-14)
