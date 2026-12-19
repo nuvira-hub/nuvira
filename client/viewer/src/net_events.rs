@@ -1115,7 +1115,11 @@ impl App {
                 self.exit_reason = Some(format!("disconnected after {after}: {reason}"));
                 let message = match self.restarting {
                     Some(_) => {
-                        tf(self.rejoin.not_back_text(retry), &[("agent", &self.shown()), ("reason", &reason)])
+                        let confirm_again = reason.ends_with(&t("agent.reconnect_expired"));
+                        tf(
+                            self.rejoin.not_back_text(retry, confirm_again),
+                            &[("agent", &self.shown()), ("reason", &reason)],
+                        )
                     }
                     None => tf("viewer.restarted", &[("agent", &self.shown())]),
                 };

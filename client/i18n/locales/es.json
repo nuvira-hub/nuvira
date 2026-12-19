@@ -382,6 +382,7 @@
   "viewer.lost_back": "Reconectado a {agent}",
   "viewer.lost_not_back": "No se ha podido restablecer la conexión con {agent} en 2 minutos. Vuelve a conectarte: si la persona del equipo había aceptado la sesión, tendrá que confirmarla de nuevo. ({reason})",
   "viewer.lost_refused": "{agent} ha rechazado restablecer la conexión. Vuelve a conectarte: si la persona del equipo había aceptado la sesión, tendrá que confirmarla de nuevo. ({reason})",
+  "viewer.confirm_again": "En {agent} NuviraHub se ha reiniciado: la persona del equipo tiene que volver a confirmar la sesión. Vuelve a conectarte y se le preguntará.",
   "app.waiting_confirmation": "Esperando a que la persona del equipo remoto acepte la conexión…",
   "viewer.title": "NuviraHub — {agent} · {fps} fps · latencia {latency} · RTT {rtt} ms · {mbps} Mbit/s · cod. {enc} ms · decod. {dec} ms",
   "viewer.file_dialog": "Enviar archivos al equipo remoto",
