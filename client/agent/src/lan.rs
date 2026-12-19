@@ -1015,6 +1015,13 @@ mod direct_tests {
         let mut releasing = std::pin::pin!(released(&ctx));
         assert!(tokio::time::timeout(Duration::from_millis(300), &mut releasing).await.is_err(), "held");
         assert!(!free_within(&next, port, Duration::from_millis(50)).await, "held with a session");
+        // Meanwhile (a sign-out's agent closing its sessions) a viewer that
+        // dials it is refused before the handshake, which it tells apart
+        // (`lan::Refused`) and dials again at once (the viewer's
+        // `LAN_LEAVING_REDIAL`): not left waiting for an answer.
+        let dialer = direct::Dialer::new(&identity("viewer-refused"), *agent.public_key()).unwrap();
+        let e = dialer.connect(&addrs, None).await.unwrap_err();
+        assert!(e.downcast_ref::<direct::Refused>().is_some(), "{e:#}");
         conn.close(0u32.into(), b"gone");
         tokio::time::timeout(Duration::from_secs(3), releasing).await.expect("let go once closed");
         accepting.await.unwrap();

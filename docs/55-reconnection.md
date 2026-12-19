@@ -467,6 +467,34 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   record is handed over across a restart, and a session let in by a temporary
   password or a confirmation is told `reconnect: false` and closes.
   Not tried on real machines yet.
+- **After PC-RTX round 4 (2026-12-19, build 551a534)**:
+  (D) *The device made beforehand.* The warm-up made the capture's device
+  (`nuvira_capture::warm_device`, ~285 ms there) before a session's encoder
+  waited for it: a viewer back on the local network 210-280 ms after the agent
+  started had its capture make a device of its own, and its encoder waited
+  ~73 ms for the warm-up, then let its session go (on another device) and
+  opened its own NVENC (5 of 9 LAN restarts). Now the device is made within the
+  warm-up (`nuvira_codec::warm_up_encoder` takes a function that makes it, after
+  `mf::Parking::start`), and a capture that starts while it is being made waits
+  for it (at most 1.2 s, as the encoder; `windows::Handoff`, logged "waited for
+  the device being made for the capture"). Tests: `windows::tests` (the wait,
+  its limit, a failure, another adapter; the real device on the primary
+  screen's adapter) and, on a hardware MFT,
+  `mf::tests::the_warm_up_device_is_made_while_sessions_wait_for_it`.
+  (Pace) With the network down the window's attempts on the local network come
+  every 5 s: that is `LAN_FIRST_WAIT`, by design (above, "Pace"), not the
+  unreachable server's timeout (it fails at about the same moment); within an
+  attempt the place is dialed again and searched, and every reconnection came
+  0.5-1.2 s after the network was back, mid-attempt. Shorter attempts would only
+  ask the server more often: left as it is.
+  (Refused) The 150 ms redial after a refusal by the leaving agent was not seen:
+  the leaving agent lets its port go ~90 ms after its sessions' closes went out
+  (the viewer's own one first), before the viewer's dial 300 ms later, which then
+  waits for the next agent there. It is reached when the port is still held (another
+  session still closing, a dial within those ~90 ms): covered by
+  `lan::tests::the_port_is_let_go_as_soon_as_the_sessions_are_gone` (the real
+  `accept` refuses, the dial says `lan::Refused`) and the viewer's
+  `a_leaving_agent_is_dialed_again_at_once`.
 - **The web client** (NuviraHub Pro) does the same since 2026-12-04: token kept
   in its WebAssembly, its own 10 s watch, attempts every 2 s for 2 minutes, the
   notice in the page ([28-web-client.md](28-web-client.md)).
