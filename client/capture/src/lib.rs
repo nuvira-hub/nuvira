@@ -34,6 +34,8 @@ mod x11;
 
 pub use all::{ALL_DISPLAYS, AllCapturer};
 pub use synthetic::SyntheticCapturer;
+#[cfg(windows)]
+pub use windows::{release_warm_device, warm_device};
 
 /// All the screens at once ([`AllCapturer`]): where its picture starts in the
 /// virtual desktop. Its screens publish the pointer in its coordinates and leave the

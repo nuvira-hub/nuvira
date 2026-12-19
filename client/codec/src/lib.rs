@@ -456,9 +456,16 @@ pub fn plan_encoder_kept(
 /// Starts `plan`'s encoder once and encodes a picture, so that the next one of
 /// this process starts quicker (see `select::warm_up`); the encoder is
 /// returned, to be kept a while. On Windows the first hardware encoder created
-/// meanwhile takes over its session instead of opening another one.
-pub fn warm_up_encoder(plan: EncoderPlan, settings: EncoderSettings) -> anyhow::Result<WarmEncoder> {
-    select::warm_up(plan, settings)
+/// meanwhile takes over its session instead of opening another one. `device`
+/// (Windows, `HardwareGpu`): the D3D11 device the session's capture takes too
+/// (`nuvira_capture::warm_device`): the warm-up encodes on it and its whole
+/// session is kept for a session on that device, its device manager set.
+pub fn warm_up_encoder(
+    plan: EncoderPlan,
+    settings: EncoderSettings,
+    device: Option<GpuDevice>,
+) -> anyhow::Result<WarmEncoder> {
+    select::warm_up(plan, settings, device)
 }
 
 /// What [`warm_up_encoder`] started, kept while this lives.

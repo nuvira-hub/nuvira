@@ -89,25 +89,41 @@ fn measure_with(mut encode: impl FnMut(usize) -> anyhow::Result<()>) -> anyhow::
 /// ones less. The encoder is returned, to keep those loaded while it lives. On
 /// Windows the session of the hardware encoder is kept apart instead, for the
 /// first session's encoder to take over (`mf::park_warm`), until the returned
-/// encoder is dropped.
-pub(crate) fn warm_up(plan: EncoderPlan, settings: EncoderSettings) -> anyhow::Result<crate::WarmEncoder> {
+/// encoder is dropped. `device`: the D3D11 device the session's capture will
+/// take too (Windows, `HardwareGpu`): the warm-up's whole session is then kept,
+/// its device manager set already; without it the warm-up makes a device of its
+/// own and leaves an MFT only activated.
+pub(crate) fn warm_up(
+    plan: EncoderPlan,
+    settings: EncoderSettings,
+    device: Option<crate::GpuDevice>,
+) -> anyhow::Result<crate::WarmEncoder> {
+    #[cfg(not(windows))]
+    let _ = device;
     let (w, h) = (1920u32, 1080u32);
     let frame = vec![0x40u8; (w * h * 4) as usize];
     #[cfg(windows)]
     if matches!(plan, EncoderPlan::Hardware | EncoderPlan::HardwareGpu) {
         // From now until it is handed over, a session's encoder waits for it
         // (at most `mf::PARKING_WAIT`): also one that starts while this one
-        // starts, once it has run a while (`mf::worth_waiting`); such a session
-        // opened a second encoder from scratch next to it, 1.1-1.7 s at the
-        // Lenovo's sign-in screen, 0.7 s before this one was ready (2026-12-18).
+        // starts; such a session opened a second encoder from scratch next to
+        // it, 1.1-1.7 s at the Lenovo's sign-in screen, 0.7 s before this one
+        // was ready, and on PC-RTX failed once (2026-12-18).
         // Let go if the warm-up fails.
         let parking = crate::mf::Parking::start();
         let mut encoder = match plan {
             EncoderPlan::HardwareGpu => {
-                let device = crate::gpu::create_device()?;
+                let shared = device.is_some();
+                let device = match device {
+                    Some(device) => device.0,
+                    None => crate::gpu::create_device()?,
+                };
                 let texture = crate::gpu::GpuTexture(crate::gpu::upload_bgra(&device, w, h, &frame)?);
                 let mut encoder =
                     crate::MfEncoder::with_device(settings, crate::GpuDevice(device))?.for_warm_up();
+                if shared {
+                    encoder = encoder.on_shared_device();
+                }
                 encoder.encode_texture(&texture, (w, h), (w, h), true)?;
                 encoder
             }

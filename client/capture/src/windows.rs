@@ -11,6 +11,7 @@
 //! pixels it covers kept to take it out again), on the GPU path from a clean copy
 //! of the desktop, the small piece under it read back, drawn on and written again.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -95,6 +96,89 @@ pub fn displays() -> Result<Vec<Display>> {
     Ok(outputs()?.into_iter().map(|o| o.display).collect())
 }
 
+/// A D3D11 device on `adapter` as the capture wants it (video support for the
+/// NV12 conversion of the hardware encoder when the driver offers it), shared
+/// between threads (the encoder works on another one).
+fn create_device(adapter: &IDXGIAdapter) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let create = |flags| {
+        let (mut device, mut context) = (None, None);
+        unsafe {
+            D3D11CreateDevice(
+                adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                flags,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        }
+        .map(|()| (device, context))
+    };
+    let (device, context) = create(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT)
+        .or_else(|_| create(D3D11_CREATE_DEVICE_BGRA_SUPPORT))
+        .context("D3D11CreateDevice")?;
+    let device: ID3D11Device = device.ok_or_else(|| anyhow!("missing D3D11 device"))?;
+    let context: ID3D11DeviceContext = context.ok_or_else(|| anyhow!("missing D3D11 context"))?;
+    // The device is shared with the encoder, which works on another thread.
+    if let Ok(mt) = context.cast::<ID3D11Multithread>() {
+        let _ = unsafe { mt.SetMultithreadProtected(true) };
+    }
+    Ok((device, context))
+}
+
+fn adapter_luid(adapter: &IDXGIAdapter) -> Result<(u32, i32)> {
+    let desc = unsafe { adapter.GetDesc() }?;
+    Ok((desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart))
+}
+
+/// The device made by [`warm_device`], for the first capture on its adapter.
+static WARM_DEVICE: Mutex<Option<WarmDevice>> = Mutex::new(None);
+
+struct WarmDevice {
+    adapter: (u32, i32),
+    device: ID3D11Device,
+}
+
+// Handed from one thread to another, used by one at a time.
+unsafe impl Send for WarmDevice {}
+
+/// A D3D11 device on the adapter of the primary screen, made before any
+/// capture, which the first DXGI capture on that adapter takes as its own
+/// instead of making one ([`release_warm_device`] lets it go). The agent's
+/// encoder warm-up encodes on it (`nuvira_codec::warm_up_encoder`): its
+/// hardware session, device manager set, then serves the first session as it
+/// is. On an MFT given the capture's device only at the session's start, that
+/// step took 0.50-1.22 s at a Windows 11 sign-in (Lenovo, Quick Sync,
+/// 2026-12-18).
+pub fn warm_device() -> Result<ID3D11Device> {
+    let all = outputs()?;
+    let out = all.iter().find(|o| o.display.primary).or(all.first()).ok_or_else(|| anyhow!("no screen"))?;
+    let adapter: IDXGIAdapter = out.adapter.cast()?;
+    let (device, _) = create_device(&adapter)?;
+    let adapter = adapter_luid(&adapter)?;
+    *WARM_DEVICE.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(WarmDevice { adapter, device: device.clone() });
+    Ok(device)
+}
+
+/// The device of [`warm_device`] is let go if no capture took it; whether it was
+/// still there.
+pub fn release_warm_device() -> bool {
+    WARM_DEVICE.lock().unwrap_or_else(|e| e.into_inner()).take().is_some()
+}
+
+/// The device of [`warm_device`], once, for a capture on `adapter`.
+fn take_warm_device(adapter: (u32, i32)) -> Option<ID3D11Device> {
+    let mut slot = WARM_DEVICE.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|w| w.adapter == adapter) {
+        return slot.take().map(|w| w.device);
+    }
+    None
+}
+
 pub struct DxgiCapturer {
     display: Display,
     device: ID3D11Device,
@@ -139,34 +223,19 @@ impl DxgiCapturer {
         // VIDEO_SUPPORT is needed by the video processor that converts to NV12 for the
         // hardware encoder; if the driver does not offer it, capture still works.
         let adapter: IDXGIAdapter = adapter.cast()?;
-        let create = |flags| {
-            let (mut device, mut context) = (None, None);
-            unsafe {
-                D3D11CreateDevice(
-                    &adapter,
-                    D3D_DRIVER_TYPE_UNKNOWN,
-                    HMODULE::default(),
-                    flags,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&mut device),
-                    None,
-                    Some(&mut context),
-                )
+        // The device the encoder's warm-up made for this adapter, if any.
+        let warm = adapter_luid(&adapter).ok().and_then(take_warm_device);
+        let (device, context) = match warm {
+            Some(device) => {
+                info!("capture on the device made beforehand for the encoder's warm-up");
+                let context = unsafe { device.GetImmediateContext() }?;
+                (device, context)
             }
-            .map(|()| (device, context))
+            None => create_device(&adapter)?,
         };
-        let (device, context) = create(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT)
-            .or_else(|_| create(D3D11_CREATE_DEVICE_BGRA_SUPPORT))
-            .context("D3D11CreateDevice")?;
-        let context: ID3D11DeviceContext = context.ok_or_else(|| anyhow!("missing D3D11 context"))?;
-        // The device is shared with the encoder, which works on another thread.
-        if let Ok(mt) = context.cast::<ID3D11Multithread>() {
-            let _ = unsafe { mt.SetMultithreadProtected(true) };
-        }
 
         let mut capturer = Self {
-            device: device.ok_or_else(|| anyhow!("missing D3D11 device"))?,
+            device,
             context,
             output: output.cast()?,
             duplication: None,
