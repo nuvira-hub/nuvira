@@ -60,7 +60,8 @@ pub(crate) fn keep_mta() {
     ONCE.call_once(|| {
         // SAFETY: no arguments; the cookie is never given back, on purpose.
         match unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
-            Ok(cookie) => std::mem::forget(cookie),
+            // The cookie is never passed to CoDecrementMTAUsage: the apartment stays for the whole process.
+            Ok(_cookie) => {}
             Err(e) => tracing::debug!("diagnostics: the apartment is not kept: {e}"),
         }
     });
