@@ -63,6 +63,14 @@ final class AppModel: ObservableObject {
 
     func endSession() { Signal.endSession.post() }
 
+    /// Another server: the ID of the old one (also in the last share's status) no
+    /// longer holds, the new server gives one.
+    func serverChanged() {
+        id = nil
+        ShareStatus.current = ShareStatus()
+        register(force: true)
+    }
+
     /// Asks the extension to stop; if it does not answer (it is not running any
     /// more, the status is stale), the system's picker stops the broadcast.
     func stopSharing(fallback: @escaping () -> Void) {
@@ -110,7 +118,7 @@ struct ContentView: View {
                     .accessibilityLabel(L10n.t("mobile.settings"))
             }
             .sheet(isPresented: $showSettings) {
-                SettingsView(sharing: model.sharing) { model.id = nil; model.register(force: true) }
+                SettingsView(sharing: model.sharing) { model.serverChanged() }
             }
         }
         .onAppear { model.refresh(); model.register() }
