@@ -1439,7 +1439,7 @@ pub(super) async fn handshake(
     password: Option<String>,
     proxy: &EventLoopProxy<NetEvent>,
     (terminal_only, no_screen): (bool, bool),
-    audio: &mut super::audio::Opening,
+    audio: &super::audio::Opening,
     reopen: bool,
 ) -> Result<(FramedSend, FramedRecv, Option<FramedSend>, Option<FramedRecv>, bool, bool)> {
     let t0 = std::time::Instant::now();
@@ -1601,8 +1601,9 @@ pub(super) async fn handshake(
         "connected"
     );
     let video_datagrams = agent.video_datagrams;
-    // Opened meanwhile (`audio::Opening`): it is there by now, or will not be.
-    let audio = audio.ready().await;
+    // The player is not waited for (`audio::Opening`): the session starts and
+    // plays the sound once it is open, or says there is none (`NetEvent::NoSound`).
+    let audio = audio.wanted();
     let _ = proxy.send_event(NetEvent::Connected {
         agent: agent.device_name,
         direct,

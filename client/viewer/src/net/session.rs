@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use winit::event_loop::EventLoopProxy;
 
-use super::audio::{Opening, receive_audio};
+use super::audio::{LatePlayer, Opening, receive_audio};
 use super::connect::{agent_reason, close, handshake, open_connection, split_reopen, viewer_gone};
 use super::streams::{ReverseHosting, forward, run_system, run_terminal};
 use super::transfer::{file_name, receive_download, send_file, send_upload};
@@ -58,9 +58,9 @@ async fn run_session(
     let _ = proxy.send_event(NetEvent::CredentialAccess(path.credentials.take()));
     // The remote computer's sound, played here (none without an output device):
     // its player opens while the handshake goes on (`audio::Opening`).
-    let mut opening = Opening::start(terminal_only);
+    let opening = Opening::start(terminal_only);
     let (mut ctrl_tx, mut ctrl_rx, mut input_tx, video_rx, agent_audio, agent_files) = tokio::select! {
-        r = handshake(&conn, direct, password, &proxy, (terminal_only, no_screen), &mut opening, reopen) => match r {
+        r = handshake(&conn, direct, password, &proxy, (terminal_only, no_screen), &opening, reopen) => match r {
             Ok(channels) => channels,
             Err(e) => {
                 // The agent's own reason, unless it already gave it in its answer.
@@ -79,27 +79,37 @@ async fn run_session(
         }
     };
 
-    // Asked for in the Hello before the player was open: if it did not open (no
-    // output device), the computer is told to stop sending it.
-    let mut player = match opening.ready().await {
-        true => opening.take(),
-        false => None,
+    // Asked for in the Hello before the player was open, and not waited for:
+    // the picture waited for it (1 s at a Linux viewer's reconnection,
+    // 2026-12-19). Played from when it is open; if it does not open (no output
+    // device) the computer is told to stop sending it. Not with an older agent,
+    // or one that cannot capture its sound.
+    let sound_wanted = agent_audio && opening.wanted();
+    let player = LatePlayer::new();
+    let (no_sound_tx, mut no_sound_rx) = mpsc::unbounded_channel::<()>();
+    let audio = async {
+        if sound_wanted {
+            let t = Instant::now();
+            match opening.ready().await {
+                Some(opened) => {
+                    let _ = player.set(opened);
+                    debug!(after_ms = t.elapsed().as_millis() as u64, "the sound plays from now on");
+                }
+                None => {
+                    info!("no sound here after all: the computer is asked not to send it");
+                    let _ = proxy.send_event(NetEvent::NoSound);
+                    let _ = no_sound_tx.send(());
+                }
+            }
+        }
+        std::future::pending::<anyhow::Result<()>>().await
     };
-    if agent_audio && opening.wanted() && player.is_none() {
-        info!("no sound here after all: the computer is asked not to send it");
-        ctrl_tx.send(&control(Msg::SetAudio(nuvira_proto::v1::SetAudio { on: false }))).await?;
-    }
-    if !agent_audio {
-        // An older agent, or one that cannot capture its sound.
-        player = None;
-    }
     // The agent ends the session when nothing has arrived from here for 10 s:
     // the same here, instead of QUIC's 30 s with the picture frozen, so that
     // after a network loss the window can reconnect by itself in time (the
     // agent's token is good for 2 minutes from its end). Closed with the
     // watch's code, which the agent reads as a loss.
     let watch = nuvira_transport::liveness::watch(&conn, nuvira_transport::liveness::PEER_SILENCE_LIMIT);
-    let player = player.map(Arc::new);
     // Decoding happens on a separate thread so as not to block the network.
     let (key_tx, mut key_rx) = mpsc::unbounded_channel::<()>();
     let key_tx_for_datagrams = key_tx.clone();
@@ -135,11 +145,11 @@ async fn run_session(
     let decoder_proxy = proxy.clone();
     // The sound also goes into recordings.
     let audio_tap = Arc::new(crate::recorder::AudioTap::default());
-    let decoder_tap = player.is_some().then(|| audio_tap.clone());
+    let decoder_tap = sound_wanted.then(|| audio_tap.clone());
     let decoder = std::thread::Builder::new().name("decoding".into()).spawn(move || {
         decode_loop(frame_rx, decoder_proxy, slot, key_tx, &recording, decoder_tap, decoder_stats)
     })?;
-    let sound = player.as_deref().map(|p| (p, &*audio_tap));
+    let sound = sound_wanted.then_some((&player, &*audio_tap));
 
     let video = async {
         if terminal_only {
@@ -547,6 +557,9 @@ async fn run_session(
                 Some(()) = key_rx.recv() => {
                     ctrl_tx.send(&control(Msg::RequestKeyframe(RequestKeyframe {}))).await?;
                 }
+                Some(()) = no_sound_rx.recv() => {
+                    ctrl_tx.send(&control(Msg::SetAudio(nuvira_proto::v1::SetAudio { on: false }))).await?;
+                }
                 msg = ctrl_rx.recv::<ControlMessage>() => match msg? {
                     Some(ControlMessage { msg: Some(Msg::Pong(pong)) }) => {
                         let now = nuvira_proto::now_us();
@@ -791,6 +804,7 @@ async fn run_session(
         r = systools => r,
         r = camera => r,
         r = tunnels => r,
+        r = audio => r,
     };
     // Nothing arrived from the agent for 10 s: "timed out" (a loss).
     let result = watch.result(result);

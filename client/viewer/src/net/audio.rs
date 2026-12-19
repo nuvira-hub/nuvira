@@ -7,7 +7,7 @@ use tracing::info;
 /// The sound when the video is on its stream: every datagram is a packet of it.
 pub(super) async fn receive_audio(
     conn: &nuvira_transport::Connection,
-    (player, tap): (&nuvira_audio::player::Player, &crate::recorder::AudioTap),
+    (player, tap): (&LatePlayer, &crate::recorder::AudioTap),
 ) -> Result<()> {
     info!("receiving the sound");
     loop {
@@ -20,8 +20,10 @@ pub(super) async fn receive_audio(
         };
         match nuvira_audio::packet::decode(&packet) {
             Ok((seq, data)) => {
-                player.push(seq, data);
-                tap.push(seq, data);
+                if let Some(player) = player.get() {
+                    player.push(seq, data);
+                    tap.push(seq, data);
+                }
             }
             Err(e) => tracing::debug!("datagram dropped: {e:#}"),
         }
@@ -38,17 +40,22 @@ fn wanted(terminal_only: bool) -> bool {
 /// 2.6 s on a Linux viewer (the output device slow to open), the whole wait of
 /// the agent's handshake at a sign-in (Lenovo W11 2026-12-18, others 0.03-0.08 s);
 /// [`nuvira_audio::player::Player::start`] waits up to 3 s for the device.
+/// Not waited for before the session starts: the picture waited for it, 1 s
+/// after the agent's answer at a Linux viewer's reconnection (2026-12-19); the
+/// sound is played from when it is open ([`LatePlayer`]).
 pub(super) struct Opening {
     wanted: bool,
     task: Option<tokio::task::JoinHandle<Option<nuvira_audio::player::Player>>>,
-    player: Option<nuvira_audio::player::Player>,
 }
+
+/// The player once open ([`Opening::ready`]): sound arriving before is dropped.
+pub(super) type LatePlayer = std::sync::OnceLock<nuvira_audio::player::Player>;
 
 impl Opening {
     pub(super) fn start(terminal_only: bool) -> Self {
         let wanted = wanted(terminal_only);
         let task = wanted.then(|| tokio::task::spawn_blocking(move || start_player(terminal_only)));
-        Opening { wanted, task, player: None }
+        Opening { wanted, task }
     }
 
     /// The sound is asked for (`Hello.audio`): told before the player is open.
@@ -56,17 +63,9 @@ impl Opening {
         self.wanted
     }
 
-    /// Waits for the player: whether there is one.
-    pub(super) async fn ready(&mut self) -> bool {
-        if let Some(task) = self.task.take() {
-            self.player = task.await.ok().flatten();
-        }
-        self.player.is_some()
-    }
-
-    /// The player, once [`Opening::ready`].
-    pub(super) fn take(&mut self) -> Option<nuvira_audio::player::Player> {
-        self.player.take()
+    /// Waits for the player: none without an output device.
+    pub(super) async fn ready(mut self) -> Option<nuvira_audio::player::Player> {
+        self.task.take()?.await.ok().flatten()
     }
 }
 
