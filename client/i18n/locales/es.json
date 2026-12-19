@@ -1165,7 +1165,7 @@
   "mobile.server": "Servidor",
   "mobile.server_hint": "Vacío: el servidor público de NuviraHub.",
   "mobile.done": "Listo",
-  "mobile.locked": "Demasiadas contraseñas incorrectas: se detuvo el uso compartido. Vuelve a iniciarlo para obtener una contraseña nueva.",
+  "mobile.locked": "Demasiadas contraseñas incorrectas. Vuelve a compartir para obtener una contraseña nueva.",
   "mobile.share_stopped": "Has dejado de compartir tu pantalla.",
   "mobile.no_id": "ID aún no disponible",
   "mobile.retry": "Reintentar",

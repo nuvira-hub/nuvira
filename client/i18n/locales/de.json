@@ -1165,7 +1165,7 @@
   "mobile.server": "Server",
   "mobile.server_hint": "Leer: der öffentliche Server von NuviraHub.",
   "mobile.done": "Fertig",
-  "mobile.locked": "Zu viele falsche Passwörter: Teilen beendet. Starte es neu, um ein neues Passwort zu bekommen.",
+  "mobile.locked": "Zu viele falsche Passwörter. Starte das Teilen neu, um ein neues Passwort zu bekommen.",
   "mobile.share_stopped": "Du hast das Teilen deines Bildschirms beendet.",
   "mobile.no_id": "ID noch nicht bekannt",
   "mobile.retry": "Erneut versuchen",

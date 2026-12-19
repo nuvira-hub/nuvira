@@ -290,7 +290,7 @@ mod tests {
                 .filter(|l| !l.trim_start().starts_with("//") && !l.contains("typedef"))
                 .filter_map(|l| {
                     let before = &l[..l.find('(')?];
-                    let name = before.rsplit(|c: char| c == ' ' || c == '*').next()?;
+                    let name = before.rsplit([' ', '*']).next()?;
                     name.starts_with("nuvira_").then(|| name.to_string())
                 })
                 .collect();

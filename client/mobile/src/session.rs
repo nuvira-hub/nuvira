@@ -77,12 +77,7 @@ pub async fn relayed(share: &Share, identity: &Identity, route: &Route) -> Resul
         }
     };
     drop(attempt);
-    // Admitted viewers made the phone busy: free again (serve's guard is gone).
-    share.stop_frames();
-    share.chat.lock().expect("chat").take();
-    if admitted.load(Ordering::Relaxed) {
-        share.busy.store(false, Ordering::Relaxed);
-    }
+    release(share, admitted.load(Ordering::Relaxed));
     let reason = close_reason(&result, at_phone, shows_end.load(Ordering::Relaxed));
     endpoint.close(0u32.into(), reason.as_bytes());
     let _ = tokio::time::timeout(Duration::from_secs(3), endpoint.wait_idle()).await;
@@ -91,6 +86,17 @@ pub async fn relayed(share: &Share, identity: &Identity, route: &Route) -> Resul
     }
     info!(reason, "session ended");
     result
+}
+
+/// After a session: an admitted viewer gives back the screen, the chat and the
+/// phone (free again). Any other (wrong password, gave up) owns none of them: they
+/// belong to the viewer admitted meanwhile, whose session goes on.
+fn release(share: &Share, admitted: bool) {
+    if admitted {
+        share.stop_frames();
+        share.chat.lock().expect("chat").take();
+        share.busy.store(false, Ordering::Relaxed);
+    }
 }
 
 /// What the viewer is told when the connection closes: a message key of the
@@ -298,6 +304,28 @@ mod tests {
         assert_eq!(admit(&share, &auth("abcd2345")), Ok(()));
         // A second viewer with the right password: busy.
         assert_eq!(admit(&share, &auth("abcd2345")), Err(BUSY));
+    }
+
+    #[test]
+    fn a_wrong_password_leaves_the_admitted_session_alone() {
+        let share = Share::new(Sink::none(), "abcd2345".into(), "phone".into());
+        let auth = |p: &str| Auth { password: p.into(), ..Default::default() };
+        assert_eq!(admit(&share, &auth("abcd2345")), Ok(()));
+        let (frame_tx, _frame_rx) = mpsc::channel(FRAME_QUEUE_LEN);
+        share.start_frames(frame_tx);
+        let (chat_tx, _chat_rx) = mpsc::unbounded_channel();
+        *share.chat.lock().unwrap() = Some(chat_tx);
+        // Another viewer tries meanwhile and fails, its session ends.
+        assert_eq!(admit(&share, &auth("wrong")), Err(WRONG_PASSWORD));
+        release(&share, false);
+        assert!(share.frames.lock().unwrap().is_some());
+        assert!(share.chat.lock().unwrap().is_some());
+        assert!(share.busy.load(Ordering::Relaxed));
+        // The admitted viewer leaves: all given back.
+        release(&share, true);
+        assert!(share.frames.lock().unwrap().is_none());
+        assert!(share.chat.lock().unwrap().is_none());
+        assert!(!share.busy.load(Ordering::Relaxed));
     }
 
     #[test]

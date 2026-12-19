@@ -49,7 +49,7 @@ pub struct Share {
     pub(crate) password: String,
     pub(crate) device_name: String,
     /// Where frames go while a viewer is admitted.
-    frames: Mutex<Option<mpsc::Sender<Frame>>>,
+    pub(crate) frames: Mutex<Option<mpsc::Sender<Frame>>>,
     need_keyframe: AtomicBool,
     pub(crate) chat: Mutex<Option<mpsc::UnboundedSender<String>>>,
     /// A viewer is admitted (password right).

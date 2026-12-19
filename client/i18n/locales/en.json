@@ -1165,7 +1165,7 @@
   "mobile.server": "Server",
   "mobile.server_hint": "Empty: NuviraHub's public server.",
   "mobile.done": "Done",
-  "mobile.locked": "Too many wrong passwords: sharing stopped. Start it again to get a new password.",
+  "mobile.locked": "Too many wrong passwords. Start sharing again to get a new password.",
   "mobile.share_stopped": "You stopped sharing your screen.",
   "mobile.no_id": "ID not known yet",
   "mobile.retry": "Try again",
