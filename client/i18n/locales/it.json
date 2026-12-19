@@ -1169,5 +1169,5 @@
   "mobile.share_stopped": "Hai smesso di condividere lo schermo.",
   "mobile.no_id": "ID non ancora disponibile",
   "mobile.retry": "Riprova",
-  "mobile.view_only_note": "Il tecnico vede il tuo schermo ma non può toccarlo. Si vedono anche le notifiche e ciò che scrivi."
+  "mobile.view_only_note": "Il tecnico vede il tuo schermo ma non può toccarlo. Si vedono anche le notifiche e ciò che scrivi. Se blocchi il telefono la condivisione si ferma."
 }

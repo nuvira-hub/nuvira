@@ -1169,5 +1169,5 @@
   "mobile.share_stopped": "You stopped sharing your screen.",
   "mobile.no_id": "ID not known yet",
   "mobile.retry": "Try again",
-  "mobile.view_only_note": "The technician sees your screen but cannot touch it. Notifications and what you type are visible too."
+  "mobile.view_only_note": "The technician sees your screen but cannot touch it. Notifications and what you type are visible too. Locking the phone stops the sharing."
 }

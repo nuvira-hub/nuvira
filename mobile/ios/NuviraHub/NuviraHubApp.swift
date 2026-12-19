@@ -117,6 +117,10 @@ struct ContentView: View {
         .onChange(of: phase) { phase in
             if phase == .active { model.refresh(); model.register() }
         }
+        // Locking the phone ends the broadcast (iOS): while sharing, the app on
+        // screen keeps it awake (only while it is in the foreground).
+        .onChange(of: model.sharing) { UIApplication.shared.isIdleTimerDisabled = $0 }
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = model.sharing }
     }
 
     private var credentials: some View {

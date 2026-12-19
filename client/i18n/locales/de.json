@@ -1169,5 +1169,5 @@
   "mobile.share_stopped": "Du hast das Teilen deines Bildschirms beendet.",
   "mobile.no_id": "ID noch nicht bekannt",
   "mobile.retry": "Erneut versuchen",
-  "mobile.view_only_note": "Der Techniker sieht deinen Bildschirm, kann ihn aber nicht bedienen. Auch Mitteilungen und was du tippst sind sichtbar."
+  "mobile.view_only_note": "Der Techniker sieht deinen Bildschirm, kann ihn aber nicht bedienen. Auch Mitteilungen und was du tippst sind sichtbar. Wenn du das Telefon sperrst, endet das Teilen."
 }

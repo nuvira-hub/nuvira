@@ -1169,5 +1169,5 @@
   "mobile.share_stopped": "Tu as arrêté de partager ton écran.",
   "mobile.no_id": "Identifiant pas encore connu",
   "mobile.retry": "Réessayer",
-  "mobile.view_only_note": "Le technicien voit ton écran mais ne peut pas le toucher. Les notifications et ce que tu tapes sont visibles aussi."
+  "mobile.view_only_note": "Le technicien voit ton écran mais ne peut pas le toucher. Les notifications et ce que tu tapes sont visibles aussi. Si tu verrouilles le téléphone, le partage s'arrête."
 }

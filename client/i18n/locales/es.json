@@ -1169,5 +1169,5 @@
   "mobile.share_stopped": "Has dejado de compartir tu pantalla.",
   "mobile.no_id": "ID aún no disponible",
   "mobile.retry": "Reintentar",
-  "mobile.view_only_note": "El técnico ve tu pantalla pero no puede tocarla. También se ven las notificaciones y lo que escribes."
+  "mobile.view_only_note": "El técnico ve tu pantalla pero no puede tocarla. También se ven las notificaciones y lo que escribes. Si bloqueas el teléfono, se detiene el uso compartido."
 }
