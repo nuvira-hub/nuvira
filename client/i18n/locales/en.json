@@ -381,6 +381,7 @@
   "viewer.title_lost": "NuviraHub — {agent}: reconnecting…",
   "viewer.lost_back": "Reconnected to {agent}",
   "viewer.lost_not_back": "The connection to {agent} could not be restored within 2 minutes. Connect again: if the person at the computer accepted the session, they will be asked to confirm it again. ({reason})",
+  "viewer.lost_refused": "{agent} refused to restore the connection. Connect again: if the person at the computer accepted the session, they will be asked to confirm it again. ({reason})",
   "app.waiting_confirmation": "Waiting for the person at the remote computer to accept the connection…",
   "viewer.title": "NuviraHub — {agent} · {fps} fps · latency {latency} · RTT {rtt} ms · {mbps} Mbit/s · enc. {enc} ms · dec. {dec} ms",
   "viewer.file_dialog": "Send files to the remote computer",
@@ -414,6 +415,7 @@
   "tn.invalid": "enter an address and a port",
   "viewer.password_required": "the device requires a password",
   "viewer.lan_refused": "Wrong password, or on the local network that computer is not the one it claims to be (the server could not be reached to check)",
+  "viewer.lan_no_token_here": "the computer does not offer to reconnect this window on the local network",
   "viewer.access_denied": "access denied: {reason}",
 
   "agent.wrong_password": "wrong password",

@@ -381,6 +381,7 @@
   "viewer.title_lost": "NuviraHub — {agent}: reconectando…",
   "viewer.lost_back": "Reconectado a {agent}",
   "viewer.lost_not_back": "No se ha podido restablecer la conexión con {agent} en 2 minutos. Vuelve a conectarte: si la persona del equipo había aceptado la sesión, tendrá que confirmarla de nuevo. ({reason})",
+  "viewer.lost_refused": "{agent} ha rechazado restablecer la conexión. Vuelve a conectarte: si la persona del equipo había aceptado la sesión, tendrá que confirmarla de nuevo. ({reason})",
   "app.waiting_confirmation": "Esperando a que la persona del equipo remoto acepte la conexión…",
   "viewer.title": "NuviraHub — {agent} · {fps} fps · latencia {latency} · RTT {rtt} ms · {mbps} Mbit/s · cod. {enc} ms · decod. {dec} ms",
   "viewer.file_dialog": "Enviar archivos al equipo remoto",
@@ -414,6 +415,7 @@
   "tn.invalid": "introduce una dirección y un puerto",
   "viewer.password_required": "el dispositivo requiere una contraseña",
   "viewer.lan_refused": "Contraseña incorrecta, o en la red local ese equipo no es el que dice ser (no se pudo contactar con el servidor para comprobarlo)",
+  "viewer.lan_no_token_here": "en la red local el equipo no ofrece volver a conectar esta ventana",
   "viewer.access_denied": "acceso denegado: {reason}",
 
   "agent.wrong_password": "contraseña incorrecta",

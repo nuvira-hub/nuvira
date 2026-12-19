@@ -14,10 +14,10 @@
 //! macOS) and writes the PDF; without a session it cancels the job by itself.
 
 #[cfg(windows)]
-pub use windows_impl::listen;
+pub use windows_impl::{Listener, listen};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use cups_impl::listen;
+pub use cups_impl::{Listener, listen};
 
 /// Larger documents are not sent.
 const MAX_DOCUMENT: u64 = 512 << 20;
@@ -222,6 +222,7 @@ mod cups_impl {
 #[cfg(windows)]
 mod windows_impl {
     use anyhow::{Context, Result};
+    use std::time::Duration;
     use tokio::io::AsyncReadExt;
     use tokio::net::windows::named_pipe::NamedPipeServer;
     use tracing::{info, warn};
@@ -243,12 +244,20 @@ mod windows_impl {
     /// `JOB_STATUS_PRINTING`: the job the spooler is writing into the pipe.
     const PRINTING: u32 = 0x10;
 
-    /// The pipe of this session: `None` without the printer, or when another agent
-    /// (another Windows session) already listens on it.
+    /// The pipe of this session: `None` without the printer. When another agent
+    /// holds it (access denied: the pipe exists), it is taken in
+    /// [`Listener::serve`] once free: that is the agent leaving at a hand-over
+    /// (a sign-in, a sign-out, a user switch), whose session with this viewer
+    /// ends a moment after this one started (Lenovo W11 2026-12-18: a WARN at
+    /// every PIN sign-in, and no printing in that session).
     pub fn listen() -> Option<Listener> {
         Printer::open()?;
         match crate::ipc::create_pipe_with(PIPE, true, SDDL) {
-            Ok(pipe) => Some(Listener { pipe, since: utc_now() }),
+            Ok(pipe) => Some(Listener { pipe: Some(pipe), since: utc_now() }),
+            Err(e) if held_elsewhere(&e) => {
+                info!("the printer's pipe is still another agent's (the one leaving): taken once free");
+                Some(Listener { pipe: None, since: utc_now() })
+            }
             Err(e) => {
                 warn!("remote printing not available: {e:#}");
                 None
@@ -256,8 +265,47 @@ mod windows_impl {
         }
     }
 
+    /// The pipe exists already, another process's (`ERROR_ACCESS_DENIED` with
+    /// `FILE_FLAG_FIRST_PIPE_INSTANCE`).
+    fn held_elsewhere(e: &anyhow::Error) -> bool {
+        e.chain()
+            .any(|c| c.downcast_ref::<std::io::Error>().and_then(std::io::Error::raw_os_error) == Some(5))
+    }
+
+    /// How often a pipe held elsewhere is asked for: often at first (the agent
+    /// leaving ends within seconds), then now and then (another Windows
+    /// session's agent may keep it for good).
+    fn pipe_retry(waited: Duration) -> Duration {
+        if waited < Duration::from_secs(20) { Duration::from_millis(500) } else { Duration::from_secs(5) }
+    }
+
+    /// The pipe once the agent holding it lets it go.
+    async fn take_pipe() -> NamedPipeServer {
+        let start = std::time::Instant::now();
+        let mut said = false;
+        loop {
+            tokio::time::sleep(pipe_retry(start.elapsed())).await;
+            match crate::ipc::create_pipe_with(PIPE, true, SDDL) {
+                Ok(pipe) => {
+                    info!(
+                        waited_ms = start.elapsed().as_millis() as u64,
+                        "the printer's pipe taken: remote printing ready"
+                    );
+                    return pipe;
+                }
+                Err(e) if held_elsewhere(&e) => {
+                    if start.elapsed() >= Duration::from_secs(20) && !std::mem::replace(&mut said, true) {
+                        info!("the printer's pipe is still another agent's: remote printing waits for it");
+                    }
+                }
+                Err(e) => tracing::debug!("printer's pipe: {e:#}"),
+            }
+        }
+    }
+
     pub struct Listener {
-        pipe: NamedPipeServer,
+        /// `None` while another agent holds it ([`listen`]).
+        pipe: Option<NamedPipeServer>,
         /// Jobs printed before this moment are not sent.
         since: SYSTEMTIME,
     }
@@ -267,7 +315,11 @@ mod windows_impl {
         /// own, while `allowed` (the person at the PC can stop it); it never ends by
         /// itself (the end of the session drops the pipe).
         pub async fn serve(self, conn: quinn::Connection, allowed: impl Fn() -> bool) -> Result<()> {
-            let Listener { mut pipe, since } = self;
+            let Listener { pipe, since } = self;
+            let mut pipe = match pipe {
+                Some(pipe) => pipe,
+                None => take_pipe().await,
+            };
             loop {
                 pipe.connect().await.context("printer pipe")?;
                 // An instance ready for the next job while this one is read.
@@ -343,5 +395,25 @@ mod windows_impl {
     /// Comparable form of a UTC time.
     fn key(t: &SYSTEMTIME) -> (u16, u16, u16, u16, u16, u16, u16) {
         (t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A pipe another process holds (here: this one, first instance) is
+        /// told from other failures, and taken once let go.
+        #[tokio::test]
+        async fn a_pipe_held_elsewhere_is_taken_once_free() {
+            let name = format!(r"\\.\pipe\nuvira-print-test-{}", std::process::id());
+            let first = crate::ipc::create_pipe_with(&name, true, SDDL).unwrap();
+            let e = crate::ipc::create_pipe_with(&name, true, SDDL).unwrap_err();
+            assert!(held_elsewhere(&e), "{e:#}");
+            assert!(!held_elsewhere(&anyhow::anyhow!("pipe security descriptor")));
+            drop(first);
+            assert!(crate::ipc::create_pipe_with(&name, true, SDDL).is_ok(), "free again");
+            assert_eq!(pipe_retry(Duration::ZERO), Duration::from_millis(500));
+            assert_eq!(pipe_retry(Duration::from_secs(30)), Duration::from_secs(5));
+        }
     }
 }

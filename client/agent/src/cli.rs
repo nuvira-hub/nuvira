@@ -176,6 +176,25 @@ fn parse_display(text: &str) -> Result<usize, String> {
 }
 
 /// The agent's command line: `args` as from `std::env::args_os()` (program name first).
+/// A start of the agent's process this slow is said so ([`since_process_created`]).
+#[cfg(windows)]
+const SLOW_START_MS: u64 = 1000;
+
+/// Milliseconds since Windows created this process.
+#[cfg(windows)]
+fn since_process_created() -> Option<u64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut created, mut exited, mut kernel, mut user) = Default::default();
+    // SAFETY: the pseudo handle of this process, valid out-pointers.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) }
+        .ok()?;
+    let now = unsafe { GetSystemTimePreciseAsFileTime() };
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Some(ticks(now).saturating_sub(ticks(created)) / 10_000)
+}
+
 pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
     let args = Args::parse_from(args);
     let filter =
@@ -208,6 +227,19 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         };
     } else {
         let _ = tracing_subscriber::fmt().with_ansi(ansi_colors()).with_env_filter(filter()).try_init();
+        // The service's agent: how long after Windows created the process it runs
+        // its own code. Twice at a user switch back, 5.06 s passed between the
+        // service's "agent started in session" and the agent's first line, with
+        // nothing logged in between (LAB 2026-12-18, OBS-1): this tells whether
+        // that is before the program runs (Windows) or in its start.
+        #[cfg(windows)]
+        if args.ipc {
+            match since_process_created() {
+                Some(ms) if ms >= SLOW_START_MS => info!(ms, "agent running: slow start of the process"),
+                Some(ms) => info!(ms, "agent running"),
+                None => info!("agent running"),
+            }
+        }
     }
     #[cfg(windows)]
     if args.clipboard_files {

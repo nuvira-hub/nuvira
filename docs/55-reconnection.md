@@ -68,14 +68,138 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   the window asks again. Without a valid token the password is checked as usual,
   and a session that would need the person's confirmation is refused with
   "@agent.reconnect_expired" (nobody is asked).
-- Not offered: sessions on the local network without the server (no server to
-  vouch for the device: the window closes at the loss as before), terminal-only
-  sessions, guests of a shared session, agents and viewers older than this.
+- Not offered: terminal-only sessions, guests of a shared session, agents and
+  viewers older than this. Sessions on the local network without the server
+  get tokens too since 2026-12-18 (owner's decision; see *On the local network*
+  below): before, the window closed at the loss.
+- **On the local network** (2026-12-18). The token is given as through the
+  server, after `AuthResult`, and bound to the same two things: the viewer's ID
+  (on the local network only its claim) and its device key, which there is the
+  key the connection's TLS handshake proved (the viewer's client certificate),
+  not a server's word. Coming back, the window says it holds a token
+  (`LanHello.resume`); an agent that keeps a lost session of that key offers,
+  after its passwords, one more SPAKE2 secret derived from the token
+  (`LanSecret.resume`: HMAC-SHA256 keyed with the token itself over
+  "nuvira lan resume v2", computed by the agent when it issues the token and
+  kept apart from the token's SHA-256), and the window proves it from its
+  token. That is what lets a session confirmed
+  with the temporary password come back after a Windows sign-out or sign-in on
+  the local network: the next agent has another temporary password, so the
+  password alone could not be proven there any more, and the next agent reads
+  the secret from the handover file (field `lan_secret`, added after 0.99.17:
+  an agent before ignores it, and a record without it offers nothing on the
+  local network). Proving the secret opens the
+  exchange only: the session then presents the token itself (`Auth.resume`) and
+  the agent takes it with the same rules as through the server.
+  *Why it is sound:* (1) the token is 256 random bits and the SPAKE2 secret is
+  derived from it, so an attacker on the network learns nothing from the
+  exchange and cannot guess it online either (one attempt per connection,
+  counted with the wrong passwords of that key); (2) the secret is offered only
+  to the device key the token was issued to, only while that session can be
+  reopened (lost, under 2 minutes) and never once taken, so another device is
+  not even told a lost session exists; (3) the TLS key is proven by the
+  handshake (the viewer signs with its private key), so presenting someone
+  else's token needs their private key as well; (4) SPAKE2 is bound to the TLS
+  exporter as for passwords, so a relay in the middle gets nowhere; (5) the
+  token's hash and the SPAKE2 secret are derived from the token apart, so
+  neither gives the other: the hash checks the token (`Gate::resume`) and
+  proves nothing on the local network, the secret (also in the handover file,
+  readable only by SYSTEM and administrators) opens the exchange only, and
+  pretending to be the computer with it needs the computer's device key too
+  (the window proves the secret only to the key of the session it lost, see
+  (8)); (6) the token is used once and the next session
+  gets a new one; (7) access lists hold as for any viewer there whose ID nobody
+  vouched for: such a viewer is not on a list, so with one its token is refused
+  (`@agent.not_allowed`); (8) the window proves the token's secret only to the
+  device key of the agent of the session it lost (the server's word for a
+  session through it, the key proven on the local network otherwise), and a
+  window without a password (a session let in with a support ticket or a
+  handover token) dials only that key and never uses an empty password as a
+  SPAKE2 input: before (review of 2026-12-18, finding 1) it fed "" into every
+  plain secret offered, so a device announcing the computer's ID with its own
+  key and offering "" got the whole session (keys, clipboard, files). Without a
+  password only a secret marked `resume` can match, and an offer without one
+  is left before the proof. Without a valid token the password is checked as
+  usual and nothing that would need a new confirmation is let in.
+  *Wrong passwords while reconnecting* (finding 2): every failed exchange
+  with a password counts at the agent (`lan:<key>`: 5 lock the key, 20 in 10
+  minutes leave the computer to known viewers only), and a window reconnects
+  for 2 minutes. So: a window without a password says so (`LanHello.no_password`,
+  field 6) and the agent offers the token's secret alone, or refuses at once
+  with `@agent.reconnect_expired` when it keeps no lost session of that key;
+  neither counts, since no password was at stake, and saying so gives no
+  password to guess at. An agent of 0.99.17 ignores the flag: the window
+  leaves its exchange before the proof (not counted either). A window with a
+  password tries it on the local network once per reconnection: after "nothing
+  matched" it goes on with the token alone, in that attempt and the next ones,
+  until a connection opens (`LanResume::password_refused`). An agent still
+  counts every failed exchange where a password was offered, also when the
+  viewer says it holds a token, so the flag cannot be used for free guesses.
+  *Who gets a token there* (finding 4): only a viewer that says it takes
+  tokens on the local network (`LanHello.takes_tokens`, field 5): a 0.99.17
+  window would reconnect after a reset without `Hello.reopen`, so a session the
+  person at the PC ended could come back with a permanent password. A 0.99.17
+  window on the local network gets no token, as with a 0.99.17 agent. A token given
+  on the local network is taken through the server from the same device (same
+  ID and key) and the other way round; for another key, by either path,
+  never. Older viewers never ask for the secret: 0.99.17 reconnects after a
+  loss on the local network with its token and its password, which works with
+  the same agent (same temporary password) but not after a sign-out (another
+  temporary password, as before). Unit tests: `gate_characterisation::reconnection_tokens_on_the_local_network`
+  and `..._follow_the_access_list`, `resume::tests::the_lan_secret_only_for_its_key_while_valid`,
+  `lan::direct_tests::the_token_of_a_lost_session_opens_the_exchange_for_its_device_only`,
+  `nuvira_transport::lan::tests::the_token_of_a_lost_session_proves_both_sides`,
+  viewer `connect::tests::a_reconnection_proves_its_token_where_the_password_changed`;
+  for the review of 2026-12-18 `nuvira_transport::lan::tests::an_impostor_offering_the_empty_password_gets_nowhere`,
+  `resume::tests::the_handover_file_keeps_the_hash_and_the_lan_secret_apart`,
+  `lan::direct_tests::a_token_alone_is_no_wrong_password`,
+  `..::saying_it_holds_a_token_gives_no_free_guesses`, viewer
+  `connect::tests::the_token_alone_only_to_the_key_of_the_session_lost`,
+  `..::an_impostor_offering_the_empty_password_is_not_used`,
+  `..::a_refused_password_is_tried_once_while_reconnecting`.
+  *Second review (of cbf151e):* (a) only a refusal by the device key of the
+  session lost makes the window give up its password on the local network;
+  a device announcing the computer's ID with another key that refuses is left
+  for that attempt and the password is kept (before, any such device could
+  make LAN reconnection fail for 2 minutes when the real agent kept no lost
+  session for this key); (b) after the switch to the token alone, the places
+  found by the searches are taken with the credentials in use (no attempts
+  every 250 ms at other keys with nothing to prove); (c) the agent takes the
+  LAN secret of the handover file only at exactly 32 bytes (else the record
+  offers nothing on the local network, the session still reopens through the
+  server); (d) *the known key first*: a window that has reached the computer
+  (its key from the server's route, or proven on the local network) dials only
+  places with that key while one is announced or remembered; other keys only
+  when none is (the computer may have a new key), then with the rule of one
+  decisive refusal; and the password goes into one plain secret only (the
+  first: the computer offers one, its temporary password), so a device
+  announcing itself with its own key gets one guess at a plain password per
+  exchange instead of up to 8. The index of the matching secret in
+  `LanFinish` stays: the agent (also 0.99.17) checks the confirmation with
+  that secret's key, and a match shows anyway (the exchange goes on). Tests:
+  viewer `connect::tests::the_known_key_is_preferred`,
+  `..::the_known_key_wins_over_an_impostor_announced_too`,
+  `..::a_refusal_by_another_key_keeps_the_password`,
+  `..::after_the_switch_to_the_token_other_keys_are_not_added`,
+  `nuvira_transport::lan::tests::only_the_first_plain_secret_gets_the_password`,
+  `resume::tests::a_lan_secret_of_another_length_is_ignored`.
+  Residual: a window with a password the agent no longer takes still costs one
+  wrong password per reconnection (5 in 10 minutes lock its key there); an
+  agent's device key and the handover file together let one pretend to be that
+  computer to the window of the lost session for 2 minutes. A window that has
+  not reached the computer yet (a fresh one, the server not answering) knows
+  no key: a device announcing the computer's ID with its own key is dialed
+  like the computer and, if it knows the password (one shared with the
+  computer), can win the race and get the session with the password in
+  `Auth`; each dial still lets it test one plain guess and one per derived
+  secret it offers (up to 7, PBKDF2 at 100 000 iterations or more). The same
+  when the computer is not announced while the device is (the key may be the
+  computer's new one). Not tried yet on two PCs.
 - **Windows sign-out and user switch** (2026-12-17): the agent of the session
   that ends closes its sessions with `@agent.agent_restarting` (not as a loss)
   and keeps the tokens of its first viewers as after a loss; it writes them to
-  `%ProgramData%\nuvira\resume-handover.json` (the token's SHA-256 only, never
-  the token), and the next service agent reads and deletes that file at its
+  `%ProgramData%\nuvira\resume-handover.json` (the token's SHA-256 and, since
+  the local network takes tokens, the secret proven there, never the token), and the next service agent reads and deletes that file at its
   start. The window, told the agent restarts, connects again with `Auth.resume`
   and its password, so a session confirmed by the person (temporary password)
   comes back on the sign-in screen and again on the desktop after the next
@@ -93,12 +217,13 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   sign-in screen's agent, ended by Windows about 0.7 s after a switch back,
   writes the handover at the start of its leave, and the next agent also takes a
   handover written after its own start (at the first `Auth.resume`). On the
-  local network without the server there is no token: the permanent password
-  comes back by itself, a temporary password needs a new confirmation. A
+  local network without the server there was no token until 2026-12-18: the
+  permanent password came back by itself, a temporary password needed a new
+  confirmation (now the token works there too, see above). A
   restart of the computer (2026-12-18) closes the sessions the same way, but
   first tells the viewers as after a restart they asked for (`RestartState`,
   understood by every viewer with the restart, 0.99.17 included): the window
-  waits as for a restart (up to 10 minutes, attempts every 5 s, the restart's
+  waits as for a restart (up to 10 minutes, attempts every 5 s (since 2026-12-18 evening: every 2 s for the first minute, then every 6 s, see [27](27-remote-restart.md)), the restart's
   note instead of the smooth one; the 2 minutes of an agent's restart were
   outlasted by a slow VM, back after 2:06) and is let in again by its password
   once the computer is back (about 45-56 s on the test PC, 67 s on the domain
@@ -151,7 +276,44 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   logged as "encoder started once: ready for the viewers" with `took_ms`. A
   restart of the service and a boot keep their gain (nobody waits for the
   event there). Capture is not warmed (the person's desktop is not there yet
-  in the welcome phase). (2) *Quick attempts after an agent that left for the
+  in the welcome phase). *Changed after the second round (2026-12-18):* the
+  warm encoder only kept alive did not spare the session its own: the first
+  session still opened a Media Foundation session at 1366x768 in 2.4 s and the
+  picture stood still 3-4.7 s at the PIN. Right after "ready" the warm-up now
+  leaves its work for the first encoder of a session (`WarmEncoder::hand_over`,
+  `mf::park_warm`): with images from RAM its session itself, which the
+  session's encoder takes over and sets to its size and bitrate as a running
+  one's (`Session::reconfigure`); with textures from the GPU (the usual plan on
+  Intel) a second MFT activated and not given a device yet, because Quick Sync
+  refuses a second device manager on one MFT (E_FAIL, tried) and the session's
+  device is the capture's. The session's encoder then skips the activation
+  ("hardware encoder started from what the warm-up left", with `ms`). Measured
+  on the NUC (Quick Sync, `mf::tests::the_first_session_takes_over_the_warm_up`,
+  `--ignored`, 4 runs): first picture at 1366x768 85-92 ms instead of 330-360
+  (RAM) and 189-209 ms instead of 341-398 (GPU); keeping the second MFT costs
+  0.19 s after "ready". What is not taken within 30 s is let go. The gain at a
+  real Windows 11 sign-in, where the same steps took 2.4 s, is not measured
+  yet (Lenovo: the time of that log line and the frozen picture at the PIN).
+  *Race fixed after PC-RTX (2026-12-18, NVENC through Media Foundation):*
+  "ready" is said before the warm-up's encoder is handed over (with GPU input
+  that closes its session and activates another MFT, 0.1-0.2 s), and a
+  session's encoder that started 32 ms after "ready" found nothing yet and
+  opened its own NVENC (121 ms instead of 30). Now, from the end of the
+  warm-up's first picture until `hand_over` is done (`mf::Parking`), a
+  session's encoder waits for it, at most 0.3 s, and then takes it over.
+  "ready" itself is not moved after the hand-over: that would delay the
+  previous agent's leave by the 0.1-0.2 s every time. A session that arrives
+  while the warm-up's encoder is still being created (before "ready", 4 of 6
+  LAN runs there) still opens its own: waiting for the creation could cost
+  more than it saves (NVENC from scratch 0.12-0.19 s). (Changed the same
+  evening for one 0.3 s into the warm-up or later, see below.) Cold case (no
+  `encoder-test.txt`): a session that had to wait for the encoder test starts
+  its own encoder the moment the test ends, so the warm-up is left out
+  (`encoder_plan::a_session_waited`) instead of starting a second encoder that
+  is never used. Tests: `mf::tests::a_session_waits_for_the_warm_up_being_handed_over`,
+  `mf::tests::a_session_in_the_hand_over_gap_takes_the_warm_up` (`--ignored`,
+  needs a hardware MFT), `encoder_plan::tests::a_session_waits_for_the_test`.
+  Not measured on PC-RTX again yet. (2) *Quick attempts after an agent that left for the
   next one*: a request reached the server 0.13 s before the next agent
   registered and the next one came 3.5 s later. `Rejoin::SignIn`/`Agent` now
   try every 0.4 s for the first 3 s, every 1 s up to 12 s, then every 6 s (a
@@ -168,6 +330,88 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   the local network is logged when it takes 300 ms or more. The 1.6 s seen
   after the password on the local network at a sign-in is not explained yet:
   the next run's log will say which step.
+- **After the real-machine runs of 2026-12-18 evening** (LAB W10, Lenovo W11,
+  domain VMs, PC-RTX; build a62ae12, before cbf151e):
+  (W) *Images from RAM take the warm-up's MFT too.* At 2 of 4 PIN sign-ins on
+  the Lenovo the session's capture gave images in RAM while the warm-up (GPU
+  input) had left an MFT only activated; the session refused it and opened its
+  own (0.5-2.3 s, frozen picture up to 4.9 s). An MFT only activated has no
+  device manager and no types, so it fits both inputs: the session gives it
+  its own types (RAM, its own size) as to one it activates itself
+  (`mf::fits`); a warm-up's running session (RAM input) still fits only RAM.
+  NUC (Quick Sync, `mf::tests::a_session_from_ram_takes_the_gpu_warm_up`,
+  `--ignored`, 3 runs): first picture from RAM on the warm-up's MFT 152-230 ms
+  against 434-598 ms on its own, at 1366x768, 1920x1080 and 1280x1024, decoded at the
+  session's size and reconfigured to another. *A session during the warm-up's
+  start:* the sign-in screen's agent on the Lenovo started its session's
+  encoder 0.7 s before the warm-up was ready (283347a waits only after the
+  warm-up's first picture) and opened a second one next to it. `mf::Parking`
+  now covers the warm-up from its start; a session's encoder waits for it once
+  the warm-up has run 0.3 s (`mf::worth_waiting`; sooner it opens its own,
+  which then costs about as much as the rest), at most 1.2 s. NUC
+  (`mf::tests::a_session_during_the_warm_up_takes_it`, `--ignored`, 3 runs):
+  30 ms into the warm-up the session opens its own (first picture 443-547 ms);
+  330 ms in, it waits for it and takes it (425-505 ms RAM, 459-473 ms GPU):
+  about even on the NUC, whose warm-up is short (0.37-0.57 s); the gain is
+  where the warm-up is slow (Lenovo 1.1-1.9 s, from scratch 1.1-1.7 s). On PC-RTX (NVENC from
+  scratch 0.12 s) a session 0.3-0.4 s into a warm-up may now wait up to
+  ~0.1-0.2 s more than before, once. *The take-over itself* still took
+  0.7-2.2 s at the Lenovo's LAN sign-ins (13-119 ms on LAB): the steps of
+  `Session::new` (activation, device manager, types, converter) are now logged
+  at info for every take-over and any session slower than 0.4 s ("hardware
+  encoder session opened ... warm=true"), and the wait for the warm-up with
+  `handing_over`; the next run says which step it is (on the NUC a GPU
+  take-over is device manager 76 ms + types 17 ms + converter 8 ms).
+  (OBS-1) *5.06 s before the agent's first line* at the first switch back of
+  each loop (LAB, twice, and 5.07 s the round before): no fixed 5 s wait in
+  the code between `CreateProcessAsUserW` and the agent's first line was found
+  (the service logs "agent started" right after the call; the agent's start
+  before its first line is the command line, logging, DPI awareness, COM
+  security, the runtime, then screens recovered, the server's address and the
+  device key). The service's agent now logs "agent running" with `ms` since
+  Windows created the process ("slow start of the process" from 1 s), and the
+  first steps when they take 1 s or more ("slow start: screens recovered,
+  server resolved, device key read"): the next run tells whether the 5 s pass
+  before the program runs (Windows, the session being reconnected) or in it.
+  (A) *An expired token and a password changed* (domain VMs, LAN): the window
+  dialed 10 times in 3 s, 5 counted as wrong passwords, and closed with its
+  2-minute text. Since cbf151e the password is tried once, then the token
+  alone, which the agent refuses with `@agent.reconnect_expired` without
+  counting; but that answer was "not connected yet" and was dialed every
+  250 ms until the end of the wait. Now, when the computer of the session lost
+  has refused the window's password already, its `@agent.reconnect_expired`
+  ends the reconnection at once with the agent's reason (no more dialing, the
+  server not asked: it would count the password again). The viewer's own
+  "nothing to prove here" (an agent of 0.99.17, which takes tokens only
+  through the server) has a key of its own now (`@viewer.lan_no_token_here`,
+  was the agent's key) and ends nothing. Test:
+  `connect::tests::an_expired_token_and_a_changed_password_end_it_at_once`
+  (one wrong password, one token refusal, ended in under 2 s, also at the
+  next attempt). Residual: the server path, if it answers first, still counts
+  the password once more.
+  (Text) A refusal while waiting after a loss closes with "{agent} refused to
+  restore the connection ... ({reason})" (`viewer.lost_refused`, 5 languages),
+  not "could not be restored within 2 minutes", which stays for a wait that
+  ran out (LAB: an access-list refusal 21 s after the loss).
+  (Pace) A session on the local network that waits after a loss: an attempt
+  that searched and dialed there its whole 5 s is followed at once in the
+  first 20 s, 1 s later after them (the server asked at most every 6 s, as
+  before); before, the 6 s pause after 20 s left 11 s between dials there and
+  the window came back 6.6 s after the network (LAB). A refused or short
+  attempt keeps the old pauses.
+  (0.99.17 viewers) A window of 0.99.17 on the local network gets no token
+  (cbf151e: only to viewers that say `LanHello.takes_tokens`), so it closes at
+  the loss as before this branch: its rejoin asks only the server, and through
+  an unreachable server it waits 2 minutes and closes (LAB and Lenovo T5, by
+  design of the old viewer). Through the server it reconnects with its token
+  as before. Its own session still closing there: the agent answers it
+  `@agent.busy` as before (it does not wait and ask again on the local
+  network), `@agent.previous_closing` only to viewers that take tokens there.
+  (Printer) At agents started by a PIN sign-in the printer's pipe was still the
+  leaving agent's ("remote printing not available: Access denied (os error
+  5)", Lenovo): the session now takes it once free (every 0.5 s for 20 s, then
+  every 5 s, info lines), printing works in that session; other failures warn
+  as before.
 - **The web client** (NuviraHub Pro) does the same since 2026-12-04: token kept
   in its WebAssembly, its own 10 s watch, attempts every 2 s for 2 minutes, the
   notice in the page ([28-web-client.md](28-web-client.md)).

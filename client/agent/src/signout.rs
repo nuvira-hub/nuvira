@@ -160,11 +160,24 @@ fn warm_up(
         info!("the encoder test did not end in time: ready without it");
         return;
     };
+    // A session waited for the test (no result kept from before): it starts its
+    // own encoder now, and a warm-up's at the same moment would never be used.
+    if crate::encoder_plan::a_session_waited() {
+        info!(?plan, "a session waited for the encoder test and starts its own encoder: no warm-up");
+        return;
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new().name("encoder warm-up".into()).spawn(move || {
         let encoder = nuvira_codec::warm_up_encoder(plan, settings);
         let _ = tx.send(encoder.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
-        if let Ok(encoder) = encoder {
+        if let Ok(mut encoder) = encoder {
+            // Kept for the first session's encoder to take over, after "ready"
+            // (not before: with GPU input that takes 0.1-0.2 s more, and the
+            // service lets the previous agent go only after "ready"). A
+            // session's encoder that starts in between waits for it
+            // (`nuvira_codec::WarmEncoder::hand_over`), instead of opening its own
+            // (PC-RTX 2026-12-18: 32 ms after "ready", 121 ms from scratch).
+            encoder.hand_over();
             std::thread::sleep(WARM_KEEP);
             drop(encoder);
         }

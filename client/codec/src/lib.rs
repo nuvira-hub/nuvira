@@ -455,12 +455,53 @@ pub fn plan_encoder_kept(
 
 /// Starts `plan`'s encoder once and encodes a picture, so that the next one of
 /// this process starts quicker (see `select::warm_up`); the encoder is
-/// returned, to be kept a while.
-pub fn warm_up_encoder(
-    plan: EncoderPlan,
-    settings: EncoderSettings,
-) -> anyhow::Result<Box<dyn VideoEncoder>> {
+/// returned, to be kept a while. On Windows the first hardware encoder created
+/// meanwhile takes over its session instead of opening another one.
+pub fn warm_up_encoder(plan: EncoderPlan, settings: EncoderSettings) -> anyhow::Result<WarmEncoder> {
     select::warm_up(plan, settings)
+}
+
+/// What [`warm_up_encoder`] started, kept while this lives.
+pub struct WarmEncoder {
+    encoder: Option<Box<dyn VideoEncoder>>,
+    /// Windows: the hardware encoder, until [`WarmEncoder::hand_over`].
+    #[cfg(windows)]
+    mf: Option<MfEncoder>,
+    /// Windows: a session's encoder starting before [`WarmEncoder::hand_over`]
+    /// is done waits for it (`mf::Parking`).
+    #[cfg(windows)]
+    parking: Option<mf::Parking>,
+}
+
+impl WarmEncoder {
+    /// Windows: what the hardware encoder started is kept for the first encoder
+    /// of a session to take over (`mf::park_warm`: its session, or with GPU input
+    /// another MFT activated, 0.1-0.2 s more), which then starts in 0.1-0.2 s
+    /// instead of 0.35 (NUC) and more at a sign-in. Elsewhere nothing changes.
+    /// A session's encoder that starts while this runs waits for it (at most
+    /// 0.3 s) instead of opening another hardware encoder.
+    pub fn hand_over(&mut self) {
+        #[cfg(windows)]
+        if let Some(encoder) = self.mf.take()
+            && let Err(e) = mf::park_warm(encoder)
+        {
+            tracing::info!("the warm-up's hardware encoder not kept for the first session: {e:#}");
+        }
+        #[cfg(windows)]
+        drop(self.parking.take());
+    }
+}
+
+impl Drop for WarmEncoder {
+    fn drop(&mut self) {
+        self.encoder = None;
+        #[cfg(windows)]
+        drop(self.parking.take());
+        #[cfg(windows)]
+        if mf::release_warm() {
+            tracing::debug!("what the warm-up's hardware encoder left was not taken: let go");
+        }
+    }
 }
 
 /// Creates the plan's encoder. `HardwareGpu` needs the capture device; without

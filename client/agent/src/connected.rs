@@ -46,6 +46,64 @@ pub(crate) async fn session(
     result
 }
 
+/// The questions to the system that can take long (`run_session`), each on a
+/// thread of its own when the session needs its answer.
+struct Probes {
+    /// Some camera to offer.
+    camera: Option<tokio::task::JoinHandle<bool>>,
+    /// A sound output, for the technician's microphone.
+    player: Option<tokio::task::JoinHandle<bool>>,
+    /// Remote printing: the printer's listener.
+    printer: Option<tokio::task::JoinHandle<Option<printer::Listener>>>,
+}
+
+impl Probes {
+    fn start(
+        hello: &Hello,
+        config: &AgentConfig,
+        gate: Option<&Gate<'_>>,
+        reverse: Option<&Reverse>,
+        policy: &nuvira_proto::v1::Policy,
+    ) -> Self {
+        let terminal_only = hello.terminal_only;
+        // Remote camera: to a viewer that shows it, in a session through the server
+        // with an app at the computer to ask the person (every time); not to a
+        // guest, nor without the screen, nor when the sides are switched. The
+        // cameras are listed only for such a viewer.
+        let camera = hello.camera
+            && !terminal_only
+            && reverse.is_none()
+            && gate.is_some_and(|g| !g.request.join && g.ctx.app);
+        // The technician's microphone: played here through a server session, with a
+        // sound output, when the rules allow it.
+        let player = gate.is_some_and(|g| !g.request.join)
+            && !terminal_only
+            && hello.microphone
+            && !policy.no_microphone
+            && config.synthetic.is_none();
+        let printer = hello.print
+            && !terminal_only
+            && !config.view_only
+            && config.synthetic.is_none()
+            && !policy.no_print
+            && gate.is_none_or(|g| g.ctx.allow_print.load(Ordering::Relaxed));
+        Probes {
+            camera: camera.then(|| tokio::spawn(camera::any_camera())),
+            player: player.then(|| tokio::task::spawn_blocking(nuvira_audio::player::available)),
+            printer: printer.then(|| tokio::task::spawn_blocking(printer::listen)),
+        }
+    }
+}
+
+/// The answer of a question started by [`Probes::start`]: the default when it was
+/// not asked (or its thread failed).
+async fn finished<T: Default>(probe: Option<tokio::task::JoinHandle<T>>) -> T {
+    match probe {
+        Some(probe) => probe.await.unwrap_or_default(),
+        None => T::default(),
+    }
+}
+
 /// A session with a viewer already connected. With `gate` the viewer must
 /// authenticate (and possibly be confirmed) before receiving any image; with
 /// `reverse` (switch sides) it must give its password and gets the screen only.
@@ -74,6 +132,11 @@ pub(crate) async fn run_session(
     // (a WebSocket session after a Win+L waited 7.7 s before its password was
     // looked at, LAB 2026-12-18, cause not known).
     let mut slow = SlowSteps::new();
+    // The slow questions to the system, asked at once and at the same time while
+    // the rest is prepared (one after the other they took up to 3 s on the first
+    // session after a start of Windows: sound output 0.65 s, printer 0.7-2.6 s,
+    // LAB and Lenovo 2026-12-18). Same conditions as before, waited for below.
+    let probes = Probes::start(&hello, config, gate, reverse, &policy);
     // The encoder test may still be running in the background (`encoder_plan`).
     let tested = crate::encoder_plan::ready(config).await;
     let config = tested.as_ref().unwrap_or(config);
@@ -168,11 +231,7 @@ pub(crate) async fn run_session(
     // with an app at the computer to ask the person (every time); not to a
     // guest, nor without the screen, nor when the sides are switched. The
     // cameras are listed only for such a viewer.
-    let camera_possible = hello.camera
-        && !terminal_only
-        && reverse.is_none()
-        && gate.is_some_and(|g| !g.request.join && g.ctx.app);
-    let has_camera = camera_possible && camera::any_camera().await;
+    let has_camera = finished(probes.camera).await;
     slow.step("cameras");
     let camera_off = off.clone();
     let camera_refused = move || -> Option<&'static str> {
@@ -218,12 +277,7 @@ pub(crate) async fn run_session(
         && restart::available();
     // The technician's microphone: played here through a server session, with a
     // sound output, when the rules allow it.
-    let mic_offered = gate.is_some_and(|g| !g.request.join)
-        && !terminal_only
-        && hello.microphone
-        && !policy.no_microphone
-        && config.synthetic.is_none()
-        && nuvira_audio::player::available();
+    let mic_offered = finished(probes.player).await;
     slow.step("sound output");
     // Safe mode with networking: Windows, the service's agent (it comes back).
     let safe_mode_offered = restart_available
@@ -242,16 +296,7 @@ pub(crate) async fn run_session(
         recording_required
             || (!policy.no_record && gate.is_none_or(|g| g.ctx.allow_recording.load(Ordering::Relaxed)))
     };
-    let printer = match hello.print
-        && !terminal_only
-        && !config.view_only
-        && config.synthetic.is_none()
-        && !policy.no_print
-        && gate.is_none_or(|g| g.ctx.allow_print.load(Ordering::Relaxed))
-    {
-        true => printer::listen(),
-        false => None,
-    };
+    let printer = finished(probes.printer).await;
     slow.step("printer");
     // Adapting the screen's resolution to the viewer's window.
     let resolution_offered = !terminal_only
@@ -569,9 +614,10 @@ pub(crate) async fn run_session(
     slow.step("video format sent");
     slow.report();
     // The token for reconnecting by itself after a network loss: to a first
-    // viewer that does (Hello.auto_reconnect), in sessions through the server
-    // (its ID and key are the server's word), see `resume`.
-    if let Some(g) = gate.filter(|g| !g.request.join && g.local.is_none() && g.auto_reconnect.load(Ordering::Relaxed))
+    // viewer that does (Hello.auto_reconnect), through the server (its ID and
+    // key are the server's word) or on the local network (the key proven by
+    // TLS), see `resume` and `Gate::gives_resume_token`.
+    if let Some(g) = gate.filter(|g| g.gives_resume_token())
         && let Some(key) = g.viewer_key
     {
         // A reopened session keeps how the first one was let in.
@@ -2368,6 +2414,42 @@ impl SlowSteps {
             );
         }
         slow
+    }
+}
+
+#[cfg(test)]
+mod probes_tests {
+    use super::*;
+
+    /// The slow questions are asked only for what the session offers: none for
+    /// a session without a server nor a printing viewer, none with the
+    /// synthetic screen; a question not asked answers no.
+    #[tokio::test]
+    async fn only_the_questions_the_session_needs() {
+        let config = AgentConfig {
+            display: None,
+            synthetic: None,
+            bitrate_kbps: 1000,
+            fps: 30,
+            plan: crate::EncoderPlan::Software,
+            fixed_bitrate: false,
+            view_only: false,
+        };
+        let policy = nuvira_proto::v1::Policy::default();
+        let all = Hello { camera: true, microphone: true, print: true, ..Default::default() };
+        // Without a server: no camera, no microphone; printing as before.
+        let probes = Probes::start(&all, &config, None, None, &policy);
+        assert!(probes.camera.is_none() && probes.player.is_none());
+        assert!(probes.printer.is_some());
+        drop(finished(probes.printer).await);
+        let synthetic = AgentConfig { synthetic: Some((64, 64, 30)), ..config.clone() };
+        let probes = Probes::start(&all, &synthetic, None, None, &policy);
+        assert!(probes.camera.is_none() && probes.player.is_none() && probes.printer.is_none());
+        let terminal = Hello { terminal_only: true, ..all };
+        let probes = Probes::start(&terminal, &config, None, None, &policy);
+        assert!(probes.printer.is_none());
+        assert!(!finished(probes.player).await);
+        assert!(finished(probes.printer).await.is_none());
     }
 }
 

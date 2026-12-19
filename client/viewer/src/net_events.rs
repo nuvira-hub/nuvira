@@ -1027,13 +1027,20 @@ impl App {
             // The connection was lost: the agent keeps the session for this viewer
             // for 2 minutes, which reopens it with its token (not asked again at the
             // PC); the window says it is reconnecting meanwhile.
-            NetEvent::Disconnected { reason, lost: true, .. }
+            NetEvent::Disconnected { reason, lost: true, reset, .. }
                 if self.restarting.is_none() && !self.restarted && !self.closing && self.resume_token.is_some() =>
             {
                 warn!("connection lost ({reason}): reconnecting");
                 self.rejoin = Rejoin::Lost;
                 self.restarting = Some(Instant::now());
                 self.resuming = self.resume_token.take();
+                // A session on the local network (it has a token too since the
+                // agents of 2026-12-18) reset by the agent: reopened with
+                // `Hello.reopen` as without a token (below), so that one ended at
+                // the computer is said so rather than refused as expired.
+                if reset && self.connect.as_ref().is_some_and(|(target, _)| target.last_on_lan()) {
+                    self.reopening = true;
+                }
                 self.wait_for_restart(&reason, self.rejoin.timing().0);
             }
             // A session on the local network without the server (no token) ended
@@ -1095,12 +1102,14 @@ impl App {
                     self.rejoin.pause_after(first, waited, rate_limited, lan_round),
                 );
             }
-            NetEvent::Disconnected { reason, .. } if self.restarting.is_some() || self.restarted => {
+            NetEvent::Disconnected { reason, retry, .. } if self.restarting.is_some() || self.restarted => {
                 let after = self.rejoin.after();
                 info!("disconnected after {after}: {reason}");
                 self.exit_reason = Some(format!("disconnected after {after}: {reason}"));
                 let message = match self.restarting {
-                    Some(_) => tf(self.rejoin.texts()[3], &[("agent", &self.shown()), ("reason", &reason)]),
+                    Some(_) => {
+                        tf(self.rejoin.not_back_text(retry), &[("agent", &self.shown()), ("reason", &reason)])
+                    }
                     None => tf("viewer.restarted", &[("agent", &self.shown())]),
                 };
                 self.close_saying(event_loop, message, false);

@@ -86,7 +86,8 @@ pub(crate) struct Gate<'a> {
     /// A direct connection on the local network without the server ([`crate::lan`]).
     pub(crate) local: Option<LocalViewer>,
     /// The viewer's device key, as the server vouched for it (sessions through
-    /// the server): a reconnection token is bound to it ([`resume`]).
+    /// the server) or as the TLS handshake of a direct connection on the local
+    /// network proved it: a reconnection token is bound to it ([`resume`]).
     pub(crate) viewer_key: Option<nuvira_transport::identity::PublicKey>,
     /// The viewer reconnects by itself after a network loss (`Hello.auto_reconnect`).
     pub(crate) auto_reconnect: AtomicBool,
@@ -100,14 +101,18 @@ pub(crate) struct LocalViewer {
     /// Wrong passwords are counted under this (the viewer's key).
     pub(crate) guess_key: String,
     pub(crate) verified: bool,
+    /// The viewer takes reconnection tokens on the local network
+    /// (`LanHello.takes_tokens`, after 0.99.17): only then is it given one.
+    pub(crate) takes_tokens: bool,
 }
 
 /// A gate dropped with its claim still on (its session over) frees the computer.
 impl Drop for Gate<'_> {
     fn drop(&mut self) {
         if self.claimed.swap(false, Ordering::Relaxed) {
-            let _claims = self.ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
+            let mut claims = self.ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
             self.ctx.busy.fetch_sub(1, Ordering::Relaxed);
+            *claims = None;
         }
     }
 }
@@ -131,6 +136,21 @@ impl Gate<'_> {
 
     /// How the session was let in: a reopened one (`Auth.resume`, a handover to
     /// the next agent) keeps how the first one was.
+    /// This session gets a token to reconnect by itself after a network loss
+    /// (`ResumeToken`, see `resume`): a first viewer that does it
+    /// (`Hello.auto_reconnect`), whose device key is known (the server's word,
+    /// or proven by the TLS handshake of a direct connection on the local
+    /// network). On the local network only to a viewer that says it takes one
+    /// there (`LanHello.takes_tokens`): a viewer of 0.99.17 would reconnect
+    /// after a reset without `Hello.reopen`, so that a session the person at the
+    /// PC ended would come back with a permanent password.
+    pub(crate) fn gives_resume_token(&self) -> bool {
+        !self.request.join
+            && self.auto_reconnect.load(Ordering::Relaxed)
+            && self.viewer_key.is_some()
+            && self.local.as_ref().is_none_or(|l| l.takes_tokens)
+    }
+
     pub(crate) fn first_access(&self) -> &'static str {
         let resumed = self.resumed.lock().expect("resumed").as_ref().map(|b| b.access);
         resumed.unwrap_or_else(|| *self.access.lock().expect("access"))
@@ -163,11 +183,12 @@ impl Gate<'_> {
         if self.request.join || self.claimed.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let _claims = self.ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
+        let mut claims = self.ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
         if self.ctx.busy.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).is_err() {
             info!("another viewer's session started first: refused as busy");
             return Err("@agent.busy".into());
         }
+        *claims = self.viewer_key;
         self.claimed.store(true, Ordering::Relaxed);
         // The transfer counters of the report are this session's.
         stats::reset();
@@ -378,10 +399,9 @@ impl Gate<'_> {
     fn resume(&self, auth: &Auth) -> Option<Result<(), String>> {
         let ctx = self.ctx;
         let set = |access: &'static str| *self.access.lock().expect("access") = access;
-        // Only through the server: its ID and key are the server's word.
-        if self.local.is_some() {
-            return None;
-        }
+        // The device key is the server's word, or on the local network the key
+        // this connection's TLS handshake proved (`lan`): the token is taken only
+        // from the device it was issued to, by either path.
         let now = Instant::now();
         // Windows: handed over by the agent that left after this one started.
         #[cfg(windows)]
@@ -400,10 +420,15 @@ impl Gate<'_> {
                 return None;
             }
         };
-        // The rules of who may connect, as they are now.
+        // The rules of who may connect, as they are now; on the local network the
+        // viewer's ID is only its claim unless vouched for, as with a password.
         let unattended = matches!(back.access, "permanent" | "profile");
         let rules = access::AccessRules::load(&ctx.access_dir);
-        if !rules.as_ref().map_or(!unattended, |r| r.allows(&self.request.viewer_id, !unattended)) {
+        let listed = match &self.local {
+            Some(local) if !local.verified => "",
+            _ => self.request.viewer_id.as_str(),
+        };
+        if !rules.as_ref().map_or(!unattended, |r| r.allows(listed, !unattended)) {
             info!(viewer = self.request.viewer_id, "this computer is not among those allowed to connect");
             set("not_allowed");
             return Some(Err(NOT_ALLOWED.into()));
@@ -517,7 +542,7 @@ pub(crate) mod gate_characterisation {
     use nuvira_proto::v1::Policy;
     use std::sync::OnceLock;
 
-    const TEMPORARY: &str = "abcd2345";
+    pub(crate) const TEMPORARY: &str = "abcd2345";
     const PERMANENT: &str = "the permanent one";
     const PROFILE: &str = "view only please";
     const VIEWER: &str = "111 222 333";
@@ -551,6 +576,17 @@ pub(crate) mod gate_characterisation {
     }
 
     pub(crate) fn fixture(tag: &str, permanent: bool, confirm: bool, rules: Option<&str>) -> Fixture {
+        let (ctx, events) = context(tag, permanent, confirm, rules);
+        Fixture { ctx, events }
+    }
+
+    /// The context of [`fixture`] on its own (its folder is the caller's to remove).
+    pub(crate) fn context(
+        tag: &str,
+        permanent: bool,
+        confirm: bool,
+        rules: Option<&str>,
+    ) -> (SessionContext, mpsc::UnboundedReceiver<AgentEvent>) {
         let dir = std::env::temp_dir().join(format!("nuvira-p2-gate-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -576,7 +612,7 @@ pub(crate) mod gate_characterisation {
             chat: Mutex::new(None),
             busy: AtomicU32::new(0),
             attempts: AtomicU32::new(0),
-            claims: Mutex::new(()),
+            claims: Mutex::new(None),
             waiting: Mutex::new(None),
             end_session: Notify::new(),
             leaving: Mutex::new(None),
@@ -619,7 +655,7 @@ pub(crate) mod gate_characterisation {
             lan_listeners: Mutex::new(Vec::new()),
             lan_announcer: Mutex::new(None),
         };
-        Fixture { ctx, events: rx }
+        (ctx, rx)
     }
 
     fn request(viewer: &str, join: bool) -> Request {
@@ -1100,6 +1136,126 @@ pub(crate) mod gate_characterisation {
         // A wrong password is a wrong password.
         let v = authorize(&f.ctx, &req, &with("wrong", "nope")).await;
         assert_eq!(v.result, Err(WRONG_PASSWORD.into()));
+    }
+
+    /// A gate of a direct connection on the local network: the key proven by
+    /// TLS, the ID only claimed (`verified` when the server vouched for it).
+    fn lan_gate<'a>(
+        ctx: &'a SessionContext,
+        request: &'a Request,
+        access: &'a std::sync::Mutex<&'static str>,
+        key: [u8; 32],
+        verified: bool,
+    ) -> Gate<'a> {
+        let mut g = gate(ctx, request, access, "lan-1");
+        let guess_key = format!("lan:{}", nuvira_secret::hex(&key));
+        g.local = Some(LocalViewer { guess_key, verified, takes_tokens: true });
+        g.viewer_key = Some(key);
+        g
+    }
+
+    /// Reconnection tokens on the local network (owner's decision, 2026-12-18):
+    /// given there as through the server, bound to the device key the TLS
+    /// handshake proved; the same viewer back within 2 minutes gets its session
+    /// without the person at the PC being asked again, also when it was let in
+    /// with the temporary password and a confirmation; another key, a late or a
+    /// used token, and a wrong password are refused as through the server, and
+    /// an access list is checked as for any unverified viewer there.
+    #[tokio::test]
+    async fn reconnection_tokens_on_the_local_network() {
+        let mut f = fixture("resume-lan", false, true, None);
+        let req = request(VIEWER, false);
+        let access = std::sync::Mutex::new("");
+        // Given to a viewer that reconnects by itself, with its proven key.
+        let g = lan_gate(&f.ctx, &req, &access, VIEWER_KEY, false);
+        assert!(!g.gives_resume_token(), "without Hello.auto_reconnect");
+        g.auto_reconnect.store(true, Ordering::Relaxed);
+        assert!(g.gives_resume_token());
+        drop(g);
+        let joined = request(VIEWER, true);
+        let g = lan_gate(&f.ctx, &joined, &access, VIEWER_KEY, false);
+        g.auto_reconnect.store(true, Ordering::Relaxed);
+        assert!(!g.gives_resume_token(), "not to a guest");
+        drop(g);
+        // Not to a viewer of 0.99.17 (it does not say it takes tokens there).
+        let mut g = lan_gate(&f.ctx, &req, &access, VIEWER_KEY, false);
+        g.auto_reconnect.store(true, Ordering::Relaxed);
+        g.local.as_mut().unwrap().takes_tokens = false;
+        assert!(!g.gives_resume_token(), "a viewer of 0.99.17");
+        drop(g);
+        let lost = |f: &Fixture, age: Duration| {
+            let (_switches, off) = switches::channel();
+            let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off);
+            assert!(f.ctx.resume.ended("lan-0", true, Instant::now().checked_sub(age).unwrap()));
+            token
+        };
+        let with = |token: &str, password: &str| Auth {
+            resume: token.into(),
+            password: password.into(),
+            ..Default::default()
+        };
+        // Let in with the temporary password and a confirmation, lost: back once
+        // without a question, also without the password (another agent's).
+        let token = lost(&f, Duration::from_secs(30));
+        let g = lan_gate(&f.ctx, &req, &access, VIEWER_KEY, false);
+        assert_eq!(g.authorize(&with(&token, "old-temp-1"), None).await, Ok(()));
+        assert_eq!(*access.lock().unwrap(), "reconnect");
+        drop(g);
+        assert!(matches!(f.events.try_recv(), Ok(AgentEvent::SessionStarted { reconnected: true, .. })));
+        assert!(f.events.try_recv().is_err(), "nobody asked");
+        // Used: the temporary password with it would need a question, refused.
+        let g = lan_gate(&f.ctx, &req, &access, VIEWER_KEY, false);
+        assert_eq!(g.authorize(&with(&token, TEMPORARY), None).await, Err(resume::RECONNECT_EXPIRED.into()));
+        drop(g);
+        // Another device key (the TLS handshake's), even with the right ID: refused.
+        let token = lost(&f, Duration::ZERO);
+        let g = lan_gate(&f.ctx, &req, &access, [9; 32], false);
+        assert_eq!(g.authorize(&with(&token, TEMPORARY), None).await, Err(resume::RECONNECT_EXPIRED.into()));
+        drop(g);
+        // A wrong password with a token that is not taken is a wrong password.
+        let g = lan_gate(&f.ctx, &req, &access, [9; 32], false);
+        assert_eq!(g.authorize(&with(&token, "nope"), None).await, Err(WRONG_PASSWORD.into()));
+        drop(g);
+        assert!(drain(&mut f).is_empty(), "the person at the PC is never asked");
+        // Still good for its own device; through the server too (same key).
+        let g = gate(&f.ctx, &req, &access, "s9");
+        assert_eq!(g.authorize(&with(&token, ""), None).await, Ok(()));
+        assert_eq!(*access.lock().unwrap(), "reconnect");
+        drop(g);
+        let _ = drain(&mut f);
+        // Too late.
+        let token = lost(&f, resume::RESUME_VALID);
+        let g = lan_gate(&f.ctx, &req, &access, VIEWER_KEY, false);
+        assert_eq!(g.authorize(&with(&token, TEMPORARY), None).await, Err(resume::RECONNECT_EXPIRED.into()));
+        drop(g);
+        assert!(drain(&mut f).is_empty());
+    }
+
+    /// An access list holds for a token on the local network as for a password:
+    /// a viewer whose ID nobody vouched for is not on it.
+    #[tokio::test]
+    async fn reconnection_tokens_on_the_local_network_follow_the_access_list() {
+        let rules = format!(r#"{{"allow":[{{"id":"{VIEWER}"}}],"allow_attended":true}}"#);
+        let mut f = fixture("resume-lan-list", false, true, Some(&rules));
+        let req = request(VIEWER, false);
+        let access = std::sync::Mutex::new("");
+        let lost = |f: &Fixture| {
+            let (_switches, off) = switches::channel();
+            let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off);
+            assert!(f.ctx.resume.ended("lan-0", true, Instant::now()));
+            token
+        };
+        let auth = |token: &str| Auth { resume: token.into(), ..Default::default() };
+        let token = lost(&f);
+        let g = lan_gate(&f.ctx, &req, &access, VIEWER_KEY, false);
+        assert_eq!(g.authorize(&auth(&token), None).await, Err(NOT_ALLOWED.into()));
+        drop(g);
+        let token = lost(&f);
+        let g = lan_gate(&f.ctx, &req, &access, VIEWER_KEY, true);
+        assert_eq!(g.authorize(&auth(&token), None).await, Ok(()));
+        assert_eq!(*access.lock().unwrap(), "reconnect");
+        drop(g);
+        let _ = drain(&mut f);
     }
 
     #[tokio::test]

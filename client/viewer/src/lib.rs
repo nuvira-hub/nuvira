@@ -158,8 +158,19 @@ const TAKEOVER_WAIT: Duration = Duration::from_secs(30);
 /// After a remote restart: the first attempt to reconnect (the computer takes a while
 /// to go down), the pause between the following ones and how long to keep trying.
 const RESTART_FIRST_TRY: Duration = Duration::from_secs(20);
-const RESTART_RETRY: Duration = Duration::from_secs(5);
+const RESTART_RETRY: Duration = Duration::from_secs(6);
 const RESTART_WAIT: Duration = Duration::from_secs(10 * 60);
+/// After a restart, until this long after it started, the attempts follow one
+/// another every [`RESTART_QUICK_RETRY`] (a restart took 39-60 s on the test PCs,
+/// and with a 5 s pause the window came 4-5 s after the agent was ready, LAB and
+/// Lenovo 2026-12-18), then every [`RESTART_RETRY`] up to [`RESTART_WAIT`]: a
+/// server lets an address ask 10 times a minute (15 at once), and the quick ones
+/// use up the 15 by then. An attempt that searched the local network for its
+/// whole time ([`net::LAN_FIRST_WAIT`]) is followed at once while quick, and
+/// after 1 s later, so the search goes on between them and the server is asked
+/// at most every 6 s.
+const RESTART_QUICK: Duration = Duration::from_secs(60);
+const RESTART_QUICK_RETRY: Duration = Duration::from_secs(2);
 /// How long to keep asking while the session in progress there is closing
 /// (`Rejoin::Closing`).
 const CLOSING_WAIT: Duration = Duration::from_secs(20);
@@ -274,8 +285,30 @@ impl Rejoin {
         if !first && self.smooth() && lan_round.is_some_and(|r| r >= net::LAN_FIRST_WAIT) {
             pause = Duration::ZERO;
         }
-        if self == Rejoin::Lost && waited >= LOST_FAST {
-            pause = pause.max(LOST_SLOW_RETRY);
+        if !first && self == Rejoin::Restart {
+            let whole_search = lan_round.is_some_and(|r| r >= net::LAN_FIRST_WAIT);
+            pause = match (waited < RESTART_QUICK, whole_search) {
+                (true, true) => Duration::ZERO,
+                (true, false) => RESTART_QUICK_RETRY,
+                (false, true) => Duration::from_secs(1),
+                (false, false) => RESTART_RETRY,
+            };
+        }
+        if self == Rejoin::Lost {
+            // A session on the local network: an attempt that searched and dialed
+            // there for its whole time is followed at once, after LOST_FAST 1 s
+            // later (the server is then asked at most every 6 s, as with
+            // LOST_SLOW_RETRY); the local network costs no server allowance.
+            // After LOST_FAST the 6 s pause alone left 11 s between the dials
+            // there, and the window came back 6.6 s after the network
+            // (LAB 2026-12-18).
+            let whole_search = !first && lan_round.is_some_and(|r| r >= net::LAN_FIRST_WAIT);
+            pause = match (waited >= LOST_FAST, whole_search) {
+                (false, true) => Duration::ZERO,
+                (true, true) => Duration::from_secs(1),
+                (false, false) => pause,
+                (true, false) => pause.max(LOST_SLOW_RETRY),
+            };
         }
         if rate_limited {
             pause = pause.max(RATE_LIMITED_RETRY);
@@ -300,6 +333,18 @@ impl Rejoin {
                 ["viewer.waiting_closing", "viewer.title_closing", "viewer.closing_back", "viewer.closing_not_back"]
             }
             Rejoin::Lost => ["viewer.waiting_lost", "viewer.title_lost", "viewer.lost_back", "viewer.lost_not_back"],
+        }
+    }
+
+    /// The message when the window did not come back: the wait ran out
+    /// (`retry`, the computer could not be reached) or the computer refused.
+    /// After a network loss a refusal can come at once (the token expired, the
+    /// viewer no longer allowed), and "within 2 minutes" read wrong there
+    /// (LAB 2026-12-18: refused 21 s after the loss).
+    fn not_back_text(self, retry: bool) -> &'static str {
+        match (self, retry) {
+            (Rejoin::Lost, false) => "viewer.lost_refused",
+            _ => self.texts()[3],
         }
     }
 
@@ -1593,8 +1638,20 @@ mod tests {
         assert_eq!(Rejoin::Lost.pause_after(false, s(10), false, None), s(2));
         assert_eq!(Rejoin::Lost.pause_after(false, s(25), false, None), s(6));
         assert_eq!(Rejoin::Lost.pause_after(false, s(5), true, None), s(7));
-        assert_eq!(Rejoin::Restart.pause_after(false, s(300), false, None), s(5));
+        // A session on the local network: searched there the whole attempt.
+        let round = Some(net::LAN_FIRST_WAIT);
+        assert_eq!(Rejoin::Lost.pause_after(false, s(10), false, round), s(0));
+        assert_eq!(Rejoin::Lost.pause_after(false, s(25), false, round), s(1));
+        assert_eq!(Rejoin::Lost.pause_after(false, s(25), true, round), s(7), "rate limited");
+        // A short round (refused, or the server answered): as before.
+        let short = Some(Duration::from_millis(300));
+        assert_eq!(Rejoin::Lost.pause_after(false, s(10), false, short), s(2));
+        assert_eq!(Rejoin::Lost.pause_after(false, s(25), false, short), s(6));
+        assert_eq!(Rejoin::Restart.pause_after(false, s(300), false, None), s(6));
         assert_eq!(Rejoin::Restart.pause_after(false, s(300), true, None), s(7));
+        assert_eq!(Rejoin::Restart.pause_after(true, s(0), false, None), RESTART_FIRST_TRY);
+        assert_eq!(Rejoin::Restart.pause_after(false, s(30), false, None), RESTART_QUICK_RETRY);
+        assert!(RESTART_QUICK_RETRY <= s(2));
         // The attempts of 2 minutes against a bucket of 15, 10 a minute.
         let (mut t, mut tokens, mut refused) = (0.0f64, 15.0f64, 0);
         let mut last = 0.0;
@@ -1626,6 +1683,34 @@ mod tests {
         let quick = Rejoin::Agent.pause_after(false, Duration::from_millis(500), false, None);
         assert_eq!(quick, SMOOTH_QUICK_RETRY);
         assert!(SMOOTH_QUICK_RETRY <= Duration::from_millis(500));
+        // A restart of the computer: the 10 minutes, with attempts that fail at once
+        // (the server says the computer is not there yet), or that each search the
+        // local network for their whole time and then ask the server, the first
+        // one after its 20 s.
+        for (attempt, lan_round) in [(0.1, None), (2.5, None), (5.0, Some(net::LAN_FIRST_WAIT))] {
+            let (mut tokens, mut refused, mut asked) = (15.0f64, 0, 0);
+            let mut t = Rejoin::Restart.pause_after(true, s(0), false, None).as_secs_f64();
+            let (mut last, mut quick_gap) = (0.0f64, 0.0f64);
+            while t < RESTART_WAIT.as_secs_f64() {
+                tokens = (tokens + (t - last) / 6.0).min(15.0);
+                last = t;
+                if tokens >= 1.0 {
+                    tokens -= 1.0
+                } else {
+                    refused += 1
+                }
+                asked += 1;
+                t += attempt;
+                let pause = Rejoin::Restart.pause_after(false, Duration::from_secs_f64(t), false, lan_round);
+                if t < RESTART_QUICK.as_secs_f64() {
+                    quick_gap = quick_gap.max(pause.as_secs_f64());
+                }
+                t += pause.as_secs_f64();
+            }
+            assert_eq!(refused, 0, "attempts of {attempt} s");
+            assert!(asked >= 60, "{asked}");
+            assert!(quick_gap <= 2.0, "at most 2 s between the attempts at first: {quick_gap}");
+        }
     }
 
     /// The person at the PC ended the session (Phase 7 F-END-MSG): the window and
@@ -1672,6 +1757,15 @@ mod tests {
             assert_ne!(t(key), key, "{key} exists");
         }
         assert!(tf(Rejoin::Lost.texts()[3], &[("agent", "pc-1"), ("reason", "x")]).contains("pc-1"));
+        // Refused rather than not reached: no "within 2 minutes".
+        assert_eq!(Rejoin::Lost.not_back_text(true), "viewer.lost_not_back");
+        assert_eq!(Rejoin::Lost.not_back_text(false), "viewer.lost_refused");
+        assert_eq!(Rejoin::Restart.not_back_text(false), "viewer.restart_not_back");
+        let refused = tf("viewer.lost_refused", &[("agent", "pc-1"), ("reason", "expired")]);
+        assert!(
+            refused.contains("pc-1") && refused.contains("expired") && !refused.contains('2'),
+            "{refused}"
+        );
         assert_ne!(t("agent.reconnect_expired"), "agent.reconnect_expired");
         assert_eq!(Rejoin::of_reason(&nuvira_i18n::message("@agent.reconnect_expired")), None, "an end");
     }
@@ -1728,8 +1822,11 @@ mod tests {
         assert_eq!(Rejoin::Agent.pause_after(false, s(10), false, None), s(1));
         assert_eq!(Rejoin::Agent.pause_after(false, s(1), false, None), SMOOTH_QUICK_RETRY);
         assert_eq!(Rejoin::SignIn.pause_after(false, s(60), false, None), SMOOTH_SLOW_RETRY);
-        // Not for a restart of the computer, nor the first attempt.
-        assert_eq!(Rejoin::Restart.pause_after(false, s(30), false, round), s(5));
+        // A restart of the computer: at once while the quick attempts last, then
+        // after 1 s (the server asked at most every 6 s); not the first attempt.
+        assert_eq!(Rejoin::Restart.pause_after(false, s(30), false, round), Duration::ZERO);
+        assert_eq!(Rejoin::Restart.pause_after(false, s(90), false, round), s(1));
+        assert_eq!(Rejoin::Restart.pause_after(false, s(30), true, round), s(7));
         assert_eq!(Rejoin::Agent.pause_after(true, s(0), false, round), SMOOTH_FIRST_TRY);
     }
 }

@@ -812,6 +812,10 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
     };
     let mut withdrawn = std::pin::pin!(withdrawn);
     let mut withdrawn_done = false;
+    // The listeners on the local network are let go as soon as their sessions are
+    // gone (at once without any): the next agent can take the usual port sooner.
+    let mut released = std::pin::pin!(lan::released(ctx));
+    let mut released_done = false;
     // Windows: the record for the next agent is written before the sessions are
     // closed. The sign-in screen's session is closed by Windows less than a
     // second after the person's session takes the console (a user switch and
@@ -830,6 +834,7 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
         tokio::select! {
             () = tokio::time::sleep(Duration::from_millis(20)) => {}
             () = &mut withdrawn, if !withdrawn_done => withdrawn_done = true,
+            () = &mut released, if !released_done => released_done = true,
         }
     }
     // The closes of the direct connections on the local network go out before the
@@ -837,7 +842,9 @@ async fn leave(ctx: &SessionContext, key: &'static str) {
     // without it the viewer got a QUIC stateless reset ("reset by peer") instead
     // of the close with its reason, and closed its window instead of waiting for
     // the next agent (LAB, 2026-12-18).
-    lan::closes_sent(ctx, LAN_CLOSE_WAIT).await;
+    if !released_done && tokio::time::timeout(LAN_CLOSE_WAIT, &mut released).await.is_err() {
+        info!("the closes on the local network were not all confirmed in time");
+    }
     if !withdrawn_done {
         withdrawn.await;
     }
@@ -873,11 +880,14 @@ pub async fn serve_via_server(
     events: mpsc::UnboundedSender<AgentEvent>,
     mut commands: mpsc::UnboundedReceiver<AgentCommand>,
 ) -> Result<()> {
+    let t0 = Instant::now();
     // A privacy mode left on by a killed agent (Linux: local devices still off).
     nuvira_input::privacy::recover();
     // Screens left at a session's resolution by a killed agent.
     recover_screens(opts.identity_path.parent().unwrap_or(&nuvira_transport::identity::data_dir()));
+    let recovered = t0.elapsed();
     let server = nuvira_transport::resolve_addr(&opts.server_name, nuvira_transport::signal::DEFAULT_PORT)?;
+    let resolved = t0.elapsed();
     // On a blocking thread: it waits while the system keeps the key locked (a
     // keyring not opened yet at boot), which must not hold a runtime worker
     // (review NET-14).
@@ -886,6 +896,10 @@ pub async fn serve_via_server(
         nuvira_transport::identity::Identity::load_or_create(&identity_path)
     })
     .await??;
+    // A slow start said with its steps (OBS-1, see `cli::run`).
+    if t0.elapsed() >= Duration::from_secs(1) {
+        info!(?recovered, ?resolved, total = ?t0.elapsed(), "slow start: screens recovered, server resolved, device key read");
+    }
     let identity = Arc::new(identity);
     let permissions = Permissions::load();
     let access_dir = opts
@@ -903,7 +917,7 @@ pub async fn serve_via_server(
         chat: Mutex::new(None),
         busy: AtomicU32::new(0),
         attempts: AtomicU32::new(0),
-        claims: Mutex::new(()),
+        claims: Mutex::new(None),
         waiting: Mutex::new(None),
         end_session: Notify::new(),
         leaving: Mutex::new(None),
@@ -1032,8 +1046,12 @@ struct SessionContext {
     /// at most [`MAX_PENDING_SESSIONS`] are let in while none is `busy`.
     attempts: AtomicU32,
     /// Held while a session claims `busy` and while a session ends: the app never
-    /// hears of an attempt ending after another viewer's session started.
-    claims: Mutex<()>,
+    /// hears of an attempt ending after another viewer's session started. Holds
+    /// the device key of the viewer whose session is the one in progress, when
+    /// it is known (the server's word, or the key of a direct connection): the
+    /// same viewer back on the local network while that session is closing is
+    /// told so (`lan`), not that the computer is busy.
+    claims: Mutex<Option<nuvira_transport::identity::PublicKey>>,
     /// Viewer the agent is waiting for (its connection not open yet) and how to stop
     /// waiting: a new request from the same viewer (window closed while connecting,
     /// then reopened) replaces the attempt instead of finding the PC busy.

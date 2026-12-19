@@ -27,7 +27,7 @@ use crate::ending::{EndedBy, normal_end};
 use crate::gate::{Gate, LocalViewer};
 use crate::handshake::control_channel;
 use crate::signalling::{LocalReport, Outcome, after_session};
-use crate::{MAX_PENDING_SESSIONS, Request, SessionContext, WRONG_PASSWORD, access};
+use crate::{MAX_PENDING_SESSIONS, Request, SessionContext, WRONG_PASSWORD, access, reopen, resume};
 
 /// The refusal of an agent that is leaving: the viewer tries again.
 const LEAVING: &str = "@agent.restarting";
@@ -155,8 +155,12 @@ pub(crate) async fn run(ctx: Arc<SessionContext>, identity: Arc<Identity>) {
         // but takes no other port.
         let want_direct = visible && !no_direct && lan_id.is_some();
         let leaving = ctx.leaving.lock().expect("leaving").is_some();
+        // Its listeners let go ([`released`]) are forgotten here too, and no new one.
+        if leaving {
+            listeners.forget_released(&ctx);
+        }
         match (want_direct, listeners.is_empty()) {
-            (true, true) => match listeners.start(&ctx, &identity) {
+            (true, true) if !leaving => match listeners.start(&ctx, &identity) {
                 Ok(port) => {
                     info!(port, "listening for direct connections on the local network");
                     failed.1 = false;
@@ -187,7 +191,7 @@ pub(crate) async fn run(ctx: Arc<SessionContext>, identity: Arc<Identity>) {
         // withdraws its own ([`withdraw`]), and touches it no more.
         let settled = !leaving && !listeners.claiming();
         let wanted = match (visible, lan_id) {
-            (true, Some(lan_id)) => {
+            (true, Some(lan_id)) if settled => {
                 let port = listeners.announced_port();
                 let mut addrs = if port != 0 { crate::netscan::own_addresses() } else { Vec::new() };
                 addrs.truncate(nuvira_discovery::MAX_ADDRS);
@@ -345,7 +349,7 @@ const PORT_FILE: &str = "lan-port.txt";
 /// How long an agent that could not listen on the usual port (the agent before
 /// still holds it) keeps trying to take it as well, every [`PORT_RETRY`].
 const PORT_CLAIM: Duration = Duration::from_secs(60);
-const PORT_RETRY: Duration = Duration::from_millis(250);
+const PORT_RETRY: Duration = Duration::from_millis(100);
 
 /// The usual port of the direct connections ([`PORT_FILE`]), if one was kept.
 fn usual_port(dir: &std::path::Path) -> Option<u16> {
@@ -423,6 +427,20 @@ impl Listeners {
         self.open.last().map_or(0, |(e, _)| Self::port_of(e))
     }
 
+    /// Drops the listeners let go by the agent that leaves ([`released`]): no
+    /// longer in `SessionContext::lan_listeners`.
+    fn forget_released(&mut self, ctx: &SessionContext) {
+        let kept: Vec<u16> =
+            ctx.lan_listeners.lock().expect("lan listeners").iter().map(Self::port_of).collect();
+        self.open.retain(|(endpoint, accept)| {
+            let keep = kept.contains(&Self::port_of(endpoint));
+            if !keep {
+                accept.abort();
+            }
+            keep
+        });
+    }
+
     fn stop(&mut self, ctx: &SessionContext) {
         self.claim = None;
         ctx.lan_listeners.lock().expect("lan listeners").clear();
@@ -433,17 +451,23 @@ impl Listeners {
     }
 }
 
-/// An agent that leaves: the closes of its direct connections on the local
-/// network go out before the process exits (at most `wait`), as a session
-/// through the server waits for its endpoint (`signalling`).
-pub(crate) async fn closes_sent(ctx: &SessionContext, wait: Duration) {
+/// An agent that leaves: each listener for direct connections is let go as soon
+/// as its connections are gone (their closes sent and confirmed, as a session
+/// through the server waits for its endpoint, `signalling`), at once when it has
+/// none. Its port is then free for the agent that comes next, which listened on
+/// another one meanwhile and tries the usual one every [`PORT_RETRY`]: before,
+/// the port was held until this process exited. The leaving agent waits for this
+/// at most a moment (`leave`); the closes not confirmed by then are lost with
+/// the process, as before.
+pub(crate) async fn released(ctx: &SessionContext) {
     let endpoints = ctx.lan_listeners.lock().expect("lan listeners").clone();
-    let deadline = tokio::time::Instant::now() + wait;
     for endpoint in endpoints {
-        if tokio::time::timeout_at(deadline, endpoint.wait_idle()).await.is_err() {
-            info!("the closes on the local network were not all confirmed in time");
-            return;
-        }
+        endpoint.wait_idle().await;
+        let port = Listeners::port_of(&endpoint);
+        endpoint.close(0u32.into(), b"agent leaving");
+        ctx.lan_listeners.lock().expect("lan listeners").retain(|e| Listeners::port_of(e) != port);
+        ctx.lan_wake.notify_one();
+        info!(port, "the port for direct connections is let go: the agent leaves");
     }
 }
 
@@ -476,8 +500,9 @@ async fn accept(ctx: Arc<SessionContext>, endpoint: quinn::Endpoint) {
 }
 
 /// The passwords this computer accepts, as it keeps them: the temporary one, and
-/// with unattended access the permanent one and those of the access profiles.
-fn secrets(ctx: &SessionContext) -> Vec<AgentSecret> {
+/// with unattended access the permanent one and those of the access profiles;
+/// last, `resume`, the secret of a lost session's token ([`resume_secret`]).
+fn secrets(ctx: &SessionContext, resume: Option<Vec<u8>>) -> Vec<AgentSecret> {
     let mut out = vec![AgentSecret::Plain(ctx.password.lock().expect("password").clone())];
     let derived = |hash: &str| {
         nuvira_secret::derived(hash).map(|d| AgentSecret::Derived {
@@ -492,8 +517,30 @@ fn secrets(ctx: &SessionContext) -> Vec<AgentSecret> {
             out.extend(rules.profiles.iter().filter_map(|p| derived(&p.password_hash)));
         }
     }
-    out.truncate(direct::MAX_SECRETS);
+    out.truncate(direct::MAX_SECRETS - usize::from(resume.is_some()));
+    out.extend(resume.map(AgentSecret::Resume));
     out
+}
+
+/// The secret of the reconnection token of the session that `key`'s viewer lost
+/// here, when it says it holds one (`LanHello.resume`) and that session can
+/// still be reopened: on Windows also one handed over by the agent before (a
+/// sign-out, a sign-in). Never offered to another device key.
+fn resume_secret(ctx: &SessionContext, key: &PublicKey, asked: bool) -> Option<Vec<u8>> {
+    if !asked {
+        return None;
+    }
+    #[cfg(windows)]
+    if ctx.unattended {
+        ctx.resume.adopt(&ctx.access_dir, std::time::Instant::now(), std::time::SystemTime::now());
+    }
+    ctx.resume.lan_secret(key, std::time::Instant::now())
+}
+
+/// The session in progress is that of the viewer with `key`.
+fn busy_with(ctx: &SessionContext, key: &PublicKey) -> bool {
+    let claims = ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
+    ctx.busy.load(Ordering::Relaxed) > 0 && claims.as_ref() == Some(key)
 }
 
 /// Sends a refusal and waits a little for the viewer to read it and close the
@@ -512,6 +559,11 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     let (send, recv) = tokio::time::timeout(Duration::from_secs(10), conn.accept_bi()).await??;
     let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
     let hello = direct::receive_hello(&mut rx).await?;
+    let resume = resume_secret(ctx, &key, hello.resume);
+    // A viewer with a token and no password: only the token's secret can be
+    // proven, so only that is offered (or nothing, below).
+    let token_only = hello.resume && hello.no_password;
+    let takes_tokens = hello.takes_tokens;
     let viewer_id =
         if nuvira_discovery::valid_id(&hello.viewer_id) { hello.viewer_id } else { String::new() };
     let viewer_name: String = hello.viewer_name.chars().filter(|c| !c.is_control()).take(64).collect();
@@ -532,6 +584,21 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
         refuse(conn, &mut tx, LEAVING).await;
         anyhow::bail!(LEAVING);
     }
+    // Its own session is still in progress here, and silent: the viewer came back
+    // before the end of the session it lost was noticed (it ends at 10 s without
+    // packets), e.g. a window started again a moment after the one before was
+    // killed. Told so, as through the server, and it asks again: busy was a
+    // refusal for good (domain VM, 2026-12-18). Only for the same device key,
+    // and only to a viewer that waits and asks again on the local network: one
+    // that says it takes tokens there (after 0.99.17; `LanHello` has no
+    // `waits_while_closing`). A viewer of 0.99.17 is told busy, as before (it
+    // closes on either, and "still closing" would promise a wait it does not do).
+    if busy_with(ctx, &key) && reopen::previous_closing(&ctx.hosts).await {
+        let closing = reopen::closing_refusal(takes_tokens);
+        info!(viewer = viewer_id, "its own session is still ending here: refused for now, {closing}");
+        refuse(conn, &mut tx, closing).await;
+        anyhow::bail!(closing);
+    }
     if ctx.busy.load(Ordering::Relaxed) > 0 || ctx.attempts.load(Ordering::Relaxed) >= MAX_PENDING_SESSIONS {
         // Said before any password is asked: nothing secret is at stake (a shared
         // session is joined only through the server).
@@ -543,6 +610,15 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
         );
         refuse(conn, &mut tx, "@agent.busy").await;
         anyhow::bail!("@agent.busy");
+    }
+    // A token alone, and no lost session of this key to reopen here (an agent that
+    // does not keep it, expired, used): said before any exchange, and no wrong
+    // password (none was at stake). The viewer may ask again: the agent that
+    // takes over may have it a moment later.
+    if token_only && resume.is_none() {
+        info!(viewer = viewer_id, "direct connection with a token alone: no session of its to reopen here");
+        refuse(conn, &mut tx, resume::RECONNECT_EXPIRED).await;
+        anyhow::bail!(resume::RECONNECT_EXPIRED);
     }
     let started =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
@@ -557,7 +633,12 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     ctx.attempts.fetch_add(1, Ordering::Relaxed);
     let mut outcome = Outcome { direct: true, ..Default::default() };
     let exchange = std::time::Instant::now();
-    let proved = direct::agent_exchange(conn, &mut tx, &mut rx, &secrets(ctx)).await;
+    let resume_offered = resume.is_some();
+    let offered = match token_only {
+        true => resume.map(AgentSecret::Resume).into_iter().collect(),
+        false => secrets(ctx, resume),
+    };
+    let proved = direct::agent_exchange(conn, &mut tx, &mut rx, &offered).await;
     // The part before the session's own steps (`connected`, logged when slow).
     if exchange.elapsed() >= Duration::from_millis(300) {
         info!(took_ms = exchange.elapsed().as_millis() as u64, "slow password exchange on the local network");
@@ -570,12 +651,22 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
         }
     };
     if proved.is_none() {
-        info!(viewer = viewer_id, "direct connection: no password proven");
-        ctx.guesses.lock().expect("guesses").wrong(&guess_key);
+        info!(viewer = viewer_id, token_only, "direct connection: no password proven");
+        // Only the token's secret was offered (256 random bits, to this key
+        // alone): no password was at stake, so none was guessed wrong. Anything
+        // else counts, also with a token (`LanHello.resume`): a viewer could say
+        // it holds one only to guess the passwords offered next to it.
+        if !token_only {
+            ctx.guesses.lock().expect("guesses").wrong(&guess_key);
+        }
         *outcome.access.lock().expect("access") = "wrong_password";
         refuse(conn, &mut tx, WRONG_PASSWORD).await;
         after_session(ctx, &request, session_id, &outcome, Ok(()), Some(local()));
         anyhow::bail!(WRONG_PASSWORD);
+    }
+    if resume_offered && proved == Some(offered.len() - 1) {
+        // The session itself still wants the token (`Gate::resume`).
+        info!(viewer = viewer_id, "direct connection: the secret of the lost session's token proven");
     }
     direct::send_result(&mut tx, Ok(())).await?;
     let result = async {
@@ -597,9 +688,10 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
             throttled: AtomicBool::new(false),
             end_reason: AtomicBool::new(false),
             signin_reconnect: AtomicBool::new(false),
-            local: Some(LocalViewer { guess_key: guess_key.clone(), verified }),
-            // No reconnection token without the server (`resume`).
-            viewer_key: None,
+            local: Some(LocalViewer { guess_key: guess_key.clone(), verified, takes_tokens }),
+            // The key proven by this connection's TLS handshake: the session in
+            // progress is known as this viewer's (`busy_with`).
+            viewer_key: Some(key),
             auto_reconnect: AtomicBool::new(false),
             resumed: Default::default(),
         };
@@ -631,6 +723,280 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     }
     after_session(ctx, &request, session_id, &outcome, result, Some(local()));
     Ok(())
+}
+
+#[cfg(test)]
+mod direct_tests {
+    use super::*;
+    use crate::gate::gate_characterisation::{TEMPORARY, context};
+
+    pub(crate) fn identity(name: &str) -> Arc<Identity> {
+        let dir = std::env::temp_dir().join(format!("nuvira-agent-lan-{}-{name}", std::process::id()));
+        Arc::new(Identity::load_or_create(&dir.join("device.key")).unwrap())
+    }
+
+    /// An agent listening for direct connections, as `run` makes it.
+    pub(crate) struct Listening {
+        pub(crate) ctx: Arc<SessionContext>,
+        pub(crate) port: u16,
+        pub(crate) key: PublicKey,
+        _endpoint: quinn::Endpoint,
+    }
+
+    impl Drop for Listening {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.ctx.access_dir);
+        }
+    }
+
+    pub(crate) fn listening(tag: &str, permanent: bool, confirm: bool) -> Listening {
+        let (ctx, _events) = context(tag, permanent, confirm, None);
+        let ctx = Arc::new(ctx);
+        let identity = identity(&format!("agent-{tag}"));
+        let endpoint = direct::listener(&identity).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        tokio::spawn(accept(ctx.clone(), endpoint.clone()));
+        Listening { ctx, port, key: *identity.public_key(), _endpoint: endpoint }
+    }
+
+    /// A viewer's direct connection up to the agent's verdict on the password:
+    /// the connection, or the refusal's message.
+    pub(crate) async fn dial(
+        viewer: &Identity,
+        agent: &Listening,
+        password: &str,
+    ) -> Result<quinn::Connection, String> {
+        dial_with(viewer, agent, password, None).await
+    }
+
+    /// [`dial`] by a viewer holding reconnection token `token`.
+    pub(crate) async fn dial_with(
+        viewer: &Identity,
+        agent: &Listening,
+        password: &str,
+        token: Option<&str>,
+    ) -> Result<quinn::Connection, String> {
+        let hello = nuvira_proto::v1::LanHello {
+            viewer_id: "123456789".into(),
+            resume: token.is_some(),
+            takes_tokens: true,
+            no_password: token.is_some() && password.is_empty(),
+            ..Default::default()
+        };
+        dial_saying(viewer, agent, hello, password, token).await
+    }
+
+    /// [`dial_with`] saying `hello`.
+    async fn dial_saying(
+        viewer: &Identity,
+        agent: &Listening,
+        hello: nuvira_proto::v1::LanHello,
+        password: &str,
+        token: Option<&str>,
+    ) -> Result<quinn::Connection, String> {
+        let addrs = [std::net::SocketAddr::from(([127, 0, 0, 1], agent.port))];
+        let conn = direct::connect(viewer, &addrs, agent.key).await.unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+        direct::send_hello(&mut tx, hello).await.unwrap();
+        let resume = token.map(direct::resume_secret_of_token);
+        match direct::viewer_exchange_with(&conn, &mut tx, &mut rx, password, resume).await.unwrap() {
+            Ok(()) => Ok(conn),
+            Err(message) => Err(message),
+        }
+    }
+
+    /// The same viewer back while its own session there is silent (closing): told
+    /// so, and it asks again; another viewer, or one of 0.99.17, is told busy,
+    /// as before.
+    #[tokio::test]
+    async fn its_own_closing_session_is_said_not_busy() {
+        let agent = listening("closing", false, false);
+        let (viewer, other) = (identity("viewer-closing"), identity("other-closing"));
+        // The session in progress: this viewer's, its connection silent (gone).
+        let (endpoint, fingerprint) =
+            nuvira_transport::server_endpoint("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = endpoint.local_addr().unwrap();
+        let accepted = tokio::spawn(async move { endpoint.accept().await.unwrap().await.unwrap() });
+        let gone = nuvira_transport::connect(addr, Some(fingerprint)).await.unwrap();
+        let host = accepted.await.unwrap();
+        gone.close(0u32.into(), b"");
+        // Its close arrived before it is watched: nothing heard from it since.
+        host.closed().await;
+        let _host = agent.ctx.hosts.add(&host);
+        // Its viewer comes back once it noticed the loss: by then the session has
+        // been silent a while (a newcomer a moment after the last packet is told
+        // busy, as through the server).
+        tokio::time::sleep(reopen::HOST_QUIET).await;
+        agent.ctx.busy.store(1, Ordering::Relaxed);
+        *agent.ctx.claims.lock().unwrap() = Some(*viewer.public_key());
+        assert_eq!(dial(&other, &agent, TEMPORARY).await.err().as_deref(), Some("@agent.busy"));
+        // A viewer of 0.99.17 does not wait and ask again: busy, as before
+        // (its `LanHello` says nothing; Lenovo 2026-12-18 it read "still closing").
+        let old = nuvira_proto::v1::LanHello { viewer_id: "123456789".into(), ..Default::default() };
+        let refused = dial_saying(&viewer, &agent, old, TEMPORARY, None).await.err();
+        assert_eq!(refused.as_deref(), Some("@agent.busy"));
+        let started = std::time::Instant::now();
+        let refused = dial(&viewer, &agent, TEMPORARY).await.err();
+        assert_eq!(refused.as_deref(), Some(reopen::PREVIOUS_CLOSING));
+        assert!(started.elapsed() < reopen::HOST_SILENT + Duration::from_secs(2), "{:?}", started.elapsed());
+        // Once that session ended, the viewer gets one of its own.
+        agent.ctx.busy.store(0, Ordering::Relaxed);
+        *agent.ctx.claims.lock().unwrap() = None;
+        let conn = dial(&viewer, &agent, TEMPORARY).await.expect("in");
+        conn.close(0u32.into(), b"done");
+    }
+
+    /// The token of the session a viewer lost here opens the exchange on the
+    /// local network for that viewer's device key only, also when its password
+    /// is no longer one of this agent's (the temporary one of the agent before);
+    /// not to another device with the same token, nor to a viewer that does not
+    /// say it holds one (older viewers), nor once used.
+    #[tokio::test]
+    async fn the_token_of_a_lost_session_opens_the_exchange_for_its_device_only() {
+        let agent = listening("resume-lan", false, true);
+        let (viewer, other) = (identity("viewer-resume"), identity("other-resume"));
+        let (_switches, off) = crate::switches::channel();
+        let token = agent.ctx.resume.issue("lan-0", "123456789", *viewer.public_key(), "confirmed", 0, off);
+        let refused = dial_with(&viewer, &agent, "old-temp-1", Some(&token)).await.err();
+        assert!(refused.is_some(), "not lost yet: nothing offered");
+        assert!(agent.ctx.resume.ended("lan-0", true, std::time::Instant::now()));
+        assert!(dial_with(&other, &agent, "old-temp-1", Some(&token)).await.is_err(), "another device");
+        assert!(dial(&viewer, &agent, "old-temp-1").await.is_err(), "not asked for");
+        let conn = dial_with(&viewer, &agent, "old-temp-1", Some(&token)).await.expect("its device");
+        conn.close(0u32.into(), b"done");
+        // Taken by the session (`Gate::resume`): no longer offered.
+        let now = std::time::Instant::now();
+        assert!(agent.ctx.resume.take("123456789", Some(viewer.public_key()), &token, now).is_ok());
+        assert!(dial_with(&viewer, &agent, "old-temp-1", Some(&token)).await.is_err(), "used");
+        // The temporary password still works with or without a token.
+        let conn = dial_with(&viewer, &agent, TEMPORARY, Some(&token)).await.expect("password");
+        conn.close(0u32.into(), b"done");
+    }
+
+    /// A viewer with a token and no password (a session let in with a support
+    /// ticket): offered the token's secret alone, and in without a password
+    /// when its session can be reopened here; otherwise refused at once with
+    /// "reconnect expired", which is no wrong password however often it comes
+    /// (review of 2026-12-18, finding 2: one window reconnecting for 2 minutes
+    /// locked its key and used up the computer's budget).
+    #[tokio::test]
+    async fn a_token_alone_is_no_wrong_password() {
+        let agent = listening("resume-alone", false, true);
+        let viewer = identity("viewer-alone");
+        let guess_key = format!("lan:{}", nuvira_secret::hex(viewer.public_key()));
+        let token = "4d".repeat(32);
+        for _ in 0..crate::guesses::MAX_WRONG + 2 {
+            let refused = dial_with(&viewer, &agent, "", Some(&token)).await.err();
+            assert_eq!(refused.as_deref(), Some(resume::RECONNECT_EXPIRED));
+        }
+        assert!(agent.ctx.guesses.lock().unwrap().check(&guess_key).is_none(), "not counted");
+        // Its lost session: the token's secret alone is offered, and proven.
+        let (_switches, off) = crate::switches::channel();
+        let token = agent.ctx.resume.issue("lan-0", "123456789", *viewer.public_key(), "support", 0, off);
+        assert!(agent.ctx.resume.ended("lan-0", true, std::time::Instant::now()));
+        let other = identity("other-alone");
+        let refused = dial_with(&other, &agent, "", Some(&token)).await.err();
+        assert_eq!(refused.as_deref(), Some(resume::RECONNECT_EXPIRED), "another device");
+        let conn = dial_with(&viewer, &agent, "", Some(&token)).await.expect("its token");
+        conn.close(0u32.into(), b"done");
+        assert!(agent.ctx.guesses.lock().unwrap().check(&guess_key).is_none());
+    }
+
+    /// What the agent offers a viewer that says it holds a token and has no
+    /// password: the token's secret alone, so saying so gives no password to
+    /// guess at; a viewer that says it holds a token but tries a password has
+    /// its wrong passwords counted as any other (finding 2: the exemption must
+    /// not be a way to unlimited guesses).
+    #[tokio::test]
+    async fn saying_it_holds_a_token_gives_no_free_guesses() {
+        let agent = listening("resume-guess", false, true);
+        let viewer = identity("viewer-guess");
+        let (_switches, off) = crate::switches::channel();
+        let token = agent.ctx.resume.issue("lan-0", "123456789", *viewer.public_key(), "confirmed", 0, off);
+        assert!(agent.ctx.resume.ended("lan-0", true, std::time::Instant::now()));
+        // The offer to "a token alone": one secret, the token's.
+        let addrs = [std::net::SocketAddr::from(([127, 0, 0, 1], agent.port))];
+        let conn = direct::connect(&viewer, &addrs, agent.key).await.unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+        let hello = nuvira_proto::v1::LanHello {
+            viewer_id: "123456789".into(),
+            resume: true,
+            no_password: true,
+            takes_tokens: true,
+            ..Default::default()
+        };
+        direct::send_hello(&mut tx, hello).await.unwrap();
+        let offer = rx.recv::<nuvira_proto::v1::LanMessage>().await.unwrap().unwrap();
+        let Some(nuvira_proto::v1::lan_message::Msg::Offer(offer)) = offer.msg else { panic!("no offer") };
+        assert_eq!(offer.secrets.len(), 1);
+        assert!(offer.secrets[0].resume);
+        conn.close(0u32.into(), b"done");
+        // With a token and wrong passwords: counted, the key locked.
+        let other = identity("other-guess");
+        let guess_key = format!("lan:{}", nuvira_secret::hex(other.public_key()));
+        for _ in 0..crate::guesses::MAX_WRONG {
+            assert!(dial_with(&other, &agent, "guess-1", Some(&token)).await.is_err());
+        }
+        assert!(agent.ctx.guesses.lock().unwrap().check(&guess_key).is_some(), "counted");
+        let refused = dial_with(&other, &agent, TEMPORARY, Some(&token)).await.err();
+        assert_eq!(refused.as_deref(), Some(WRONG_PASSWORD), "locked");
+    }
+
+    /// Whether another agent can listen on `port` within `wait` (the agent that
+    /// comes next, trying the usual port).
+    async fn free_within(identity: &Identity, port: u16, wait: Duration) -> bool {
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            if let Ok(endpoint) = direct::listener_on(identity, port) {
+                endpoint.close(0u32.into(), b"");
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The agent that leaves lets its port go at once without a session there,
+    /// and right after its session's close went out with one: the next agent
+    /// takes it without waiting for the process to exit.
+    #[tokio::test]
+    async fn the_port_is_let_go_as_soon_as_the_sessions_are_gone() {
+        let (ctx, _events) = context("release", false, false, None);
+        let ctx = Arc::new(ctx);
+        let (agent, next) = (identity("agent-release"), identity("next-release"));
+        let start = |ctx: &Arc<SessionContext>| {
+            let endpoint = direct::listener(&agent).unwrap();
+            ctx.lan_listeners.lock().unwrap().push(endpoint.clone());
+            let port = endpoint.local_addr().unwrap().port();
+            (port, tokio::spawn(accept(ctx.clone(), endpoint)))
+        };
+        // No session: let go at once.
+        let (port, accepting) = start(&ctx);
+        assert!(!free_within(&next, port, Duration::from_millis(100)).await, "held while listening");
+        *ctx.leaving.lock().unwrap() = Some(crate::ending::AGENT_RESTARTING);
+        tokio::time::timeout(Duration::from_millis(500), released(&ctx)).await.expect("at once");
+        accepting.await.unwrap();
+        assert!(ctx.lan_listeners.lock().unwrap().is_empty());
+        assert!(free_within(&next, port, Duration::from_secs(1)).await, "let go");
+        // A session on it: held until its connection is gone.
+        *ctx.leaving.lock().unwrap() = None;
+        let (port, accepting) = start(&ctx);
+        let viewer = identity("viewer-release");
+        let addrs = [std::net::SocketAddr::from(([127, 0, 0, 1], port))];
+        let conn = direct::connect(&viewer, &addrs, *agent.public_key()).await.unwrap();
+        *ctx.leaving.lock().unwrap() = Some(crate::ending::AGENT_RESTARTING);
+        let mut releasing = std::pin::pin!(released(&ctx));
+        assert!(tokio::time::timeout(Duration::from_millis(300), &mut releasing).await.is_err(), "held");
+        assert!(!free_within(&next, port, Duration::from_millis(50)).await, "held with a session");
+        conn.close(0u32.into(), b"gone");
+        tokio::time::timeout(Duration::from_secs(3), releasing).await.expect("let go once closed");
+        accepting.await.unwrap();
+        assert!(free_within(&next, port, Duration::from_secs(1)).await, "let go");
+    }
 }
 
 #[cfg(test)]
