@@ -76,6 +76,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var phase
     @State private var showSettings = false
     @State private var draft = ""
+    @StateObject private var launcher = BroadcastLauncher()
 
     var body: some View {
         NavigationStack {
@@ -156,14 +157,16 @@ struct ContentView: View {
 
     private var shareButton: some View {
         VStack(spacing: 8) {
-            ZStack {
+            Button { launcher.open() } label: {
                 Text(model.sharing ? L10n.t("mobile.stop_sharing") : L10n.t("mobile.share_screen"))
                     .font(.headline).foregroundStyle(.white)
                     .frame(maxWidth: .infinity, minHeight: 54)
                     .background(RoundedRectangle(cornerRadius: 14).fill(Color(red: 0.075, green: 0.43, blue: 0.55)))
-                // The system's picker, invisible on top: only it may start a broadcast.
-                BroadcastPicker().frame(maxWidth: .infinity, minHeight: 54).opacity(0.02)
             }
+            // The system's picker (only it may start a broadcast), in the page but
+            // not seen: the button above presses its own button.
+            BroadcastPicker(launcher: launcher).frame(width: 1, height: 1).opacity(0.01)
+                .accessibilityHidden(true)
             if !model.sharing {
                 Text(L10n.t("mobile.share_hint"))
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -226,22 +229,38 @@ struct ContentView: View {
     }
 }
 
-/// The system's broadcast picker, set to NuviraHub's extension.
-struct BroadcastPicker: UIViewRepresentable {
-    func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
-        let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 54, height: 54))
+/// Opens the system's broadcast picker (set to NuviraHub's extension) from our
+/// own button: iOS lets only the picker's button start a broadcast, so it is
+/// pressed from code. The first tap on the picker itself (44 points in a corner)
+/// missed whenever the picker was stretched over a larger button (2026-12-19).
+@MainActor
+final class BroadcastLauncher: ObservableObject {
+    let picker: RPSystemBroadcastPickerView = {
+        let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
         picker.preferredExtension = Nuvira.extensionID
         picker.showsMicrophoneButton = false
         return picker
-    }
+    }()
 
-    func updateUIView(_ picker: RPSystemBroadcastPickerView, context: Context) {
-        // The picker's own button fills the area, so a tap anywhere opens it.
+    func open() {
         for case let button as UIButton in picker.subviews {
-            button.frame = picker.bounds
-            button.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            button.sendActions(for: .touchUpInside)
+            return
         }
     }
+}
+
+/// Puts the launcher's picker in the page (it must be in a window to open).
+struct BroadcastPicker: UIViewRepresentable {
+    let launcher: BroadcastLauncher
+
+    func makeUIView(context: Context) -> UIView {
+        let host = UIView(frame: .zero)
+        host.addSubview(launcher.picker)
+        return host
+    }
+
+    func updateUIView(_ host: UIView, context: Context) {}
 }
 
 struct SettingsView: View {
