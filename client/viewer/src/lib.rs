@@ -356,6 +356,19 @@ impl Rejoin {
         }
     }
 
+    /// The refusal `reason` after this kind of hand-over means the person at the
+    /// computer must confirm the session again. On the local network the new
+    /// agent says `@agent.reconnect_expired`; through the server it checks the
+    /// old temporary password (it has no token to take) and says
+    /// `@agent.wrong_password`, which after the agent started again means the
+    /// same thing (the temporary password changes at every start; winfix2
+    /// round 2026-12-19). A permanent password changed at that very moment
+    /// would read the same: rare, and the text still tells what to do.
+    fn needs_confirmation(self, reason: &str) -> bool {
+        reason.ends_with(&t("agent.reconnect_expired"))
+            || (matches!(self, Rejoin::Agent) && reason.ends_with(&t("agent.wrong_password")))
+    }
+
     /// The computer only changes agent (someone signed in, signed out, a user
     /// switch, the agent started again): the window keeps the last picture with
     /// a note in the toolbar ([`Rejoin::smooth_texts`]) instead of the wait in
@@ -1773,6 +1786,12 @@ mod tests {
         assert_eq!(Rejoin::Agent.not_back_text(false, true), "viewer.confirm_again");
         assert_eq!(Rejoin::Restart.not_back_text(true, true), "viewer.restart_not_back");
         assert!(tf("viewer.confirm_again", &[("agent", "pc-1")]).contains("pc-1"));
+        let expired = format!("access denied: {}", t("agent.reconnect_expired"));
+        let wrong = format!("access denied: {}", t("agent.wrong_password"));
+        assert!(Rejoin::Agent.needs_confirmation(&expired) && Rejoin::Restart.needs_confirmation(&expired));
+        assert!(Rejoin::Agent.needs_confirmation(&wrong), "through the server, after the agent started again");
+        assert!(!Rejoin::Restart.needs_confirmation(&wrong) && !Rejoin::Lost.needs_confirmation(&wrong));
+        assert!(!Rejoin::Agent.needs_confirmation("access denied: busy"));
         let refused = tf("viewer.lost_refused", &[("agent", "pc-1"), ("reason", "expired")]);
         assert!(
             refused.contains("pc-1") && refused.contains("expired") && !refused.contains('2'),
