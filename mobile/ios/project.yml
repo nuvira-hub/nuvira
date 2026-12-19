@@ -1,0 +1,85 @@
+# NuviraHub for iPhone and iPad: the Xcode project, generated with XcodeGen
+# (`xcodegen generate` in this folder; the .xcodeproj is not kept in git).
+# Before building, the Rust core: `../../tools/build-ios-core.sh` (static library
+# of client/mobile for the device and the simulator, in build/rust/).
+name: NuviraHub
+options:
+  bundleIdPrefix: dev.nuvirahub
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    # The team comes from the command line (DEVELOPMENT_TEAM=...), never from git.
+    CODE_SIGN_STYLE: Automatic
+    # The Rust core: its C header (module NuviraMobile) and its static library.
+    SWIFT_INCLUDE_PATHS: $(SRCROOT)/../../client/mobile/include
+    "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/build/rust/iphoneos
+    "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/build/rust/iphonesimulator
+    # Not used by the app; the Rust library is built without bitcode.
+    ENABLE_BITCODE: NO
+    DEAD_CODE_STRIPPING: YES
+targets:
+  NuviraHub:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - NuviraHub
+      - Shared
+      - path: ../../client/i18n/locales
+        buildPhase: resources
+        type: folder
+    dependencies:
+      - target: Broadcast
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nuvirahub.app
+        PRODUCT_NAME: NuviraHub
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: NuviraHub/NuviraHub.entitlements
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: NuviraHub
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        OTHER_LDFLAGS: -lnuvira_mobile
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  Broadcast:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Broadcast
+      - Shared
+      - path: ../../client/i18n/locales
+        buildPhase: resources
+        type: folder
+    # The whole Info.plist written by XcodeGen: with Xcode's generated one the
+    # NSExtension keys were left out (App Store upload refused, 2026-12-19).
+    info:
+      path: Broadcast/Info.plist
+      properties:
+        CFBundleDisplayName: NuviraHub
+        ITSAppUsesNonExemptEncryption: false
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          # Directly under NSExtension, as in Xcode's template (inside
+          # NSExtensionAttributes App Store Connect does not see it).
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nuvirahub.app.broadcast
+        PRODUCT_NAME: NuviraHubBroadcast
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: Broadcast/Broadcast.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        OTHER_LDFLAGS: -lnuvira_mobile
+        APPLICATION_EXTENSION_API_ONLY: YES

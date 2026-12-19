@@ -273,7 +273,7 @@ fn unwrap(key: &[u8; 32], payload: &[u8]) -> Result<Vec<u8>> {
     Ok(plain.to_vec())
 }
 
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(any(windows, target_os = "ios"), allow(dead_code))]
 fn random_key() -> Result<[u8; 32]> {
     let mut key = [0u8; 32];
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut key)
@@ -484,7 +484,43 @@ mod sys {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(target_os = "ios")]
+mod sys {
+    //! iOS: the key is a file in the app's data folder (the App Group container
+    //! shared by the app and its screen broadcast extension, given in
+    //! `NUVIRA_DATA_DIR`). iOS encrypts every app file with Data Protection,
+    //! readable after the first unlock since the phone started. A Keychain item
+    //! shared through an access group is a later step.
+
+    use super::{Protection, ReadError};
+    use anyhow::{Result, anyhow};
+
+    pub fn preferred() -> Protection {
+        Protection::File
+    }
+
+    pub fn wrapping_key(_: Protection, _: bool) -> Result<Option<[u8; 32]>, ReadError> {
+        Err(ReadError::Unreadable(anyhow!("not on iOS")))
+    }
+
+    pub fn dpapi_seal(_: &[u8]) -> Result<Vec<u8>> {
+        Err(anyhow!("not on iOS"))
+    }
+
+    pub fn dpapi_open(_: &[u8]) -> Result<Vec<u8>, ReadError> {
+        Err(ReadError::Unreadable(anyhow!("not on iOS")))
+    }
+
+    pub fn creds_encrypt(_: &[u8]) -> Result<Vec<u8>> {
+        Err(anyhow!("not on iOS"))
+    }
+
+    pub fn creds_decrypt(_: &[u8]) -> Result<Vec<u8>, ReadError> {
+        Err(ReadError::Unreadable(anyhow!("not on iOS")))
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
 mod sys {
     //! Root: `systemd-creds` (TPM 2.0 when present, with no PCRs so firmware and
     //! Secure Boot updates do not lose the key; plus the host key).

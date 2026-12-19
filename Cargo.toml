@@ -26,6 +26,7 @@ members = [
     "client/camera",
     "client/crashlog",
     "client/reports",
+    "client/mobile",
 ]
 
 [workspace.package]

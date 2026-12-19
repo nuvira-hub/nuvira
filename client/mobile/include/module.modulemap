@@ -1,0 +1,5 @@
+module NuviraMobile {
+    header "nuvira_mobile.h"
+    link "nuvira_mobile"
+    export *
+}
