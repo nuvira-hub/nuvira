@@ -944,6 +944,31 @@ mod tests {
         dir
     }
 
+    /// Waits (at most 30 s) until the files written in `dir` satisfy `done`.
+    fn wait_until(dir: &Path, done: impl Fn(&[(String, Vec<String>)]) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        // Files can disappear between the listing and the read (rotation, retention).
+        let read = || -> Vec<(String, Vec<String>)> {
+            let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+            let mut files: Vec<_> = entries
+                .flatten()
+                .filter_map(|e| {
+                    let text = std::fs::read_to_string(e.path()).ok()?;
+                    Some((
+                        e.file_name().to_string_lossy().into_owned(),
+                        text.lines().map(String::from).collect(),
+                    ))
+                })
+                .collect();
+            files.sort();
+            files
+        };
+        while !done(&read()) {
+            assert!(Instant::now() < deadline, "not written in time: {:?}", read());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn lines(dir: &Path) -> Vec<(String, Vec<String>)> {
         let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
         files.sort();
@@ -1095,7 +1120,8 @@ mod tests {
         let dir = temp_dir("write");
         let config = Config { dir: dir.clone(), interval: MIN_INTERVAL };
         let rec = Recorder::start(&config, "agent", "s/1", "direct", Box::new(Fake { n: 0 }));
-        std::thread::sleep(Duration::from_millis(600));
+        // Header and two intervals, however busy the machine running the tests is.
+        wait_until(&dir, |files| files.first().is_some_and(|f| f.1.len() >= 3));
         rec.finish(Some("timed_out"));
         let files = lines(&dir);
         assert_eq!(files.len(), 1);
@@ -1167,7 +1193,8 @@ mod tests {
             w.go(&rx, 1_794_960_000);
             w
         });
-        std::thread::sleep(Duration::from_millis(250 * 9 + 100));
+        // At least three parts of this session, however busy the machine is.
+        wait_until(&dir, |files| files.iter().filter(|f| f.0.starts_with("agent-")).count() >= 3);
         tx.send(None).unwrap();
         t.join().unwrap();
         let files = lines(&dir);
