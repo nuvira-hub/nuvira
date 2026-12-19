@@ -731,19 +731,29 @@ unsafe impl Send for Warm {}
 /// Keeps what `encoder` started for the next encoder of this process (see
 /// [`WARM`]): its session, or, with GPU input, another MFT activated.
 pub(crate) fn park_warm(mut encoder: MfEncoder) -> Result<()> {
+    // A session's encoder from RAM waits for this one (the capture gave
+    // images in RAM, as at a sign-in screen): a session on the GPU's device
+    // would not serve it, and it let that go and opened its own MFT after
+    // waiting 0.3-1.1 s (LAB, Lenovo 2026-12-19). It gets an MFT activated.
+    let ram_waiting =
+        PARKING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|phase| phase.ram_waiting);
+    let shared = encoder.shared_device && !ram_waiting;
+    if encoder.device.is_some() && encoder.shared_device && ram_waiting {
+        info!("a session's encoder from RAM waits for the warm-up: an MFT activated kept for it");
+    }
     // A session kept is kept idle: its picture out and the MFT's next request
     // counted, 1.4 ms after the picture on the NUC's Quick Sync. Kept before
     // that request came, a session taking it over at once (one that waited for
     // the warm-up) stopped its stream first and counted the request later as
     // one of its own stream (see `encode_sample`, MF_E_NOTACCEPTING).
-    if encoder.device.is_none() || encoder.shared_device {
+    if encoder.device.is_none() || shared {
         match encoder.wait_ready(PARK_IDLE_WAIT) {
             Ok(true) => {}
             Ok(false) => info!("the warm-up's hardware encoder asked for no picture before being kept"),
             Err(e) => info!("the warm-up's hardware encoder before being kept: {e:#}"),
         }
     }
-    let kept = match (&encoder.device, encoder.shared_device) {
+    let kept = match (&encoder.device, shared) {
         (None, _) => Kept::Session {
             session: Box::new(encoder.session.take().ok_or_else(|| anyhow!("no session"))?),
             device: None,
@@ -791,6 +801,9 @@ struct Phase {
     since: Instant,
     /// Its first picture is out: only the hand-over is left.
     handing_over: bool,
+    /// A session's encoder from RAM waits for it ([`wait_parking`]): it keeps
+    /// an MFT only activated ([`park_warm`]).
+    ram_waiting: bool,
 }
 
 /// A session that took this long to open says how long each step took.
@@ -810,7 +823,7 @@ pub(crate) struct Parking(());
 impl Parking {
     pub(crate) fn start() -> Self {
         *PARKING.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(Phase { since: Instant::now(), handing_over: false });
+            Some(Phase { since: Instant::now(), handing_over: false, ram_waiting: false });
         Parking(())
     }
 
@@ -835,9 +848,11 @@ impl Drop for Parking {
 /// instead of 0.47-0.51 s from scratch, NUC Quick Sync): the two encoders then
 /// opened at once, which failed or doubled the hardware sessions on PC-RTX and
 /// slowed both on the Lenovo; the wait is bounded by `limit` anyway.
-fn wait_parking(limit: Duration) -> bool {
-    let parking = PARKING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(phase) = *parking else { return false };
+fn wait_parking(limit: Duration, from_ram: bool) -> bool {
+    let mut parking = PARKING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(phase) = parking.as_mut() else { return false };
+    phase.ram_waiting |= from_ram;
+    let phase = *phase;
     let since_ms = phase.since.elapsed().as_millis() as u64;
     let t = Instant::now();
     let (parking, _) =
@@ -866,7 +881,7 @@ pub(crate) fn release_warm() -> bool {
 /// device (the capture took a device of its own) is let go first: it would hold
 /// a second hardware session next to the one this encoder opens.
 fn take_warm(name: &str, device: Option<&ID3D11Device>) -> Option<Kept> {
-    wait_parking(PARKING_WAIT);
+    wait_parking(PARKING_WAIT, device.is_none());
     let mut slot = WARM.lock().unwrap_or_else(|e| e.into_inner());
     let fit = slot.as_ref().is_some_and(|w| w.name == name && fits(w.kept.as_ref(), device));
     if !fit {
@@ -875,9 +890,14 @@ fn take_warm(name: &str, device: Option<&ID3D11Device>) -> Option<Kept> {
         if other_gpu_session {
             let warm = slot.take();
             drop(slot);
-            info!(
-                "the warm-up's hardware encoder session is on another device: let go, the session opens its own"
-            );
+            match device {
+                Some(_) => info!(
+                    "the warm-up's hardware encoder session is on another device: let go, the session opens its own"
+                ),
+                None => info!(
+                    "the warm-up's hardware encoder session takes GPU textures, the session images from RAM: let go, the session opens its own"
+                ),
+            }
             drop(warm);
         }
         return None;
@@ -1812,7 +1832,7 @@ mod tests {
     /// at all otherwise.
     #[test]
     fn a_session_waits_for_the_warm_up_being_handed_over() {
-        assert!(!wait_parking(PARKING_WAIT), "nothing to wait for");
+        assert!(!wait_parking(PARKING_WAIT, false), "nothing to wait for");
         // Only just started: waited for too (PC-RTX: two NVENC opened at once).
         let parking = Parking::start();
         let t = Instant::now();
@@ -1820,7 +1840,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(60));
             drop(parking);
         });
-        assert!(wait_parking(PARKING_WAIT), "only just started");
+        assert!(wait_parking(PARKING_WAIT, false), "only just started");
         assert!(t.elapsed() >= Duration::from_millis(50), "{:?}", t.elapsed());
         starting.join().unwrap();
         let parking = Parking::start();
@@ -1830,7 +1850,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(60));
             drop(parking);
         });
-        assert!(wait_parking(PARKING_WAIT));
+        assert!(wait_parking(PARKING_WAIT, false));
         let waited = t.elapsed();
         assert!(waited >= Duration::from_millis(50) && waited < PARKING_WAIT, "{waited:?}");
         handing.join().unwrap();
@@ -1838,10 +1858,10 @@ mod tests {
         let parking = Parking::start();
         parking.handing_over();
         let t = Instant::now();
-        assert!(wait_parking(Duration::from_millis(80)));
+        assert!(wait_parking(Duration::from_millis(80), false));
         assert!(t.elapsed() >= Duration::from_millis(70));
         drop(parking);
-        assert!(!wait_parking(PARKING_WAIT));
+        assert!(!wait_parking(PARKING_WAIT, false));
     }
 
     /// The race seen on PC-RTX (2026-12-18): a session's encoder that starts
@@ -2062,8 +2082,9 @@ mod tests {
     /// it was kept, after the take-over had stopped its stream, and was counted
     /// as one of the new stream (NUC Quick Sync: 103-121 of 123 frames refused
     /// in 6 of 6 rounds before the fix). Here the session starts 30 ms and
-    /// 150 ms into the warm-up (GPU textures on the capture's device, and images
-    /// from RAM), waits for it, takes it over and encodes bursts of changing
+    /// 150 ms into the warm-up (GPU textures on the capture's device, images
+    /// from RAM, and images from RAM with the warm-up on the GPU's device: it
+    /// then keeps an MFT only activated), waits for it, takes it over and encodes bursts of changing
     /// pictures as the pipeline does: no error, a picture for nearly every
     /// frame. Then a request counted that the MFT does not have (as before the
     /// fix): refused once, given again at the MFT's next request, no error.
@@ -2080,10 +2101,11 @@ mod tests {
         let (w, h) = (1366, 768);
         let device = crate::gpu::create_device().expect("D3D11 device");
         let mut failed = Vec::new();
-        for round in 0..8u64 {
+        for round in 0..12u64 {
             let delay = Duration::from_millis(if round % 2 == 0 { 30 } else { 150 });
+            // GPU warm-up and session, RAM both, GPU warm-up and RAM session.
             let gpu = round < 4;
-            let (plan, shared) = match gpu {
+            let (plan, shared) = match !(4..8).contains(&round) {
                 true => (crate::EncoderPlan::HardwareGpu, Some(GpuDevice(device.clone()))),
                 false => (crate::EncoderPlan::Hardware, None),
             };
@@ -2116,7 +2138,13 @@ mod tests {
             }
             eprintln!(
                 "round {round}, {} session {delay:?} into the warm-up: first 3 frames in {first:?}, {out} pictures out of 123, {} errors",
-                if gpu { "GPU" } else { "RAM" },
+                if gpu {
+                    "GPU"
+                } else if round < 8 {
+                    "RAM"
+                } else {
+                    "RAM (GPU warm-up)"
+                },
                 errors.len()
             );
             assert!(enc.fallback.is_none());
