@@ -408,18 +408,19 @@ impl Gate<'_> {
         if ctx.unattended {
             ctx.resume.adopt(&ctx.access_dir, now, std::time::SystemTime::now());
         }
-        let back = match ctx.resume.take(&self.request.viewer_id, self.viewer_key.as_ref(), &auth.resume, now)
-        {
-            Ok(back) => back,
-            Err(why) => {
-                info!(
-                    viewer = self.request.viewer_id,
-                    ?why,
-                    "reconnection token not taken: the password is checked instead"
-                );
-                return None;
-            }
-        };
+        let viewer_key = self.viewer_key.as_ref();
+        let back =
+            match ctx.resume.take(&self.request.viewer_id, viewer_key, &auth.resume, self.session_id, now) {
+                Ok(back) => back,
+                Err(why) => {
+                    info!(
+                        viewer = self.request.viewer_id,
+                        ?why,
+                        "reconnection token not taken: the password is checked instead"
+                    );
+                    return None;
+                }
+            };
         // The rules of who may connect, as they are now; on the local network the
         // viewer's ID is only its claim unless vouched for, as with a password.
         let unattended = matches!(back.access, "permanent" | "profile");
@@ -1256,6 +1257,80 @@ pub(crate) mod gate_characterisation {
         assert_eq!(*access.lock().unwrap(), "reconnect");
         drop(g);
         let _ = drain(&mut f);
+    }
+
+    /// A session reopened with the token that ends before its picture (the
+    /// screen's stream did not start) gives the token back: the same viewer gets
+    /// its confirmed session on the next try without the person being asked
+    /// again. Once the picture started the token is used up, and a second
+    /// reopen that does not start is not given back.
+    #[tokio::test]
+    async fn a_reopen_that_did_not_start_gives_the_token_back() {
+        let mut f = fixture("resume-back", false, true, None);
+        let req = request(VIEWER, false);
+        let access = std::sync::Mutex::new("");
+        let with =
+            |token: &str| Auth { resume: token.into(), password: TEMPORARY.into(), ..Default::default() };
+        let gate_as = |id: &'static str| {
+            let mut g = gate(&f.ctx, &req, &access, id);
+            g.local = Some(LocalViewer { guess_key: "lan:test".into(), verified: false, takes_tokens: true });
+            g.viewer_key = Some(VIEWER_KEY);
+            g
+        };
+        // The session's end as `lan::session` hands it over.
+        let end = |g: Gate<'_>, result: anyhow::Result<()>| {
+            let outcome = crate::signalling::Outcome {
+                claimed: g.claimed.swap(false, Ordering::Relaxed),
+                connected: Some(Instant::now()),
+                ..Default::default()
+            };
+            let id = g.session_id.to_string();
+            drop(g);
+            crate::signalling::after_session(&f.ctx, &req, id, &outcome, result, None);
+        };
+        let (_switches, off) = switches::channel();
+        let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off);
+        assert!(f.ctx.resume.ended("lan-0", true, Instant::now()));
+        let failed = || Err(anyhow::anyhow!("starting capture and encoding: no image format from PipeWire"));
+        // Reopened, then the capture did not start: given back.
+        let g = gate_as("lan-1");
+        assert_eq!(g.authorize(&with(&token), None).await, Ok(()));
+        assert_eq!(*access.lock().unwrap(), "reconnect");
+        end(g, failed());
+        // Reopened again without a question, and this time the picture started.
+        let g = gate_as("lan-2");
+        assert_eq!(g.authorize(&with(&token), None).await, Ok(()));
+        assert_eq!(*access.lock().unwrap(), "reconnect");
+        f.ctx.resume.spent("lan-2");
+        end(g, Err(anyhow::anyhow!("@agent.ended_at_computer")));
+        // Used up: the temporary password alone would need a question, refused.
+        let g = gate_as("lan-3");
+        assert_eq!(g.authorize(&with(&token), None).await, Err(resume::RECONNECT_EXPIRED.into()));
+        end(g, Ok(()));
+        // Ended by the person at the computer (or refused by the rules, or closed
+        // by the viewer) before its picture: that end is final, nothing given back.
+        let (_switches, off) = switches::channel();
+        let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off);
+        assert!(f.ctx.resume.ended("lan-0", true, Instant::now()));
+        let g = gate_as("lan-7");
+        assert_eq!(g.authorize(&with(&token), None).await, Ok(()));
+        end(g, Ok(()));
+        let g = gate_as("lan-8");
+        assert_eq!(g.authorize(&with(&token), None).await, Err(resume::RECONNECT_EXPIRED.into()));
+        end(g, Ok(()));
+        // Given back once only.
+        let (_switches, off) = switches::channel();
+        let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off);
+        assert!(f.ctx.resume.ended("lan-0", true, Instant::now()));
+        for (id, verdict) in
+            [("lan-4", Ok(())), ("lan-5", Ok(())), ("lan-6", Err(resume::RECONNECT_EXPIRED.into()))]
+        {
+            let g = gate_as(id);
+            assert_eq!(g.authorize(&with(&token), None).await, verdict, "{id}");
+            end(g, failed());
+        }
+        let events = drain(&mut f);
+        assert!(!events.iter().any(|e| e == "incoming"), "the person at the PC is never asked: {events:?}");
     }
 
     #[tokio::test]

@@ -15,6 +15,13 @@
 //! SHA-256 is kept, and apart from it the secret the viewer proves with it on the
 //! local network (`nuvira_transport::lan::resume_secret_of_token`).
 //!
+//! Taken, the token is spent once the reopened session gets its picture (or
+//! starts without one, a terminal) ([`Resumes::spent`]). A reopened session that
+//! ends before (seen: the screen's stream did not start, a portal that did not
+//! answer) gives it back ([`Resumes::gave_back`]): the same viewer may present it
+//! again, still only within [`RESUME_VALID`] of the loss, and not while that
+//! session is still in progress.
+//!
 //! Windows: the service's agent that leaves because the person signs out (or the
 //! sign-in screen's, because someone signed in) hands its record over to the
 //! agent that takes the ID next ([`Resumes::hand_over`], [`Resumes::taken_over`],
@@ -58,6 +65,8 @@ pub(crate) enum Refused {
     NotLost,
     /// Presented by another device.
     WrongViewer,
+    /// Taken already by a session that reopens it, still in progress.
+    Reopening,
     /// More than [`RESUME_VALID`] after the loss.
     Expired,
 }
@@ -79,6 +88,13 @@ struct Entry {
     off: Option<switches::Off>,
     /// The connection was lost then, with these switches off.
     lost: Option<(Instant, u16)>,
+    /// Taken by this session, which reopens the lost one and has not got its
+    /// picture yet ([`Resumes::spent`], [`Resumes::gave_back`]).
+    reopening: Option<String>,
+    /// Given back once already ([`Resumes::gave_back`]): a second reopen that
+    /// does not start spends it, so that a screen that cannot be shared does not
+    /// keep its viewer coming back for the two minutes.
+    given_back: bool,
 }
 
 /// The token of the session in progress, then of the session lost.
@@ -138,6 +154,8 @@ impl Resumes {
             profile_off,
             off: Some(off),
             lost: None,
+            reopening: None,
+            given_back: false,
         });
         token
     }
@@ -183,7 +201,9 @@ impl Resumes {
         let path = dir.join(HANDOVER_FILE);
         let _ = std::fs::remove_file(&path);
         let slot = self.slot.lock().expect("resume");
-        let Some(entry) = slot.as_ref() else { return false };
+        // Not one taken by a session that reopens it (as before it could be given
+        // back: spent).
+        let Some(entry) = slot.as_ref().filter(|e| e.reopening.is_none()) else { return false };
         let Some((at, off)) = entry.lost else { return false };
         let age = now.saturating_duration_since(at);
         let Some(lost_at) = wall.checked_sub(age).filter(|_| age < RESUME_VALID) else { return false };
@@ -216,7 +236,9 @@ impl Resumes {
         }
         let Some(entry) = Self::taken_over(dir, now, wall).slot.into_inner().ok().flatten() else { return };
         let mut slot = self.slot.lock().expect("resume");
-        if slot.as_ref().is_none_or(|e| e.lost.is_some()) {
+        // Not over a lost session being reopened here right now: its session
+        // would no longer find it to spend or give back.
+        if slot.as_ref().is_none_or(|e| e.lost.is_some() && e.reopening.is_none()) {
             *slot = Some(entry);
         }
     }
@@ -255,6 +277,8 @@ impl Resumes {
                     profile_off: u16::try_from(number("profile_off")?).ok()?,
                     off: None,
                     lost: Some((now.checked_sub(age)?, u16::try_from(number("off")?).ok()?)),
+                    reopening: None,
+                    given_back: false,
                 })
             });
         Self { slot: Mutex::new(entry) }
@@ -269,7 +293,7 @@ impl Resumes {
     /// [`take`]: Resumes::take
     pub(crate) fn lan_secret(&self, viewer_key: &[u8; 32], now: Instant) -> Option<Vec<u8>> {
         let slot = self.slot.lock().expect("resume");
-        let entry = slot.as_ref()?;
+        let entry = slot.as_ref().filter(|e| e.reopening.is_none())?;
         let (at, _) = entry.lost?;
         let same_key =
             crate::same_secret(&nuvira_secret::hex(viewer_key), &nuvira_secret::hex(&entry.viewer_key));
@@ -278,22 +302,24 @@ impl Resumes {
     }
 
     /// Whether `viewer_id`'s own session is the one in progress, its end not
-    /// seen yet: the viewer came back before the agent noticed the loss.
+    /// seen yet: the viewer came back before the agent noticed the loss, or
+    /// while the session that reopens it is still starting.
     pub(crate) fn still_running(&self, viewer_id: &str) -> bool {
         self.slot
             .lock()
             .expect("resume")
             .as_ref()
-            .is_some_and(|e| e.lost.is_none() && e.viewer_id == viewer_id)
+            .is_some_and(|e| (e.lost.is_none() || e.reopening.is_some()) && e.viewer_id == viewer_id)
     }
 
     /// The token presented by `viewer_id` with key `viewer_key`: the session it
-    /// reopens, once.
+    /// reopens, by session `by_session`, once (see [`Resumes::spent`]).
     pub(crate) fn take(
         &self,
         viewer_id: &str,
         viewer_key: Option<&[u8; 32]>,
         token: &str,
+        by_session: &str,
         now: Instant,
     ) -> Result<Resumed, Refused> {
         let mut slot = self.slot.lock().expect("resume");
@@ -301,24 +327,56 @@ impl Resumes {
         if !crate::same_secret(&token_hash(token), &entry.token_hash) {
             return Err(Refused::Unknown);
         }
-        let Some((at, off)) = entry.lost else { return Err(Refused::NotLost) };
-        if now.saturating_duration_since(at) >= RESUME_VALID {
+        // Expired first: a reopen that never ended (its session task gone
+        // without `after_session`) does not keep the record forever.
+        if entry.lost.is_some_and(|(at, _)| now.saturating_duration_since(at) >= RESUME_VALID) {
             *slot = None;
             return Err(Refused::Expired);
         }
+        if entry.reopening.is_some() {
+            return Err(Refused::Reopening);
+        }
+        let Some((_, off)) = entry.lost else { return Err(Refused::NotLost) };
         let same_key = viewer_key.is_some_and(|k| {
             crate::same_secret(&nuvira_secret::hex(k), &nuvira_secret::hex(&entry.viewer_key))
         });
         if entry.viewer_id != viewer_id || !same_key {
             return Err(Refused::WrongViewer);
         }
-        let entry = slot.take().expect("checked above");
+        let entry = slot.as_mut().expect("checked above");
+        entry.reopening = Some(by_session.to_string());
         Ok(Resumed {
             access: entry.access,
             profile_off: entry.profile_off,
             off,
-            session_id: entry.session_id,
+            session_id: entry.session_id.clone(),
         })
+    }
+
+    /// Session `session_id`, which took the token ([`Resumes::take`]), got its
+    /// picture (or started without one): the token is worthless from now on.
+    pub(crate) fn spent(&self, session_id: &str) {
+        let mut slot = self.slot.lock().expect("resume");
+        if slot.as_ref().is_some_and(|e| e.reopening.as_deref() == Some(session_id)) {
+            *slot = None;
+        }
+    }
+
+    /// Session `session_id`, which took the token, ended before it was spent:
+    /// the token is good again for the same viewer, until [`RESUME_VALID`] after
+    /// the loss (not later), once (a second such end spends it). `true` when it
+    /// was so given back.
+    pub(crate) fn gave_back(&self, session_id: &str) -> bool {
+        let mut slot = self.slot.lock().expect("resume");
+        let Some(entry) = slot.as_mut().filter(|e| e.reopening.as_deref() == Some(session_id)) else {
+            return false;
+        };
+        if std::mem::replace(&mut entry.given_back, true) {
+            *slot = None;
+            return false;
+        }
+        entry.reopening = None;
+        true
     }
 }
 
@@ -353,23 +411,128 @@ mod tests {
         let r = Resumes::default();
         let (token, switches) = issued(&r);
         let t0 = Instant::now();
-        assert_eq!(r.take("111", Some(&KEY), &token, t0), Err(Refused::NotLost), "session still running");
+        assert_eq!(
+            r.take("111", Some(&KEY), &token, "s2", t0),
+            Err(Refused::NotLost),
+            "session still running"
+        );
         assert!(r.still_running("111"));
         assert!(!r.still_running("222"));
         switches.set(switches::FILES, false);
         r.ended("s1", true, t0);
         drop(switches);
         assert!(!r.still_running("111"));
-        let back = r.take("111", Some(&KEY), &token, t0 + Duration::from_secs(60)).expect("reopened");
+        let back = r.take("111", Some(&KEY), &token, "s2", t0 + Duration::from_secs(60)).expect("reopened");
         assert_eq!(
             back,
             Resumed { access: "confirmed", profile_off: 0, off: switches::FILES, session_id: "s1".into() }
         );
         assert_eq!(
-            r.take("111", Some(&KEY), &token, t0 + Duration::from_secs(61)),
+            r.take("111", Some(&KEY), &token, "s3", t0 + Duration::from_secs(61)),
+            Err(Refused::Reopening),
+            "in use"
+        );
+        r.spent("s2");
+        assert_eq!(
+            r.take("111", Some(&KEY), &token, "s3", t0 + Duration::from_secs(61)),
             Err(Refused::Unknown),
             "used"
         );
+        assert!(!r.gave_back("s2"), "nothing to give back once spent");
+    }
+
+    /// A reopened session that ends before its picture gives the token back:
+    /// the same viewer may use it again, once, still only within two minutes of
+    /// the loss; not while that session is in progress, not another device, and
+    /// not after a session that got its picture.
+    #[test]
+    fn given_back_when_the_reopened_session_did_not_start() {
+        let r = Resumes::default();
+        let (token, switches) = issued(&r);
+        let t0 = Instant::now();
+        switches.set(switches::FILES, false);
+        r.ended("s1", true, t0);
+        drop(switches);
+        assert!(r.take("111", Some(&KEY), &token, "s2", t0 + Duration::from_secs(10)).is_ok());
+        // While it starts: no second use, nothing on the local network, and the
+        // viewer is told its session is still ending.
+        assert_eq!(r.take("111", Some(&KEY), &token, "s3", t0), Err(Refused::Reopening));
+        assert_eq!(r.lan_secret(&KEY, t0), None);
+        assert!(r.still_running("111"));
+        assert!(!r.still_running("222"));
+        // Another session's end or spending changes nothing.
+        r.spent("other");
+        assert!(!r.gave_back("other"));
+        assert!(!r.ended("s2", true, t0), "not the session the token was issued for");
+        // The capture did not start: given back, with what was switched off.
+        assert!(r.gave_back("s2"));
+        assert!(!r.gave_back("s2"), "once");
+        assert!(!r.still_running("111"));
+        assert!(r.lan_secret(&KEY, t0 + Duration::from_secs(20)).is_some());
+        assert_eq!(r.take("222", Some(&KEY), &token, "s3", t0), Err(Refused::WrongViewer));
+        assert_eq!(r.take("111", Some(&OTHER_KEY), &token, "s3", t0), Err(Refused::WrongViewer));
+        let back = r.take("111", Some(&KEY), &token, "s3", t0 + Duration::from_secs(20)).expect("again");
+        assert_eq!(back.off, switches::FILES);
+        assert_eq!(back.session_id, "s1");
+        // This one got its picture: spent for good, its end gives nothing back.
+        r.spent("s3");
+        assert!(!r.gave_back("s3"));
+        assert_eq!(
+            r.take("111", Some(&KEY), &token, "s4", t0 + Duration::from_secs(21)),
+            Err(Refused::Unknown)
+        );
+    }
+
+    /// Given back once only: a second reopen that does not start spends it.
+    #[test]
+    fn given_back_once_only() {
+        let r = Resumes::default();
+        let (token, _s) = issued(&r);
+        let t0 = Instant::now();
+        r.ended("s1", true, t0);
+        assert!(r.take("111", Some(&KEY), &token, "s2", t0).is_ok());
+        assert!(r.gave_back("s2"));
+        assert!(r.take("111", Some(&KEY), &token, "s3", t0).is_ok());
+        assert!(!r.gave_back("s3"));
+        assert_eq!(r.take("111", Some(&KEY), &token, "s4", t0), Err(Refused::Unknown));
+        assert_eq!(r.lan_secret(&KEY, t0), None);
+    }
+
+    /// Given back, the token still expires two minutes after the loss, not
+    /// after the failed reopen.
+    #[test]
+    fn given_back_keeps_the_time_of_the_loss() {
+        let r = Resumes::default();
+        let (token, _s) = issued(&r);
+        let t0 = Instant::now();
+        r.ended("s1", true, t0);
+        assert!(r.take("111", Some(&KEY), &token, "s2", t0 + RESUME_VALID - Duration::from_secs(5)).is_ok());
+        assert!(r.gave_back("s2"));
+        assert_eq!(r.lan_secret(&KEY, t0 + RESUME_VALID), None);
+        assert_eq!(r.take("111", Some(&KEY), &token, "s3", t0 + RESUME_VALID), Err(Refused::Expired));
+        assert_eq!(
+            r.take("111", Some(&KEY), &token, "s3", t0),
+            Err(Refused::Unknown),
+            "gone with the expiry"
+        );
+    }
+
+    /// A new session's token replaces one being reopened (the reopened session
+    /// cannot give back what is no longer there), and a token taken by a
+    /// reopening session is not handed over to the next agent.
+    #[test]
+    fn a_new_token_or_a_hand_over_does_not_revive_it() {
+        let r = Resumes::default();
+        let (token, _s) = issued(&r);
+        let t0 = Instant::now();
+        r.ended("s1", true, t0);
+        assert!(r.take("111", Some(&KEY), &token, "s2", t0).is_ok());
+        let dir = handover_dir("reopening");
+        assert!(!r.hand_over(&dir, t0, SystemTime::now()), "being reopened");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (_new, _s2) = issued(&r);
+        assert!(!r.gave_back("s2"));
+        assert_eq!(r.take("111", Some(&KEY), &token, "s3", t0), Err(Refused::Unknown));
     }
 
     /// Two minutes after the loss it is worthless, also from the right viewer.
@@ -380,12 +543,16 @@ mod tests {
         let t0 = Instant::now();
         r.ended("s1", true, t0);
         let late = t0 + RESUME_VALID;
-        assert_eq!(r.take("111", Some(&KEY), &token, late), Err(Refused::Expired));
-        assert_eq!(r.take("111", Some(&KEY), &token, t0), Err(Refused::Unknown), "gone with the expiry");
+        assert_eq!(r.take("111", Some(&KEY), &token, "s2", late), Err(Refused::Expired));
+        assert_eq!(
+            r.take("111", Some(&KEY), &token, "s2", t0),
+            Err(Refused::Unknown),
+            "gone with the expiry"
+        );
         // Just in time.
         let (token, _s) = issued(&r);
         r.ended("s1", true, t0);
-        assert!(r.take("111", Some(&KEY), &token, late - Duration::from_millis(1)).is_ok());
+        assert!(r.take("111", Some(&KEY), &token, "s2", late - Duration::from_millis(1)).is_ok());
     }
 
     /// Another device (another ID, or the same ID with another key, or no key)
@@ -396,12 +563,12 @@ mod tests {
         let (token, _s) = issued(&r);
         let t0 = Instant::now();
         r.ended("s1", true, t0);
-        assert_eq!(r.take("222", Some(&KEY), &token, t0), Err(Refused::WrongViewer));
-        assert_eq!(r.take("111", Some(&OTHER_KEY), &token, t0), Err(Refused::WrongViewer));
-        assert_eq!(r.take("111", None, &token, t0), Err(Refused::WrongViewer));
-        assert_eq!(r.take("111", Some(&KEY), "00", t0), Err(Refused::Unknown), "a wrong token");
-        assert_eq!(r.take("111", Some(&KEY), "", t0), Err(Refused::Unknown), "no token");
-        assert!(r.take("111", Some(&KEY), &token, t0).is_ok());
+        assert_eq!(r.take("222", Some(&KEY), &token, "s2", t0), Err(Refused::WrongViewer));
+        assert_eq!(r.take("111", Some(&OTHER_KEY), &token, "s2", t0), Err(Refused::WrongViewer));
+        assert_eq!(r.take("111", None, &token, "s2", t0), Err(Refused::WrongViewer));
+        assert_eq!(r.take("111", Some(&KEY), "00", "s2", t0), Err(Refused::Unknown), "a wrong token");
+        assert_eq!(r.take("111", Some(&KEY), "", "s2", t0), Err(Refused::Unknown), "no token");
+        assert!(r.take("111", Some(&KEY), &token, "s2", t0).is_ok());
     }
 
     /// A session that ended otherwise (normally, by the person at the PC, the
@@ -413,14 +580,14 @@ mod tests {
         let (token, _s) = issued(&r);
         let t0 = Instant::now();
         r.ended("other", true, t0);
-        assert_eq!(r.take("111", Some(&KEY), &token, t0), Err(Refused::NotLost));
+        assert_eq!(r.take("111", Some(&KEY), &token, "s2", t0), Err(Refused::NotLost));
         r.ended("s1", false, t0);
-        assert_eq!(r.take("111", Some(&KEY), &token, t0), Err(Refused::Unknown));
+        assert_eq!(r.take("111", Some(&KEY), &token, "s2", t0), Err(Refused::Unknown));
         let (old, _s) = issued(&r);
         let (new, _s2) = issued(&r);
         r.ended("s1", true, t0);
-        assert_eq!(r.take("111", Some(&KEY), &old, t0), Err(Refused::Unknown), "replaced");
-        assert!(r.take("111", Some(&KEY), &new, t0).is_ok());
+        assert_eq!(r.take("111", Some(&KEY), &old, "s2", t0), Err(Refused::Unknown), "replaced");
+        assert!(r.take("111", Some(&KEY), &new, "s2", t0).is_ok());
     }
 
     fn handover_dir(name: &str) -> std::path::PathBuf {
@@ -447,7 +614,7 @@ mod tests {
         assert!(r.hand_over(&dir, t0, SystemTime::now()));
         let next = Resumes::taken_over(&dir, Instant::now(), SystemTime::now());
         assert_eq!(next.lan_secret(&KEY, Instant::now()), Some(secret));
-        assert!(next.take("111", Some(&KEY), &token, Instant::now()).is_ok());
+        assert!(next.take("111", Some(&KEY), &token, "s2", Instant::now()).is_ok());
         assert_eq!(next.lan_secret(&KEY, Instant::now()), None, "used");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -477,7 +644,7 @@ mod tests {
         std::fs::write(dir.join(HANDOVER_FILE), record.to_string()).unwrap();
         let next = Resumes::taken_over(&dir, Instant::now(), SystemTime::now());
         assert_eq!(next.lan_secret(&KEY, Instant::now()), None);
-        assert!(next.take("111", Some(&KEY), &token, Instant::now()).is_ok());
+        assert!(next.take("111", Some(&KEY), &token, "s2", Instant::now()).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -499,7 +666,7 @@ mod tests {
             std::fs::write(dir.join(HANDOVER_FILE), record.to_string()).unwrap();
             let next = Resumes::taken_over(&dir, Instant::now(), SystemTime::now());
             assert_eq!(next.lan_secret(&KEY, Instant::now()), None, "{} hex digits", bad.len());
-            assert!(next.take("111", Some(&KEY), &token, Instant::now()).is_ok());
+            assert!(next.take("111", Some(&KEY), &token, "s2", Instant::now()).is_ok());
             let _ = std::fs::remove_dir_all(&dir);
         }
         // The right length is taken.
@@ -527,8 +694,39 @@ mod tests {
         assert!(r.hand_over(&dir, t0, wall));
         next.adopt(&dir, Instant::now(), wall);
         assert!(!dir.join(HANDOVER_FILE).exists(), "read once");
-        assert!(next.take("111", Some(&KEY), &token, Instant::now()).is_ok());
+        assert!(next.take("111", Some(&KEY), &token, "s2", Instant::now()).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record handed over while a lost session is being reopened here does not
+    /// replace it: that session still spends it or gives it back.
+    #[test]
+    fn not_adopted_over_a_reopen_in_progress() {
+        let dir = handover_dir("adopt-reopening");
+        let other = Resumes::default();
+        let (_other_token, _other_switches) = issued(&other);
+        let (t0, wall) = (Instant::now(), SystemTime::now());
+        assert!(other.lost_now(t0));
+        assert!(other.hand_over(&dir, t0, wall));
+        let r = Resumes::default();
+        let (token, _switches) = issued(&r);
+        assert!(r.lost_now(t0));
+        assert!(r.take("111", Some(&KEY), &token, "s2", t0).is_ok());
+        r.adopt(&dir, Instant::now(), wall);
+        assert!(r.gave_back("s2"), "the reopen in progress was kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reopen that never ended does not hold the record past two minutes.
+    #[test]
+    fn a_reopen_that_never_ended_expires() {
+        let r = Resumes::default();
+        let (token, _switches) = issued(&r);
+        let t0 = Instant::now();
+        assert!(r.lost_now(t0));
+        assert!(r.take("111", Some(&KEY), &token, "s2", t0).is_ok());
+        assert_eq!(r.take("111", Some(&KEY), &token, "s3", t0 + RESUME_VALID), Err(Refused::Expired));
+        assert!(!r.still_running("111"));
     }
 
     /// The agent leaves while the session is still open: handed over at once,
@@ -544,7 +742,10 @@ mod tests {
         assert!(r.hand_over(&dir, t0, wall));
         assert!(!r.ended("s1", false, t0), "the close that follows does not forget it");
         let next = Resumes::taken_over(&dir, Instant::now(), wall + Duration::from_secs(1));
-        assert_eq!(next.take("111", Some(&KEY), &token, Instant::now()).map(|b| b.access), Ok("confirmed"));
+        assert_eq!(
+            next.take("111", Some(&KEY), &token, "s2", Instant::now()).map(|b| b.access),
+            Ok("confirmed")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -564,15 +765,24 @@ mod tests {
         assert!(!text.contains(&token), "only the token's hash is written");
         let next = Resumes::taken_over(&dir, Instant::now(), wall + Duration::from_secs(5));
         assert!(!dir.join(HANDOVER_FILE).exists(), "read once");
-        assert_eq!(next.take("111", Some(&OTHER_KEY), &token, Instant::now()), Err(Refused::WrongViewer));
-        assert_eq!(next.take("111", Some(&KEY), "00", Instant::now()), Err(Refused::Unknown));
-        let back = next.take("111", Some(&KEY), &token, Instant::now()).expect("reopened");
+        assert_eq!(
+            next.take("111", Some(&OTHER_KEY), &token, "s2", Instant::now()),
+            Err(Refused::WrongViewer)
+        );
+        assert_eq!(next.take("111", Some(&KEY), "00", "s2", Instant::now()), Err(Refused::Unknown));
+        let back = next.take("111", Some(&KEY), &token, "s2", Instant::now()).expect("reopened");
         assert_eq!(
             back,
             Resumed { access: "confirmed", profile_off: 0, off: switches::FILES, session_id: "s1".into() }
         );
         assert_eq!(
-            Resumes::taken_over(&dir, Instant::now(), wall).take("111", Some(&KEY), &token, Instant::now()),
+            Resumes::taken_over(&dir, Instant::now(), wall).take(
+                "111",
+                Some(&KEY),
+                &token,
+                "s2",
+                Instant::now()
+            ),
             Err(Refused::Unknown)
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -594,16 +804,16 @@ mod tests {
         assert!(!r.hand_over(&dir, t0 + RESUME_VALID, wall), "too old already");
         assert!(r.hand_over(&dir, t0, wall));
         let late = Resumes::taken_over(&dir, Instant::now(), wall + RESUME_VALID);
-        assert_eq!(late.take("111", Some(&KEY), &token, Instant::now()), Err(Refused::Unknown));
+        assert_eq!(late.take("111", Some(&KEY), &token, "s2", Instant::now()), Err(Refused::Unknown));
         assert!(r.hand_over(&dir, t0, wall));
         let early = Resumes::taken_over(&dir, Instant::now(), wall - Duration::from_secs(10));
-        assert_eq!(early.take("111", Some(&KEY), &token, Instant::now()), Err(Refused::Unknown));
+        assert_eq!(early.take("111", Some(&KEY), &token, "s2", Instant::now()), Err(Refused::Unknown));
         // Expires two minutes after the loss, not after the hand-over.
         assert!(r.hand_over(&dir, t0, wall));
         let now = Instant::now();
         let next = Resumes::taken_over(&dir, now, wall + Duration::from_secs(100));
         assert_eq!(
-            next.take("111", Some(&KEY), &token, now + Duration::from_secs(20)),
+            next.take("111", Some(&KEY), &token, "s2", now + Duration::from_secs(20)),
             Err(Refused::Expired)
         );
         let _ = std::fs::remove_dir_all(&dir);

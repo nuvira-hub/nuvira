@@ -332,6 +332,17 @@ impl Capturer for PipeWireCapturer {
     }
 }
 
+/// The screen was shared, but its PipeWire stream did not start (no connection,
+/// or no image format in time): [`open`] tries once more with a new session.
+#[derive(Debug)]
+struct NoStream;
+
+impl std::fmt::Display for NoStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the screen's PipeWire stream did not start")
+    }
+}
+
 /// One PipeWire stream of the shared screen, with its thread.
 struct Stream {
     display: Display,
@@ -346,6 +357,15 @@ impl Stream {
     fn open(ask: bool, index: usize) -> Result<Self> {
         let session = portal_session(ask)?;
         let screen = *session.screens().get(index).context("screen not found")?;
+        Self::start(session, screen, index).context(NoStream)
+    }
+
+    /// The stream of `screen` in a session that started.
+    fn start(
+        session: Arc<nuvira_portal::Session>,
+        screen: nuvira_portal::Screen,
+        index: usize,
+    ) -> Result<Self> {
         let fd = session.pipewire()?;
         let thread_session = session.clone();
         let (images_tx, images) = std::sync::mpsc::sync_channel(1);
@@ -911,8 +931,23 @@ fn dmabuf_params(fixate: Option<u64>, cursor: bool) -> Result<Vec<Vec<u8>>> {
 }
 
 /// Opens the capture of a shared screen (`None`: the first, the primary one), or
-/// of all of them with [`crate::ALL_DISPLAYS`].
+/// of all of them with [`crate::ALL_DISPLAYS`]. A stream that does not start
+/// (seen once in twelve reconnections on GNOME: no image format from PipeWire
+/// within 10 s, while the next session a moment later streamed at once) is tried
+/// once more in a new session, before the viewer's session ends for it.
 pub fn open(index: Option<usize>) -> Result<Box<dyn Capturer>> {
+    match open_once(index) {
+        Err(e) if e.downcast_ref::<NoStream>().is_some() => {
+            warn!("screen capture not started ({e:#}): trying once more in a new session");
+            // The failed streams, and with them the session, are gone already.
+            nuvira_portal::forget();
+            open_once(index)
+        }
+        opened => opened,
+    }
+}
+
+fn open_once(index: Option<usize>) -> Result<Box<dyn Capturer>> {
     if index == Some(crate::ALL_DISPLAYS) {
         let count = portal_session(true)?.screens().len();
         if count >= 2 {
