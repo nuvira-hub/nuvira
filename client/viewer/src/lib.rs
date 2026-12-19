@@ -341,9 +341,17 @@ impl Rejoin {
     /// After a network loss a refusal can come at once (the token expired, the
     /// viewer no longer allowed), and "within 2 minutes" read wrong there
     /// (LAB 2026-12-18: refused 21 s after the loss).
-    fn not_back_text(self, retry: bool) -> &'static str {
+    ///
+    /// `confirm_again`: the refusal says the person at the computer must confirm
+    /// again (`@agent.reconnect_expired`). After a network loss that is the token
+    /// running out; after a hand-over (restart, sign-in, the agent started again)
+    /// the new agent had no token for a session the person had accepted: "could
+    /// not be reached" and "too much time has passed" both read wrong there (it
+    /// answered at once, linux18 round 2026-12-19).
+    fn not_back_text(self, retry: bool, confirm_again: bool) -> &'static str {
         match (self, retry) {
             (Rejoin::Lost, false) => "viewer.lost_refused",
+            (_, false) if confirm_again => "viewer.confirm_again",
             _ => self.texts()[3],
         }
     }
@@ -1758,9 +1766,13 @@ mod tests {
         }
         assert!(tf(Rejoin::Lost.texts()[3], &[("agent", "pc-1"), ("reason", "x")]).contains("pc-1"));
         // Refused rather than not reached: no "within 2 minutes".
-        assert_eq!(Rejoin::Lost.not_back_text(true), "viewer.lost_not_back");
-        assert_eq!(Rejoin::Lost.not_back_text(false), "viewer.lost_refused");
-        assert_eq!(Rejoin::Restart.not_back_text(false), "viewer.restart_not_back");
+        assert_eq!(Rejoin::Lost.not_back_text(true, false), "viewer.lost_not_back");
+        assert_eq!(Rejoin::Lost.not_back_text(false, false), "viewer.lost_refused");
+        assert_eq!(Rejoin::Lost.not_back_text(false, true), "viewer.lost_refused");
+        assert_eq!(Rejoin::Restart.not_back_text(false, false), "viewer.restart_not_back");
+        assert_eq!(Rejoin::Agent.not_back_text(false, true), "viewer.confirm_again");
+        assert_eq!(Rejoin::Restart.not_back_text(true, true), "viewer.restart_not_back");
+        assert!(tf("viewer.confirm_again", &[("agent", "pc-1")]).contains("pc-1"));
         let refused = tf("viewer.lost_refused", &[("agent", "pc-1"), ("reason", "expired")]);
         assert!(
             refused.contains("pc-1") && refused.contains("expired") && !refused.contains('2'),
