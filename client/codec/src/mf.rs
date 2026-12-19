@@ -1698,6 +1698,56 @@ mod tests {
         drop(warm);
     }
 
+    /// The device the session's capture takes is made within the warm-up: a
+    /// session's encoder starting meanwhile already waits for it (PC-RTX
+    /// 2026-12-19: one started while the device was being made let the
+    /// warm-up's session go). Only for GPU input; with no device made the
+    /// warm-up makes its own and leaves an MFT only activated, as before.
+    /// Needs a hardware MFT: `--ignored`.
+    #[test]
+    #[ignore]
+    fn the_warm_up_device_is_made_while_sessions_wait_for_it() {
+        let settings = EncoderSettings { max_fps: 30, ..EncoderSettings::default() };
+        let device = crate::gpu::create_device().expect("D3D11 device");
+        let made = std::cell::Cell::new(false);
+        let mut warm = crate::select::warm_up_with(crate::EncoderPlan::HardwareGpu, settings, || {
+            assert!(PARKING.lock().unwrap().is_some(), "a session's encoder waits meanwhile");
+            made.set(true);
+            Some(GpuDevice(device.clone()))
+        })
+        .expect("warm-up");
+        assert!(made.get());
+        warm.hand_over();
+        assert!(matches!(
+            WARM.lock().unwrap().as_ref().and_then(|w| w.kept.as_ref()),
+            Some(Kept::Session { device: Some(_), .. })
+        ));
+        assert!(release_warm());
+        drop(warm);
+        // No device made: an MFT only activated.
+        let mut warm =
+            crate::select::warm_up_with(crate::EncoderPlan::HardwareGpu, settings, || None).expect("warm-up");
+        warm.hand_over();
+        assert!(matches!(
+            WARM.lock().unwrap().as_ref().and_then(|w| w.kept.as_ref()),
+            Some(Kept::Activated { .. })
+        ));
+        assert!(release_warm());
+        drop(warm);
+        // Images from RAM: no device asked for.
+        let mut warm = crate::select::warm_up_with(crate::EncoderPlan::Hardware, settings, || {
+            panic!("no device for images from RAM")
+        })
+        .expect("warm-up");
+        warm.hand_over();
+        assert!(matches!(
+            WARM.lock().unwrap().as_ref().and_then(|w| w.kept.as_ref()),
+            Some(Kept::Session { device: None, .. })
+        ));
+        assert!(release_warm());
+        drop(warm);
+    }
+
     /// A session's encoder starting while the warm-up's is starting or being
     /// handed over waits for it (bounded), also one only just started, and not
     /// at all otherwise.

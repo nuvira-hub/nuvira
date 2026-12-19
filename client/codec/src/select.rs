@@ -92,14 +92,27 @@ fn measure_with(mut encode: impl FnMut(usize) -> anyhow::Result<()>) -> anyhow::
 /// encoder is dropped. `device`: the D3D11 device the session's capture will
 /// take too (Windows, `HardwareGpu`): the warm-up's whole session is then kept,
 /// its device manager set already; without it the warm-up makes a device of its
-/// own and leaves an MFT only activated.
+/// own and leaves an MFT only activated. The agent's goes through
+/// [`warm_up_with`].
+#[cfg(test)]
 pub(crate) fn warm_up(
     plan: EncoderPlan,
     settings: EncoderSettings,
     device: Option<crate::GpuDevice>,
 ) -> anyhow::Result<crate::WarmEncoder> {
+    warm_up_with(plan, settings, || device)
+}
+
+/// [`warm_up`], the device made by `make_device` (called only for
+/// `HardwareGpu`) once a session's encoder already waits for the warm-up
+/// (Windows, `mf::Parking`): making it is part of the warm-up.
+pub(crate) fn warm_up_with(
+    plan: EncoderPlan,
+    settings: EncoderSettings,
+    make_device: impl FnOnce() -> Option<crate::GpuDevice>,
+) -> anyhow::Result<crate::WarmEncoder> {
     #[cfg(not(windows))]
-    let _ = device;
+    let _ = make_device;
     let (w, h) = (1920u32, 1080u32);
     let frame = vec![0x40u8; (w * h * 4) as usize];
     #[cfg(windows)]
@@ -108,9 +121,14 @@ pub(crate) fn warm_up(
         // (at most `mf::PARKING_WAIT`): also one that starts while this one
         // starts; such a session opened a second encoder from scratch next to
         // it, 1.1-1.7 s at the Lenovo's sign-in screen, 0.7 s before this one
-        // was ready, and on PC-RTX failed once (2026-12-18).
+        // was ready, and on PC-RTX failed once (2026-12-18). Also while the
+        // device the session's capture takes is being made (~285 ms on PC-RTX).
         // Let go if the warm-up fails.
         let parking = crate::mf::Parking::start();
+        let device = match plan {
+            EncoderPlan::HardwareGpu => make_device(),
+            _ => None,
+        };
         let mut encoder = match plan {
             EncoderPlan::HardwareGpu => {
                 let shared = device.is_some();

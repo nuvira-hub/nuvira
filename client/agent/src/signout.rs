@@ -173,18 +173,18 @@ fn warm_up(
         // whole hardware session, its device manager set already. Given only an
         // MFT activated, setting the capture's device on it took 0.50-1.22 s at
         // the Lenovo's sign-ins (Quick Sync, 2026-12-18), the picture frozen
-        // 2.1-5.1 s.
-        let device = match plan {
-            nuvira_codec::EncoderPlan::HardwareGpu => match nuvira_capture::warm_device() {
-                Ok(device) => Some(nuvira_codec::GpuDevice(device)),
-                Err(e) => {
-                    info!("no device made beforehand for the capture: {e:#}");
-                    None
-                }
-            },
-            _ => None,
+        // 2.1-5.1 s. Made within the warm-up: a session's encoder starting
+        // meanwhile waits for it, and a session's capture waits for the device
+        // (PC-RTX 2026-12-19: one started while it was being made, ~285 ms,
+        // made its own, and its encoder let the warm-up's session go).
+        let make_device = || match nuvira_capture::warm_device() {
+            Ok(device) => Some(nuvira_codec::GpuDevice(device)),
+            Err(e) => {
+                info!("no device made beforehand for the capture: {e:#}");
+                None
+            }
         };
-        let encoder = nuvira_codec::warm_up_encoder(plan, settings, device);
+        let encoder = nuvira_codec::warm_up_encoder(plan, settings, make_device);
         let _ = tx.send(encoder.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
         if let Ok(mut encoder) = encoder {
             // Kept for the first session's encoder to take over, after "ready"
