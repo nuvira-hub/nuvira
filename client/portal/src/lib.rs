@@ -144,6 +144,8 @@ impl Session {
         let open = Arc::new(AtomicBool::new(true));
         let thread_open = open.clone();
         let thread = std::thread::Builder::new().name(name.into()).spawn(move || body(ready_tx, rx, &thread_open))?;
+        // Not bounded here: each body bounds its own start, except where the
+        // portal's dialog waits for the person at the computer (`open`).
         let screens = match ready_rx.recv().map_err(|_| anyhow!("{name} thread ended")).and_then(|r| r) {
             Ok(screens) if !screens.is_empty() => screens,
             Ok(_) => {
@@ -197,7 +199,13 @@ impl Session {
         let closed = || anyhow!("portal session closed");
         let (tx, rx) = std::sync::mpsc::channel();
         self.cmds.send(Cmd::PipeWire(tx)).map_err(|_| closed())?;
-        rx.recv_timeout(Duration::from_secs(10)).map_err(|_| closed())?
+        match rx.recv_timeout(PIPEWIRE_TIMEOUT) {
+            Ok(fd) => fd,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(anyhow!("no PipeWire connection from the portal"))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(closed()),
+        }
     }
 
     /// Mouse position in logical coordinates of the shared screen at `screen`.
@@ -271,10 +279,10 @@ fn run(
                 return;
             }
         };
-        let mut closed = match session.receive_closed().await {
+        let mut closed = match bounded(REQUEST_TIMEOUT, session.receive_closed()).await {
             Ok(closed) => closed.boxed(),
             Err(e) => {
-                warn!("portal session: {e}");
+                warn!("portal session: {e:#}");
                 futures_util::stream::pending().boxed()
             }
         };
@@ -295,35 +303,14 @@ fn run(
             };
             let result = match cmd {
                 Cmd::PipeWire(reply) => {
-                    let fd = screencast.open_pipe_wire_remote(&session, Default::default()).await;
-                    let _ = reply.send(fd.context("PipeWire connection of the portal"));
+                    let fd = screencast.open_pipe_wire_remote(&session, Default::default());
+                    let _ = reply.send(
+                        bounded(PIPEWIRE_TIMEOUT, fd).await.context("PipeWire connection of the portal"),
+                    );
                     continue;
                 }
-                Cmd::Motion(index, x, y) => {
-                    let node = nodes.get(index).or(nodes.first()).copied().unwrap_or_default();
-                    let options = NotifyPointerMotionAbsoluteOptions::default();
-                    remote.notify_pointer_motion_absolute(&session, node, x, y, options).await
-                }
-                Cmd::Button(button, down) => {
-                    let options = NotifyPointerButtonOptions::default();
-                    remote.notify_pointer_button(&session, button, state(down), options).await
-                }
-                Cmd::Wheel(axis, steps) => {
-                    let options = NotifyPointerAxisDiscreteOptions::default();
-                    let steps = steps.saturating_mul(wheel_scale);
-                    remote.notify_pointer_axis_discrete(&session, axis, steps, options).await
-                }
-                Cmd::Scroll(dx, dy) => {
-                    let options = NotifyPointerAxisOptions::default();
-                    remote.notify_pointer_axis(&session, dx, dy, options).await
-                }
-                Cmd::Key(keycode, down) => {
-                    let options = NotifyKeyboardKeycodeOptions::default();
-                    remote.notify_keyboard_keycode(&session, keycode, state(down), options).await
-                }
-                Cmd::Keysym(keysym, down) => {
-                    let options = NotifyKeyboardKeysymOptions::default();
-                    remote.notify_keyboard_keysym(&session, keysym, state(down), options).await
+                input => {
+                    bounded(REQUEST_TIMEOUT, inject(&remote, &session, &nodes, wheel_scale, input)).await
                 }
             };
             // Once is enough in the log: the same error comes for every event.
@@ -334,9 +321,50 @@ fn run(
             }
         }
         open_flag.store(false, Ordering::Relaxed);
-        let _ = session.close().await;
-        info!("portal session closed");
+        match bounded(REQUEST_TIMEOUT, session.close()).await {
+            Ok(()) => info!("portal session closed"),
+            Err(e) => warn!("portal session left without closing it: {e:#}"),
+        }
     });
+}
+
+/// An input event into the session (not [`Cmd::PipeWire`]).
+async fn inject(
+    remote: &RemoteDesktop,
+    session: &ashpd::desktop::Session<RemoteDesktop>,
+    nodes: &[u32],
+    wheel_scale: i32,
+    cmd: Cmd,
+) -> ashpd::Result<()> {
+    match cmd {
+        Cmd::PipeWire(_) => Ok(()),
+        Cmd::Motion(index, x, y) => {
+            let node = nodes.get(index).or(nodes.first()).copied().unwrap_or_default();
+            let options = NotifyPointerMotionAbsoluteOptions::default();
+            remote.notify_pointer_motion_absolute(session, node, x, y, options).await
+        }
+        Cmd::Button(button, down) => {
+            let options = NotifyPointerButtonOptions::default();
+            remote.notify_pointer_button(session, button, state(down), options).await
+        }
+        Cmd::Wheel(axis, steps) => {
+            let options = NotifyPointerAxisDiscreteOptions::default();
+            let steps = steps.saturating_mul(wheel_scale);
+            remote.notify_pointer_axis_discrete(session, axis, steps, options).await
+        }
+        Cmd::Scroll(dx, dy) => {
+            let options = NotifyPointerAxisOptions::default();
+            remote.notify_pointer_axis(session, dx, dy, options).await
+        }
+        Cmd::Key(keycode, down) => {
+            let options = NotifyKeyboardKeycodeOptions::default();
+            remote.notify_keyboard_keycode(session, keycode, state(down), options).await
+        }
+        Cmd::Keysym(keysym, down) => {
+            let options = NotifyKeyboardKeysymOptions::default();
+            remote.notify_keyboard_keysym(session, keysym, state(down), options).await
+        }
+    }
 }
 
 /// Adds the "@" message the viewer shows, translated (see `nuvira_i18n::message`):
@@ -366,6 +394,28 @@ const RESTORE_TIMEOUT: Duration = Duration::from_secs(15);
 /// working) waits for the person at the computer before it is closed and the
 /// technician told why.
 const ASK_AGAIN_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long a request of a started session may take: the subscription to its
+/// end, an input event, its close. The portal answers them at once; one left
+/// unanswered held the session's thread, and the session with it: on KDE a
+/// session started after a reconnection, then nothing happened for 75 s while
+/// every viewer was told the previous session was still closing.
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long the PipeWire connection of a started session may take: as long as
+/// the capture waits for it ([`Session::pipewire`]).
+const PIPEWIRE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A request given up after `limit` ([`NoAnswer`]).
+pub(crate) async fn bounded<T, E: Into<anyhow::Error>>(
+    limit: Duration,
+    fut: impl std::future::Future<Output = std::result::Result<T, E>>,
+) -> Result<T> {
+    match tokio::time::timeout(limit, fut).await {
+        Ok(result) => result.map_err(Into::into),
+        Err(_) => Err(anyhow::Error::new(NoAnswer)),
+    }
+}
 
 /// The portal did not answer within the time given (see [`open_with`]).
 #[derive(Debug)]

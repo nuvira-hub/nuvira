@@ -533,6 +533,10 @@ pub(crate) async fn run_session(
 
     // Terminal only: no capture, no video, nothing on the screen.
     if terminal_only {
+        // Started: a reconnection token it took is used up.
+        if let Some(g) = gate {
+            g.ctx.resume.spent(g.session_id);
+        }
         ctrl_tx.send(&tell_permissions(0)).await?;
         slow.step("permissions sent");
         slow.report();
@@ -602,6 +606,11 @@ pub(crate) async fn run_session(
     };
     let (mut display, first) = source.start(config.display).await?;
     slow.step("capture and encoder started");
+    // The picture started: a reconnection token this session took is used up. A
+    // session that ends before gives it back (`resume`, `after_session`).
+    if let Some(g) = gate {
+        g.ctx.resume.spent(g.session_id);
+    }
     // Opened with the first drawing, closed with the session.
     let mut annotations: Option<nuvira_annotate::Overlay> = None;
     let mut annotations_failed = false;

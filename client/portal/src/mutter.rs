@@ -149,6 +149,34 @@ pub(crate) fn pipewire_socket() -> Result<OwnedFd> {
     Ok(socket.into())
 }
 
+/// An input event into the session (not [`Cmd::PipeWire`]).
+async fn inject(remote: &Proxy<'_>, paths: &[String], cmd: Cmd) -> ashpd::zbus::Result<()> {
+    match cmd {
+        Cmd::PipeWire(_) => Ok(()),
+        Cmd::Motion(index, x, y) => {
+            let path = paths.get(index).or(paths.first()).map(String::as_str).unwrap_or_default();
+            remote.call::<_, _, ()>("NotifyPointerMotionAbsolute", &(path, x, y)).await
+        }
+        Cmd::Button(button, down) => remote.call::<_, _, ()>("NotifyPointerButton", &(button, down)).await,
+        Cmd::Wheel(axis, steps) => {
+            let axis: u32 = if matches!(axis, WheelAxis::Horizontal) { 1 } else { 0 };
+            remote.call::<_, _, ()>("NotifyPointerAxisDiscrete", &(axis, steps)).await
+        }
+        // Flags 0: a scroll in the middle of a gesture.
+        Cmd::Scroll(dx, dy) => remote.call::<_, _, ()>("NotifyPointerAxis", &(dx, dy, 0u32)).await,
+        Cmd::Key(keycode, down) => {
+            remote.call::<_, _, ()>("NotifyKeyboardKeycode", &(keycode as u32, down)).await
+        }
+        Cmd::Keysym(keysym, down) => {
+            remote.call::<_, _, ()>("NotifyKeyboardKeysym", &(keysym as u32, down)).await
+        }
+    }
+}
+
+/// How long the start of a session may take, its screen streams included (each
+/// waited for up to 10 s).
+const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub(crate) fn run(
     ready: std::sync::mpsc::Sender<Result<Vec<Screen>>>,
     mut cmds: mpsc::UnboundedReceiver<Cmd>,
@@ -162,7 +190,8 @@ pub(crate) fn run(
         }
     };
     rt.block_on(async {
-        let Opened { remote, streams, mut closed } = match open().await {
+        // No dialog on this path: GNOME answers at once, or never.
+        let Opened { remote, streams, mut closed } = match crate::bounded(START_TIMEOUT, open()).await {
             Ok(opened) => opened,
             Err(e) => {
                 let _ = ready.send(Err(e));
@@ -189,23 +218,7 @@ pub(crate) fn run(
                     let _ = reply.send(pipewire_socket());
                     continue;
                 }
-                Cmd::Motion(index, x, y) => {
-                    let path = paths.get(index).or(paths.first()).map(String::as_str).unwrap_or_default();
-                    remote.call::<_, _, ()>("NotifyPointerMotionAbsolute", &(path, x, y)).await
-                }
-                Cmd::Button(button, down) => remote.call::<_, _, ()>("NotifyPointerButton", &(button, down)).await,
-                Cmd::Wheel(axis, steps) => {
-                    let axis: u32 = if matches!(axis, WheelAxis::Horizontal) { 1 } else { 0 };
-                    remote.call::<_, _, ()>("NotifyPointerAxisDiscrete", &(axis, steps)).await
-                }
-                // Flags 0: a scroll in the middle of a gesture.
-                Cmd::Scroll(dx, dy) => remote.call::<_, _, ()>("NotifyPointerAxis", &(dx, dy, 0u32)).await,
-                Cmd::Key(keycode, down) => {
-                    remote.call::<_, _, ()>("NotifyKeyboardKeycode", &(keycode as u32, down)).await
-                }
-                Cmd::Keysym(keysym, down) => {
-                    remote.call::<_, _, ()>("NotifyKeyboardKeysym", &(keysym as u32, down)).await
-                }
+                input => crate::bounded(crate::REQUEST_TIMEOUT, inject(&remote, &paths, input)).await,
             };
             if let Err(e) = result
                 && !std::mem::replace(&mut failed, true)
@@ -214,7 +227,9 @@ pub(crate) fn run(
             }
         }
         open_flag.store(false, Ordering::Relaxed);
-        let _ = remote.call::<_, _, ()>("Stop", &()).await;
-        info!("GNOME remote desktop session closed");
+        match crate::bounded(crate::REQUEST_TIMEOUT, remote.call::<_, _, ()>("Stop", &())).await {
+            Ok(()) => info!("GNOME remote desktop session closed"),
+            Err(e) => warn!("GNOME remote desktop session left without stopping it: {e:#}"),
+        }
     });
 }

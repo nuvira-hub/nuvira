@@ -651,6 +651,16 @@ pub(crate) fn after_session(
     if outcome.claimed || (join && outcome.joined) {
         ctx.ends.record(&request.viewer_id, reopen::Ended::of(&result));
     }
+    // A session that reopened a lost one with its token and ended before its
+    // picture (the screen's stream did not start, a portal that did not answer):
+    // the token is good again for the same viewer, for the time left (`resume`).
+    // Before the computer is free again: the viewer's next try finds it back.
+    if ctx.resume.gave_back(&session_id) {
+        info!(
+            session_id,
+            "the session reopened with the reconnection token ended before its picture: the token stays good for its viewer"
+        );
+    }
     // A first viewer's session whose connection was lost can be reopened by its
     // viewer for a while, with its token; any other end makes the token worthless.
     // On Windows, so can a session closed because the agent leaves (a sign-out, a

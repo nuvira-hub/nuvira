@@ -890,7 +890,7 @@ mod direct_tests {
         conn.close(0u32.into(), b"done");
         // Taken by the session (`Gate::resume`): no longer offered.
         let now = std::time::Instant::now();
-        assert!(agent.ctx.resume.take("123456789", Some(viewer.public_key()), &token, now).is_ok());
+        assert!(agent.ctx.resume.take("123456789", Some(viewer.public_key()), &token, "lan-1", now).is_ok());
         assert!(dial_with(&viewer, &agent, "old-temp-1", Some(&token)).await.is_err(), "used");
         // The temporary password still works with or without a token.
         let conn = dial_with(&viewer, &agent, TEMPORARY, Some(&token)).await.expect("password");
