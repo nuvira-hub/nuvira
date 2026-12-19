@@ -61,15 +61,24 @@ targets:
       - path: ../../client/i18n/locales
         buildPhase: resources
         type: folder
+    # The whole Info.plist written by XcodeGen: with Xcode's generated one the
+    # NSExtension keys were left out (App Store upload refused, 2026-12-19).
+    info:
+      path: Broadcast/Info.plist
+      properties:
+        CFBundleDisplayName: NuviraHub
+        ITSAppUsesNonExemptEncryption: false
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          NSExtensionAttributes:
+            RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.nuvirahub.app.broadcast
         PRODUCT_NAME: NuviraHubBroadcast
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_ENTITLEMENTS: Broadcast/Broadcast.entitlements
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: NuviraHub
-        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
-        INFOPLIST_FILE: Broadcast/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
         OTHER_LDFLAGS: -lnuvira_mobile
         APPLICATION_EXTENSION_API_ONLY: YES
