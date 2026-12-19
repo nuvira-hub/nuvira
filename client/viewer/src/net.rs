@@ -222,6 +222,9 @@ pub enum NetEvent {
     /// The remote screen is locked and cannot be shown (macOS, GNOME), or no longer;
     /// whether the keyboard still reaches it.
     ScreenLocked { locked: bool, input: bool },
+    /// The sound offered at the start has no player here after all (no output
+    /// device): no sound button.
+    NoSound,
     /// Answer of the agent to SetResolution: the remote screen's size now, whether
     /// the session changed it; `error` ("@key" or text) when it could not.
     Resolution {

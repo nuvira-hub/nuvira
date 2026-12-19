@@ -380,8 +380,9 @@ pub(crate) async fn signal_loop(
                     let (ctx, identity) = (ctx.clone(), identity.clone());
                     let session_id = route.session_id.clone();
                     tokio::spawn(async move {
+                        let mut request = request;
                         let mut outcome = Outcome::default();
-                        let result = relayed_session(&ctx, &identity, &p2p_route, &request, &session_id, &mut outcome).await;
+                        let result = relayed_session(&ctx, &identity, &p2p_route, &mut request, &session_id, &mut outcome).await;
                         // A viewer let in through the server: its key is known for
                         // a direct connection without the server (crate::lan).
                         if outcome.claimed {
@@ -744,11 +745,24 @@ pub(crate) fn after_session(
     }
 }
 
+/// A request accepted to join the session in progress (`Incoming`) whose
+/// session has ended by the time its viewer connected: it becomes a session of
+/// its own, as the viewer's next request would. Refused instead ("ended
+/// meanwhile", `shared::guest_session`), the viewer asked again 1-2 s later
+/// (LAB 2026-12-18: the old session timed out at 21:04:48.90, this refusal at
+/// 49.18, connected at 51.15).
+fn joins_nothing(ctx: &SessionContext, request: &Request) -> bool {
+    request.join
+        && ctx.busy.load(Ordering::Relaxed) == 0
+        && ctx.shared.lock().expect("shared").is_none()
+        && ctx.attempts.load(Ordering::Relaxed) < MAX_PENDING_SESSIONS
+}
+
 async fn relayed_session(
     ctx: &SessionContext,
     identity: &nuvira_transport::identity::Identity,
     route: &nuvira_transport::p2p::Route,
-    request: &Request,
+    request: &mut Request,
     session_id: &str,
     outcome: &mut Outcome,
 ) -> Result<()> {
@@ -786,6 +800,14 @@ async fn relayed_session(
     }
     acceptor.abort();
     let (conn, streams) = connected??;
+    if joins_nothing(ctx, request) {
+        info!(
+            "the session in progress ended before this viewer connected: a session of its own instead of joining it"
+        );
+        request.join = false;
+        ctx.attempts.fetch_add(1, Ordering::Relaxed);
+    }
+    let request = &*request;
     // Known as a host while it runs (a guest is not one).
     let _host = (!request.join).then(|| ctx.hosts.add(&conn));
     let remote = nuvira_transport::p2p::canonical(conn.remote_address());
@@ -888,6 +910,27 @@ fn keep_alias(dir: &std::path::Path, alias: &str, error: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A join accepted while a session was in progress becomes a session of its
+    /// own once that session has ended; not while it goes on, nor with too many
+    /// viewers waiting for their password, nor a request that never joined.
+    #[test]
+    fn a_join_to_a_session_that_ended_is_a_session_of_its_own() {
+        let f = crate::gate::gate_characterisation::fixture("join-ended", false, false, None);
+        let request = |join| Request {
+            viewer_id: "1".into(),
+            viewer_name: "T".into(),
+            limits: Default::default(),
+            join,
+        };
+        assert!(joins_nothing(&f.ctx, &request(true)), "ended: nothing to join");
+        assert!(!joins_nothing(&f.ctx, &request(false)), "not a join");
+        f.ctx.busy.store(1, Ordering::Relaxed);
+        assert!(!joins_nothing(&f.ctx, &request(true)), "in progress");
+        f.ctx.busy.store(0, Ordering::Relaxed);
+        f.ctx.attempts.store(MAX_PENDING_SESSIONS, Ordering::Relaxed);
+        assert!(!joins_nothing(&f.ctx, &request(true)), "too many waiting");
+    }
 
     #[test]
     fn support_request_carries_the_person() {

@@ -96,6 +96,18 @@ impl LanMemory {
             .is_some_and(|since| since.elapsed() < LAN_BRIEF_WHILE_REJOINING)
     }
 
+    /// No connection, but the computer answered "not now" at `places` on the
+    /// local network ([`LanTry::answered_for_now`]): kept when none is
+    /// remembered, for the next attempt to dial there first.
+    fn answered_for_now(&self, places: &[LanPeer]) {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_empty() && !places.is_empty() {
+            let addrs: Vec<&Vec<SocketAddr>> = places.iter().map(|p| &p.addrs).collect();
+            info!(?addrs, "the computer answered on the local network: the next attempts start there");
+            *held = places.iter().take(LAN_REMEMBERED).cloned().collect();
+        }
+    }
+
     fn get(&self) -> Vec<LanPeer> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -211,6 +223,8 @@ pub(super) async fn open_connection(
                 memory.get(),
                 memory.2.clone(),
             );
+            // The server answered this attempt ([`LAN_SERVER_GRACE`]).
+            let server_reached = std::sync::atomic::AtomicBool::new(false);
             let via_server = async {
                 let name = nuvira_transport::device_name();
                 // The viewer receives no connections: several session windows can coexist.
@@ -219,6 +233,7 @@ pub(super) async fn open_connection(
                     server_ws.unwrap_or_else(|| nuvira_transport::ws::default_url(&server_name, server));
                 let mut sig =
                     signal::connect_auto(server, &ws_url, transport, expected, &identity, &device).await?;
+                server_reached.store(true, std::sync::atomic::Ordering::Relaxed);
                 if let nuvira_transport::ServerTransport::WebSocket(url) = &sig.transport {
                     info!("connected to nuvira-server through the WebSocket {url}");
                 }
@@ -352,7 +367,27 @@ pub(super) async fn open_connection(
                         Err(l) if lan.ends_it(&l) => Err(l),
                         Err(l) => {
                             info!("not on the local network as before ({l:#}): through the server");
-                            via_server.await.map_err(|e| lan.worse(l, e))
+                            // A server not reached yet is given a moment more, not
+                            // its whole timeout: the window tries again 1 s later,
+                            // the local network first. Waiting for an unreachable
+                            // server (UDP 3 s, a new socket 1 s, then the
+                            // WebSocket) made the attempts there come every 5-6 s
+                            // instead (PC-RTX 2026-12-18: up to 5 s after the
+                            // network came back). One reached is waited for.
+                            // A refusal there (a Denied) is left to the server's
+                            // answer as before (`LanTry::worse`).
+                            let reached = || server_reached.load(std::sync::atomic::Ordering::Relaxed);
+                            match reached() || l.downcast_ref::<Denied>().is_some() {
+                                true => via_server.await.map_err(|e| lan.worse(l, e)),
+                                false => match tokio::time::timeout(LAN_SERVER_GRACE, &mut via_server).await {
+                                    Ok(r) => r.map_err(|e| lan.worse(l, e)),
+                                    Err(_) if reached() => via_server.await.map_err(|e| lan.worse(l, e)),
+                                    Err(_) => {
+                                        info!("the server has not answered either: the next attempt starts on the local network");
+                                        Err(l)
+                                    }
+                                },
+                            }
                         }
                     },
                 }
@@ -396,13 +431,22 @@ pub(super) async fn open_connection(
                 }
             };
             // Remembered for this window's next reconnection.
-            if let Ok((_, _, _, info)) = &opened {
-                memory.remember(info.lan.as_ref(), &info.lan_announced, info.agent_key);
+            match &opened {
+                Ok((_, _, _, info)) => {
+                    memory.remember(info.lan.as_ref(), &info.lan_announced, info.agent_key)
+                }
+                Err(_) => memory.answered_for_now(&lan.answered_for_now),
             }
             opened
         }
     }
 }
+
+/// Reconnecting to a computer last reached on the local network: once
+/// [`LanTry::fast`] gave up, how much longer a server not reached yet is waited
+/// for (it had the same [`LAN_FIRST_WAIT`] already; its WebSocket starts after
+/// about 4 s).
+const LAN_SERVER_GRACE: Duration = Duration::from_millis(2000);
 
 /// Reconnecting after a network loss: how long the route is waited for before
 /// asking again (see `open_connection`).
@@ -516,6 +560,12 @@ struct LanTry {
     /// word, or proven on the local network): while a place with it is announced
     /// or remembered, only such places are dialed ([`prefer_known`]).
     known_key: Option<[u8; 32]>,
+    /// Places where the computer refused for now ([`LanTry::connect`]): kept by
+    /// the window when it remembers none, so that its next attempt dials there
+    /// at once, next to the server ([`LanTry::fast`]), instead of after the
+    /// server failed again (a fresh window refused "previous session closing"
+    /// with the server unreachable tried every 5-6 s, PC-RTX 2026-12-18).
+    answered_for_now: Vec<LanPeer>,
 }
 
 impl LanTry {
@@ -589,6 +639,7 @@ impl LanTry {
             resuming,
             resume_state,
             known_key: state.agent_key,
+            answered_for_now: Vec::new(),
         }
     }
 
@@ -697,7 +748,7 @@ impl LanTry {
         for peer in &peers {
             let dial = Dial { identity: identity.clone(), dialer: None, answered: None, heard: None };
             let (credentials, peer) = (self.credentials.clone(), peer.clone());
-            attempts.spawn(async move { (peer.key, direct(dial, credentials, peer).await) });
+            attempts.spawn(async move { (peer.clone(), direct(dial, credentials, peer).await) });
         }
         let first = async {
             let (mut refused, mut failed) = (None, None);
@@ -709,13 +760,20 @@ impl LanTry {
                         opened.3.lan_announced = peers;
                         return Ok(opened);
                     }
-                    Ok((key, Err(e))) if decisive(&e) => {
-                        if refused_by.is_none() || Some(key) == self.credentials.resume_key {
-                            refused_by = Some(key);
+                    Ok((peer, Err(e))) if decisive(&e) => {
+                        if refused_by.is_none() || Some(peer.key) == self.credentials.resume_key {
+                            refused_by = Some(peer.key);
                         }
                         refused = Some(e);
                     }
-                    Ok((_, Err(e))) => failed = Some(e),
+                    Ok((peer, Err(e))) => {
+                        // The computer is there and answered "not now": the next
+                        // attempt of the window starts there ([`LanTry::fast`]).
+                        if answered(&e) && !self.answered_for_now.contains(&peer) {
+                            self.answered_for_now.push(peer);
+                        }
+                        failed = Some(e);
+                    }
                     Err(e) => tracing::debug!("attempt on the local network interrupted: {e}"),
                 }
             }
@@ -816,7 +874,7 @@ impl LanTry {
                     };
                     let (credentials, peer) = (credentials.clone(), place.peer.clone());
                     let abort = attempts.spawn(async move { (i, direct(dial, credentials, peer).await) });
-                    place.dialed(now, Attempt { id: abort.id(), abort, heard, started: now });
+                    place.dialed(now, Attempt { id: abort.id(), abort, heard, started: now, counted: true });
                 }
             }
             let next_dial = places.iter().filter_map(|p| p.next(now)).min();
@@ -830,7 +888,7 @@ impl LanTry {
                         let place = &mut places[i];
                         // An attempt dropped meanwhile (it ended before its abort).
                         let Some(at) = place.live.iter().position(|a| a.id == id) else { continue };
-                        place.live.remove(at);
+                        let attempt = place.live.remove(at);
                         if e.downcast_ref::<Superseded>().is_some() {
                             // Another attempt at this place answered first.
                             continue;
@@ -887,6 +945,14 @@ impl LanTry {
                             // as if nobody answered yet.
                             info!(addrs = ?place.peer.addrs, "not connected on the local network yet: {e:#}");
                             place.failed = Some(tokio::time::Instant::now());
+                            if leaving(&e) {
+                                // The next agent listens there in a moment: dialed
+                                // again at a short pace ([`LAN_LEAVING_REDIAL`]).
+                                place.leaving = Some(tokio::time::Instant::now());
+                            }
+                            if answered(&e) {
+                                place.refused_for_now(&attempt);
+                            }
                             failed = Some(anyhow::anyhow!("{e:#}"));
                         }
                     }
@@ -989,6 +1055,8 @@ struct Attempt {
     /// The computer answered it: it is waited for.
     heard: Arc<std::sync::atomic::AtomicBool>,
     started: tokio::time::Instant,
+    /// Counted among the place's [`LAN_MAX_DIALS`] ([`Place::dialed`]).
+    counted: bool,
 }
 
 impl Attempt {
@@ -1011,6 +1079,15 @@ struct Place {
     failed: Option<tokio::time::Instant>,
     /// Refused for good (a wrong password): not tried again.
     refused: bool,
+    /// When the agent there last refused because it is leaving ([`leaving`]),
+    /// and the attempts made at [`LAN_LEAVING_REDIAL`] since the first such.
+    leaving: Option<tokio::time::Instant>,
+    leaving_dials: u32,
+    /// Attempts the agent there answered with a refusal for now (busy, its own
+    /// session closing, leaving): not among the [`LAN_MAX_DIALS`], which keep
+    /// silent attempts from all reaching the next agent at once; at most
+    /// [`LAN_FOR_NOW_DIALS`] instead.
+    for_now: u32,
     /// One of its attempts got an answer: the others under way stop there
     /// ([`Superseded`]) instead of each going through the whole exchange (2-3
     /// at once when the next agent started listening, Lenovo W11 2026-12-18).
@@ -1027,8 +1104,23 @@ impl Place {
             dials: 0,
             failed: None,
             refused: false,
+            leaving: None,
+            leaving_dials: 0,
+            for_now: 0,
             answered: Default::default(),
         }
+    }
+
+    /// The agent there refused a moment ago because it is leaving: the next one
+    /// takes the same port within a few hundred ms (Lenovo W11 2026-12-18:
+    /// 22-301 ms, twice 1.2 s). Attempts then follow every
+    /// [`LAN_LEAVING_REDIAL`] for [`LAN_LEAVING_FAST`], at most
+    /// [`LAN_LEAVING_DIALS`], the oldest unanswered one replaced: an attempt
+    /// sent while nobody listened there yet is answered only when QUIC repeats
+    /// it (~1 s), and after 3 under way the next waited for the oldest to be
+    /// 2.5 s old; the next attempt after such a refusal came 1.4 s later.
+    fn leaving_fast(&self, now: tokio::time::Instant) -> bool {
+        self.leaving.is_some_and(|t| now < t + LAN_LEAVING_FAST) && self.leaving_dials < LAN_LEAVING_DIALS
     }
 
     /// When the next attempt is due: at once the first time, [`LAN_RETRY`] after
@@ -1036,12 +1128,19 @@ impl Place {
     /// (the computer may start listening there meanwhile), never while one the
     /// computer answered goes on; at most [`LAN_MAX_DIALS`].
     fn next(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
-        if self.refused || self.dials >= LAN_MAX_DIALS {
+        if self.refused || self.for_now >= LAN_FOR_NOW_DIALS {
+            return None;
+        }
+        let fast = self.leaving_fast(now);
+        if self.dials >= LAN_MAX_DIALS && !fast {
             return None;
         }
         let Some(last) = self.last else { return Some(now) };
         if self.live.iter().any(Attempt::heard) {
             return None;
+        }
+        if fast {
+            return Some(last + LAN_LEAVING_REDIAL);
         }
         match (self.live.first(), self.failed) {
             (Some(oldest), _) if self.live.len() >= LAN_LIVE => {
@@ -1051,6 +1150,17 @@ impl Place {
             (None, Some(failed)) => Some(failed + LAN_RETRY),
             (None, None) => Some(last + LAN_RETRY),
         }
+    }
+
+    /// `attempt` was answered with a refusal for now: it does not count among
+    /// the silent ones. A window refused "previous session closing" dialed its
+    /// 10 in 2.5 s, then nothing until the end of its 5 s, then waited for the
+    /// server (PC-RTX 2026-12-18).
+    fn refused_for_now(&mut self, attempt: &Attempt) {
+        if attempt.counted {
+            self.dials = self.dials.saturating_sub(1);
+        }
+        self.for_now += 1;
     }
 
     /// One attempt was answered: the ones that were not are dropped.
@@ -1069,12 +1179,46 @@ impl Place {
         self.next(now).is_some_and(|t| t <= now)
     }
 
-    fn dialed(&mut self, now: tokio::time::Instant, attempt: Attempt) {
+    fn dialed(&mut self, now: tokio::time::Instant, mut attempt: Attempt) {
         self.last = Some(now);
-        self.dials += 1;
+        attempt.counted = !self.leaving_fast(now);
+        match attempt.counted {
+            true => self.dials += 1,
+            false => self.leaving_dials += 1,
+        }
         self.live.push(attempt);
         self.failed = None;
     }
+}
+
+/// The agent there answered with a refusal for now (busy, its own session
+/// closing, leaving), not a wrong password ([`decisive`]).
+fn answered(e: &anyhow::Error) -> bool {
+    leaving(e)
+        || e.downcast_ref::<ForNow>().is_some()
+        || (e.downcast_ref::<Denied>().is_some() && !decisive(e))
+}
+
+/// A refusal for now that is not a [`Denied`]: the agent's own session with this
+/// viewer is still closing there ("@agent.previous_closing"); its text is the
+/// message, as before (`Rejoin::of_reason`).
+#[derive(Debug)]
+struct ForNow(String);
+
+impl std::fmt::Display for ForNow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ForNow {}
+
+/// The agent there refused because it is leaving: before its handshake
+/// ([`nuvira_transport::lan::Refused`], `incoming.refuse()`), or after the
+/// viewer's introduction ("@agent.restarting").
+fn leaving(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<nuvira_transport::lan::Refused>().is_some()
+        || e.downcast_ref::<Denied>().is_some_and(|d| d.0 == "@agent.restarting")
 }
 
 /// A refusal on the local network that counts (shown if the server does not
@@ -1101,6 +1245,15 @@ const LAN_SHORTEST_SCAN: Duration = Duration::from_millis(300);
 const LAN_REDIAL: Duration = Duration::from_millis(500);
 /// A place that failed or refused for now is tried again after this.
 const LAN_RETRY: Duration = Duration::from_millis(250);
+/// After the agent there refused because it is leaving ([`Place::leaving_fast`]):
+/// the pace of the attempts, for how long after the last such refusal, and how
+/// many at most in one [`LanTry::fast`].
+const LAN_LEAVING_REDIAL: Duration = Duration::from_millis(150);
+const LAN_LEAVING_FAST: Duration = Duration::from_millis(2000);
+const LAN_LEAVING_DIALS: u32 = 16;
+/// Attempts answered with a refusal for now at one place at most, in one
+/// [`LanTry::fast`] ([`Place::refused_for_now`]): one every [`LAN_RETRY`].
+const LAN_FOR_NOW_DIALS: u32 = 20;
 /// Attempts under way at one place at most ([`LanTry::fast`]); the oldest
 /// without an answer is replaced once it is [`LAN_STALE`] old (QUIC repeats a
 /// first packet after ~1 s, then ~2 s later).
@@ -1195,7 +1348,7 @@ async fn direct(dial: Dial, credentials: Arc<LanCredentials>, peer: LanPeer) -> 
         // it, vanished a moment ago): asked again, as through the server
         // (`Rejoin::Closing`), not refused (the agent answered busy before).
         if message == PREVIOUS_CLOSING {
-            return Err(anyhow::anyhow!("{}", nuvira_i18n::message(&message)));
+            return Err(ForNow(nuvira_i18n::message(&message)).into());
         }
         // Nothing matched: a wrong password, or not the computer it claims to be.
         let message = if message.is_empty() { "@viewer.lan_refused".to_string() } else { message };
@@ -1213,6 +1366,11 @@ async fn direct(dial: Dial, credentials: Arc<LanCredentials>, peer: LanPeer) -> 
     };
     Ok((conn, true, None, info))
 }
+
+/// The viewer's Hello took this long after the connection opened: said, with
+/// the printer and microphone checks apart. The sound output opened before it
+/// once held it back 2.6 s (`audio::Opening`).
+const SLOW_TO_HELLO: Duration = Duration::from_millis(300);
 
 /// The window's [`crate::REOPEN`] mark before `password`: whether there was one,
 /// and the password without it.
@@ -1281,12 +1439,19 @@ pub(super) async fn handshake(
     password: Option<String>,
     proxy: &EventLoopProxy<NetEvent>,
     (terminal_only, no_screen): (bool, bool),
-    audio: bool,
+    audio: &super::audio::Opening,
     reopen: bool,
 ) -> Result<(FramedSend, FramedRecv, Option<FramedSend>, Option<FramedRecv>, bool, bool)> {
+    let t0 = std::time::Instant::now();
     let (send, recv) = conn.open_bi().await?;
     let mut ctrl_tx = FramedSend::new(send);
     let mut ctrl_rx = FramedRecv::new(recv);
+    // Asked of the system before the Hello: said when slow, with the rest of the
+    // way to the Hello (the agent waits for it, see `SLOW_TO_HELLO`).
+    let t_checks = std::time::Instant::now();
+    let print = !terminal_only && crate::printing::available();
+    let microphone = !terminal_only && nuvira_audio::microphone::available();
+    let checks = t_checks.elapsed();
 
     ctrl_tx
         .send(&control(Msg::Hello(Hello {
@@ -1298,9 +1463,9 @@ pub(super) async fn handshake(
             video_datagrams: std::env::var_os("NUVIRA_VIDEO_FEC").is_some()
                 && conn.max_datagram_size().is_some(),
             terminal_only,
-            print: !terminal_only && crate::printing::available(),
+            print,
             recording: !terminal_only,
-            audio: audio && !terminal_only && conn.max_datagram_size().is_some(),
+            audio: audio.wanted() && !terminal_only && conn.max_datagram_size().is_some(),
             // The remote pointer drawn here: its shape as this computer's pointer.
             cursor: !terminal_only && std::env::var_os("NUVIRA_NO_CURSOR").is_none(),
             // Shapes kept by serial and taken as PNG (NUVIRA_NO_CURSOR_CACHE: as a
@@ -1315,7 +1480,7 @@ pub(super) async fn handshake(
             // The two-factor code is asked for (CodeRequired).
             two_factor: true,
             // The technician's microphone can be sent (SetMicrophone).
-            microphone: !terminal_only && nuvira_audio::microphone::available(),
+            microphone,
             // The end by the person at the PC comes as "@agent.ended_at_computer".
             end_reason: true,
             // It can use the system tools; with terminal_only, a session without the
@@ -1341,6 +1506,13 @@ pub(super) async fn handshake(
             ..Default::default()
         })))
         .await?;
+    if t0.elapsed() >= SLOW_TO_HELLO {
+        info!(
+            took_ms = t0.elapsed().as_millis() as u64,
+            checks_ms = checks.as_millis() as u64,
+            "slow from the connection to the Hello sent to the computer"
+        );
+    }
     let Some(ControlMessage { msg: Some(Msg::Hello(agent)) }) = ctrl_rx.recv().await? else {
         bail!("the agent did not introduce itself");
     };
@@ -1429,6 +1601,9 @@ pub(super) async fn handshake(
         "connected"
     );
     let video_datagrams = agent.video_datagrams;
+    // The player is not waited for (`audio::Opening`): the session starts and
+    // plays the sound once it is open, or says there is none (`NetEvent::NoSound`).
+    let audio = audio.wanted();
     let _ = proxy.send_event(NetEvent::Connected {
         agent: agent.device_name,
         direct,
@@ -1454,7 +1629,7 @@ pub(super) async fn handshake(
         lock_on_end: agent.lock_on_end,
         wallpaper: agent.wallpaper,
         restart_safe_mode: agent.restart && agent.restart_safe_mode,
-        microphone: agent.microphone && !terminal_only && nuvira_audio::microphone::available(),
+        microphone: agent.microphone && microphone,
         annotations: agent.annotations && !terminal_only,
         system_tools: agent.system_tools,
         camera: agent.camera && !terminal_only,
@@ -2399,7 +2574,7 @@ secret",
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let attempt = |started| {
             let abort = rt.spawn(std::future::pending::<()>()).abort_handle();
-            Attempt { id: abort.id(), abort, heard: Default::default(), started }
+            Attempt { id: abort.id(), abort, heard: Default::default(), started, counted: true }
         };
         let mut place = Place::new(peer);
         assert!(place.due(t0), "at once");
@@ -2430,6 +2605,72 @@ secret",
         let mut refused = Place::new(place.peer.clone());
         refused.refused = true;
         assert!(!refused.due(t0));
+    }
+
+    /// After the agent there refused because it is leaving: dialed again every
+    /// 150 ms for 2 s, also with three attempts under way (the oldest replaced,
+    /// not held until it is 2.5 s old), outside the 10 silent dials and at most
+    /// 16; attempts answered "not now" do not use up the 10 (at most 20).
+    #[test]
+    fn a_leaving_agent_is_dialed_again_at_once() {
+        let peer = LanPeer { addrs: vec![SocketAddr::from(([127, 0, 0, 1], 5000))], key: [3; 32] };
+        let t0 = tokio::time::Instant::now();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let attempt = |started| {
+            let abort = rt.spawn(std::future::pending::<()>()).abort_handle();
+            Attempt { id: abort.id(), abort, heard: Default::default(), started, counted: true }
+        };
+        let mut place = Place::new(peer.clone());
+        place.dialed(t0, attempt(t0));
+        let refused_at = t0 + Duration::from_millis(10);
+        place.live.clear();
+        place.failed = Some(refused_at);
+        place.leaving = Some(refused_at);
+        assert_eq!(place.next(refused_at), Some(t0 + LAN_LEAVING_REDIAL), "at once after the last attempt");
+        let mut t = t0;
+        for i in 1..=3 {
+            t = t0 + LAN_LEAVING_REDIAL * i;
+            place.dialed(t, attempt(t));
+        }
+        assert_eq!(place.live.len(), 3);
+        assert_eq!(place.next(t), Some(t + LAN_LEAVING_REDIAL), "not held by the stale wait");
+        assert_eq!((place.dials, place.leaving_dials), (1, 3), "outside the silent dials");
+        assert!(place.live.iter().all(|a| !a.counted));
+        // Over: the usual pace again.
+        let after = refused_at + LAN_LEAVING_FAST;
+        assert_eq!(place.next(after), Some((t + LAN_REDIAL).max(place.live[0].started + LAN_STALE)));
+        // At most LAN_LEAVING_DIALS, even past the 10 silent ones.
+        place.dials = LAN_MAX_DIALS;
+        place.leaving = Some(t);
+        assert!(place.next(t).is_some(), "fast past the 10");
+        place.leaving_dials = LAN_LEAVING_DIALS;
+        assert_eq!(place.next(t), None, "enough");
+
+        // Answered "not now": the dial is given back.
+        let mut place = Place::new(peer);
+        for _ in 0..LAN_MAX_DIALS {
+            place.dialed(t0, attempt(t0));
+        }
+        assert_eq!(place.next(t0), None, "10 silent dials");
+        let answered = place.live.remove(0);
+        place.refused_for_now(&answered);
+        place.live.clear();
+        assert_eq!(place.dials, LAN_MAX_DIALS - 1);
+        assert!(place.next(t0).is_some(), "dialed again");
+        place.for_now = LAN_FOR_NOW_DIALS;
+        assert_eq!(place.next(t0), None, "at most 20 answered");
+    }
+
+    /// The refusals the agent answers "not now" are told apart from a wrong
+    /// password and from silence.
+    #[test]
+    fn refusals_for_now() {
+        assert!(answered(&Denied("@agent.busy".into()).into()));
+        assert!(answered(&ForNow("closing".into()).into()));
+        assert!(leaving(&Denied("@agent.restarting".into()).into()));
+        assert!(!answered(&Denied("@agent.wrong_password".into()).into()));
+        assert!(!answered(&anyhow::anyhow!("the computer did not answer on the local network")));
+        assert_eq!(ForNow("text".into()).to_string(), "text", "the text as before");
     }
 
     #[test]

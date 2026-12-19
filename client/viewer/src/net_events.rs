@@ -778,6 +778,13 @@ impl App {
                 }
                 self.update_toolbar_state();
             }
+            NetEvent::NoSound => {
+                self.sound = None;
+                if let Some(toolbar) = &self.toolbar {
+                    toolbar.update("{soundAvailable:false}");
+                }
+                self.update_toolbar_state();
+            }
             NetEvent::ScreenLocked { locked, input } => {
                 info!(locked, input, "remote screen lock state");
                 crate::events::lock(locked);

@@ -12,7 +12,8 @@
 //! of the desktop, the small piece under it read back, drawn on and written again.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use nuvira_pointer as cursor;
@@ -95,6 +96,194 @@ pub fn displays() -> Result<Vec<Display>> {
     Ok(outputs()?.into_iter().map(|o| o.display).collect())
 }
 
+/// A D3D11 device on `adapter` as the capture wants it (video support for the
+/// NV12 conversion of the hardware encoder when the driver offers it), shared
+/// between threads (the encoder works on another one).
+fn create_device(adapter: &IDXGIAdapter) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let create = |flags| {
+        let (mut device, mut context) = (None, None);
+        unsafe {
+            D3D11CreateDevice(
+                adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                flags,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        }
+        .map(|()| (device, context))
+    };
+    let (device, context) = create(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT)
+        .or_else(|_| create(D3D11_CREATE_DEVICE_BGRA_SUPPORT))
+        .context("D3D11CreateDevice")?;
+    let device: ID3D11Device = device.ok_or_else(|| anyhow!("missing D3D11 device"))?;
+    let context: ID3D11DeviceContext = context.ok_or_else(|| anyhow!("missing D3D11 context"))?;
+    // The device is shared with the encoder, which works on another thread.
+    if let Ok(mt) = context.cast::<ID3D11Multithread>() {
+        let _ = unsafe { mt.SetMultithreadProtected(true) };
+    }
+    Ok((device, context))
+}
+
+fn adapter_luid(adapter: &IDXGIAdapter) -> Result<(u32, i32)> {
+    let desc = unsafe { adapter.GetDesc() }?;
+    Ok((desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart))
+}
+
+/// The device made by [`warm_device`], for the first capture on its adapter.
+static WARM_DEVICE: Handoff<WarmDevice> = Handoff::new();
+
+struct WarmDevice {
+    adapter: (u32, i32),
+    device: ID3D11Device,
+}
+
+// Handed from one thread to another, used by one at a time.
+unsafe impl Send for WarmDevice {}
+
+/// The longest the first capture waits for the device [`warm_device`] is making
+/// (as a session's encoder waits for the warm-up's encoder,
+/// `nuvira_codec::mf::PARKING_WAIT`). Making it took ~285 ms on PC-RTX; a
+/// session whose capture started meanwhile (a viewer on the local network back
+/// 210-280 ms after the agent started) made a device of its own, and its encoder
+/// then let the warm-up's whole session go and opened another one (5 of 9
+/// service restarts, 2026-12-19). Past it, the capture makes its own.
+const WARM_DEVICE_WAIT: Duration = Duration::from_millis(1200);
+
+/// A value made on one thread and taken once by another, which waits for it
+/// (bounded) while it is being made.
+struct Handoff<T> {
+    slot: Mutex<Slot<T>>,
+    made: Condvar,
+}
+
+enum Slot<T> {
+    Empty,
+    Making(Instant),
+    Made(T),
+}
+
+/// [`Handoff::making`] until [`Making::done`]: dropped before (an error, a
+/// panic), nothing was made.
+struct Making<'a, T>(&'a Handoff<T>);
+
+impl<T> Making<'_, T> {
+    fn done(self, value: T) {
+        self.0.set(Slot::Made(value));
+        std::mem::forget(self);
+    }
+}
+
+impl<T> Drop for Making<'_, T> {
+    fn drop(&mut self) {
+        self.0.set(Slot::Empty);
+    }
+}
+
+impl<T> Handoff<T> {
+    const fn new() -> Self {
+        Self { slot: Mutex::new(Slot::Empty), made: Condvar::new() }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Slot<T>> {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set(&self, slot: Slot<T>) {
+        *self.lock() = slot;
+        self.made.notify_all();
+    }
+
+    /// From now until the returned guard is done or dropped, [`Handoff::take`]
+    /// waits for the value.
+    fn making(&self) -> Making<'_, T> {
+        *self.lock() = Slot::Making(Instant::now());
+        Making(self)
+    }
+
+    /// The value, once, if `fits` it; while it is being made, waited for at
+    /// most `limit`. Also how long it waited and how long it had been in the
+    /// making then, if it waited.
+    fn take(&self, limit: Duration, fits: impl Fn(&T) -> bool) -> (Option<T>, Option<(Duration, Duration)>) {
+        let mut slot = self.lock();
+        let mut waited = None;
+        if let Slot::Making(since) = *slot {
+            let t = Instant::now();
+            slot = self
+                .made
+                .wait_timeout_while(slot, limit, |s| matches!(s, Slot::Making(_)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+            waited = Some((t.elapsed(), t.saturating_duration_since(since)));
+        }
+        match &*slot {
+            Slot::Made(value) if fits(value) => match std::mem::replace(&mut *slot, Slot::Empty) {
+                Slot::Made(value) => (Some(value), waited),
+                _ => unreachable!(),
+            },
+            _ => (None, waited),
+        }
+    }
+
+    /// The value is let go if nobody took it; whether it was still there.
+    fn release(&self) -> bool {
+        let mut slot = self.lock();
+        match *slot {
+            Slot::Made(_) => {
+                *slot = Slot::Empty;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A D3D11 device on the adapter of the primary screen, made before any
+/// capture, which the first DXGI capture on that adapter takes as its own
+/// instead of making one ([`release_warm_device`] lets it go); a capture that
+/// starts while it is being made waits for it ([`WARM_DEVICE_WAIT`]). The
+/// agent's encoder warm-up encodes on it (`nuvira_codec::warm_up_encoder`): its
+/// hardware session, device manager set, then serves the first session as it
+/// is. On an MFT given the capture's device only at the session's start, that
+/// step took 0.50-1.22 s at a Windows 11 sign-in (Lenovo, Quick Sync,
+/// 2026-12-18).
+pub fn warm_device() -> Result<ID3D11Device> {
+    let making = WARM_DEVICE.making();
+    let all = outputs()?;
+    let out = all.iter().find(|o| o.display.primary).or(all.first()).ok_or_else(|| anyhow!("no screen"))?;
+    let adapter: IDXGIAdapter = out.adapter.cast()?;
+    let (device, _) = create_device(&adapter)?;
+    let adapter = adapter_luid(&adapter)?;
+    making.done(WarmDevice { adapter, device: device.clone() });
+    Ok(device)
+}
+
+/// The device of [`warm_device`] is let go if no capture took it; whether it was
+/// still there.
+pub fn release_warm_device() -> bool {
+    WARM_DEVICE.release()
+}
+
+/// The device of [`warm_device`], once, for a capture on `adapter`; waited for
+/// while it is being made.
+fn take_warm_device(adapter: (u32, i32)) -> Option<ID3D11Device> {
+    let (warm, waited) = WARM_DEVICE.take(WARM_DEVICE_WAIT, |w| w.adapter == adapter);
+    if let Some((waited, since)) = waited {
+        let (ms, since_ms) = (waited.as_millis() as u64, since.as_millis() as u64);
+        match warm.is_some() {
+            true => info!(ms, since_ms, "waited for the device being made for the capture"),
+            false => {
+                info!(ms, since_ms, "waited for the device being made for the capture: not there, made here")
+            }
+        }
+    }
+    warm.map(|w| w.device)
+}
+
 pub struct DxgiCapturer {
     display: Display,
     device: ID3D11Device,
@@ -139,34 +328,19 @@ impl DxgiCapturer {
         // VIDEO_SUPPORT is needed by the video processor that converts to NV12 for the
         // hardware encoder; if the driver does not offer it, capture still works.
         let adapter: IDXGIAdapter = adapter.cast()?;
-        let create = |flags| {
-            let (mut device, mut context) = (None, None);
-            unsafe {
-                D3D11CreateDevice(
-                    &adapter,
-                    D3D_DRIVER_TYPE_UNKNOWN,
-                    HMODULE::default(),
-                    flags,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&mut device),
-                    None,
-                    Some(&mut context),
-                )
+        // The device the encoder's warm-up made for this adapter, if any.
+        let warm = adapter_luid(&adapter).ok().and_then(take_warm_device);
+        let (device, context) = match warm {
+            Some(device) => {
+                info!("capture on the device made beforehand for the encoder's warm-up");
+                let context = unsafe { device.GetImmediateContext() }?;
+                (device, context)
             }
-            .map(|()| (device, context))
+            None => create_device(&adapter)?,
         };
-        let (device, context) = create(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT)
-            .or_else(|_| create(D3D11_CREATE_DEVICE_BGRA_SUPPORT))
-            .context("D3D11CreateDevice")?;
-        let context: ID3D11DeviceContext = context.ok_or_else(|| anyhow!("missing D3D11 context"))?;
-        // The device is shared with the encoder, which works on another thread.
-        if let Ok(mt) = context.cast::<ID3D11Multithread>() {
-            let _ = unsafe { mt.SetMultithreadProtected(true) };
-        }
 
         let mut capturer = Self {
-            device: device.ok_or_else(|| anyhow!("missing D3D11 device"))?,
+            device,
             context,
             output: output.cast()?,
             duplication: None,
@@ -538,5 +712,81 @@ impl Capturer for DxgiCapturer {
             self.duplication = None;
         }
         Some(self.device.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A capture starting while the warm-up's device is being made waits for it
+    /// and takes it (PC-RTX 2026-12-19: one made its own instead); not at all
+    /// when nothing is being made, at most the limit, and never one that does
+    /// not fit; a device that failed to be made is not waited for.
+    #[test]
+    fn a_capture_waits_for_the_device_being_made() {
+        let handoff: Handoff<u32> = Handoff::new();
+        // Nothing made: no wait.
+        let t = Instant::now();
+        assert!(matches!(handoff.take(Duration::from_secs(5), |_| true), (None, None)));
+        assert!(t.elapsed() < Duration::from_millis(100));
+        assert!(!handoff.release());
+        std::thread::scope(|s| {
+            // Being made: waited for, then taken once.
+            let making = handoff.making();
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(80));
+                making.done(7);
+            });
+            let (taken, waited) = handoff.take(Duration::from_secs(5), |&v| v == 7);
+            assert_eq!(taken, Some(7));
+            let (waited, since) = waited.expect("waited");
+            assert!(waited >= Duration::from_millis(60) && waited < Duration::from_secs(5), "{waited:?}");
+            assert!(since <= Duration::from_millis(80), "{since:?}");
+            assert!(matches!(handoff.take(Duration::from_secs(5), |_| true), (None, None)), "once");
+            // Being made, then failing: the wait ends at once.
+            let making = handoff.making();
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                drop(making);
+            });
+            let t = Instant::now();
+            let (taken, waited) = handoff.take(Duration::from_secs(5), |_| true);
+            assert!(taken.is_none() && waited.is_some());
+            assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        });
+        // Made too slowly: the wait ends at the limit, the value stays for release.
+        let making = handoff.making();
+        let t = Instant::now();
+        let (taken, waited) = handoff.take(Duration::from_millis(80), |_| true);
+        assert!(taken.is_none() && waited.is_some());
+        assert!(t.elapsed() >= Duration::from_millis(70));
+        making.done(9);
+        // Made for another adapter: not taken, kept for release.
+        assert!(matches!(handoff.take(Duration::from_secs(5), |&v| v == 7), (None, None)));
+        assert!(handoff.release());
+        assert!(!handoff.release());
+    }
+
+    /// The device made beforehand is taken by a capture on its adapter, once,
+    /// also one started while it was being made. Needs a screen and a D3D11
+    /// device (none in a service's session 0).
+    #[test]
+    fn the_first_capture_takes_the_device_made_beforehand() {
+        let Ok(all) = outputs() else { return };
+        let Some(out) = all.iter().find(|o| o.display.primary).or(all.first()) else { return };
+        let Ok(adapter) = out.adapter.cast::<IDXGIAdapter>() else { return };
+        let luid = adapter_luid(&adapter).unwrap();
+        let made = std::thread::spawn(warm_device);
+        // Started while the device may still be made: waits for it.
+        let taken = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1));
+            take_warm_device(luid)
+        });
+        let Ok(device) = made.join().unwrap() else { return };
+        let taken = taken.join().unwrap().or_else(|| take_warm_device(luid)).expect("taken");
+        assert_eq!(taken.as_raw(), device.as_raw());
+        assert!(take_warm_device(luid).is_none(), "once");
+        assert!(!release_warm_device());
     }
 }

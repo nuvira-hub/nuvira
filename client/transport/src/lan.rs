@@ -102,6 +102,26 @@ pub async fn connect(identity: &Identity, addrs: &[SocketAddr], agent_key: Publi
 /// Called by [`Dialer::connect`] when the agent answers.
 pub type Heard = Arc<dyn Fn() + Send + Sync>;
 
+/// [`Dialer::connect`] failed because the agent refused the connection before
+/// its handshake (QUIC's CONNECTION_REFUSED): an agent that is leaving does that
+/// (`incoming.refuse()`), and the agent that comes next listens at the same
+/// place a moment later. The text is that of any other failure.
+#[derive(Debug)]
+pub struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the computer did not answer on the local network ({})", self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The other side refused the connection before its handshake ([`Refused`]).
+fn refused(e: &quinn::ConnectionError) -> bool {
+    matches!(e, quinn::ConnectionError::ConnectionClosed(c) if c.error_code == quinn::TransportErrorCode::CONNECTION_REFUSED)
+}
+
 /// The viewer's endpoint towards one agent key ([`connect`]), kept for several
 /// attempts at the same place: they go out from the same UDP socket (a new
 /// socket is a new flow for a firewall or an antivirus that looks at each one).
@@ -152,15 +172,18 @@ impl Dialer {
         let deadline = tokio::time::sleep(Duration::from_secs(5));
         tokio::pin!(deadline);
         let mut last = None;
+        let mut was_refused = false;
         loop {
             tokio::select! {
                 r = attempts.join_next() => match r {
                     Some(Ok(Ok(conn))) => return Ok(conn),
                     Some(Ok(Err((addr, e)))) => {
                         debug!(%addr, "no direct connection: {e}");
+                        was_refused |= refused(&e);
                         last = Some(format!("{addr}: {e}"));
                     }
                     Some(Err(e)) => debug!("attempt interrupted: {e}"),
+                    None if was_refused => return Err(Refused(last.unwrap_or_default()).into()),
                     None => bail!("the computer did not answer on the local network ({})", last.unwrap_or_default()),
                 },
                 () = &mut deadline => bail!("the computer did not answer on the local network within 5 s"),
@@ -701,5 +724,47 @@ mod tests {
         let (agent, viewer, other) = (identity("agent2"), identity("viewer2"), identity("other2"));
         // The announcement named another key: the TLS handshake fails.
         assert!(exchange(&agent, &viewer, *other.public_key(), secrets(), "k7m2xq9d").await.is_err());
+    }
+
+    /// An agent that refuses the connection before its handshake (one that is
+    /// leaving) is told apart from one that does not answer: [`Refused`].
+    #[tokio::test]
+    async fn a_refusal_before_the_handshake_is_told_apart() {
+        let (agent, viewer) = (identity("agent-refuses"), identity("viewer-refused"));
+        let endpoint = listener(&agent).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        // As the agent that is leaving (`lan::accept` there): every one refused.
+        let refusing = {
+            let endpoint = endpoint.clone();
+            tokio::spawn(async move {
+                while let Some(incoming) = endpoint.accept().await {
+                    incoming.refuse();
+                }
+            })
+        };
+        let addrs = [SocketAddr::from(([127, 0, 0, 1], port))];
+        // From one socket (`Dialer`), as the viewer dials a place: the first
+        // attempt of a new socket waited for QUIC's repetition (~1 s) on the
+        // NUC, as if its first datagram were held back (an antivirus looking at
+        // the new flow?); the next ones from it are refused at once.
+        let dialer = Dialer::new(&viewer, *agent.public_key()).unwrap();
+        let e = dialer.connect(&addrs, None).await.unwrap_err();
+        assert!(e.downcast_ref::<Refused>().is_some(), "{e:#}");
+        assert!(format!("{e:#}").starts_with("the computer did not answer on the local network"));
+        let t = std::time::Instant::now();
+        let e = dialer.connect(&addrs, None).await.unwrap_err();
+        assert!(e.downcast_ref::<Refused>().is_some(), "{e:#}");
+        assert!(t.elapsed() < Duration::from_millis(900), "the next one at once: {:?}", t.elapsed());
+        endpoint.close(0u32.into(), b"");
+        refusing.await.unwrap();
+        // Nobody listening there: not a refusal.
+        let silent = listener(&agent).unwrap();
+        let addrs = [silent.local_addr().map(|a| SocketAddr::from(([127, 0, 0, 1], a.port()))).unwrap()];
+        let dialer = Dialer::new(&viewer, *agent.public_key()).unwrap();
+        let e = tokio::time::timeout(Duration::from_secs(7), dialer.connect(&addrs, None))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(e.downcast_ref::<Refused>().is_none(), "{e:#}");
     }
 }

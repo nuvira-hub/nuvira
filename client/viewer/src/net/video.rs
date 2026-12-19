@@ -55,7 +55,7 @@ pub(super) async fn receive_datagram_video(
     frames: &std::sync::mpsc::SyncSender<(VideoFrame, u64)>,
     request_keyframe: &mpsc::UnboundedSender<()>,
     loss: &VideoLoss,
-    audio: Option<(&nuvira_audio::player::Player, &crate::recorder::AudioTap)>,
+    audio: Option<(&super::audio::LatePlayer, &crate::recorder::AudioTap)>,
     stats: Option<&crate::session_stats::ViewerStats>,
 ) -> Result<()> {
     use prost::Message;
@@ -77,6 +77,7 @@ pub(super) async fn receive_datagram_video(
         };
         if nuvira_audio::packet::is_audio(&packet) {
             if let Some((player, tap)) = audio
+                && let Some(player) = player.get()
                 && let Ok((seq, data)) = nuvira_audio::packet::decode(&packet)
             {
                 player.push(seq, data);

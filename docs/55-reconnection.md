@@ -412,6 +412,132 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   5)", Lenovo): the session now takes it once free (every 0.5 s for 20 s, then
   every 5 s, info lines), printing works in that session; other failures warn
   as before.
+- **After the real-machine runs of 2026-12-18 night** (LAB W10, Lenovo W11,
+  PC-RTX; build 61a943e):
+  (T) *The take-over at a sign-in.* On the Lenovo every PIN sign-in took the
+  warm-up's MFT, but giving it the capture's device (the device manager step)
+  took 0.50-1.22 s (0-10 ms on LAB, 0.1 s at the Lenovo's sign-in screen),
+  once 1.19 s more to start streaming; frozen picture 2.1-5.1 s. With GPU
+  input the warm-up now encodes on the device the first capture then takes
+  (`nuvira_capture::warm_device`, made on the primary screen's adapter, taken
+  once by the first DXGI capture there, let go with the warm-up after 30 s), so
+  its whole session is kept, device manager set (`mf::Kept::Session` with its
+  device): the session only reconfigures it (size, bitrate). A session on
+  another device (the capture made its own, another adapter) lets that
+  session go and opens its own; images from RAM then open their own too (an
+  MFT only activated is no longer left with a shared device). NUC:
+  `mf::tests::a_session_on_the_warm_up_device_takes_its_whole_session`
+  (`--ignored`). (F1) *Always wait for a warm-up under way.* A session's
+  encoder starting in the warm-up's first 0.3 s opened its own next to it: on
+  PC-RTX its ActivateObject failed once (0x8000FFFF) and twice two NVENC
+  sessions ran, the warm-up needing 115-150 ms more. It now waits for any
+  warm-up under way (at most 1.2 s), and the wait line says since when
+  (`since_ms`).
+  (L) *Leaving refusals on the local network.* A viewer that dialed the
+  agent that is leaving was refused before the handshake (QUIC
+  CONNECTION_REFUSED, `nuvira_transport::lan::Refused`) and its next attempt
+  came 1.4 s later. After such a refusal (or "@agent.restarting") the place is
+  dialed every 150 ms for 2 s (at most 16, the oldest unanswered attempt
+  replaced) instead of waiting for QUIC's repetition of a packet sent while
+  nobody listened there. Attempts the agent answered "not now" (busy, closing,
+  leaving) no longer use up the 10 silent dials (at most 20 such): a window
+  refused "previous session closing" dialed its 10 in 2.5 s, then nothing.
+  (S) *The server not reached.* Reconnecting on the local network first, the
+  window waited for an unreachable server's whole timeout (UDP 3 s, a new
+  socket 1 s, then the WebSocket) before its next attempt: tries there came
+  every 5-6 s (PC-RTX). Once the local network gave up, a server not reached
+  yet gets 2 s more, then the window tries again (1 s later, the local network
+  first); one reached is waited for. A window that never reached the computer
+  on the local network but was refused there "not now" keeps that place, so
+  its next attempt dials it at once next to the server.
+  (H) *2.8 s between the password and the Hello* (Lenovo LAN, once): the viewer
+  opened its sound output before sending its Hello (2.6 s that time on the
+  Linux viewer). The player now opens on a thread of its own during the
+  handshake; the Hello asks for the sound (`Hello.audio`) and, if no output
+  opened, the viewer sends `SetAudio { on: false }`. Logged when slow: the
+  viewer's "slow from the connection to the Hello" (printer and microphone
+  checks apart), the agent's "slow from the direct connection to the viewer's
+  control channel" (checks, exchange, channel).
+  (J) *Joined a session already ended.* A request accepted to join the
+  session in progress whose session ended before its viewer connected was
+  refused "previous session closing" (LAB, one more refusal and 2 s): it now
+  becomes a session of its own (`signalling::joins_nothing`).
+  (R) *Restart of the computer.* PC-RTX came back after a restart through the
+  permanent password, not the token: as decided (`SHUTTING_DOWN`, above): no
+  record is handed over across a restart, and a session let in by a temporary
+  password or a confirmation is told `reconnect: false` and closes.
+  Not tried on real machines yet.
+- **After PC-RTX round 4 (2026-12-19, build 551a534)**:
+  (D) *The device made beforehand.* The warm-up made the capture's device
+  (`nuvira_capture::warm_device`, ~285 ms there) before a session's encoder
+  waited for it: a viewer back on the local network 210-280 ms after the agent
+  started had its capture make a device of its own, and its encoder waited
+  ~73 ms for the warm-up, then let its session go (on another device) and
+  opened its own NVENC (5 of 9 LAN restarts). Now the device is made within the
+  warm-up (`nuvira_codec::warm_up_encoder` takes a function that makes it, after
+  `mf::Parking::start`), and a capture that starts while it is being made waits
+  for it (at most 1.2 s, as the encoder; `windows::Handoff`, logged "waited for
+  the device being made for the capture"). Tests: `windows::tests` (the wait,
+  its limit, a failure, another adapter; the real device on the primary
+  screen's adapter) and, on a hardware MFT,
+  `mf::tests::the_warm_up_device_is_made_while_sessions_wait_for_it`.
+  (Pace) With the network down the window's attempts on the local network come
+  every 5 s: that is `LAN_FIRST_WAIT`, by design (above, "Pace"), not the
+  unreachable server's timeout (it fails at about the same moment); within an
+  attempt the place is dialed again and searched, and every reconnection came
+  0.5-1.2 s after the network was back, mid-attempt. Shorter attempts would only
+  ask the server more often: left as it is.
+  (Refused) The 150 ms redial after a refusal by the leaving agent was not seen:
+  the leaving agent lets its port go ~90 ms after its sessions' closes went out
+  (the viewer's own one first), before the viewer's dial 300 ms later, which then
+  waits for the next agent there. It is reached when the port is still held (another
+  session still closing, a dial within those ~90 ms): covered by
+  `lan::tests::the_port_is_let_go_as_soon_as_the_sessions_are_gone` (the real
+  `accept` refuses, the dial says `lan::Refused`) and the viewer's
+  `a_leaving_agent_is_dialed_again_at_once`.
+- **After the speed1 round (LAB, Lenovo, Linux viewer; 2026-12-19, build 551a534)**:
+  (Stall) A session's encoder that waited for a warm-up still in progress and
+  took its session over got MF_E_NOTACCEPTING (0xC00D36B5) at once, then at the
+  next burst of pictures (the desktop changing at a sign-in) every picture was
+  refused: frozen 10.9 and 10.1 s on LAB, 4.4 s on the Lenovo. The warm-up was
+  kept right after its picture came out; the MFT's next request came ~1.4 ms
+  later (NUC Quick Sync), after the session had stopped the stream to
+  reconfigure it and emptied the events, and was counted as a request of the
+  new stream. A refused picture returned before the MFT's outputs were read, so
+  the MFT asked for nothing more. A warm-up finished earlier had that request in
+  the channel already, emptied with the rest (take-overs in 2-13 ms, never
+  affected). Now the warm-up's session is kept only once the MFT's next request
+  is counted (`mf::park_warm`, at most 200 ms), and a picture refused with
+  MF_E_NOTACCEPTING clears the count, reads the events (outputs included) until
+  the MFT's next request and is given again (3 times at most, then a new
+  session). Test on a hardware MFT:
+  `mf::tests::a_session_that_waited_for_the_warm_up_encodes_bursts` (NUC: 103-121
+  of 123 frames refused in 6 of 6 rounds before, none after).
+  (RAM) At the agent's restarts the capture gave images in RAM while the warm-up
+  ran on the GPU's device: the session's encoder waited 0.3-1.1 s for it, could
+  not use its session, let it go ("on another device") and opened its own MFT.
+  A session's encoder from RAM now says so while it waits, and the warm-up then
+  keeps an MFT only activated, which it takes (NUC: first picture 0.32-0.46 s
+  after it started waiting, its own MFT took 0.48-1.0 s after the wait); the log
+  says "images from RAM" when that is why a warm-up's session is let go.
+  (Sound) The Linux viewer's session started only once its audio output was
+  open, 1 s after the agent's answer ("connected" 00:38:03.563, "audio
+  playback started" 04.552, the window's "connected again" 04.553). The
+  session now starts at once and plays the sound from when the player is open;
+  without one the computer is asked not to send it, and the window hides the
+  sound button (`NetEvent::NoSound`).
+  (Port) On the Lenovo the next agent took the usual port 0.3-2.3 s after the
+  leaving agent let it go, only with a session on the local network (0.02-0.07 s
+  through the server; LAB 0.04-0.10 s). Not the retry (every 100 ms): a quinn
+  0.11 connection keeps its own reference to the endpoint's socket until its
+  last handle is dropped, so the port stays bound until the leaving agent's
+  session has finished closing (checked with a test: bound while the agent's
+  `Connection` is held after `wait_idle` and the endpoint's drop, free once it is
+  dropped). Not changed: the session would have to drop its connection before
+  the rest of its end, or the listener use a socket that can be closed under
+  its connections.
+  (Pace) The viewer's attempts on the local network with the server unreachable
+  stay every 5 s (`LAN_FIRST_WAIT`, by design, above).
 - **The web client** (NuviraHub Pro) does the same since 2026-12-04: token kept
   in its WebAssembly, its own 10 s watch, attempts every 2 s for 2 minutes, the
   notice in the page ([28-web-client.md](28-web-client.md)).
