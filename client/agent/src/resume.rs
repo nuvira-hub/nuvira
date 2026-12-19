@@ -236,7 +236,9 @@ impl Resumes {
         }
         let Some(entry) = Self::taken_over(dir, now, wall).slot.into_inner().ok().flatten() else { return };
         let mut slot = self.slot.lock().expect("resume");
-        if slot.as_ref().is_none_or(|e| e.lost.is_some()) {
+        // Not over a lost session being reopened here right now: its session
+        // would no longer find it to spend or give back.
+        if slot.as_ref().is_none_or(|e| e.lost.is_some() && e.reopening.is_none()) {
             *slot = Some(entry);
         }
     }
@@ -325,14 +327,16 @@ impl Resumes {
         if !crate::same_secret(&token_hash(token), &entry.token_hash) {
             return Err(Refused::Unknown);
         }
-        if entry.reopening.is_some() {
-            return Err(Refused::Reopening);
-        }
-        let Some((at, off)) = entry.lost else { return Err(Refused::NotLost) };
-        if now.saturating_duration_since(at) >= RESUME_VALID {
+        // Expired first: a reopen that never ended (its session task gone
+        // without `after_session`) does not keep the record forever.
+        if entry.lost.is_some_and(|(at, _)| now.saturating_duration_since(at) >= RESUME_VALID) {
             *slot = None;
             return Err(Refused::Expired);
         }
+        if entry.reopening.is_some() {
+            return Err(Refused::Reopening);
+        }
+        let Some((_, off)) = entry.lost else { return Err(Refused::NotLost) };
         let same_key = viewer_key.is_some_and(|k| {
             crate::same_secret(&nuvira_secret::hex(k), &nuvira_secret::hex(&entry.viewer_key))
         });
@@ -692,6 +696,37 @@ mod tests {
         assert!(!dir.join(HANDOVER_FILE).exists(), "read once");
         assert!(next.take("111", Some(&KEY), &token, "s2", Instant::now()).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record handed over while a lost session is being reopened here does not
+    /// replace it: that session still spends it or gives it back.
+    #[test]
+    fn not_adopted_over_a_reopen_in_progress() {
+        let dir = handover_dir("adopt-reopening");
+        let other = Resumes::default();
+        let (_other_token, _other_switches) = issued(&other);
+        let (t0, wall) = (Instant::now(), SystemTime::now());
+        assert!(other.lost_now(t0));
+        assert!(other.hand_over(&dir, t0, wall));
+        let r = Resumes::default();
+        let (token, _switches) = issued(&r);
+        assert!(r.lost_now(t0));
+        assert!(r.take("111", Some(&KEY), &token, "s2", t0).is_ok());
+        r.adopt(&dir, Instant::now(), wall);
+        assert!(r.gave_back("s2"), "the reopen in progress was kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reopen that never ended does not hold the record past two minutes.
+    #[test]
+    fn a_reopen_that_never_ended_expires() {
+        let r = Resumes::default();
+        let (token, _switches) = issued(&r);
+        let t0 = Instant::now();
+        assert!(r.lost_now(t0));
+        assert!(r.take("111", Some(&KEY), &token, "s2", t0).is_ok());
+        assert_eq!(r.take("111", Some(&KEY), &token, "s3", t0 + RESUME_VALID), Err(Refused::Expired));
+        assert!(!r.still_running("111"));
     }
 
     /// The agent leaves while the session is still open: handed over at once,

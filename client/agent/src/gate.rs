@@ -1307,6 +1307,17 @@ pub(crate) mod gate_characterisation {
         let g = gate_as("lan-3");
         assert_eq!(g.authorize(&with(&token), None).await, Err(resume::RECONNECT_EXPIRED.into()));
         end(g, Ok(()));
+        // Ended by the person at the computer (or refused by the rules, or closed
+        // by the viewer) before its picture: that end is final, nothing given back.
+        let (_switches, off) = switches::channel();
+        let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off);
+        assert!(f.ctx.resume.ended("lan-0", true, Instant::now()));
+        let g = gate_as("lan-7");
+        assert_eq!(g.authorize(&with(&token), None).await, Ok(()));
+        end(g, Ok(()));
+        let g = gate_as("lan-8");
+        assert_eq!(g.authorize(&with(&token), None).await, Err(resume::RECONNECT_EXPIRED.into()));
+        end(g, Ok(()));
         // Given back once only.
         let (_switches, off) = switches::channel();
         let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off);
