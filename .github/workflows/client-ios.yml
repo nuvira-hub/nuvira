@@ -72,7 +72,7 @@ jobs:
           # The extension's Info.plist must say what it is (App Store Connect refuses it otherwise).
           appex=$(find ~/Library/Developer/Xcode/DerivedData -path '*Release-iphoneos/NuviraHub.app/PlugIns/NuviraHubBroadcast.appex' -type d | head -n 1)
           plutil -p "$appex/Info.plist"
-          test "$(plutil -extract NSExtension.NSExtensionAttributes.RPBroadcastProcessMode raw "$appex/Info.plist")" = RPBroadcastProcessModeSampleBuffer
+          test "$(plutil -extract NSExtension.RPBroadcastProcessMode raw "$appex/Info.plist")" = RPBroadcastProcessModeSampleBuffer
           test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$appex/Info.plist")" = com.apple.broadcast-services-upload
           # The extension's own binary: what counts against its memory limit.
           find build -name NuviraHubBroadcast -type f -path '*iphoneos*' -exec ls -l {} \; || true
