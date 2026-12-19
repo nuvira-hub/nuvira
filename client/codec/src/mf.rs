@@ -44,6 +44,12 @@ use crate::{
 const OUTPUT_TIMEOUT: Duration = Duration::from_millis(100);
 /// Maximum wait for the encoder to accept a new frame.
 const INPUT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Times a picture refused with MF_E_NOTACCEPTING is given again, at the MFT's
+/// next requests, before its session is closed and a new one opened.
+const NOT_ACCEPTING_RETRIES: u32 = 3;
+/// The longest the warm-up's session waits for the MFT's next request before
+/// being kept ([`park_warm`]).
+const PARK_IDLE_WAIT: Duration = Duration::from_millis(200);
 
 /// Areas tried, in order, when a picture is refused again after a side step
 /// ([`SIDE_STEPS`]): the limit's area goes to the first of these smaller than the
@@ -725,6 +731,18 @@ unsafe impl Send for Warm {}
 /// Keeps what `encoder` started for the next encoder of this process (see
 /// [`WARM`]): its session, or, with GPU input, another MFT activated.
 pub(crate) fn park_warm(mut encoder: MfEncoder) -> Result<()> {
+    // A session kept is kept idle: its picture out and the MFT's next request
+    // counted, 1.4 ms after the picture on the NUC's Quick Sync. Kept before
+    // that request came, a session taking it over at once (one that waited for
+    // the warm-up) stopped its stream first and counted the request later as
+    // one of its own stream (see `encode_sample`, MF_E_NOTACCEPTING).
+    if encoder.device.is_none() || encoder.shared_device {
+        match encoder.wait_ready(PARK_IDLE_WAIT) {
+            Ok(true) => {}
+            Ok(false) => info!("the warm-up's hardware encoder asked for no picture before being kept"),
+            Err(e) => info!("the warm-up's hardware encoder before being kept: {e:#}"),
+        }
+    }
     let kept = match (&encoder.device, encoder.shared_device) {
         (None, _) => Kept::Session {
             session: Box::new(encoder.session.take().ok_or_else(|| anyhow!("no session"))?),
@@ -1159,7 +1177,48 @@ impl MfEncoder {
         let sample = make_sample(session, time)?;
         let converted = t_convert.elapsed();
         let t_encode = Instant::now();
-        unsafe { session.transform.ProcessInput(0, &sample, 0) }.context("ProcessInput")?;
+        // A request counted that the MFT does not have (MF_E_NOTACCEPTING): one
+        // of the stream stopped by `reconfigure` that reached the events
+        // thread after it had emptied the channel. Quick Sync queues one ~10 ms
+        // after its stream is stopped, so a session that took over a warm-up
+        // still busy with its picture counted it (LAB, Lenovo 2026-12-19; NUC
+        // test: 1 in 1 such take-overs): the next picture was refused, and as a
+        // refusal returned before the MFT's outputs were read it went on asking
+        // for none, every picture refused for 4-11 s. The count is cleared and
+        // the picture given again at the MFT's next request, its outputs read
+        // meanwhile.
+        let mut refused = 0;
+        loop {
+            match unsafe { session.transform.ProcessInput(0, &sample, 0) } {
+                Ok(()) => break,
+                Err(e) if e.code() == MF_E_NOTACCEPTING && refused < NOT_ACCEPTING_RETRIES => {
+                    refused += 1;
+                    session.need_input = 0;
+                    let deadline = Instant::now() + INPUT_TIMEOUT;
+                    while session.need_input == 0 {
+                        match session.events.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        {
+                            Ok(event) => session.handle(event, &mut self.outputs)?,
+                            Err(RecvTimeoutError::Timeout) => break,
+                            Err(RecvTimeoutError::Disconnected) => bail!("encoder closed"),
+                        }
+                    }
+                }
+                Err(e) => {
+                    if e.code() == MF_E_NOTACCEPTING {
+                        // Still refused: a session of its own from the next picture.
+                        self.session = None;
+                    }
+                    return Err(e).context("ProcessInput");
+                }
+            }
+        }
+        if refused > 0 {
+            info!(
+                refused,
+                "the hardware encoder refused a picture it had asked for: given again at its next request"
+            );
+        }
         session.need_input -= 1;
         session.ltr_tags.push_back(tag);
 
@@ -1951,6 +2010,127 @@ mod tests {
             }
             drop(warm);
         }
+    }
+
+    /// Encodes `frames` frames as the capture pipeline does: waits until the
+    /// encoder asks for one (`wait_ready`, 100 ms), then gives it a picture at
+    /// once (two in turn, a changing desktop), as fast as it takes them: GPU
+    /// textures of `device`, or images from RAM. The errors met, and the
+    /// pictures out.
+    fn burst_like_the_pipeline(
+        enc: &mut MfEncoder,
+        device: Option<&ID3D11Device>,
+        (w, h): (u32, u32),
+        frames: u32,
+    ) -> (Vec<String>, u32) {
+        let data: Vec<Vec<u8>> =
+            (0..2u32).map(|k| (0..w * h * 4).map(|i| ((i + k * 97) % 251) as u8).collect()).collect();
+        let textures: Vec<GpuTexture> = device
+            .map(|device| {
+                data.iter().map(|d| GpuTexture(crate::gpu::upload_bgra(device, w, h, d).unwrap())).collect()
+            })
+            .unwrap_or_default();
+        let (mut errors, mut out) = (Vec::new(), 0);
+        for i in 0..frames {
+            match enc.wait_ready(Duration::from_millis(100)) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => panic!("encoder not available: {e:#}"),
+            }
+            let k = i as usize % 2;
+            let encoded = match device {
+                Some(_) => enc.encode_texture(&textures[k], (w, h), (w, h), i == 0),
+                None => {
+                    let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &data[k] };
+                    enc.encode(&image, i == 0)
+                }
+            };
+            match encoded {
+                Ok(Some(_)) => out += 1,
+                Ok(None) => {}
+                Err(e) => errors.push(format!("{e:#}")),
+            }
+        }
+        (errors, out)
+    }
+
+    /// LAB and the Lenovo (2026-12-19): a session's encoder that waited for a
+    /// warm-up still in progress and then took its session over got
+    /// MF_E_NOTACCEPTING (0xC00D36B5) at once, and at the next burst of
+    /// pictures (the desktop changing at a sign-in) failed every frame for
+    /// 4-11 s: the MFT's request after the warm-up's picture came ~1.4 ms after
+    /// it was kept, after the take-over had stopped its stream, and was counted
+    /// as one of the new stream (NUC Quick Sync: 103-121 of 123 frames refused
+    /// in 6 of 6 rounds before the fix). Here the session starts 30 ms and
+    /// 150 ms into the warm-up (GPU textures on the capture's device, and images
+    /// from RAM), waits for it, takes it over and encodes bursts of changing
+    /// pictures as the pipeline does: no error, a picture for nearly every
+    /// frame. Then a request counted that the MFT does not have (as before the
+    /// fix): refused once, given again at the MFT's next request, no error.
+    /// Needs a hardware MFT: `--ignored`.
+    #[test]
+    #[ignore]
+    fn a_session_that_waited_for_the_warm_up_encodes_bursts() {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_test_writer()
+            .try_init();
+        let settings = EncoderSettings { max_fps: 60, ..EncoderSettings::default() };
+        let (w, h) = (1366, 768);
+        let device = crate::gpu::create_device().expect("D3D11 device");
+        let mut failed = Vec::new();
+        for round in 0..8u64 {
+            let delay = Duration::from_millis(if round % 2 == 0 { 30 } else { 150 });
+            let gpu = round < 4;
+            let (plan, shared) = match gpu {
+                true => (crate::EncoderPlan::HardwareGpu, Some(GpuDevice(device.clone()))),
+                false => (crate::EncoderPlan::Hardware, None),
+            };
+            let warming = std::thread::spawn(move || {
+                let mut warm = crate::select::warm_up(plan, settings, shared).expect("warm-up");
+                warm.hand_over();
+                warm
+            });
+            std::thread::sleep(delay);
+            let mut enc = match gpu {
+                true => MfEncoder::with_device(settings, GpuDevice(device.clone())).unwrap(),
+                false => MfEncoder::new(settings).unwrap(),
+            };
+            let on = gpu.then_some(&device);
+            let t = Instant::now();
+            let (mut errors, mut out) = burst_like_the_pipeline(&mut enc, on, (w, h), 3);
+            let first = t.elapsed();
+            let warm = warming.join().unwrap();
+            assert!(WARM.lock().unwrap().is_none(), "round {round}: taken over by the session");
+            // A pause (the desktop still), then bursts (it changes); before
+            // the last one a request counted that the MFT does not have.
+            for burst in 0..3 {
+                std::thread::sleep(Duration::from_millis(400));
+                if burst == 2 {
+                    enc.session.as_mut().expect("a session").need_input += 2;
+                }
+                let (e, o) = burst_like_the_pipeline(&mut enc, on, (w, h), 40);
+                errors.extend(e);
+                out += o;
+            }
+            eprintln!(
+                "round {round}, {} session {delay:?} into the warm-up: first 3 frames in {first:?}, {out} pictures out of 123, {} errors",
+                if gpu { "GPU" } else { "RAM" },
+                errors.len()
+            );
+            assert!(enc.fallback.is_none());
+            if !errors.is_empty() || out < 100 {
+                failed.push(format!(
+                    "round {round}: {} errors ({:?}), {out} pictures",
+                    errors.len(),
+                    errors.first()
+                ));
+            }
+            drop(enc);
+            drop(warm);
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
     }
 
     /// The step-down after a size refusal on a real MFT: NVIDIA's takes at most 4096
