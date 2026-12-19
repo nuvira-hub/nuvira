@@ -40,9 +40,30 @@ pub(crate) struct Com(bool);
 impl Com {
     pub(crate) fn init() -> Self {
         use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        keep_mta();
         // S_FALSE (already initialised) also needs the matching uninitialise.
         Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
     }
+}
+
+/// Keeps the process's multithreaded apartment for the life of the process.
+/// The installed packages are read with WinRT on a thread that did not
+/// initialise COM (the implicit MTA, which holds no reference to it); when the
+/// last thread that did (the disks' or the updates' read, at the same time
+/// at the first inventory) uninitialised, COM tore the apartment down and
+/// unloaded Windows.ApplicationModel.dll under the packages' read: the agent
+/// crashed (c0000005 in "Windows.ApplicationModel.dll_unloaded", LAB
+/// 2026-12-19, once in about 21 first starts).
+#[cfg(windows)]
+pub(crate) fn keep_mta() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: no arguments; the cookie is never given back, on purpose.
+        match unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
+            Ok(cookie) => std::mem::forget(cookie),
+            Err(e) => tracing::debug!("diagnostics: the apartment is not kept: {e}"),
+        }
+    });
 }
 
 #[cfg(windows)]

@@ -277,6 +277,9 @@ mod msix {
     }
 
     fn read() -> windows::core::Result<Vec<SoftwareItem>> {
+        // WinRT on this thread without COM initialised: the apartment must
+        // outlive the read (see `keep_mta`).
+        crate::timed::keep_mta();
         let manager = PackageManager::new()?;
         // Every user's (needs an administrator: the Windows service), else
         // the agent's own user's.
