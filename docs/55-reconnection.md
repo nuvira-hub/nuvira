@@ -495,6 +495,49 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   `lan::tests::the_port_is_let_go_as_soon_as_the_sessions_are_gone` (the real
   `accept` refuses, the dial says `lan::Refused`) and the viewer's
   `a_leaving_agent_is_dialed_again_at_once`.
+- **After the speed1 round (LAB, Lenovo, Linux viewer; 2026-12-19, build 551a534)**:
+  (Stall) A session's encoder that waited for a warm-up still in progress and
+  took its session over got MF_E_NOTACCEPTING (0xC00D36B5) at once, then at the
+  next burst of pictures (the desktop changing at a sign-in) every picture was
+  refused: frozen 10.9 and 10.1 s on LAB, 4.4 s on the Lenovo. The warm-up was
+  kept right after its picture came out; the MFT's next request came ~1.4 ms
+  later (NUC Quick Sync), after the session had stopped the stream to
+  reconfigure it and emptied the events, and was counted as a request of the
+  new stream. A refused picture returned before the MFT's outputs were read, so
+  the MFT asked for nothing more. A warm-up finished earlier had that request in
+  the channel already, emptied with the rest (take-overs in 2-13 ms, never
+  affected). Now the warm-up's session is kept only once the MFT's next request
+  is counted (`mf::park_warm`, at most 200 ms), and a picture refused with
+  MF_E_NOTACCEPTING clears the count, reads the events (outputs included) until
+  the MFT's next request and is given again (3 times at most, then a new
+  session). Test on a hardware MFT:
+  `mf::tests::a_session_that_waited_for_the_warm_up_encodes_bursts` (NUC: 103-121
+  of 123 frames refused in 6 of 6 rounds before, none after).
+  (RAM) At the agent's restarts the capture gave images in RAM while the warm-up
+  ran on the GPU's device: the session's encoder waited 0.3-1.1 s for it, could
+  not use its session, let it go ("on another device") and opened its own MFT.
+  A session's encoder from RAM now says so while it waits, and the warm-up then
+  keeps an MFT only activated, which it takes (NUC: first picture 0.32-0.46 s
+  after it started waiting, its own MFT took 0.48-1.0 s after the wait); the log
+  says "images from RAM" when that is why a warm-up's session is let go.
+  (Sound) The Linux viewer's session started only once its audio output was
+  open, 1 s after the agent's answer ("connected" 00:38:03.563, "audio
+  playback started" 04.552, the window's "connected again" 04.553). The
+  session now starts at once and plays the sound from when the player is open;
+  without one the computer is asked not to send it, and the window hides the
+  sound button (`NetEvent::NoSound`).
+  (Port) On the Lenovo the next agent took the usual port 0.3-2.3 s after the
+  leaving agent let it go, only with a session on the local network (0.02-0.07 s
+  through the server; LAB 0.04-0.10 s). Not the retry (every 100 ms): a quinn
+  0.11 connection keeps its own reference to the endpoint's socket until its
+  last handle is dropped, so the port stays bound until the leaving agent's
+  session has finished closing (checked with a test: bound while the agent's
+  `Connection` is held after `wait_idle` and the endpoint's drop, free once it is
+  dropped). Not changed: the session would have to drop its connection before
+  the rest of its end, or the listener use a socket that can be closed under
+  its connections.
+  (Pace) The viewer's attempts on the local network with the server unreachable
+  stay every 5 s (`LAN_FIRST_WAIT`, by design, above).
 - **The web client** (NuviraHub Pro) does the same since 2026-12-04: token kept
   in its WebAssembly, its own 10 s watch, attempts every 2 s for 2 minutes, the
   notice in the page ([28-web-client.md](28-web-client.md)).
