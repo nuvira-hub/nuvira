@@ -59,6 +59,7 @@ android {
         getByName("main") {
             jniLibs.directories.add("build/rust/jniLibs")
             assets.directories.add("build/generated/nuvira/assets")
+            res.directories.add("build/generated/nuvira/res")
         }
     }
 
@@ -72,6 +73,34 @@ android {
 val copyLocales by tasks.registering(Sync::class) {
     from(rootDir.resolve("../../client/i18n/locales"))
     into(layout.buildDirectory.dir("generated/nuvira/assets/locales"))
+}
+
+// The few texts Android itself shows (the accessibility service's description in the
+// system settings) as string resources, from the same locale files.
+val androidStrings = mapOf("accessibility_description" to "mobile.accessibility_description")
+val localeStrings by tasks.registering {
+    val source = rootDir.resolve("../../client/i18n/locales")
+    val out = layout.buildDirectory.dir("generated/nuvira/res").get().asFile
+    inputs.dir(source)
+    outputs.dir(out)
+    doLast {
+        fun escape(text: String) = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace("\\", "\\\\").replace("'", "\\'").replace("\"", "\\\"")
+        for (lang in listOf("en", "it", "fr", "de", "es")) {
+            @Suppress("UNCHECKED_CAST")
+            val table = groovy.json.JsonSlurper().parse(source.resolve("$lang.json")) as Map<String, Any?>
+            val dir = out.resolve(if (lang == "en") "values" else "values-$lang")
+            dir.mkdirs()
+            val lines = androidStrings.map { (name, key) ->
+                val text = table[key] as? String ?: error("$lang.json: $key missing")
+                "    <string name=\"$name\">${escape(text)}</string>"
+            }
+            dir.resolve("strings.xml").writeText(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Generated from client/i18n/locales. -->\n<resources>\n" +
+                    lines.joinToString("\n") + "\n</resources>\n",
+            )
+        }
+    }
 }
 
 // The Rust core (client/mobile) as libnuvira_mobile.so for each ABI: arm64-v8a for
@@ -93,7 +122,7 @@ val buildRust by tasks.registering(Exec::class) {
 }
 
 tasks.named("preBuild") {
-    dependsOn(copyLocales, buildRust)
+    dependsOn(copyLocales, localeStrings, buildRust)
 }
 
 dependencies {

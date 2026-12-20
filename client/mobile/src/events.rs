@@ -23,6 +23,18 @@ pub enum Event {
     Chat { text: String },
     /// Too many wrong passwords: no more connections until sharing starts again.
     Locked,
+    /// The technician's pointer at `x`, `y` (0 to 1 across the screen sent).
+    /// This and the events below only while the phone may be controlled
+    /// ([`crate::share::Share::set_control`], Android).
+    Pointer { x: f32, y: f32 },
+    /// A mouse button (1 left, 2 right, 3 middle, as `nuvira.v1.Button`).
+    Button { button: i32, down: bool },
+    /// The wheel, in units of 120 per notch (positive: up, right).
+    Wheel { dx: i32, dy: i32 },
+    /// A key by its W3C code ("Enter", "Backspace", "Escape", "KeyA"...).
+    Key { code: String, down: bool },
+    /// Characters typed (viewers send them to agents with `Hello.text`).
+    Text { text: String },
 }
 
 /// The C callback and its context pointer, as the Swift side gave them.
@@ -70,5 +82,9 @@ mod tests {
         assert_eq!(serde_json::to_string(&Event::Keyframe).unwrap(), r#"{"type":"keyframe"}"#);
         let json = serde_json::to_string(&Event::Connected { viewer: "PC".into(), direct: true }).unwrap();
         assert_eq!(json, r#"{"type":"connected","viewer":"PC","direct":true}"#);
+        let json = serde_json::to_string(&Event::Pointer { x: 0.5, y: 0.25 }).unwrap();
+        assert_eq!(json, r#"{"type":"pointer","x":0.5,"y":0.25}"#);
+        let json = serde_json::to_string(&Event::Key { code: "Escape".into(), down: true }).unwrap();
+        assert_eq!(json, r#"{"type":"key","code":"Escape","down":true}"#);
     }
 }

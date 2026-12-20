@@ -800,6 +800,11 @@ struct App {
     remote_mac: bool,
     /// The controlled computer runs Windows: AltGr needs no [`AltGrFix`] there.
     remote_windows: bool,
+    /// The controlled device is a phone that takes characters (see
+    /// [`App::typed_as_text`](window_events)).
+    remote_phone: bool,
+    /// Keys whose press went to the phone as text: their release is not sent.
+    typed_keys: HashSet<String>,
     /// The agent can do Ctrl+Alt+Del (a Windows agent started by NuviraHub's service).
     secure_attention: bool,
     /// Windows towards a Mac or Linux: when the left Ctrl went down, and whether it was

@@ -53,6 +53,7 @@ impl App {
                 secure_attention,
                 remote_mac,
                 remote_windows,
+                remote_phone,
                 privacy,
                 terminal,
                 tunnel,
@@ -102,6 +103,8 @@ impl App {
                 }
                 self.remote_mac = remote_mac;
                 self.remote_windows = remote_windows;
+                self.remote_phone = remote_phone;
+                self.typed_keys.clear();
                 self.secure_attention = secure_attention;
                 self.lock.available = lock_on_end;
                 self.lock.on = false;

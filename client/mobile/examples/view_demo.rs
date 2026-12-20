@@ -5,7 +5,10 @@
 //!
 //! `cargo run --release -p nuvira-mobile --example view_demo -- SERVER ID PASSWORD [SECONDS] [--snapshot FILE.pgm] [--type TEXT] [--move]`
 //! (SERVER empty: the public server; `--snapshot`: the last picture's brightness;
-//! `--type`: a click in the middle, then text typed, after 3 s; `--move`: the pointer drawn in a circle).
+//! `--type`: a click in the middle, then text typed, after 3 s; `--move`: the pointer drawn in a circle;
+//! `--script 'STEP; STEP...'`: after the first picture, one step after the other (positions 0 to 1):
+//! `wait S`, `move X Y`, `tap X Y`, `hold X Y MS`, `drag X1 Y1 X2 Y2 MS`, `right`, `middle`, `wheel DY`,
+//! `key CODE`, `text TEXT`, `chat TEXT`, `snap FILE.pgm` (the picture now). For the Android app's control.
 //! Set NUVIRA_DATA_DIR to a folder of its own (the viewer's key goes there).
 
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -76,7 +79,7 @@ fn main() {
         for a in &args {
             if skip {
                 skip = false;
-            } else if a == "--snapshot" || a == "--type" {
+            } else if a == "--snapshot" || a == "--type" || a == "--script" {
                 skip = true;
             } else if !a.starts_with("--") {
                 out.push(a);
@@ -111,6 +114,15 @@ fn main() {
     };
     assert!(!view.is_null());
     let started = Instant::now();
+    if let Some(script) = flag("--script") {
+        while DECODED.load(Ordering::Relaxed) == 0 && started.elapsed() < Duration::from_secs(seconds) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for step in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            // SAFETY: the view is running.
+            unsafe { run_step(view, step) };
+        }
+    }
     let mut typed = false;
     while started.elapsed() < Duration::from_secs(seconds) {
         std::thread::sleep(Duration::from_millis(50));
@@ -149,5 +161,69 @@ fn main() {
         out.extend_from_slice(&y[..(w * h) as usize]);
         std::fs::write(&path, out).expect("snapshot");
         println!("snapshot {path} ({w}x{h})");
+    }
+}
+
+/// One step of `--script`.
+unsafe fn run_step(view: *mut NuviraView, step: &str) {
+    let (name, rest) = step.split_once(' ').unwrap_or((step, ""));
+    let n: Vec<f32> = rest.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+    let pause = |ms: f32| std::thread::sleep(Duration::from_millis(ms as u64));
+    println!("step {step}");
+    // SAFETY: the view is running (caller).
+    unsafe {
+        match (name, n.as_slice()) {
+            ("wait", [s]) => pause(s * 1000.0),
+            ("move", [x, y]) => nuvira_view_mouse_move(view, *x, *y),
+            ("tap", [x, y]) => {
+                nuvira_view_mouse_move(view, *x, *y);
+                nuvira_view_mouse_button(view, 1, true);
+                pause(60.0);
+                nuvira_view_mouse_button(view, 1, false);
+            }
+            ("hold", [x, y, ms]) => {
+                nuvira_view_mouse_move(view, *x, *y);
+                nuvira_view_mouse_button(view, 1, true);
+                pause(*ms);
+                nuvira_view_mouse_button(view, 1, false);
+            }
+            ("drag", [x1, y1, x2, y2, ms]) => {
+                nuvira_view_mouse_move(view, *x1, *y1);
+                nuvira_view_mouse_button(view, 1, true);
+                for i in 1..=20 {
+                    pause(ms / 20.0);
+                    let f = i as f32 / 20.0;
+                    nuvira_view_mouse_move(view, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f);
+                }
+                nuvira_view_mouse_button(view, 1, false);
+            }
+            ("down", [x, y]) => {
+                nuvira_view_mouse_move(view, *x, *y);
+                nuvira_view_mouse_button(view, 1, true);
+            }
+            ("up", []) => nuvira_view_mouse_button(view, 1, false),
+            ("right" | "middle", []) => {
+                let button = if name == "right" { 2 } else { 3 };
+                nuvira_view_mouse_button(view, button, true);
+                nuvira_view_mouse_button(view, button, false);
+            }
+            ("wheel", [dy]) => nuvira_view_wheel(view, 0, *dy as i32),
+            ("key", _) => {
+                let code = CString::new(rest.trim()).unwrap();
+                nuvira_view_key(view, code.as_ptr(), true);
+                nuvira_view_key(view, code.as_ptr(), false);
+            }
+            ("text", _) => nuvira_view_text(view, CString::new(rest).unwrap().as_ptr()),
+            ("chat", _) => nuvira_view_chat(view, CString::new(rest).unwrap().as_ptr()),
+            ("snap", _) => {
+                if let Some((w, h, y)) = LAST.lock().unwrap().clone() {
+                    let mut out = format!("P5\n{w} {h}\n255\n").into_bytes();
+                    out.extend_from_slice(&y[..(w * h) as usize]);
+                    std::fs::write(rest.trim(), out).expect("snapshot");
+                    println!("snapshot {} ({w}x{h})", rest.trim());
+                }
+            }
+            _ => println!("step not understood: {step}"),
+        }
     }
 }

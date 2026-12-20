@@ -194,10 +194,32 @@ impl App {
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 let code = w3c_code(code, self.remote_mac);
+                if self.remote_phone && self.typed_as_text(&code, &event) {
+                    return;
+                }
                 self.key_to_remote(code, event.state == ElementState::Pressed, event.repeat);
             }
             _ => {}
         }
+    }
+
+    /// Towards a phone (Android): a printable key, without Cmd/Win, goes as the
+    /// text it types here, with this computer's keyboard layout (keys would be read
+    /// with the phone's); its release is then not sent. Enter, Backspace, arrows,
+    /// Escape and shortcuts stay keys. Returns whether the key was handled.
+    pub(super) fn typed_as_text(&mut self, code: &str, event: &winit::event::KeyEvent) -> bool {
+        if event.state == ElementState::Released {
+            return self.typed_keys.remove(code);
+        }
+        let meta = self.pressed_keys.iter().any(|k| k.starts_with("Meta"));
+        let printable = |t: &&str| !t.is_empty() && t.chars().all(|c| !c.is_control());
+        let Some(text) = event.text.as_deref().filter(printable) else { return false };
+        if meta {
+            return false;
+        }
+        self.typed_keys.insert(code.to_string());
+        self.send(Event::Text(nuvira_proto::v1::Text { text: text.to_string() }));
+        true
     }
 
     /// A key of the window, or the Windows key taken by the hook (`win_keys`),

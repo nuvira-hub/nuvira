@@ -44,4 +44,34 @@ object Native {
 
     /** Ends the session; no listener call comes after it returns (may wait a little). */
     @JvmStatic external fun viewStop(handle: Long)
+
+    // This phone shared (ShareService): its ID and password, then the share.
+
+    @JvmStatic external fun randomPassword(): String
+
+    /** The ID of the last registration, or null. */
+    @JvmStatic external fun cachedId(): String?
+
+    /** Registers only to learn the ID; blocks up to about 40 s: never on the main thread. */
+    @JvmStatic @Throws(NuviraException::class) external fun register(server: String, deviceName: String): String
+
+    /** 0 when the share cannot start. */
+    @JvmStatic external fun shareStart(server: String, deviceName: String, password: String, listener: ShareListener): Long
+
+    /** The encoder's SPS and PPS (codec config, Annex B). */
+    @JvmStatic external fun shareConfig(handle: Long, data: ByteArray)
+
+    /** One encoded frame (Annex B) in a direct buffer (MediaCodec's output). */
+    @JvmStatic external fun shareFrame(
+        handle: Long, buffer: java.nio.ByteBuffer, offset: Int, size: Int, keyframe: Boolean,
+        width: Int, height: Int, captureUs: Long, encodeUs: Int,
+    )
+
+    @JvmStatic external fun shareWantsFrames(handle: Long): Boolean
+    @JvmStatic external fun shareControl(handle: Long, on: Boolean)
+    @JvmStatic external fun shareChat(handle: Long, message: String)
+    @JvmStatic external fun shareEndSession(handle: Long)
+
+    /** Stops sharing; no listener call comes after it returns (waits up to a few seconds). */
+    @JvmStatic external fun shareStop(handle: Long)
 }

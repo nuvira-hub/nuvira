@@ -2,7 +2,9 @@
 //! technician, while the person broadcasts the screen (iOS: the broadcast upload
 //! extension). The same registration and routes as the desktop agent
 //! (`nuvira-agent`, `signalling.rs`), without anything a phone cannot offer: no
-//! keyboard and mouse, no clipboard, no files, no terminal, one viewer at a time.
+//! clipboard, no files, no terminal, one viewer at a time. Keyboard and mouse only
+//! on Android, while the app's accessibility service is on ([`Share::set_control`]):
+//! the core hands them to the app, which turns them into touches.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -48,6 +50,10 @@ pub struct Share {
     sink: Mutex<Option<Sink>>,
     pub(crate) password: String,
     pub(crate) device_name: String,
+    /// The phone can take keyboard and mouse at all (Android): `Hello.text`.
+    pub(crate) input: bool,
+    /// The technician may control the phone now (the accessibility service is on).
+    pub(crate) control: watch::Sender<bool>,
     /// Where frames go while a viewer is admitted.
     pub(crate) frames: Mutex<Option<mpsc::Sender<Frame>>>,
     need_keyframe: AtomicBool,
@@ -64,11 +70,14 @@ pub struct Share {
 }
 
 impl Share {
-    pub fn new(sink: Sink, password: String, device_name: String) -> Arc<Self> {
+    /// `input`: the phone can be controlled (Android), once [`Share::set_control`] says so.
+    pub fn new(sink: Sink, password: String, device_name: String, input: bool) -> Arc<Self> {
         Arc::new(Share {
             sink: Mutex::new(Some(sink)),
             password,
             device_name,
+            input,
+            control: watch::channel(false).0,
             frames: Mutex::new(None),
             need_keyframe: AtomicBool::new(true),
             chat: Mutex::new(None),
@@ -145,6 +154,14 @@ impl Share {
     /// The person at the phone ends the session in progress (sharing goes on).
     pub fn end_session(&self) {
         self.end.send_modify(|n| *n += 1);
+    }
+
+    /// Whether the technician may control the phone (the accessibility service is
+    /// on): told to the viewer at once, also during a session.
+    pub fn set_control(&self, on: bool) {
+        let on = self.input && on;
+        // Only a change goes to the viewer (Android may say the same twice).
+        self.control.send_if_modified(|now| std::mem::replace(now, on) != on);
     }
 
     pub fn send_chat(&self, text: String) {
@@ -290,14 +307,14 @@ mod tests {
 
     #[test]
     fn frames_without_a_viewer_are_dropped() {
-        let share = Share::new(Sink::none(), "pw".into(), "phone".into());
+        let share = Share::new(Sink::none(), "pw".into(), "phone".into(), false);
         assert!(!share.wants_frames());
         share.push(frame(true));
     }
 
     #[test]
     fn a_full_queue_waits_for_the_next_keyframe() {
-        let share = Share::new(Sink::none(), "pw".into(), "phone".into());
+        let share = Share::new(Sink::none(), "pw".into(), "phone".into(), false);
         let (tx, mut rx) = mpsc::channel(FRAME_QUEUE_LEN);
         share.start_frames(tx);
         // The first frame must be a keyframe.

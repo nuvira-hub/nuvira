@@ -472,6 +472,8 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         pressed_keys: HashSet::new(),
         remote_mac: false,
         remote_windows: true,
+        remote_phone: false,
+        typed_keys: HashSet::new(),
         secure_attention: false,
         altgr: AltGrFix::default(),
         #[cfg(windows)]

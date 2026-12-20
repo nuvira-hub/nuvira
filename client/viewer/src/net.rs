@@ -62,6 +62,9 @@ pub enum NetEvent {
         /// The remote computer runs Windows (see `remote_is_windows`): from Windows
         /// towards any other, AltGr needs the viewer's AltGr fix.
         remote_windows: bool,
+        /// A phone that takes typed characters (Android, Hello.text): printable keys
+        /// go as the text they type here (its keyboard layout is not this one).
+        remote_phone: bool,
         /// The agent can turn on privacy mode.
         privacy: bool,
         /// The agent opens remote terminals.
