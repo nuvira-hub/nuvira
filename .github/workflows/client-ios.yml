@@ -37,7 +37,7 @@ permissions:
 jobs:
   build:
     name: Build
-    runs-on: macos-26
+    runs-on: xcode-27
     env:
       DEV: ${{ inputs.devbuild || contains(github.event.head_commit.message, '[devbuild]') }}
     steps:
