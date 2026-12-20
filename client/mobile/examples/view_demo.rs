@@ -102,6 +102,8 @@ fn main() {
             c("NuviraHub view_demo").as_ptr(),
             c(id).as_ptr(),
             c(password).as_ptr(),
+            // An address book sign-in (book_demo prints one), for the server's rules.
+            c(&std::env::var("NUVIRA_ACCOUNT_TOKEN").unwrap_or_default()).as_ptr(),
             Some(on_event),
             Some(on_frame),
             std::ptr::null_mut(),

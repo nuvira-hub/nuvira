@@ -8,11 +8,13 @@
 //! does. It stays small: the extension may use about 50 MB in all.
 //!
 //! The app is also a viewer ([`view`]): it connects to a computer by its ID and
-//! controls it ([`nuvira_view_start`] and the functions after it).
+//! controls it ([`nuvira_view_start`] and the functions after it), and it reads
+//! and changes the address book of a NuviraHub Pro server ([`nuvira_book_request`]).
 
 #![allow(clippy::missing_safety_doc)] // the header says it, for Swift
 
 pub mod annexb;
+pub mod book;
 pub mod events;
 pub mod session;
 pub mod share;
@@ -155,6 +157,34 @@ pub unsafe extern "C" fn nuvira_string_free(s: *mut c_char) {
     }
 }
 
+/// A request to the address book of a NuviraHub Pro server, as JSON ([`book::Request`]).
+/// Blocks until the server answers (at most about 60 s): call it off the main
+/// thread, one at a time. Returns the answer as JSON, or NULL with `*error` set
+/// (a message key starting with '@', or a text); free both with
+/// [`nuvira_string_free`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_book_request(request: *const c_char, error: *mut *mut c_char) -> *mut c_char {
+    // SAFETY: string from the caller.
+    let request = unsafe { text(request) };
+    let result = runtime().block_on(async move {
+        tokio::time::timeout(Duration::from_secs(60), book::handle(&request))
+            .await
+            .map_err(|_| anyhow::anyhow!("@mobile.server_no_answer"))?
+    });
+    match result {
+        Ok(answer) => owned(answer),
+        Err(e) => {
+            let text = format!("{e:#}");
+            tracing::debug!("address book request: {text}");
+            if !error.is_null() {
+                // SAFETY: the caller gave a pointer to write to.
+                unsafe { *error = owned(text) };
+            }
+            std::ptr::null_mut()
+        }
+    }
+}
+
 /// A screen share in progress (opaque to Swift).
 pub struct NuviraShare {
     share: Arc<Share>,
@@ -277,12 +307,15 @@ pub struct NuviraView {
 /// server) with `password`. Events arrive as JSON on `callback`, frames on
 /// `frames` (both with `context`, from any thread) until [`nuvira_view_stop`]
 /// returns; the last event is always "ended". NULL when `target` is empty.
+/// `account_token`: the address book sign-in (NuviraHub Pro: the server's rules
+/// and session log name the account), empty or NULL without one.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nuvira_view_start(
     server: *const c_char,
     device_name: *const c_char,
     target: *const c_char,
     password: *const c_char,
+    account_token: *const c_char,
     callback: Option<extern "C" fn(*mut c_void, *const c_char)>,
     frames: Option<view::FrameCallback>,
     context: *mut c_void,
@@ -294,6 +327,7 @@ pub unsafe extern "C" fn nuvira_view_start(
             device_name: text(device_name),
             target: text(target).chars().filter(|c| !c.is_whitespace()).collect(),
             password: text(password),
+            account_token: text(account_token),
         }
     };
     if request.target.is_empty() {

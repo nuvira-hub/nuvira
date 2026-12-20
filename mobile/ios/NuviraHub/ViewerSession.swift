@@ -76,8 +76,11 @@ final class ViewerSession: ObservableObject, Identifiable {
         } else {
             unsetenv("NUVIRA_FORCE_RELAY")
         }
+        // Signed in to the address book (NuviraHub Pro): the server's rules and its
+        // session log name the account, as with the desktop viewer.
+        let token = AccountToken.get(server: Nuvira.server) ?? ""
         handle = nuvira_view_start(
-            Nuvira.server, Nuvira.deviceName, target, password, viewEvent, viewFrame, bridge.toOpaque())
+            Nuvira.server, Nuvira.deviceName, target, password, token, viewEvent, viewFrame, bridge.toOpaque())
         if handle == nil {
             bridge.release()
             self.bridge = nil

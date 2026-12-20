@@ -1204,5 +1204,10 @@
   "mobile.gestures_pointer": "Einen Finger bewegen: Zeiger bewegen · Tippen: Klick · Mit zwei Fingern tippen: Rechtsklick · Halten und bewegen: Ziehen · Zwei Finger nach oben oder unten: Scrollen · Zusammenziehen: Zoom",
   "mobile.connect_hint": "ID und Passwort stehen in NuviraHub auf dem Computer.",
   "mobile.force_relay": "Nur Relay (Test)",
-  "mobile.force_relay_hint": "Nur in TestFlight-Builds: Verbindungen zu Computern laufen immer über den Server, nie direkt."
+  "mobile.force_relay_hint": "Nur in TestFlight-Builds: Verbindungen zu Computern laufen immer über den Server, nie direkt.",
+  "mobile.book_needs_pro": "Das Adressbuch braucht einen NuviraHub-Pro-Server: Trag deinen in den Einstellungen ein (Zahnrad oben).",
+  "mobile.book_password": "Das Passwort von {name}: Es ist nicht im Adressbuch gespeichert.",
+  "mobile.delete_entry": "{name} wird für alle, die das Adressbuch sehen, daraus entfernt.",
+  "mobile.id_required": "Gib die ID des Computers ein.",
+  "mobile.server_no_answer": "Der Server antwortet nicht: Versuch es gleich noch einmal."
 }

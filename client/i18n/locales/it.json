@@ -1204,5 +1204,10 @@
   "mobile.gestures_pointer": "Muovi un dito: sposta il puntatore · Tocco: clic · Tocco con due dita: clic destro · Tieni premuto e sposta: trascina · Due dita su o giù: rotellina · Pizzica: zoom",
   "mobile.connect_hint": "ID e password sono in NuviraHub sul computer.",
   "mobile.force_relay": "Solo relay (prova)",
-  "mobile.force_relay_hint": "Solo nelle build TestFlight: i collegamenti ai computer passano sempre dal server, mai diretti."
+  "mobile.force_relay_hint": "Solo nelle build TestFlight: i collegamenti ai computer passano sempre dal server, mai diretti.",
+  "mobile.book_needs_pro": "La rubrica richiede un server NuviraHub Pro: imposta il tuo nelle impostazioni (ingranaggio in alto).",
+  "mobile.book_password": "La password di {name}: non è salvata in rubrica.",
+  "mobile.delete_entry": "{name} verrà tolto dalla rubrica per tutti quelli che la vedono.",
+  "mobile.id_required": "Scrivi l'ID del computer.",
+  "mobile.server_no_answer": "Il server non risponde: riprova tra poco."
 }

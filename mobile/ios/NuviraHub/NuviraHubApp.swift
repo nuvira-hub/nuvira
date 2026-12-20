@@ -1,7 +1,8 @@
 // NuviraHub for iPhone and iPad. Share: shows the ID and the password to give the
 // technician, starts the screen share (the broadcast extension does the rest) and
 // keeps the chat of the session. Connect: this phone controls a computer
-// (ConnectView.swift).
+// (ConnectView.swift). Address book: the computers of a NuviraHub Pro server's
+// address book (AddressBookView.swift).
 
 import ReplayKit
 import SwiftUI
@@ -19,6 +20,7 @@ struct NuviraHubApp: App {
 
 struct RootView: View {
     @StateObject private var model = AppModel()
+    @StateObject private var book = BookModel()
     @AppStorage("tab") private var tab = 0
 
     var body: some View {
@@ -29,6 +31,9 @@ struct RootView: View {
             ConnectView(model: model)
                 .tabItem { Label(L10n.t("mobile.tab_connect"), systemImage: "desktopcomputer") }
                 .tag(1)
+            AddressBookView(model: model, book: book)
+                .tabItem { Label(L10n.t("address_book.title"), systemImage: "person.crop.rectangle.stack") }
+                .tag(2)
         }
     }
 }

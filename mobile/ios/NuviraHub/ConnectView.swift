@@ -74,7 +74,6 @@ struct ConnectView: View {
     @State private var remember = UserDefaults.standard.bool(forKey: "rememberPassword")
     @State private var recents = Recents.all
     @State private var session: ViewerSession?
-    @State private var ended: String?
     @State private var showSettings = false
     @FocusState private var focus: Field?
 
@@ -142,26 +141,9 @@ struct ConnectView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView(sharing: model.sharing) { model.serverChanged() }
             }
-            .alert(L10n.t("mobile.session_ended"), isPresented: Binding(
-                get: { ended != nil }, set: { if !$0 { ended = nil } })
-            ) {
-                Button(L10n.t("mobile.ok")) { ended = nil }
-            } message: {
-                Text(ended ?? "")
-            }
         }
-        .fullScreenCover(item: $session, onDismiss: { recents = Recents.all }) { session in
-            SessionView(session: session) { reason in
-                if session.reached {
-                    Recents.add(id: session.target, name: session.agent)
-                    if remember { Passwords.set(password, id: session.target, server: Nuvira.server) }
-                }
-                self.session = nil
-                if !reason.isEmpty {
-                    let text = L10n.reason(reason)
-                    ended = session.reached ? text : "\(L10n.t("mobile.connect_failed")): \(text)"
-                }
-            }
+        .sessionHost($session, onDismiss: { recents = Recents.all }) { session in
+            if remember { Passwords.set(password, id: session.target, server: Nuvira.server) }
         }
     }
 
@@ -179,6 +161,47 @@ struct ConnectView: View {
         guard id.count == 9, id.allSatisfy(\.isNumber) else { return id }
         let c = Array(id)
         return "\(String(c[0..<3])) \(String(c[3..<6])) \(String(c[6..<9]))"
+    }
+}
+
+extension View {
+    /// Shows `session` over the page while it is open; when it ended with a reason,
+    /// tells why. A session that reached the computer goes to the recent list
+    /// (and `reached` runs).
+    func sessionHost(_ session: Binding<ViewerSession?>, onDismiss: (() -> Void)? = nil,
+                     reached: @escaping (ViewerSession) -> Void = { _ in }) -> some View {
+        modifier(SessionHost(session: session, onDismiss: onDismiss, reached: reached))
+    }
+}
+
+struct SessionHost: ViewModifier {
+    @Binding var session: ViewerSession?
+    var onDismiss: (() -> Void)?
+    var reached: (ViewerSession) -> Void
+    @State private var ended: String?
+
+    func body(content: Content) -> some View {
+        content
+            .alert(L10n.t("mobile.session_ended"), isPresented: Binding(
+                get: { ended != nil }, set: { if !$0 { ended = nil } })
+            ) {
+                Button(L10n.t("mobile.ok")) { ended = nil }
+            } message: {
+                Text(ended ?? "")
+            }
+            .fullScreenCover(item: $session, onDismiss: onDismiss) { session in
+                SessionView(session: session) { reason in
+                    if session.reached {
+                        Recents.add(id: session.target, name: session.agent)
+                        reached(session)
+                    }
+                    self.session = nil
+                    if !reason.isEmpty {
+                        let text = L10n.reason(reason)
+                        ended = session.reached ? text : "\(L10n.t("mobile.connect_failed")): \(text)"
+                    }
+                }
+            }
     }
 }
 

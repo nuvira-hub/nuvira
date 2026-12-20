@@ -1204,5 +1204,10 @@
   "mobile.gestures_pointer": "Déplacer un doigt : déplacer le pointeur · Toucher : clic · Toucher à deux doigts : clic droit · Maintenir puis déplacer : glisser · Deux doigts vers le haut ou le bas : molette · Pincer : zoom",
   "mobile.connect_hint": "L'ID et le mot de passe se trouvent dans NuviraHub sur l'ordinateur.",
   "mobile.force_relay": "Relais uniquement (test)",
-  "mobile.force_relay_hint": "Uniquement dans les builds TestFlight : les connexions aux ordinateurs passent toujours par le serveur, jamais en direct."
+  "mobile.force_relay_hint": "Uniquement dans les builds TestFlight : les connexions aux ordinateurs passent toujours par le serveur, jamais en direct.",
+  "mobile.book_needs_pro": "Le carnet d'adresses nécessite un serveur NuviraHub Pro : indique le tien dans les réglages (roue dentée en haut).",
+  "mobile.book_password": "Le mot de passe de {name} : il n'est pas enregistré dans le carnet d'adresses.",
+  "mobile.delete_entry": "{name} sera retiré du carnet d'adresses pour tous ceux qui le voient.",
+  "mobile.id_required": "Écris l'ID de l'ordinateur.",
+  "mobile.server_no_answer": "Le serveur ne répond pas : réessaie dans un instant."
 }
