@@ -89,6 +89,7 @@ private val Teal = Color(0xFF136E8C)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        L10n.refresh(applicationContext)
         enableEdgeToEdge()
         setContent {
             val dark = isSystemInDarkTheme()

@@ -78,6 +78,13 @@ object L10n {
         local = if (language == "en") english else table(context, language)
     }
 
+    /** At each screen's start: the phone's language may have changed while the app was running
+     *  (Android recreates the screens, not the process), so the texts are read again then. */
+    fun refresh(context: Context) {
+        val code = Locale.getDefault().language.lowercase().let { if (it in languages) it else "en" }
+        if (code != language || english.isEmpty()) load(context)
+    }
+
     private fun table(context: Context, lang: String): Map<String, String> = try {
         val json = JSONObject(context.assets.open("locales/$lang.json").bufferedReader().readText())
         json.keys().asSequence().associateWith { json.optString(it) }

@@ -116,6 +116,7 @@ class SessionActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        L10n.refresh(applicationContext)
         val target = intent.getStringExtra("target").orEmpty()
         password = intent.getStringExtra("password").orEmpty()
         remember = intent.getBooleanExtra("remember", false)
