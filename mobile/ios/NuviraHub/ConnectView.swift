@@ -304,27 +304,26 @@ struct SessionView: View {
     /// The bar where the person left it (at first top centre, where title bars are
     /// usually empty); dragged anywhere, also by its buttons.
     private func movable(in area: CGSize) -> some View {
-        let roomX = max(area.width - barSize.width, 0), roomY = max(area.height - barSize.height, 0)
-        let x = min(max(barX * roomX + dragged.width, 0), roomX)
-        let y = min(max(barY * roomY + dragged.height, 0), roomY)
-        return bar
-            .background(GeometryReader { g in Color.clear.preference(key: BarSize.self, value: g.size) })
-            .onPreferenceChange(BarSize.self) { barSize = $0 }
-            .highPriorityGesture(
-                // Measured on the screen: in the bar's own space the finger moved with the bar,
-                // and the bar shook while dragged (build 39).
-                DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                    .onChanged { dragging = true; dragged = $0.translation }
-                    .onEnded { drag in
-                        dragging = false
-                        dragEnded = Date()
-                        if roomX > 0 { barX = min(max((barX * roomX + drag.translation.width) / roomX, 0), 1) }
-                        if roomY > 0 { barY = min(max((barY * roomY + drag.translation.height) / roomY, 0), 1) }
-                        dragged = .zero
-                    }
-            )
-            .offset(x: x, y: y)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        BarPlacement(x: barX, y: barY, drag: dragged) {
+            bar
+                .background(GeometryReader { g in Color.clear.preference(key: BarSize.self, value: g.size) })
+                .onPreferenceChange(BarSize.self) { barSize = $0 }
+                .highPriorityGesture(
+                    // Measured on the screen: in the bar's own space the finger moved with the bar,
+                    // and the bar shook while dragged (build 39).
+                    DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                        .onChanged { dragging = true; dragged = $0.translation }
+                        .onEnded { drag in
+                            dragging = false
+                            dragEnded = Date()
+                            let roomX = max(area.width - barSize.width, 0)
+                            let roomY = max(area.height - barSize.height, 0)
+                            if roomX > 0 { barX = min(max((barX * roomX + drag.translation.width) / roomX, 0), 1) }
+                            if roomY > 0 { barY = min(max((barY * roomY + drag.translation.height) / roomY, 0), 1) }
+                            dragged = .zero
+                        }
+                )
+        }
     }
 
     /// The buttons, or folded into one that opens them again.
@@ -409,7 +408,29 @@ struct SessionView: View {
     }
 }
 
-/// The bar's size, measured, to keep it inside the screen.
+/// Places the bar at x, y (0...1 of the room left around it) plus the drag, with
+/// its size of now: measured afterwards, an opened bar used the folded button's
+/// size and went off the right edge (build 41).
+private struct BarPlacement: Layout {
+    var x: Double
+    var y: Double
+    var drag: CGSize
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let bar = subviews.first else { return }
+        let size = bar.sizeThatFits(.unspecified)
+        let roomX = max(bounds.width - size.width, 0), roomY = max(bounds.height - size.height, 0)
+        let px = min(max(x * roomX + drag.width, 0), roomX)
+        let py = min(max(y * roomY + drag.height, 0), roomY)
+        bar.place(at: CGPoint(x: bounds.minX + px, y: bounds.minY + py), proposal: ProposedViewSize(size))
+    }
+}
+
+/// The bar's size, measured, to work out where a drag left it.
 private struct BarSize: PreferenceKey {
     static var defaultValue: CGSize = .zero
     static func reduce(value: inout CGSize, nextValue: () -> CGSize) { value = nextValue() }

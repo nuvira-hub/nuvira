@@ -68,6 +68,10 @@ targets:
       path: Broadcast/Info.plist
       properties:
         CFBundleDisplayName: NuviraHub
+        # The app's own numbers: XcodeGen otherwise writes 1.0 / 1, and App Store
+        # Connect warns that the extension does not match the app (build 41).
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
         NSExtension:
           NSExtensionPointIdentifier: com.apple.broadcast-services-upload
