@@ -1,4 +1,4 @@
-# NuviraHub for iPhone and iPad: the Xcode project, generated with XcodeGen
+# NuviraHub for iPhone: the Xcode project, generated with XcodeGen
 # (`xcodegen generate` in this folder; the .xcodeproj is not kept in git).
 # Before building, the Rust core: `../../tools/build-ios-core.sh` (static library
 # of client/mobile for the device and the simulator, in build/rust/).
@@ -40,14 +40,15 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.nuvirahub.app
         PRODUCT_NAME: NuviraHub
-        TARGETED_DEVICE_FAMILY: "1,2"
+        # iPhone only (decided 2026-12-20): never tried on an iPad; on an iPad the app
+        # runs as an iPhone app. Back to "1,2" once it has been tested there.
+        TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_ENTITLEMENTS: NuviraHub/NuviraHub.entitlements
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: NuviraHub
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
-        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         OTHER_LDFLAGS: -lnuvira_mobile
@@ -78,7 +79,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.nuvirahub.app.broadcast
         PRODUCT_NAME: NuviraHubBroadcast
-        TARGETED_DEVICE_FAMILY: "1,2"
+        TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_ENTITLEMENTS: Broadcast/Broadcast.entitlements
         GENERATE_INFOPLIST_FILE: NO
         OTHER_LDFLAGS: -lnuvira_mobile
