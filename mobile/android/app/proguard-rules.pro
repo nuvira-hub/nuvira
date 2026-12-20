@@ -6,3 +6,7 @@
     void onEvent(java.lang.String);
     void onFrame(byte[], byte[], byte[], boolean);
 }
+-keep interface dev.nuvirahub.app.ShareListener { *; }
+-keep class * implements dev.nuvirahub.app.ShareListener {
+    void onEvent(java.lang.String);
+}

@@ -26,4 +26,16 @@ object AppIcons {
         "M20,18c1.1,0 1.99,-0.9 1.99,-2L22,6c0,-1.1 -0.9,-2 -2,-2H4c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2H0v2h24v-2h-4z" +
             "M4,6h16v10H4V6z",
     )
+
+    /** Material "close_fullscreen": fold the session bar into one button. */
+    val Fold = icon(
+        "Fold",
+        "M22,3.41l-5.29,5.29L20,12h-8V4l3.29,3.29L20.59,2L22,3.41zM3.41,22l5.29,-5.29L12,20v-8H4l3.29,3.29L2,20.59L3.41,22z",
+    )
+
+    /** Material "open_in_full": open the folded session bar. */
+    val Unfold = icon(
+        "Unfold",
+        "M21,11V3h-8l3.29,3.29l-10,10L3,13v8h8l-3.29,-3.29l10,-10L21,11z",
+    )
 }

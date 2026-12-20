@@ -5,11 +5,19 @@ name: nuvira-ios
 # simulator and for devices, without signing.
 # By hand with "testflight", or a push with [testflight] in the commit message: archived, signed by Xcode's automatic signing through
 # the App Store Connect API key, and uploaded to TestFlight.
+# By hand with "devbuild", or a push with [devbuild]: only a development build
+# signed with the team's fixed development certificate (secret IOS_DEV_P12), kept
+# as the artifact NuviraHub-dev for 3 days and installed on the registered iPhone
+# over USB (pymobiledevice3 apps install): no Apple processing, no TestFlight.
 on:
   workflow_dispatch:
     inputs:
       testflight:
         description: Upload a signed build to TestFlight
+        type: boolean
+        default: false
+      devbuild:
+        description: Development build for the registered iPhone (artifact)
         type: boolean
         default: false
   push:
@@ -30,8 +38,47 @@ jobs:
   build:
     name: Build
     runs-on: macos-26
+    env:
+      DEV: ${{ inputs.devbuild || contains(github.event.head_commit.message, '[devbuild]') }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Development certificates before the run
+        # The revoke step at the end takes away only those made during this run:
+        # an earlier run revoked them all, also the fixed one of the development
+        # builds, and the app it had signed would not install (2026-12-20).
+        if: ${{ inputs.testflight || contains(github.event.head_commit.message, '[testflight]') || inputs.devbuild || contains(github.event.head_commit.message, '[devbuild]') }}
+        env:
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/asc"
+          "$RUNNER_TEMP/asc/bin/pip" install --quiet pyjwt cryptography
+          cat > "$RUNNER_TEMP/asc.py" <<'EOF'
+          import base64, json, os, time, urllib.request
+          import jwt
+          key = base64.b64decode(os.environ["ASC_API_KEY_P8"])
+          now = int(time.time())
+          token = jwt.encode(
+              {"iss": os.environ["APPLE_API_ISSUER_ID"], "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"},
+              key, algorithm="ES256", headers={"kid": os.environ["ASC_API_KEY_ID"]})
+          def call(method, path):
+              request = urllib.request.Request("https://api.appstoreconnect.apple.com" + path, method=method,
+                                               headers={"Authorization": "Bearer " + token})
+              body = urllib.request.urlopen(request).read()
+              return json.loads(body) if body else {}
+          def development():
+              return call("GET", "/v1/certificates?filter[certificateType]=DEVELOPMENT&limit=200")["data"]
+          EOF
+          "$RUNNER_TEMP/asc/bin/python" - <<'EOF'
+          import os, sys
+          sys.path.insert(0, os.environ["RUNNER_TEMP"])
+          from asc import development
+          ids = [cert["id"] for cert in development()]
+          open(os.path.join(os.environ["RUNNER_TEMP"], "certs-before.txt"), "w").write("\n".join(ids) + "\n")
+          print("development certificates before the run:", len(ids))
+          EOF
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -43,6 +90,7 @@ jobs:
         run: brew install xcodegen nasm
 
       - name: Rust core tests
+        if: env.DEV != 'true'
         env:
           NUVIRA_KEY_STORE: file
         run: cargo test --release -p nuvira-mobile
@@ -55,6 +103,7 @@ jobs:
         run: xcodegen generate
 
       - name: Simulator build
+        if: env.DEV != 'true'
         working-directory: mobile/ios
         run: |
           xcodebuild -project NuviraHub.xcodeproj -scheme NuviraHub -configuration Release \
@@ -63,6 +112,7 @@ jobs:
           test "${PIPESTATUS[0]}" -eq 0
 
       - name: Device build (not signed)
+        if: env.DEV != 'true'
         working-directory: mobile/ios
         run: |
           xcodebuild -project NuviraHub.xcodeproj -scheme NuviraHub -configuration Release \
@@ -117,33 +167,85 @@ jobs:
           test "${PIPESTATUS[0]}" -eq 0
           rm -f "$key"
 
-      - name: Revoke the run's development certificates
-        # Every run's automatic signing makes a new "Apple Development" certificate
-        # (its private key dies with the runner): the team may hold only a few of
-        # them, then the archive fails ("reached the maximum number of
-        # certificates", run 24). The distribution ones are left alone.
-        if: ${{ always() && (inputs.testflight || contains(github.event.head_commit.message, '[testflight]')) }}
+      - name: Development build for the iPhone
+        if: env.DEV == 'true'
+        working-directory: mobile/ios
         env:
           ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_DEV_P12: ${{ secrets.IOS_DEV_P12 }}
+          IOS_DEV_P12_PASSWORD: ${{ secrets.IOS_DEV_P12_PASSWORD }}
         run: |
-          python3 -m venv "$RUNNER_TEMP/asc"
-          "$RUNNER_TEMP/asc/bin/pip" install --quiet pyjwt cryptography
+          # The fixed development certificate in a keychain of this run: automatic
+          # signing uses it instead of making a new one (which the revoke step
+          # below would take away, and with it the app installed on the phone).
+          chain="$RUNNER_TEMP/dev.keychain-db"
+          security create-keychain -p ci "$chain"
+          security set-keychain-settings "$chain"
+          security unlock-keychain -p ci "$chain"
+          echo "$IOS_DEV_P12" | base64 --decode > "$RUNNER_TEMP/dev.p12"
+          security import "$RUNNER_TEMP/dev.p12" -k "$chain" -P "$IOS_DEV_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci "$chain" > /dev/null
+          security list-keychains -d user -s "$chain" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/dev.p12"
+          key="$RUNNER_TEMP/AuthKey.p8"
+          echo "$ASC_API_KEY_P8" | base64 --decode > "$key"
+          auth=(-allowProvisioningUpdates -authenticationKeyPath "$key"
+                -authenticationKeyID "$ASC_API_KEY_ID" -authenticationKeyIssuerID "$APPLE_API_ISSUER_ID")
+          xcodebuild -project NuviraHub.xcodeproj -scheme NuviraHub -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/NuviraHub.xcarchive" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            "${auth[@]}" archive | tail -n 60
+          test "${PIPESTATUS[0]}" -eq 0
+          cat > "$RUNNER_TEMP/export.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>debugging</string>
+            <key>teamID</key><string>$APPLE_TEAM_ID</string>
+            <key>signingStyle</key><string>automatic</string>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/NuviraHub.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/dev" \
+            "${auth[@]}" | tail -n 60
+          test "${PIPESTATUS[0]}" -eq 0
+          rm -f "$key"
+          ls -l "$RUNNER_TEMP/dev"
+
+      - uses: actions/upload-artifact@v4
+        if: env.DEV == 'true'
+        with:
+          name: NuviraHub-dev
+          path: ${{ runner.temp }}/dev/*.ipa
+          retention-days: 3
+
+      - name: Revoke the run's development certificates
+        # Every run's automatic signing may make a new "Apple Development"
+        # certificate (its private key dies with the runner): the team may hold
+        # only a few of them, then the archive fails ("reached the maximum number
+        # of certificates", run 24). Only those made during this run go, never
+        # the fixed one of the development builds (secret IOS_DEV_CERT_ID); the
+        # distribution ones are left alone.
+        if: ${{ always() && (inputs.testflight || contains(github.event.head_commit.message, '[testflight]') || inputs.devbuild || contains(github.event.head_commit.message, '[devbuild]')) }}
+        env:
+          IOS_DEV_CERT_ID: ${{ secrets.IOS_DEV_CERT_ID }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          before="$RUNNER_TEMP/certs-before.txt"
+          if [ ! -s "$before" ]; then echo "no list from the start of the run: nothing revoked"; exit 0; fi
           "$RUNNER_TEMP/asc/bin/python" - <<'EOF'
-          import base64, json, os, time, urllib.request
-          import jwt
-          key = base64.b64decode(os.environ["ASC_API_KEY_P8"])
-          now = int(time.time())
-          token = jwt.encode(
-              {"iss": os.environ["APPLE_API_ISSUER_ID"], "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"},
-              key, algorithm="ES256", headers={"kid": os.environ["ASC_API_KEY_ID"]})
-          def call(method, path):
-              request = urllib.request.Request("https://api.appstoreconnect.apple.com" + path, method=method,
-                                               headers={"Authorization": "Bearer " + token})
-              body = urllib.request.urlopen(request).read()
-              return json.loads(body) if body else {}
-          for cert in call("GET", "/v1/certificates?filter[certificateType]=DEVELOPMENT&limit=200")["data"]:
+          import os, sys
+          sys.path.insert(0, os.environ["RUNNER_TEMP"])
+          from asc import call, development
+          before = set(open(os.path.join(os.environ["RUNNER_TEMP"], "certs-before.txt")).read().split())
+          for cert in development():
+              if cert["id"] in before or cert["id"] == os.environ.get("IOS_DEV_CERT_ID"):
+                  continue
               if cert["attributes"]["displayName"] == "Created via API":
                   call("DELETE", "/v1/certificates/" + cert["id"])
                   print("revoked", cert["id"])

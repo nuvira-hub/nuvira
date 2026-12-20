@@ -1,0 +1,2 @@
+/* Declares the language to iOS: the App Store lists it and Settings offers it as the app's language. The texts come from client/i18n/locales (L10n.swift). */
+"CFBundleDisplayName" = "NuviraHub";

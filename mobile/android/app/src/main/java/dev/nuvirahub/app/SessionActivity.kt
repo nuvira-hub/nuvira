@@ -10,6 +10,15 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -209,7 +218,7 @@ private fun SessionPage(session: ViewerSession, close: (String) -> Unit) {
             modifier = Modifier.fillMaxSize(),
         )
         if (phase == Phase.Connected) {
-            Toolbar(session, controls, Modifier.align(Alignment.TopCenter))
+            Toolbar(session, controls)
             if (controls.keyboard) {
                 KeyBar(session, controls, { screen[0] }, Modifier.align(Alignment.BottomCenter).imePadding())
             }
@@ -250,9 +259,13 @@ private fun Waiting(session: ViewerSession) {
     }
 }
 
-/** A small bar at the top centre (where title bars are usually empty). */
+/**
+ * The session's buttons where the person left them (at first top centre, where title bars are usually empty):
+ * dragged anywhere, also by the buttons, or folded into one button. It sat over the remote screen in landscape
+ * (2026-12-20); place and folding are kept for the next sessions.
+ */
 @Composable
-private fun Toolbar(session: ViewerSession, controls: ScreenControls, modifier: Modifier) {
+private fun Toolbar(session: ViewerSession, controls: ScreenControls) {
     var menu by remember { mutableStateOf(false) }
     var screens by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
@@ -261,58 +274,107 @@ private fun Toolbar(session: ViewerSession, controls: ScreenControls, modifier: 
         delay(6000)
         showHelp = false
     }
-    Column(modifier.safeDrawingPadding().padding(top = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Surface(shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.55f), contentColor = Color.White) {
-            Row(Modifier.padding(horizontal = 6.dp)) {
-                IconButton(onClick = { controls.keyboard = !controls.keyboard }) {
-                    Icon(AppIcons.Keyboard, L10n.t("mobile.keyboard"))
+    val prefs = Nuvira.prefs
+    // 0..1 of the room left around the bar.
+    var barX by remember { mutableFloatStateOf(prefs.getFloat("session_bar_x", 0.5f)) }
+    var barY by remember { mutableFloatStateOf(prefs.getFloat("session_bar_y", 0f)) }
+    var folded by remember { mutableStateOf(prefs.getBoolean("session_bar_folded", false)) }
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    var barSize by remember { mutableStateOf(IntSize.Zero) }
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(4.dp)) {
+        val roomX = (constraints.maxWidth - barSize.width).coerceAtLeast(0).toFloat()
+        val roomY = (constraints.maxHeight - barSize.height).coerceAtLeast(0).toFloat()
+        Column(
+            Modifier
+                .offset {
+                    IntOffset(
+                        (barX * roomX + dragX).coerceIn(0f, roomX).roundToInt(),
+                        (barY * roomY + dragY).coerceIn(0f, roomY).roundToInt(),
+                    )
                 }
-                Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, L10n.t("mobile.more")) }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        Choice(L10n.t("mobile.touch_mode"), !controls.pointerMode) { controls.setPointer(false); menu = false }
-                        Choice(L10n.t("mobile.pointer_mode"), controls.pointerMode) { controls.setPointer(true); menu = false }
-                        HorizontalDivider()
-                        if (session.displays.size > 1) {
-                            Item(L10n.t("mobile.screens")) { menu = false; screens = true }
-                        }
-                        if (session.secureAttention) {
-                            Item(L10n.t("mobile.ctrl_alt_del")) { menu = false; session.ctrlAltDel() }
-                        }
-                        Item(L10n.t("mobile.chat")) { menu = false; session.chatOpen = true }
-                        Choice(L10n.t("mobile.stats"), showStats) { showStats = !showStats; menu = false }
+                .onSizeChanged { barSize = it }
+                .pointerInput(roomX, roomY) {
+                    detectDragGestures(
+                        onDragEnd = {
+                            if (roomX > 0f) barX = ((barX * roomX + dragX) / roomX).coerceIn(0f, 1f)
+                            if (roomY > 0f) barY = ((barY * roomY + dragY) / roomY).coerceIn(0f, 1f)
+                            dragX = 0f
+                            dragY = 0f
+                            prefs.edit().putFloat("session_bar_x", barX).putFloat("session_bar_y", barY).apply()
+                        },
+                        onDragCancel = { dragX = 0f; dragY = 0f },
+                    ) { change, amount ->
+                        change.consume()
+                        dragX += amount.x
+                        dragY += amount.y
                     }
-                    DropdownMenu(expanded = screens, onDismissRequest = { screens = false }) {
-                        session.displays.forEachIndexed { n, display ->
-                            Choice(L10n.t("mobile.screen_n", "n" to "${n + 1}"), display.index == session.currentDisplay) {
-                                screens = false
-                                session.select(display.index)
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (folded) {
+                Surface(shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.55f), contentColor = Color.White) {
+                    IconButton(onClick = { folded = false; prefs.edit().putBoolean("session_bar_folded", false).apply() }) {
+                        Icon(AppIcons.Unfold, L10n.t("mobile.unfold_bar"))
+                    }
+                }
+            } else {
+                Surface(shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.55f), contentColor = Color.White) {
+                    Row(Modifier.padding(horizontal = 6.dp)) {
+                        IconButton(onClick = { controls.keyboard = !controls.keyboard }) {
+                            Icon(AppIcons.Keyboard, L10n.t("mobile.keyboard"))
+                        }
+                        Box {
+                            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, L10n.t("mobile.more")) }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                Choice(L10n.t("mobile.touch_mode"), !controls.pointerMode) { controls.setPointer(false); menu = false }
+                                Choice(L10n.t("mobile.pointer_mode"), controls.pointerMode) { controls.setPointer(true); menu = false }
+                                HorizontalDivider()
+                                if (session.displays.size > 1) {
+                                    Item(L10n.t("mobile.screens")) { menu = false; screens = true }
+                                }
+                                if (session.secureAttention) {
+                                    Item(L10n.t("mobile.ctrl_alt_del")) { menu = false; session.ctrlAltDel() }
+                                }
+                                Item(L10n.t("mobile.chat")) { menu = false; session.chatOpen = true }
+                                Choice(L10n.t("mobile.stats"), showStats) { showStats = !showStats; menu = false }
+                            }
+                            DropdownMenu(expanded = screens, onDismissRequest = { screens = false }) {
+                                session.displays.forEachIndexed { n, display ->
+                                    Choice(L10n.t("mobile.screen_n", "n" to "${n + 1}"), display.index == session.currentDisplay) {
+                                        screens = false
+                                        session.select(display.index)
+                                    }
+                                }
+                                Choice(L10n.t("mobile.all_screens"), session.currentDisplay == ALL_DISPLAYS) {
+                                    screens = false
+                                    session.select(ALL_DISPLAYS)
+                                }
                             }
                         }
-                        Choice(L10n.t("mobile.all_screens"), session.currentDisplay == ALL_DISPLAYS) {
-                            screens = false
-                            session.select(ALL_DISPLAYS)
+                        IconButton(onClick = { session.stop() }) { Icon(Icons.Filled.Close, L10n.t("mobile.disconnect")) }
+                        IconButton(onClick = { folded = true; prefs.edit().putBoolean("session_bar_folded", true).apply() }) {
+                            Icon(AppIcons.Fold, L10n.t("mobile.fold_bar"))
                         }
                     }
                 }
-                IconButton(onClick = { session.stop() }) { Icon(Icons.Filled.Close, L10n.t("mobile.disconnect")) }
+                if (showStats) {
+                    val way = L10n.t(if (session.direct) "mobile.direct" else "mobile.relayed")
+                    Text(
+                        "${session.agent} · $way · ${session.stats}",
+                        color = Color.White, fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 6.dp)
+                            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
             }
-        }
-        if (showStats) {
-            val way = L10n.t(if (session.direct) "mobile.direct" else "mobile.relayed")
-            Text(
-                "${session.agent} · $way · ${session.stats}",
-                color = Color.White, fontSize = 11.sp,
-                modifier = Modifier.padding(top = 6.dp)
-                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50))
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-            )
         }
         if (showHelp) {
             Text(
                 L10n.t(if (controls.pointerMode) "mobile.gestures_pointer" else "mobile.gestures"),
                 color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 6.dp, start = 24.dp, end = 24.dp)
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp, start = 24.dp, end = 24.dp)
                     .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
                     .clickable { showHelp = false }
                     .padding(10.dp),

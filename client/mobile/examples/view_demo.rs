@@ -102,7 +102,8 @@ fn main() {
     let view = unsafe {
         nuvira_view_start(
             c(server).as_ptr(),
-            c("NuviraHub view_demo").as_ptr(),
+            // The name the other side shows (NUVIRA_DEMO_NAME, e.g. for store screenshots).
+            c(&std::env::var("NUVIRA_DEMO_NAME").unwrap_or_else(|_| "NuviraHub view_demo".into())).as_ptr(),
             c(id).as_ptr(),
             c(password).as_ptr(),
             // An address book sign-in (book_demo prints one), for the server's rules.
