@@ -1,4 +1,5 @@
-//! What the Rust core tells the Swift side: JSON objects handed to a C callback,
+//! What the Rust core tells the Swift side (the share's events here, the
+//! viewer's in `view.rs`): JSON objects handed to a C callback,
 //! from Tokio's threads (the Swift side moves to its own queue).
 
 use std::ffi::{CString, c_char, c_void};
@@ -46,7 +47,9 @@ impl Sink {
         Sink { callback: None, context: std::ptr::null_mut() }
     }
 
-    pub fn send(&self, event: Event) {
+    /// Hands `event` (an [`Event`] of the share, a [`crate::view::ViewEvent`] of the
+    /// viewer) to the callback as JSON.
+    pub fn send<E: Serialize + std::fmt::Debug>(&self, event: E) {
         tracing::debug!(?event, "event");
         let Some(callback) = self.callback else { return };
         let Ok(json) = serde_json::to_string(&event) else { return };

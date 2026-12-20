@@ -1,6 +1,7 @@
-// NuviraHub for iPhone and iPad: shows the ID and the password to give the
+// NuviraHub for iPhone and iPad. Share: shows the ID and the password to give the
 // technician, starts the screen share (the broadcast extension does the rest) and
-// keeps the chat of the session.
+// keeps the chat of the session. Connect: this phone controls a computer
+// (ConnectView.swift).
 
 import ReplayKit
 import SwiftUI
@@ -12,7 +13,23 @@ struct NuviraHubApp: App {
     }
 
     var body: some Scene {
-        WindowGroup { ContentView() }
+        WindowGroup { RootView() }
+    }
+}
+
+struct RootView: View {
+    @StateObject private var model = AppModel()
+    @AppStorage("tab") private var tab = 0
+
+    var body: some View {
+        TabView(selection: $tab) {
+            ContentView(model: model)
+                .tabItem { Label(L10n.t("mobile.tab_share"), systemImage: "rectangle.portrait.on.rectangle.portrait") }
+                .tag(0)
+            ConnectView(model: model)
+                .tabItem { Label(L10n.t("mobile.tab_connect"), systemImage: "desktopcomputer") }
+                .tag(1)
+        }
     }
 }
 
@@ -89,8 +106,9 @@ final class AppModel: ObservableObject {
     }
 }
 
+/// The Share tab.
 struct ContentView: View {
-    @StateObject private var model = AppModel()
+    @ObservedObject var model: AppModel
     @Environment(\.scenePhase) private var phase
     @State private var showSettings = false
     @State private var draft = ""

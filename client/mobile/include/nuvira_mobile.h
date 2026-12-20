@@ -62,6 +62,61 @@ void nuvira_share_end_session(const NuviraShare *share);
 // Stops sharing and frees share; no callback runs after it returns.
 void nuvira_share_stop(NuviraShare *share);
 
+// The viewer: this phone connects to a computer and controls it.
+//
+// Events as JSON objects with a "type": "connecting", "pending" {timeout_s},
+// "code_required", "connected" {agent, os, direct, width, height, text,
+// secure_attention}, "format" {width, height}, "displays" {displays: [{index, name,
+// width, height, primary}], current}, "chat" {text}, "stats" {fps, kbps, rtt_ms,
+// latency_ms}, and last "ended" {reason} (a message key starting with '@', a text,
+// or empty when the phone ended it).
+typedef struct NuviraView NuviraView;
+
+// One H.264 frame: data in AVCC with 4-byte lengths; SPS and PPS when the frame
+// brings them (NULL, 0 otherwise). The buffers live only during the call.
+typedef void (*nuvira_frame_callback)(void *context, const uint8_t *data, size_t len, const uint8_t *sps,
+                                      size_t sps_len, const uint8_t *pps, size_t pps_len, bool keyframe);
+
+// Connects to target (an ID) through server (empty: the public one) with password.
+// Events and frames go to the callbacks with context until nuvira_view_stop returns.
+// NULL when target is empty.
+NuviraView *nuvira_view_start(const char *server, const char *device_name, const char *target,
+                              const char *password, nuvira_event_callback callback,
+                              nuvira_frame_callback frames, void *context);
+
+// The pointer at x, y (0 to 1 across the picture).
+void nuvira_view_mouse_move(const NuviraView *view, float x, float y);
+
+// A mouse button (1 left, 2 right, 3 middle) pressed or released.
+void nuvira_view_mouse_button(const NuviraView *view, int32_t button, bool down);
+
+// The wheel, 120 per notch (positive dy: up; positive dx: right).
+void nuvira_view_wheel(const NuviraView *view, int32_t dx, int32_t dy);
+
+// A key by its W3C code ("KeyA", "Enter", "ControlLeft"...) pressed or released.
+void nuvira_view_key(const NuviraView *view, const char *code, bool down);
+
+// Characters typed as they are (when "connected" said text).
+void nuvira_view_text(const NuviraView *view, const char *text);
+
+// Ctrl+Alt+Del on the computer.
+void nuvira_view_secure_attention(const NuviraView *view);
+
+// A chat message to the person at the computer.
+void nuvira_view_chat(const NuviraView *view, const char *message);
+
+// Shows another screen of the computer.
+void nuvira_view_select_display(const NuviraView *view, uint32_t index);
+
+// Asks for a keyframe (the decoder lost track).
+void nuvira_view_request_keyframe(const NuviraView *view);
+
+// The two-factor code after "code_required"; empty or NULL: given up.
+void nuvira_view_code(const NuviraView *view, const char *code);
+
+// Ends the session and frees view; no callback runs after it returns.
+void nuvira_view_stop(NuviraView *view);
+
 #ifdef __cplusplus
 }
 #endif
