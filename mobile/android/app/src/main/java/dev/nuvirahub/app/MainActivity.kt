@@ -61,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -137,7 +138,8 @@ private fun Root() {
         onPauseOrDispose {}
     }
     val context = LocalContext.current
-    var updateClosed by remember { mutableStateOf(false) }
+    // Closed for this run of the app, also when the phone turns (the screen is recreated).
+    var updateClosed by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { Updates.check(context) }
     Scaffold(
         topBar = {
