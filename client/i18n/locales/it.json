@@ -1181,7 +1181,7 @@
   "mobile.control_disclosure_title": "Consentire al tecnico di controllare questo telefono?",
   "mobile.control_disclosure": "NuviraHub usa il servizio di accessibilità di Android solo per fare su questo telefono quello che fa il tecnico in una sessione avviata da te: tocchi, scorrimenti, scrittura, Indietro, Home e app recenti. Per scrivere legge il campo di testo in cui scrive il tecnico. Agisce solo mentre condividi lo schermo e non salva né invia nulla di ciò che legge. Nella schermata che segue attiva NuviraHub; puoi disattivarlo quando vuoi, qui o nelle impostazioni di accessibilità.",
   "mobile.control_agree": "Accetto, apri le impostazioni",
-  "mobile.control_restricted": "Se Android dice che l'impostazione è soggetta a restrizioni: apri Info app, poi il menu ⋮, Consenti impostazioni con restrizioni, e riprova.",
+  "mobile.control_restricted": "Se NuviraHub è in grigio o Android dice che all'app è stato negato l'accesso: apri Info app, poi il menu ⋮, Consenti impostazioni con limitazioni, conferma con l'impronta o il PIN, e riprova.",
   "mobile.app_info": "Info app",
   "mobile.accessibility_description": "Permette al tecnico con cui condividi lo schermo in NuviraHub di controllare questo telefono: tocchi, scorrimenti, scrittura, Indietro e Home. Agisce solo durante una condivisione avviata da te.",
   "mobile.notification_channel": "Condivisione dello schermo",

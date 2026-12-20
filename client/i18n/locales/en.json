@@ -1181,7 +1181,7 @@
   "mobile.control_disclosure_title": "Let the technician control this phone?",
   "mobile.control_disclosure": "NuviraHub uses Android's accessibility service only to do on this phone what the technician does in a session you started: taps, swipes, typing, Back, Home and recent apps. To type, it reads the text field the technician writes in. It acts only while you share your screen, and it does not save or send anything it reads. On the next screen, turn on NuviraHub; you can turn it off at any time, here or in the accessibility settings.",
   "mobile.control_agree": "Agree and open settings",
-  "mobile.control_restricted": "If Android says the setting is restricted: open App info, then the ⋮ menu, Allow restricted settings, and try again.",
+  "mobile.control_restricted": "If NuviraHub is greyed out or Android says the app was denied access: open App info, then the ⋮ menu, Allow restricted settings, confirm with your fingerprint or PIN, and try again.",
   "mobile.app_info": "App info",
   "mobile.accessibility_description": "Lets the technician you share your screen with in NuviraHub control this phone: taps, swipes, typing, Back and Home. It acts only during a screen share you started.",
   "mobile.notification_channel": "Screen sharing",
