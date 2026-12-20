@@ -45,6 +45,9 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -129,6 +132,9 @@ private fun Root() {
         app.afterSession()
         onPauseOrDispose {}
     }
+    val context = LocalContext.current
+    var updateClosed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { Updates.check(context) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -166,11 +172,17 @@ private fun Root() {
             }
         },
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
-            when (tab) {
-                0 -> ShareTab(ids)
-                1 -> ConnectTab(app)
-                else -> AddressBookTab(book)
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            val newer = Updates.available
+            if (newer != null && !updateClosed) {
+                UpdateBanner(newer, onClose = { updateClosed = true })
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (tab) {
+                    0 -> ShareTab(ids)
+                    1 -> ConnectTab(app)
+                    else -> AddressBookTab(book)
+                }
             }
         }
     }
@@ -188,6 +200,21 @@ private fun Root() {
             text = { Text(text) },
             confirmButton = { TextButton(onClick = { app.ended = null }) { Text(L10n.t("mobile.ok")) } },
         )
+    }
+}
+
+/** A newer version on nuvirahub.dev (installs from the site only, see Updates). */
+@Composable
+private fun UpdateBanner(version: String, onClose: () -> Unit) {
+    val context = LocalContext.current
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(L10n.t("mobile.update_available", "v" to version), Modifier.weight(1f))
+            TextButton(onClick = {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Updates.page())))
+            }) { Text(L10n.t("mobile.update_get")) }
+            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, L10n.t("mobile.update_close")) }
+        }
     }
 }
 
