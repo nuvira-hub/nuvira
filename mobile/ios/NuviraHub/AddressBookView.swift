@@ -405,7 +405,7 @@ struct AddressBookView: View {
                     EntryEditor(book: book, entry: entry)
                 }
                 .sheet(item: $book.ssoPage) { page in
-                    SsoSheet(page: page)
+                    SsoSheet(page: page) { book.ssoPage = nil }
                 }
                 .alert(L10n.t("mobile.password"), isPresented: Binding(
                     get: { asking != nil }, set: { if !$0 { asking = nil } })
@@ -655,19 +655,29 @@ private struct LoginForm: View {
 }
 
 /// The provider's page inside the app (the app stays in front: the waiting goes on),
-/// with the ID the server's confirmation page names, to compare.
+/// with the ID the server's confirmation page names, to compare. In a navigation
+/// bar: the line alone went under the clock and the notch (build 28).
 private struct SsoSheet: View {
     let page: SsoPage
+    var cancel: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            Text(page.deviceID.map { L10n.t("address_book.sso_waiting_id", ["id": $0]) }
-                 ?? L10n.t("address_book.sso_waiting"))
-                .font(.footnote).multilineTextAlignment(.center)
-                .padding(10)
-                .frame(maxWidth: .infinity)
-                .background(Color(.secondarySystemBackground))
-            SafariPage(url: page.url)
+        NavigationStack {
+            VStack(spacing: 0) {
+                Text(page.deviceID.map { L10n.t("address_book.sso_waiting_id", ["id": $0]) }
+                     ?? L10n.t("address_book.sso_waiting"))
+                    .font(.footnote).multilineTextAlignment(.center)
+                    .padding(10)
+                    .frame(maxWidth: .infinity)
+                    .background(Color(.secondarySystemBackground))
+                SafariPage(url: page.url)
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("mobile.cancel"), action: cancel)
+                }
+            }
         }
     }
 }
