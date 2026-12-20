@@ -258,6 +258,9 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         case .began:
             haptic.impactOccurred()
             haptic.prepare()
+            // The finger drags on the computer, not the picture (it moved both,
+            // build 19): the scroll view's pan is cancelled until the end.
+            scroll.panGestureRecognizer.isEnabled = false
             if controls.pointerMode {
                 dragStart = (finger, pointer)
             } else {
@@ -280,6 +283,7 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
             for m in held.reversed() { session.key(m, down: false) }
             releaseHeld()
             dragStart = nil
+            scroll.panGestureRecognizer.isEnabled = !controls.pointerMode
         }
     }
 
@@ -352,10 +356,14 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
 
     private func decideTwoFingers(_ g: UIPanGestureRecognizer) -> Bool? {
         guard g.numberOfTouches == 2, fingersApart > 0 else { return nil }
-        let change = abs(distance(g) / fingersApart - 1)
+        // How much the fingers came closer or apart, against how far they went
+        // together: a pinch moves them too (build 19 took pinches for the wheel
+        // with a 12 % threshold against 14 points of movement).
+        let spread = abs(distance(g) - fingersApart)
         let moved = g.translation(in: view)
-        if change > 0.12 { return false }
-        guard hypot(moved.x, moved.y) > 14 else { return nil }
+        let together = hypot(moved.x, moved.y)
+        if spread > 8 && spread > together * 0.5 { return false }
+        guard together > 20 && spread < together * 0.35 else { return nil }
         if let pinch = scroll.pinchGestureRecognizer {
             pinch.isEnabled = false
             pinch.isEnabled = true
