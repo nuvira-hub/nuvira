@@ -89,8 +89,15 @@ fn kdialog_args(level: &MessageLevel, title: &str, text: &str, buttons: &Message
     if let MessageButtons::OkCustom(ok) = buttons {
         args.extend(["--ok-label".to_string(), ok.clone()]);
     }
+    // kdialog's yes/no box with the labels of OK and Cancel: without the second
+    // one the hand-over's Cancel read "No" (Kubuntu, 2026-12-20).
     if let MessageButtons::OkCancel = buttons {
-        args.extend(["--yes-label".to_string(), "OK".to_string()]);
+        args.extend([
+            "--yes-label".to_string(),
+            "OK".to_string(),
+            "--no-label".to_string(),
+            nuvira_i18n::t("viewer.cancel"),
+        ]);
     }
     args.extend([kind.to_string(), text.to_string()]);
     args
@@ -171,7 +178,16 @@ mod tests {
         // The hand-over: OK or cancel.
         assert_eq!(
             kdialog_args(&MessageLevel::Info, "T", "hand over?", &MessageButtons::OkCancel),
-            s(&["--title", "T", "--yes-label", "OK", "--yesno", "hand over?"])
+            s(&[
+                "--title",
+                "T",
+                "--yes-label",
+                "OK",
+                "--no-label",
+                &nuvira_i18n::t("viewer.cancel"),
+                "--yesno",
+                "hand over?"
+            ])
         );
         assert_eq!(kdialog_answer(Some(0), &MessageButtons::OkCancel), MessageDialogResult::Ok);
         assert_eq!(kdialog_answer(Some(1), &MessageButtons::OkCancel), MessageDialogResult::Cancel);
