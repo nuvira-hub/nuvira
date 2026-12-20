@@ -1,16 +1,17 @@
 //! One technician's session with the phone: the same handshake as the desktop
 //! agent (`nuvira-agent`, `connected.rs`): Hello both ways, the password, then
-//! the video format, the permissions (all off: the screen only) and the video
-//! stream. Ping, keyframe requests and chat are answered; everything else a
-//! viewer may send is ignored.
+//! the video format, the permissions (keyboard and mouse only while the phone may
+//! be controlled, Android; all else off) and the video stream. Ping, keyframe
+//! requests and chat are answered; the viewer's input goes to the app as events
+//! while control is allowed; everything else a viewer may send is ignored.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use nuvira_proto::v1::{
-    Auth, AuthResult, Chat, Codec, ControlMessage, Hello, Permissions, Pong, VideoFormat, VideoFrame,
-    control_message::Msg,
+    Auth, AuthResult, Chat, Codec, ControlMessage, Hello, InputEvent, Permissions, Pong, VideoFormat,
+    VideoFrame, control_message::Msg,
 };
 use nuvira_transport::identity::Identity;
 use nuvira_transport::p2p::Route;
@@ -25,6 +26,8 @@ use crate::share::{FRAME_QUEUE_LEN, Frame, MAX_WRONG, Share};
 const HANDSHAKE_READ: Duration = Duration::from_secs(10);
 /// Largest control message before the password is right (as the desktop agent).
 const HANDSHAKE_MESSAGE_LIMIT: usize = 64 * 1024;
+/// Input events read ahead of the app (a burst of pointer moves).
+const INPUT_QUEUE_LEN: usize = 256;
 /// The first picture after the viewer is admitted (the encoder sends a keyframe).
 const FIRST_FRAME: Duration = Duration::from_secs(15);
 /// Message keys the viewers translate (`client/i18n`).
@@ -134,8 +137,10 @@ fn control(msg: Msg) -> ControlMessage {
     ControlMessage { msg: Some(msg) }
 }
 
-/// The phone's Hello: a password, the screen and chat; nothing else.
-pub fn local_hello(device_name: &str) -> Hello {
+/// The phone's Hello: a password, the screen and chat; typed characters where
+/// the phone can be controlled (`input`, Android: its keyboard layout is not the
+/// technician's, so characters and not keys).
+pub fn local_hello(device_name: &str, input: bool) -> Hello {
     Hello {
         protocol_version: nuvira_proto::PROTOCOL_VERSION,
         device_name: device_name.into(),
@@ -143,13 +148,29 @@ pub fn local_hello(device_name: &str) -> Hello {
         app_version: env!("CARGO_PKG_VERSION").into(),
         password_required: true,
         end_reason: true,
+        text: input,
         ..Default::default()
     }
 }
 
-/// Everything off: the technician sees the screen and chats, nothing more.
-fn permissions() -> Permissions {
-    Permissions::default()
+/// The technician sees the screen and chats; keyboard and mouse while `control`.
+fn permissions(control: bool) -> Permissions {
+    Permissions { input: control, ..Default::default() }
+}
+
+/// A viewer's input event as the app takes it; `None` for what a phone ignores.
+fn input_event(event: InputEvent) -> Option<Event> {
+    use nuvira_proto::v1::input_event::Event as In;
+    Some(match event.event? {
+        In::MouseMove(m) if m.x.is_finite() && m.y.is_finite() => {
+            Event::Pointer { x: m.x.clamp(0.0, 1.0), y: m.y.clamp(0.0, 1.0) }
+        }
+        In::MouseButton(b) => Event::Button { button: b.button, down: b.down },
+        In::MouseWheel(w) => Event::Wheel { dx: w.dx, dy: w.dy },
+        In::Key(k) => Event::Key { code: k.code, down: k.down },
+        In::Text(t) if !t.text.is_empty() => Event::Text { text: t.text },
+        _ => return None,
+    })
 }
 
 /// Constant-time comparison (does not reveal how many leading characters are right).
@@ -204,7 +225,7 @@ async fn serve(
         bail!("viewer protocol version not supported: {}", hello.protocol_version);
     }
     shows_end.store(hello.end_reason, Ordering::Relaxed);
-    ctrl_tx.send(&control(Msg::Hello(local_hello(&share.device_name)))).await?;
+    ctrl_tx.send(&control(Msg::Hello(local_hello(&share.device_name, share.input)))).await?;
     let Msg::Auth(auth) = read_control(&mut ctrl_rx, "password").await? else {
         bail!("the viewer did not send the password");
     };
@@ -231,7 +252,13 @@ async fn serve(
         .context("frames stopped")?;
     let mut size = (first.width, first.height);
     ctrl_tx.send(&video_format(size)).await?;
-    ctrl_tx.send(&control(Msg::Permissions(permissions()))).await?;
+    let mut allowed = share.control.subscribe();
+    let on = *allowed.borrow_and_update();
+    ctrl_tx.send(&control(Msg::Permissions(permissions(on)))).await?;
+    // The viewer's first unidirectional stream is its input (as with the desktop
+    // agent): read by a task of its own, handed over here.
+    let (input_tx, mut input_rx) = mpsc::channel::<InputEvent>(INPUT_QUEUE_LEN);
+    let mut input_tx = share.input.then_some(input_tx);
     let (chat_tx, mut chat_rx) = mpsc::unbounded_channel();
     *share.chat.lock().expect("chat") = Some(chat_tx);
     let mut video_tx = FramedSend::new(conn.open_uni().await?);
@@ -258,16 +285,40 @@ async fn serve(
                 Some(ControlMessage { msg: Some(Msg::Chat(chat)) }) => share.emit(Event::Chat { text: chat.text }),
                 Some(_) => {}
             },
+            Ok(()) = allowed.changed() => {
+                let on = *allowed.borrow_and_update();
+                info!(on, "control of the phone");
+                ctrl_tx.send(&control(Msg::Permissions(permissions(on)))).await?;
+            }
+            Some(event) = input_rx.recv() => {
+                if *allowed.borrow()
+                    && let Some(event) = input_event(event)
+                {
+                    share.emit(event);
+                }
+            }
             Some(text) = chat_rx.recv() => {
                 ctrl_tx.send(&control(Msg::Chat(Chat { text }))).await?;
             }
-            // The viewer's input stream and any other it opens: read and thrown
-            // away (nothing is offered), so that the viewer never waits on them.
+            // Any other stream the viewer opens (the input one too, where the phone
+            // cannot be controlled): read and thrown away (nothing is offered), so
+            // that the viewer never waits on it.
             uni = conn.accept_uni() => {
                 let mut stream = uni?;
-                tokio::spawn(async move {
-                    while let Ok(Some(_)) = stream.read_chunk(64 * 1024, false).await {}
-                });
+                if let Some(tx) = input_tx.take() {
+                    tokio::spawn(async move {
+                        let mut rx = FramedRecv::with_limit(stream, HANDSHAKE_MESSAGE_LIMIT);
+                        while let Ok(Some(event)) = rx.recv::<InputEvent>().await {
+                            if tx.send(event).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                } else {
+                    tokio::spawn(async move {
+                        while let Ok(Some(_)) = stream.read_chunk(64 * 1024, false).await {}
+                    });
+                }
             }
         }
     }
@@ -297,7 +348,7 @@ mod tests {
 
     #[test]
     fn the_password_lets_one_viewer_in() {
-        let share = Share::new(Sink::none(), "abcd2345".into(), "phone".into());
+        let share = Share::new(Sink::none(), "abcd2345".into(), "phone".into(), false);
         let auth = |p: &str| Auth { password: p.into(), ..Default::default() };
         assert_eq!(admit(&share, &auth("")), Err(WRONG_PASSWORD));
         assert_eq!(admit(&share, &auth("abcd2346")), Err(WRONG_PASSWORD));
@@ -308,7 +359,7 @@ mod tests {
 
     #[test]
     fn a_wrong_password_leaves_the_admitted_session_alone() {
-        let share = Share::new(Sink::none(), "abcd2345".into(), "phone".into());
+        let share = Share::new(Sink::none(), "abcd2345".into(), "phone".into(), false);
         let auth = |p: &str| Auth { password: p.into(), ..Default::default() };
         assert_eq!(admit(&share, &auth("abcd2345")), Ok(()));
         let (frame_tx, _frame_rx) = mpsc::channel(FRAME_QUEUE_LEN);
@@ -330,7 +381,7 @@ mod tests {
 
     #[test]
     fn too_many_wrong_passwords_lock_the_share() {
-        let share = Share::new(Sink::none(), "abcd2345".into(), "phone".into());
+        let share = Share::new(Sink::none(), "abcd2345".into(), "phone".into(), false);
         let wrong = Auth { password: "x".into(), ..Default::default() };
         for _ in 0..MAX_WRONG {
             assert_eq!(admit(&share, &wrong), Err(WRONG_PASSWORD));
@@ -349,9 +400,48 @@ mod tests {
 
     #[test]
     fn the_hello_offers_the_screen_only() {
-        let hello = local_hello("iPhone");
+        let hello = local_hello("iPhone", false);
         assert!(hello.password_required && hello.end_reason);
         assert!(!hello.text && !hello.file_manager && !hello.clipboard_files && !hello.video_datagrams);
-        assert_eq!(permissions(), Permissions::default());
+        assert_eq!(permissions(false), Permissions::default());
+        // Android: characters typed, keyboard and mouse while control is allowed.
+        assert!(local_hello("Pixel", true).text);
+        assert_eq!(permissions(true), Permissions { input: true, ..Default::default() });
+    }
+
+    #[test]
+    fn control_needs_a_phone_that_takes_input() {
+        let ios = Share::new(Sink::none(), "pw".into(), "iPhone".into(), false);
+        ios.set_control(true);
+        assert!(!*ios.control.borrow());
+        let android = Share::new(Sink::none(), "pw".into(), "Pixel".into(), true);
+        android.set_control(true);
+        assert!(*android.control.borrow());
+        android.set_control(false);
+        assert!(!*android.control.borrow());
+        // The same again is no change for the session.
+        let seen = android.control.subscribe();
+        android.set_control(false);
+        assert!(!seen.has_changed().unwrap());
+        android.set_control(true);
+        assert!(seen.has_changed().unwrap());
+    }
+
+    #[test]
+    fn input_events_for_the_app() {
+        use nuvira_proto::v1::{MouseMove, SecureAttention, Text, input_event::Event as In};
+        let event = |e| InputEvent { event: Some(e) };
+        assert_eq!(
+            input_event(event(In::MouseMove(MouseMove { x: 1.5, y: -0.5 }))),
+            Some(Event::Pointer { x: 1.0, y: 0.0 })
+        );
+        assert_eq!(input_event(event(In::MouseMove(MouseMove { x: f32::NAN, y: 0.5 }))), None);
+        assert_eq!(input_event(event(In::SecureAttention(SecureAttention {}))), None);
+        assert_eq!(input_event(event(In::Text(Text { text: String::new() }))), None);
+        assert_eq!(
+            input_event(event(In::Text(Text { text: "è".into() }))),
+            Some(Event::Text { text: "è".into() })
+        );
+        assert_eq!(input_event(InputEvent { event: None }), None);
     }
 }

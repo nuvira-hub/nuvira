@@ -213,7 +213,7 @@ pub unsafe extern "C" fn nuvira_share_start(
     if password.is_empty() {
         return std::ptr::null_mut();
     }
-    let share = Share::new(Sink::new(callback, context), password, name);
+    let share = Share::new(Sink::new(callback, context), password, name, false);
     let task = runtime().spawn(share::run(share.clone(), server));
     Box::into_raw(Box::new(NuviraShare { share, task }))
 }

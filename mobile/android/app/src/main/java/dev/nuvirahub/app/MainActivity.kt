@@ -1,6 +1,8 @@
-// NuviraHub for Android: this phone controls a computer. Connect: the computer's ID
-// and password, the recent connections. Address book: the computers of a NuviraHub
-// Pro server's address book (AddressBook.kt). The session runs in SessionActivity.
+// NuviraHub for Android. Share: this phone seen and controlled by a technician
+// (ShareTab.kt, ShareService, ControlService). Connect: this phone controls a
+// computer: its ID and password, the recent connections. Address book: the computers
+// of a NuviraHub Pro server's address book (AddressBook.kt). The session runs in
+// SessionActivity.
 
 package dev.nuvirahub.app
 
@@ -29,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBox
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -115,7 +118,13 @@ class AppState {
 private fun Root() {
     val app = remember { AppState() }
     val book: BookModel = viewModel()
-    var tab by remember { mutableIntStateOf(Nuvira.prefs.getInt("tab", 0)) }
+    val ids = remember { IdState() }
+    // 0 share, 1 connect, 2 address book (as on iOS).
+    var tab by remember { mutableIntStateOf(Nuvira.prefs.getInt("page", 0)) }
+    fun select(page: Int) {
+        tab = page
+        Nuvira.prefs.edit().putInt("page", page).apply()
+    }
     LifecycleResumeEffect(Unit) {
         app.afterSession()
         onPauseOrDispose {}
@@ -123,9 +132,17 @@ private fun Root() {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (tab == 0) L10n.t("mobile.tab_connect") else L10n.t("address_book.title")) },
+                title = {
+                    Text(
+                        when (tab) {
+                            0 -> "NuviraHub"
+                            1 -> L10n.t("mobile.tab_connect")
+                            else -> L10n.t("address_book.title")
+                        },
+                    )
+                },
                 actions = {
-                    if (tab == 1) BookActions(book)
+                    if (tab == 2) BookActions(book)
                     IconButton(onClick = { app.showSettings = true }) {
                         Icon(Icons.Filled.Settings, L10n.t("mobile.settings"))
                     }
@@ -135,18 +152,26 @@ private fun Root() {
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(
-                    selected = tab == 0, onClick = { tab = 0; Nuvira.prefs.edit().putInt("tab", 0).apply() },
+                    selected = tab == 0, onClick = { select(0) },
+                    icon = { Icon(Icons.Filled.Share, null) }, label = { Text(L10n.t("mobile.tab_share")) },
+                )
+                NavigationBarItem(
+                    selected = tab == 1, onClick = { select(1) },
                     icon = { Icon(AppIcons.Computer, null) }, label = { Text(L10n.t("mobile.tab_connect")) },
                 )
                 NavigationBarItem(
-                    selected = tab == 1, onClick = { tab = 1; Nuvira.prefs.edit().putInt("tab", 1).apply() },
+                    selected = tab == 2, onClick = { select(2) },
                     icon = { Icon(Icons.Filled.AccountBox, null) }, label = { Text(L10n.t("address_book.title")) },
                 )
             }
         },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
-            if (tab == 0) ConnectTab(app) else AddressBookTab(book)
+            when (tab) {
+                0 -> ShareTab(ids)
+                1 -> ConnectTab(app)
+                else -> AddressBookTab(book)
+            }
         }
     }
     if (app.showSettings) {
@@ -288,8 +313,14 @@ fun Credits() {
 private fun SettingsDialog(onDone: () -> Unit) {
     var server by remember { mutableStateOf(Nuvira.server) }
     var relay by remember { mutableStateOf(Nuvira.forceRelay) }
+    // While sharing the server cannot change: the share in progress is on the old one.
+    val sharing = ShareState.sharing
     val done = {
-        if (server.trim() != Nuvira.server) Nuvira.server = server
+        if (!sharing && server.trim() != Nuvira.server) {
+            Nuvira.server = server
+            // This phone's ID is the new server's.
+            ShareState.id = null
+        }
         Nuvira.forceRelay = relay
         onDone()
     }
@@ -304,9 +335,10 @@ private fun SettingsDialog(onDone: () -> Unit) {
                     placeholder = { Text("connect.nuvirahub.dev") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                    enabled = !sharing,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(L10n.t("mobile.server_hint"), style = MaterialTheme.typography.bodySmall)
+                Text(L10n.t(if (sharing) "mobile.server_locked" else "mobile.server_hint"), style = MaterialTheme.typography.bodySmall)
                 if (BuildConfig.DEBUG) {
                     Row(
                         Modifier.toggleable(value = relay, role = Role.Switch) { relay = it },

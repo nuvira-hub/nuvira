@@ -360,7 +360,8 @@ async fn connected(
         .send(&control(Msg::Hello(Hello {
             protocol_version: nuvira_proto::PROTOCOL_VERSION,
             device_name,
-            os: "ios".into(),
+            // "ios" or "android" (the computer's session log shows it).
+            os: std::env::consts::OS.into(),
             app_version: env!("CARGO_PKG_VERSION").into(),
             // The phone asks for the code itself (CodeRequired).
             two_factor: true,
