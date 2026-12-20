@@ -3955,6 +3955,7 @@ dependencies = [
  "nuvira-transport",
  "prost",
  "quinn",
+ "ring",
  "serde",
  "serde_json",
  "tokio",

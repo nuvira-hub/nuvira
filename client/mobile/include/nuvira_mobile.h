@@ -38,6 +38,15 @@ char *nuvira_mobile_register(const char *server, const char *device_name, char *
 
 void nuvira_string_free(char *s);
 
+// A request to the address book of a NuviraHub Pro server, as JSON: {"server",
+// "device_name", "token", "op", ...} with op "features", "login" {username, password,
+// otp}, "account", "logout", "books", "put_entry" {entry}, "delete_entry" {id},
+// "sso_begin", "sso_finish" {verifier} (client/mobile/src/book.rs). Blocks until the
+// server answers (about 60 s at most): call it off the main thread, one at a time.
+// Returns the answer as JSON, or NULL with *error set (a message key starting with
+// '@', or a text) when error is not NULL.
+char *nuvira_book_request(const char *request, char **error);
+
 // Starts sharing the screen: registers and lets in one technician with password.
 // Events go to callback(context, json) until nuvira_share_stop returns.
 NuviraShare *nuvira_share_start(const char *server, const char *device_name, const char *password,
@@ -79,10 +88,12 @@ typedef void (*nuvira_frame_callback)(void *context, const uint8_t *data, size_t
 
 // Connects to target (an ID) through server (empty: the public one) with password.
 // Events and frames go to the callbacks with context until nuvira_view_stop returns.
+// account_token: the address book sign-in (NuviraHub Pro), empty or NULL without one.
 // NULL when target is empty.
 NuviraView *nuvira_view_start(const char *server, const char *device_name, const char *target,
-                              const char *password, nuvira_event_callback callback,
-                              nuvira_frame_callback frames, void *context);
+                              const char *password, const char *account_token,
+                              nuvira_event_callback callback, nuvira_frame_callback frames,
+                              void *context);
 
 // The pointer at x, y (0 to 1 across the picture).
 void nuvira_view_mouse_move(const NuviraView *view, float x, float y);

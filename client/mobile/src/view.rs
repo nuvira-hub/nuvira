@@ -168,6 +168,9 @@ pub struct Request {
     /// The computer's ID (or alias).
     pub target: String,
     pub password: String,
+    /// The address book sign-in (NuviraHub Pro), empty without one: the server's
+    /// rules and session log name the account, as with the desktop viewer.
+    pub account_token: String,
 }
 
 /// The session from the request to its end; the end always comes as
@@ -291,7 +294,10 @@ async fn open(request: &Request) -> Result<(nuvira_transport::Connection, bool)>
     let target = signal::target(&request.target);
     info!(id = sig.device_id, "registered on {server_name}; requesting {target}");
     sig.tx
-        .send(client_message::Msg::Connect(Connect { device_id: target, account_token: String::new() }))
+        .send(client_message::Msg::Connect(Connect {
+            device_id: target,
+            account_token: request.account_token.clone(),
+        }))
         .await?;
     let route = loop {
         match sig.rx.recv().await? {
