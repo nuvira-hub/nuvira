@@ -604,7 +604,10 @@
       ...logs.entries.map((e) => [new Date(e.time_ms).toISOString(), t(LEVELS[e.level] || "tools.level_info"), e.source,
         e.event_id || "", e.message.replace(/\r?\n/g, "\n    ")].join("\t")),
     ];
-    const day = new Date().toISOString().slice(0, 10);
+    // The local day, as in the header: the UTC one named the file after
+    // yesterday just after midnight (Mint, 2026-12-21 00:20).
+    const now = new Date();
+    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     const safe = (S.agent || "computer").replace(/[^\w.-]+/g, "_");
     send({ op: "export", name: `logs-${safe}-${q.source || "default"}-${day}.txt`.replace(/[^\w.-]+/g, "_"), text: lines.join("\r\n") + "\r\n" });
   }
