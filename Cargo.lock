@@ -3949,6 +3949,7 @@ name = "nuvira-mobile"
 version = "0.99.18"
 dependencies = [
  "anyhow",
+ "jni 0.21.1",
  "nuvira-codec",
  "nuvira-proto",
  "nuvira-secret",

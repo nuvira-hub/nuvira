@@ -10,9 +10,14 @@
 //! The app is also a viewer ([`view`]): it connects to a computer by its ID and
 //! controls it ([`nuvira_view_start`] and the functions after it), and it reads
 //! and changes the address book of a NuviraHub Pro server ([`nuvira_book_request`]).
+//!
+//! The Android app (`mobile/android`) loads the same core as a shared library and
+//! reaches these functions through JNI (`android.rs`).
 
 #![allow(clippy::missing_safety_doc)] // the header says it, for Swift
 
+#[cfg(target_os = "android")]
+mod android;
 pub mod annexb;
 pub mod book;
 pub mod events;

@@ -1204,7 +1204,7 @@
   "mobile.gestures_pointer": "Mover un dedo: mover el puntero · Tocar: clic · Tocar con dos dedos: clic derecho · Mantener y mover: arrastrar · Dos dedos arriba o abajo: rueda · Pellizcar: zoom",
   "mobile.connect_hint": "El ID y la contraseña están en NuviraHub en el ordenador.",
   "mobile.force_relay": "Solo relé (prueba)",
-  "mobile.force_relay_hint": "Solo en las builds de TestFlight: las conexiones a los ordenadores pasan siempre por el servidor, nunca directas.",
+  "mobile.force_relay_hint": "Solo en las builds de prueba (TestFlight, debug): las conexiones a los ordenadores pasan siempre por el servidor, nunca directas.",
   "mobile.book_needs_pro": "La libreta de direcciones necesita un servidor NuviraHub Pro: indica el tuyo en los ajustes (engranaje arriba).",
   "mobile.book_password": "La contraseña de {name}: no está guardada en la libreta de direcciones.",
   "mobile.delete_entry": "{name} se quitará de la libreta de direcciones para todos los que la ven.",

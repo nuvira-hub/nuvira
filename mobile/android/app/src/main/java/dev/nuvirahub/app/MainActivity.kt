@@ -1,0 +1,325 @@
+// NuviraHub for Android: this phone controls a computer. Connect: the computer's ID
+// and password, the recent connections. Address book: the computers of a NuviraHub
+// Pro server's address book (AddressBook.kt). The session runs in SessionActivity.
+
+package dev.nuvirahub.app
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBox
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.viewmodel.compose.viewModel
+
+private val Teal = Color(0xFF136E8C)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val dark = isSystemInDarkTheme()
+            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFF5BB8D6)) else lightColorScheme(primary = Teal)) {
+                Root()
+            }
+        }
+    }
+
+    /** Back from the single sign-on page (the browser tab over the app). */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+}
+
+/** What the tabs share: a refresh when a session ended, the alert that tells why. */
+class AppState {
+    var ended by mutableStateOf<String?>(null)
+    var recents by mutableStateOf(Recents.all)
+    var showSettings by mutableStateOf(false)
+
+    fun afterSession() {
+        SessionOutcome.message?.let { ended = it }
+        SessionOutcome.message = null
+        SessionOutcome.reached = false
+        recents = Recents.all
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Root() {
+    val app = remember { AppState() }
+    val book: BookModel = viewModel()
+    var tab by remember { mutableIntStateOf(Nuvira.prefs.getInt("tab", 0)) }
+    LifecycleResumeEffect(Unit) {
+        app.afterSession()
+        onPauseOrDispose {}
+    }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(if (tab == 0) L10n.t("mobile.tab_connect") else L10n.t("address_book.title")) },
+                actions = {
+                    if (tab == 1) BookActions(book)
+                    IconButton(onClick = { app.showSettings = true }) {
+                        Icon(Icons.Filled.Settings, L10n.t("mobile.settings"))
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = tab == 0, onClick = { tab = 0; Nuvira.prefs.edit().putInt("tab", 0).apply() },
+                    icon = { Icon(AppIcons.Computer, null) }, label = { Text(L10n.t("mobile.tab_connect")) },
+                )
+                NavigationBarItem(
+                    selected = tab == 1, onClick = { tab = 1; Nuvira.prefs.edit().putInt("tab", 1).apply() },
+                    icon = { Icon(Icons.Filled.AccountBox, null) }, label = { Text(L10n.t("address_book.title")) },
+                )
+            }
+        },
+    ) { padding ->
+        Box(Modifier.padding(padding).fillMaxSize()) {
+            if (tab == 0) ConnectTab(app) else AddressBookTab(book)
+        }
+    }
+    if (app.showSettings) {
+        SettingsDialog(onDone = {
+            app.showSettings = false
+            app.recents = Recents.all
+            book.load()
+        })
+    }
+    app.ended?.let { text ->
+        AlertDialog(
+            onDismissRequest = { app.ended = null },
+            title = { Text(L10n.t("mobile.session_ended")) },
+            text = { Text(text) },
+            confirmButton = { TextButton(onClick = { app.ended = null }) { Text(L10n.t("mobile.ok")) } },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ConnectTab(app: AppState) {
+    val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    var computerID by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var remember by remember { mutableStateOf(Nuvira.prefs.getBoolean("rememberPassword", false)) }
+    var forgetting by remember { mutableStateOf<RecentComputer?>(null) }
+    val cleanID = computerID.filterNot { it.isWhitespace() }
+
+    // The fields as they are now (a recent fills them in and connects at once).
+    fun connect() {
+        val id = computerID.filterNot { it.isWhitespace() }
+        if (id.isEmpty()) return
+        focus.clearFocus()
+        SessionActivity.start(context, id, password, remember)
+    }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = computerID,
+                    onValueChange = { value ->
+                        computerID = value
+                        Passwords.get(value.filterNot { it.isWhitespace() }, Nuvira.server)?.let { password = it }
+                    },
+                    label = { Text(L10n.t("mobile.remote_id")) },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = password, onValueChange = { password = it },
+                    label = { Text(L10n.t("mobile.password")) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { connect() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                // The whole line switches (the switch alone is a small target).
+                Row(
+                    Modifier.toggleable(value = remember, role = Role.Switch) {
+                        remember = it
+                        Nuvira.prefs.edit().putBoolean("rememberPassword", it).apply()
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(L10n.t("mobile.remember_password"), Modifier.weight(1f))
+                    Switch(checked = remember, onCheckedChange = null)
+                }
+                Button(onClick = { connect() }, enabled = cleanID.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                    Text(L10n.t("mobile.connect"), fontWeight = FontWeight.SemiBold)
+                }
+                Text(L10n.t("mobile.connect_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    L10n.t("mobile.recent"), style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 14.dp),
+                )
+                if (app.recents.isEmpty()) {
+                    Text(L10n.t("mobile.no_recent"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        items(app.recents, key = { "${it.server}|${it.id}" }) { computer ->
+            Box {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .combinedClickable(
+                            onClick = {
+                                // Not saved: the password typed for this same ID is kept.
+                                val typedFor = cleanID
+                                computerID = computer.id
+                                password = Passwords.get(computer.id, computer.server)
+                                    ?: if (typedFor == computer.id) password else ""
+                                if (password.isNotEmpty() && computer.server == Nuvira.server) connect()
+                            },
+                            onLongClick = { forgetting = computer },
+                        )
+                        .padding(vertical = 10.dp),
+                ) {
+                    Text(computer.name.ifEmpty { computer.id }, fontWeight = FontWeight.SemiBold)
+                    val id = Nuvira.grouped(computer.id)
+                    Text(
+                        if (computer.server.isEmpty()) id else "$id · ${computer.server}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DropdownMenu(expanded = forgetting == computer, onDismissRequest = { forgetting = null }) {
+                    DropdownMenuItem(text = { Text(L10n.t("mobile.forget")) }, onClick = {
+                        Recents.remove(computer)
+                        app.recents = Recents.all
+                        forgetting = null
+                    })
+                }
+            }
+        }
+        item { Credits() }
+    }
+}
+
+/** Required by the licence's additional terms (ADDITIONAL-TERMS.md): one line, the link inside. */
+@Composable
+fun Credits() {
+    val link = MaterialTheme.colorScheme.primary
+    val text = buildAnnotatedString {
+        append("NuviraHub © 2026 Alessandro Blason · AGPL-3.0 · ")
+        withLink(LinkAnnotation.Url(Nuvira.SOURCE_URL, TextLinkStyles(SpanStyle(color = link)))) { append("Source code") }
+    }
+    Text(
+        text, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
+    )
+}
+
+@Composable
+private fun SettingsDialog(onDone: () -> Unit) {
+    var server by remember { mutableStateOf(Nuvira.server) }
+    var relay by remember { mutableStateOf(Nuvira.forceRelay) }
+    val done = {
+        if (server.trim() != Nuvira.server) Nuvira.server = server
+        Nuvira.forceRelay = relay
+        onDone()
+    }
+    AlertDialog(
+        onDismissRequest = done,
+        title = { Text(L10n.t("mobile.settings")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = server, onValueChange = { server = it },
+                    label = { Text(L10n.t("mobile.server")) },
+                    placeholder = { Text("connect.nuvirahub.dev") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(L10n.t("mobile.server_hint"), style = MaterialTheme.typography.bodySmall)
+                if (BuildConfig.DEBUG) {
+                    Row(
+                        Modifier.toggleable(value = relay, role = Role.Switch) { relay = it },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(L10n.t("mobile.force_relay"), Modifier.weight(1f))
+                        Switch(checked = relay, onCheckedChange = null)
+                    }
+                    Text(L10n.t("mobile.force_relay_hint"), style = MaterialTheme.typography.bodySmall)
+                }
+                Credits()
+            }
+        },
+        confirmButton = { TextButton(onClick = done) { Text(L10n.t("mobile.done")) } },
+    )
+}

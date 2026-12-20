@@ -1204,7 +1204,7 @@
   "mobile.gestures_pointer": "Move one finger: move the pointer · Tap: click · Two-finger tap: right click · Touch and hold, then move: drag · Two fingers up or down: scroll · Pinch: zoom",
   "mobile.connect_hint": "The ID and the password are in NuviraHub on the computer.",
   "mobile.force_relay": "Relay only (test)",
-  "mobile.force_relay_hint": "TestFlight builds only: connections to computers always go through the server, never direct.",
+  "mobile.force_relay_hint": "Test builds only (TestFlight, debug): connections to computers always go through the server, never direct.",
   "mobile.book_needs_pro": "The address book needs a NuviraHub Pro server: set yours in the settings (gear at the top).",
   "mobile.book_password": "The password of {name}: it is not saved in the address book.",
   "mobile.delete_entry": "{name} will be removed from the address book for everyone who sees it.",
