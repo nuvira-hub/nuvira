@@ -356,9 +356,27 @@ class ControlService : AccessibilityService() {
         }
     }
 
-    /** The text field with the input focus, if editable. */
-    private fun focused(): AccessibilityNodeInfo? =
-        findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+    /**
+     * The text field with the input focus, if editable. Some Android versions report the
+     * Compose host view (not editable) as the input focus while a Compose text field has
+     * it: then the focused editable node is looked for under that view.
+     */
+    private fun focused(): AccessibilityNodeInfo? {
+        val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
+        if (node.isEditable) return node
+        return node.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+            ?: focusedEditable(node, 0)
+    }
+
+    private fun focusedEditable(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+        if (node.isEditable && node.isFocused) return node
+        if (depth > 30) return null
+        for (i in 0 until node.childCount) {
+            val found = node.getChild(i)?.let { focusedEditable(it, depth + 1) }
+            if (found != null) return found
+        }
+        return null
+    }
 
     private fun content(node: AccessibilityNodeInfo): String =
         if (Build.VERSION.SDK_INT >= 26 && node.isShowingHintText) "" else node.text?.toString().orEmpty()
