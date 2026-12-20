@@ -6,6 +6,9 @@
 //! ([`nuvira_share_frame`]); this library registers the phone on the server,
 //! checks the technician's password and sends the frames, as the desktop agent
 //! does. It stays small: the extension may use about 50 MB in all.
+//!
+//! The app is also a viewer ([`view`]): it connects to a computer by its ID and
+//! controls it ([`nuvira_view_start`] and the functions after it).
 
 #![allow(clippy::missing_safety_doc)] // the header says it, for Swift
 
@@ -13,6 +16,7 @@ pub mod annexb;
 pub mod events;
 pub mod session;
 pub mod share;
+pub mod view;
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
@@ -261,6 +265,155 @@ pub unsafe extern "C" fn nuvira_share_stop(share: *mut NuviraShare) {
     // The viewer gets the close with its reason; at most a few seconds.
     let _ = runtime().block_on(async { tokio::time::timeout(Duration::from_secs(4), task).await });
     share.close();
+}
+
+/// A session of the viewer in progress (opaque to Swift).
+pub struct NuviraView {
+    view: Arc<view::View>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// Connects to the computer `target` (an ID) through `server` (empty: the public
+/// server) with `password`. Events arrive as JSON on `callback`, frames on
+/// `frames` (both with `context`, from any thread) until [`nuvira_view_stop`]
+/// returns; the last event is always "ended". NULL when `target` is empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_start(
+    server: *const c_char,
+    device_name: *const c_char,
+    target: *const c_char,
+    password: *const c_char,
+    callback: Option<extern "C" fn(*mut c_void, *const c_char)>,
+    frames: Option<view::FrameCallback>,
+    context: *mut c_void,
+) -> *mut NuviraView {
+    // SAFETY: strings from the caller.
+    let request = unsafe {
+        view::Request {
+            server: text(server),
+            device_name: text(device_name),
+            target: text(target).chars().filter(|c| !c.is_whitespace()).collect(),
+            password: text(password),
+        }
+    };
+    if request.target.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let (view, channels) = view::View::new(Sink::new(callback, context));
+    let frames = view::FrameSink::new(frames, context);
+    let task = runtime().spawn(view::run(view.clone(), request, channels, frames));
+    Box::into_raw(Box::new(NuviraView { view, task }))
+}
+
+/// Runs `f` with the view, when there is one.
+unsafe fn with_view(view: *const NuviraView, f: impl FnOnce(&view::View)) {
+    // SAFETY: a view from nuvira_view_start, not stopped yet (header).
+    if let Some(v) = unsafe { view.as_ref() } {
+        f(&v.view);
+    }
+}
+
+/// The pointer at `x`, `y` (0 to 1 across the picture).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_mouse_move(view: *const NuviraView, x: f32, y: f32) {
+    use nuvira_proto::v1::{MouseMove, input_event::Event};
+    let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+    unsafe { with_view(view, |v| v.input(Event::MouseMove(MouseMove { x, y }))) };
+}
+
+/// A mouse button (1 left, 2 right, 3 middle) pressed or released.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_mouse_button(view: *const NuviraView, button: i32, down: bool) {
+    use nuvira_proto::v1::{MouseButton, input_event::Event};
+    unsafe { with_view(view, |v| v.input(Event::MouseButton(MouseButton { button, down }))) };
+}
+
+/// The wheel, in units of 120 per notch (positive `dy`: away from the person,
+/// up; positive `dx`: right).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_wheel(view: *const NuviraView, dx: i32, dy: i32) {
+    use nuvira_proto::v1::{MouseWheel, input_event::Event};
+    unsafe { with_view(view, |v| v.input(Event::MouseWheel(MouseWheel { dx, dy }))) };
+}
+
+/// A key by its W3C code ("KeyA", "Enter", "ControlLeft"...) pressed or released.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_key(view: *const NuviraView, code: *const c_char, down: bool) {
+    use nuvira_proto::v1::{Key, input_event::Event};
+    let code = unsafe { text(code) };
+    if !code.is_empty() {
+        unsafe { with_view(view, |v| v.input(Event::Key(Key { code, down }))) };
+    }
+}
+
+/// Characters typed as they are (the phone's keyboard), for computers that take
+/// text ("connected" event's `text`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_text(view: *const NuviraView, typed: *const c_char) {
+    use nuvira_proto::v1::{Text, input_event::Event};
+    let typed = unsafe { text(typed) };
+    if !typed.is_empty() {
+        unsafe { with_view(view, |v| v.input(Event::Text(Text { text: typed }))) };
+    }
+}
+
+/// Ctrl+Alt+Del on the computer (Windows).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_secure_attention(view: *const NuviraView) {
+    use nuvira_proto::v1::{SecureAttention, input_event::Event};
+    unsafe { with_view(view, |v| v.input(Event::SecureAttention(SecureAttention {}))) };
+}
+
+/// A chat message to the person at the computer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_chat(view: *const NuviraView, message: *const c_char) {
+    use nuvira_proto::v1::{Chat, control_message::Msg};
+    let message = unsafe { text(message) };
+    if !message.trim().is_empty() {
+        unsafe { with_view(view, |v| v.control(Msg::Chat(Chat { text: message }))) };
+    }
+}
+
+/// Shows another screen of the computer ("displays" event's `index`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_select_display(view: *const NuviraView, index: u32) {
+    use nuvira_proto::v1::{SelectDisplay, control_message::Msg};
+    unsafe { with_view(view, |v| v.control(Msg::SelectDisplay(SelectDisplay { index }))) };
+}
+
+/// Asks the computer for a keyframe (the decoder lost track).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_request_keyframe(view: *const NuviraView) {
+    use nuvira_proto::v1::{RequestKeyframe, control_message::Msg};
+    unsafe { with_view(view, |v| v.control(Msg::RequestKeyframe(RequestKeyframe {}))) };
+}
+
+/// The two-factor code after a "code_required" event; empty or NULL: given up.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_code(view: *const NuviraView, code: *const c_char) {
+    let code = unsafe { text(code) };
+    unsafe { with_view(view, |v| v.give_code(code.trim().to_string())) };
+}
+
+/// Ends the session (if still open) and frees `view`. When it returns, no
+/// callback runs any more.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_stop(view: *mut NuviraView) {
+    if view.is_null() {
+        return;
+    }
+    // SAFETY: made by Box::into_raw in nuvira_view_start, stopped once.
+    let NuviraView { view, mut task } = *unsafe { Box::from_raw(view) };
+    view.stop.send_replace(true);
+    view.give_code(String::new());
+    // The computer gets the close; at most a few seconds, then the task is cut
+    // short (and waited for: no callback after this returns).
+    runtime().block_on(async {
+        if tokio::time::timeout(Duration::from_secs(4), &mut task).await.is_err() {
+            task.abort();
+            let _ = task.await;
+        }
+    });
 }
 
 #[cfg(test)]

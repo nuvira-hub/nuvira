@@ -1,0 +1,628 @@
+// The computer's screen on the phone: the picture (zoom with a pinch), touches
+// turned into the mouse, the on-screen keyboard with a bar of special keys, and on
+// iPad a hardware keyboard, mouse or trackpad.
+//
+// Touch mode: the finger is the pointer (tap = click where it is). Pointer mode
+// (trackpad): one finger moves the pointer, a tap clicks where the pointer is;
+// finer on a small screen.
+
+import SwiftUI
+import UIKit
+
+/// What the SwiftUI page asks of the screen.
+@MainActor
+final class ScreenControls: ObservableObject {
+    @Published var keyboard = false
+    @Published var pointerMode = UserDefaults.standard.bool(forKey: "pointerMode") {
+        didSet { UserDefaults.standard.set(pointerMode, forKey: "pointerMode") }
+    }
+}
+
+struct RemoteScreen: UIViewControllerRepresentable {
+    @ObservedObject var session: ViewerSession
+    @ObservedObject var controls: ScreenControls
+
+    func makeUIViewController(context: Context) -> RemoteScreenController {
+        RemoteScreenController(session: session, controls: controls)
+    }
+
+    func updateUIViewController(_ controller: RemoteScreenController, context: Context) {
+        controller.update()
+    }
+}
+
+final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate,
+    UIPointerInteractionDelegate
+{
+    private let session: ViewerSession
+    private let controls: ScreenControls
+    private let scroll = UIScrollView()
+    private let picture = PictureView()
+    private lazy var keyInput = KeyInputView(controller: self)
+    /// Pointer mode: where the pointer is (0 to 1 across the picture).
+    private var pointer = CGPoint(x: 0.5, y: 0.5)
+    private var lastSize = CGSize.zero
+    private var fittedSize = CGSize.zero
+    /// Modifiers of the key bar held for the next key or click.
+    private(set) var held: [String] = []
+    private var wheelRest = CGPoint.zero
+    private var dragStart: (finger: CGPoint, pointer: CGPoint)?
+    private var hardwareDown: Set<String> = []
+    /// The tap felt when a drag starts: kept and prepared (one made on the spot
+    /// was not felt, build 17).
+    private let haptic = UIImpactFeedbackGenerator(style: .heavy)
+
+    init(session: ViewerSession, controls: ScreenControls) {
+        self.session = session
+        self.controls = controls
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        scroll.delegate = self
+        scroll.minimumZoomScale = 1
+        scroll.maximumZoomScale = 6
+        scroll.bouncesZoom = true
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.backgroundColor = .black
+        // One finger pans the zoomed picture (touch mode); two fingers are the wheel.
+        scroll.panGestureRecognizer.maximumNumberOfTouches = 1
+        scroll.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        view.addSubview(scroll)
+        picture.layer.addSublayer(session.renderer.layer)
+        scroll.addSubview(picture)
+        view.addSubview(keyInput)
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(twoFingerTapped(_:)))
+        twoFingerTap.numberOfTouchesRequired = 2
+        let secondaryClick = UITapGestureRecognizer(target: self, action: #selector(twoFingerTapped(_:)))
+        secondaryClick.buttonMaskRequired = .secondary
+        // Only a mouse or trackpad: for a finger iOS ignores the button mask, and
+        // every tap was a right click too (build 17, 2026-12-20).
+        secondaryClick.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
+        hold.minimumPressDuration = 0.35
+        hold.allowableMovement = 12
+        let wheel = UIPanGestureRecognizer(target: self, action: #selector(wheeled(_:)))
+        wheel.minimumNumberOfTouches = 2
+        wheel.maximumNumberOfTouches = 2
+        // iPad: a mouse's wheel and a trackpad's two-finger scroll.
+        wheel.allowedScrollTypesMask = .all
+        let move = UIPanGestureRecognizer(target: self, action: #selector(moved(_:)))
+        move.maximumNumberOfTouches = 1
+        // iPad: a mouse dragged with its button down.
+        let mouseDrag = UIPanGestureRecognizer(target: self, action: #selector(mouseDragged(_:)))
+        mouseDrag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
+        for g in [tap, twoFingerTap, secondaryClick, hold, wheel, move, mouseDrag, hover] as [UIGestureRecognizer] {
+            g.delegate = self
+            picture.addGestureRecognizer(g)
+        }
+        move.require(toFail: hold)
+        tap.require(toFail: twoFingerTap)
+        self.moveGesture = move
+        picture.addInteraction(UIPointerInteraction(delegate: self))
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardHidden), name: UIResponder.keyboardDidHideNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardFrame(_:)), name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil)
+    }
+
+    private var moveGesture: UIPanGestureRecognizer?
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // The hardware keyboard's keys come here when the on-screen one is closed.
+        becomeFirstResponder()
+        haptic.prepare()
+    }
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        scroll.frame = view.bounds.inset(by: view.safeAreaInsets)
+        layoutPicture(force: false)
+    }
+
+    /// The picture fitted in the screen at zoom 1, centred; zoom 1 again when the
+    /// picture or the screen changes size (another screen, the phone turned).
+    private func layoutPicture(force: Bool) {
+        let bounds = scroll.bounds.size
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let fit = fitted(session.size, in: bounds)
+        if force || session.size != lastSize || fit != fittedSize {
+            lastSize = session.size
+            fittedSize = fit
+            scroll.zoomScale = 1
+            picture.frame = CGRect(origin: .zero, size: fit)
+            scroll.contentSize = fit
+        }
+        center()
+    }
+
+    private func fitted(_ size: CGSize, in bounds: CGSize) -> CGSize {
+        let scale = min(bounds.width / size.width, bounds.height / size.height)
+        return CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
+    }
+
+    private func center() {
+        let bounds = scroll.bounds.size
+        let content = picture.frame.size
+        scroll.contentInset = UIEdgeInsets(
+            top: max(0, (bounds.height - content.height) / 2), left: max(0, (bounds.width - content.width) / 2),
+            bottom: keyboardInset, right: 0)
+    }
+
+    /// How much of the screen the keyboard covers: the picture can be scrolled
+    /// above it.
+    private var keyboardInset: CGFloat = 0
+
+    @objc private func keyboardFrame(_ note: Notification) {
+        guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        keyboardInset = max(0, scroll.frame.maxY - view.convert(frame, from: nil).minY)
+        center()
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { center() }
+
+    /// Changes from the SwiftUI page.
+    func update() {
+        if session.size != lastSize { layoutPicture(force: true) }
+        moveGesture?.isEnabled = controls.pointerMode
+        scroll.panGestureRecognizer.isEnabled = !controls.pointerMode
+        keyInput.update(os: session.remoteOS, secureAttention: session.secureAttention)
+        // Only when the page asks for a change: the keyboard closed by iOS's own key
+        // stays closed (it came back at every refresh of the page, build 17).
+        if controls.keyboard != keyboardAsked {
+            keyboardAsked = controls.keyboard
+            if controls.keyboard {
+                keyInput.becomeFirstResponder()
+            } else if keyInput.isFirstResponder {
+                keyInput.resignFirstResponder()
+                becomeFirstResponder()
+            }
+        }
+    }
+
+    private var keyboardAsked = false
+
+    /// Closed by iOS (its key, or another app in front): the page's button off.
+    @objc private func keyboardHidden() {
+        guard controls.keyboard else { return }
+        keyboardAsked = false
+        controls.keyboard = false
+        if keyInput.isFirstResponder {
+            keyInput.resignFirstResponder()
+            becomeFirstResponder()
+        }
+    }
+
+    // MARK: pointer
+
+    /// A point of the picture view as 0 to 1.
+    private func normalized(_ location: CGPoint) -> CGPoint {
+        let size = picture.bounds.size
+        guard size.width > 0, size.height > 0 else { return CGPoint(x: 0.5, y: 0.5) }
+        return CGPoint(x: min(max(location.x / size.width, 0), 1), y: min(max(location.y / size.height, 0), 1))
+    }
+
+    /// Where a gesture acts: the finger (touch mode, a mouse) or the pointer (pointer mode).
+    private func target(_ gesture: UIGestureRecognizer) -> CGPoint {
+        if controls.pointerMode && !isMouse(gesture) { return pointer }
+        let point = normalized(gesture.location(in: picture))
+        pointer = point
+        return point
+    }
+
+    private func isMouse(_ gesture: UIGestureRecognizer) -> Bool {
+        gesture.numberOfTouches == 0 || gesture is UIHoverGestureRecognizer
+            || (gesture.buttonMask != [] && gesture.buttonMask != .primary)
+    }
+
+    private func withModifiers(_ action: () -> Void) {
+        let mods = held
+        for m in mods { session.key(m, down: true) }
+        action()
+        for m in mods.reversed() { session.key(m, down: false) }
+        releaseHeld()
+    }
+
+    @objc private func tapped(_ g: UITapGestureRecognizer) {
+        let point = target(g)
+        session.move(point)
+        withModifiers { session.click(1) }
+    }
+
+    @objc private func twoFingerTapped(_ g: UITapGestureRecognizer) {
+        let point = g.buttonMaskRequired == .secondary ? normalized(g.location(in: picture)) : target(g)
+        session.move(point)
+        withModifiers { session.click(2) }
+    }
+
+    /// Touch and hold, then move: a drag with the left button.
+    @objc private func held(_ g: UILongPressGestureRecognizer) {
+        let finger = normalized(g.location(in: picture))
+        switch g.state {
+        case .began:
+            haptic.impactOccurred()
+            haptic.prepare()
+            // The finger drags on the computer, not the picture (it moved both,
+            // build 19): the scroll view's pan is cancelled until the end.
+            scroll.panGestureRecognizer.isEnabled = false
+            if controls.pointerMode {
+                dragStart = (finger, pointer)
+            } else {
+                pointer = finger
+            }
+            session.move(pointer)
+            for m in held { session.key(m, down: true) }
+            session.button(1, down: true)
+        case .changed:
+            if let start = dragStart {
+                pointer = clamp(CGPoint(
+                    x: start.pointer.x + (finger.x - start.finger.x) * pointerSpeed,
+                    y: start.pointer.y + (finger.y - start.finger.y) * pointerSpeed))
+            } else {
+                pointer = finger
+            }
+            session.move(pointer)
+        default:
+            session.button(1, down: false)
+            for m in held.reversed() { session.key(m, down: false) }
+            releaseHeld()
+            dragStart = nil
+            scroll.panGestureRecognizer.isEnabled = !controls.pointerMode
+        }
+    }
+
+    /// Pointer mode: how far the pointer goes for the finger's way across the
+    /// picture (zoomed in, the same way is a shorter one on the computer: finer).
+    private let pointerSpeed: CGFloat = 1.6
+
+    private func clamp(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(p.x, 0), 1), y: min(max(p.y, 0), 1))
+    }
+
+    /// Pointer mode: one finger moves the pointer by how much it moves.
+    @objc private func moved(_ g: UIPanGestureRecognizer) {
+        guard g.state == .changed else { return }
+        let delta = g.translation(in: picture)
+        g.setTranslation(.zero, in: picture)
+        let size = picture.bounds.size
+        guard size.width > 0 else { return }
+        pointer = clamp(CGPoint(
+            x: pointer.x + delta.x / size.width * pointerSpeed, y: pointer.y + delta.y / size.height * pointerSpeed))
+        session.move(pointer)
+        follow()
+    }
+
+    /// Zoomed in pointer mode: the picture follows the pointer.
+    private func follow() {
+        guard scroll.zoomScale > 1 else { return }
+        let size = picture.bounds.size
+        let at = CGPoint(x: pointer.x * size.width, y: pointer.y * size.height)
+        let point = picture.convert(at, to: scroll)
+        scroll.scrollRectToVisible(CGRect(x: point.x - 40, y: point.y - 40, width: 80, height: 80), animated: false)
+    }
+
+    /// Two fingers (or a mouse wheel, a trackpad): the wheel, 120 per notch.
+    @objc private func wheeled(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            wheelRest = .zero
+            // A mouse wheel or a trackpad: always the wheel. Two fingers: decided
+            // by their first movement ([decideTwoFingers]).
+            wheelMode = isMouse(g) ? true : nil
+            fingersApart = g.numberOfTouches == 2 ? distance(g) : 0
+            if isMouse(g) || !controls.pointerMode { session.move(normalized(g.location(in: picture))) }
+        case .changed:
+            if wheelMode == nil { wheelMode = decideTwoFingers(g) }
+            guard wheelMode == true else { return }
+            let delta = g.translation(in: view)
+            g.setTranslation(.zero, in: view)
+            // Fingers down: the page goes up, as on the phone.
+            wheelRest.x += -delta.x * 4
+            wheelRest.y += delta.y * 4
+            let dx = Int32(wheelRest.x / 40) * 40
+            let dy = Int32(wheelRest.y / 40) * 40
+            if dx != 0 || dy != 0 {
+                wheelRest.x -= CGFloat(dx)
+                wheelRest.y -= CGFloat(dy)
+                session.wheel(dx: dx, dy: dy)
+            }
+        default:
+            wheelMode = nil
+        }
+    }
+
+    /// Two fingers: the wheel (`true`), a pinch (`false`), or not known yet (`nil`).
+    /// With two fingers iOS's pinch starts at once and moves the picture, so the
+    /// wheel never came (build 17): fingers moving together are the wheel, and the
+    /// pinch is cancelled for this gesture; fingers coming closer or apart zoom.
+    private var wheelMode: Bool?
+    private var fingersApart: CGFloat = 0
+
+    private func decideTwoFingers(_ g: UIPanGestureRecognizer) -> Bool? {
+        guard g.numberOfTouches == 2, fingersApart > 0 else { return nil }
+        // How much the fingers came closer or apart, against how far they went
+        // together: a pinch moves them too (build 19 took pinches for the wheel
+        // with a 12 % threshold against 14 points of movement).
+        let spread = abs(distance(g) - fingersApart)
+        let moved = g.translation(in: view)
+        let together = hypot(moved.x, moved.y)
+        if spread > 8 && spread > together * 0.5 { return false }
+        guard together > 20 && spread < together * 0.35 else { return nil }
+        if let pinch = scroll.pinchGestureRecognizer {
+            pinch.isEnabled = false
+            pinch.isEnabled = true
+        }
+        g.setTranslation(.zero, in: view)
+        return true
+    }
+
+    private func distance(_ g: UIGestureRecognizer) -> CGFloat {
+        let a = g.location(ofTouch: 0, in: view)
+        let b = g.location(ofTouch: 1, in: view)
+        return hypot(a.x - b.x, a.y - b.y)
+    }
+
+    /// iPad: a mouse moved with its button down.
+    @objc private func mouseDragged(_ g: UIPanGestureRecognizer) {
+        let point = normalized(g.location(in: picture))
+        pointer = point
+        session.move(point)
+        switch g.state {
+        case .began: session.button(1, down: true)
+        case .ended, .cancelled, .failed: session.button(1, down: false)
+        default: break
+        }
+    }
+
+    /// iPad: the mouse or trackpad pointer over the picture.
+    @objc private func hovered(_ g: UIHoverGestureRecognizer) {
+        guard g.state == .began || g.state == .changed else { return }
+        let point = normalized(g.location(in: picture))
+        pointer = point
+        session.move(point)
+    }
+
+    /// The computer draws its own pointer in the picture: the iPad's is hidden there.
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        .hidden()
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)
+        -> Bool
+    {
+        // The wheel and the pinch both use two fingers; the zoom wins (wheeled).
+        other == scroll.pinchGestureRecognizer || other == scroll.panGestureRecognizer
+    }
+
+    // MARK: keys
+
+    /// A modifier of the key bar: held until the next key or click.
+    func toggle(modifier: String) {
+        if let i = held.firstIndex(of: modifier) { held.remove(at: i) } else { held.append(modifier) }
+        keyInput.refreshBar(held: held)
+    }
+
+    private func releaseHeld() {
+        guard !held.isEmpty else { return }
+        held = []
+        keyInput.refreshBar(held: held)
+    }
+
+    /// A key of the bar (or a character with a modifier held), with the modifiers held.
+    func press(_ code: String) {
+        withModifiers { session.press(code) }
+    }
+
+    func typed(_ text: String) {
+        if held.isEmpty {
+            if text == "\n" { session.press("Enter"); return }
+            session.type(text)
+            return
+        }
+        for character in text {
+            if let code = KeyCodes.code(character: character) { press(code) }
+        }
+        releaseHeld()
+    }
+
+    func ctrlAltDel() { session.ctrlAltDel() }
+
+    /// A hardware keyboard: every key as it is pressed and released.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if !handleHardware(presses, down: true) { super.pressesBegan(presses, with: event) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if !handleHardware(presses, down: false) { super.pressesEnded(presses, with: event) }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if !handleHardware(presses, down: false) { super.pressesCancelled(presses, with: event) }
+    }
+
+    /// Whether the presses were keys sent to the computer.
+    func handleHardware(_ presses: Set<UIPress>, down: Bool) -> Bool {
+        var handled = false
+        for press in presses {
+            guard let key = press.key, let code = KeyCodes.code(hid: key.keyCode.rawValue) else { continue }
+            handled = true
+            if down {
+                hardwareDown.insert(code)
+            } else if hardwareDown.remove(code) == nil {
+                continue
+            }
+            session.key(code, down: down)
+        }
+        return handled
+    }
+}
+
+/// The view the picture layer fills.
+final class PictureView: UIView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for layer in layer.sublayers ?? [] { layer.frame = bounds }
+        CATransaction.commit()
+    }
+}
+
+/// The on-screen keyboard: what is typed goes to the computer; above it the bar of
+/// special keys.
+final class KeyInputView: UIView, UIKeyInput {
+    private weak var controller: RemoteScreenController?
+    private let bar = KeyBar()
+    private var os = ""
+
+    init(controller: RemoteScreenController) {
+        self.controller = controller
+        super.init(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        bar.controller = controller
+        alpha = 0.01
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(os: String, secureAttention: Bool) {
+        guard os != self.os || bar.secureAttention != secureAttention else { return }
+        self.os = os
+        bar.build(os: os, secureAttention: secureAttention)
+    }
+
+    func refreshBar(held: [String]) { bar.refresh(held: held) }
+
+    override var canBecomeFirstResponder: Bool { true }
+    override var inputAccessoryView: UIView? { bar }
+
+    var hasText: Bool { true }
+    func insertText(_ text: String) { controller?.typed(text) }
+    func deleteBackward() { controller?.press("Backspace") }
+
+    // Every character as typed: no corrections, capitals or smart quotes.
+    var autocorrectionType: UITextAutocorrectionType = .no
+    var autocapitalizationType: UITextAutocapitalizationType = .none
+    var spellCheckingType: UITextSpellCheckingType = .no
+    var smartQuotesType: UITextSmartQuotesType = .no
+    var smartDashesType: UITextSmartDashesType = .no
+    var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+    var keyboardType: UIKeyboardType = .asciiCapable
+    var keyboardAppearance: UIKeyboardAppearance = .dark
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if controller?.handleHardware(presses, down: true) != true { super.pressesBegan(presses, with: event) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if controller?.handleHardware(presses, down: false) != true { super.pressesEnded(presses, with: event) }
+    }
+}
+
+/// The special keys over the on-screen keyboard: modifiers (held for the next key),
+/// Esc, Tab, arrows, page keys, F1-F12, Ctrl+Alt+Del.
+final class KeyBar: UIInputView {
+    weak var controller: RemoteScreenController?
+    private(set) var secureAttention = false
+    private let stack = UIStackView()
+    private var modifierButtons: [String: UIButton] = [:]
+
+    init() {
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 46), inputViewStyle: .keyboard)
+        let scroll = UIScrollView()
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scroll)
+        stack.axis = .horizontal
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 6),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -6),
+            stack.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+            stack.heightAnchor.constraint(equalToConstant: 34),
+        ])
+        build(os: "", secureAttention: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func build(os: String, secureAttention: Bool) {
+        self.secureAttention = secureAttention
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        modifierButtons = [:]
+        let meta = os == "macos" ? "⌘" : os == "windows" || os.isEmpty ? "Win" : "Super"
+        let ctrl = L10n.language == "de" ? "Strg" : "Ctrl"
+        for (title, code) in [(ctrl, "ControlLeft"), ("Alt", "AltLeft"), ("⇧", "ShiftLeft"), (meta, "MetaLeft")] {
+            let b = button(title) { [weak self] in self?.controller?.toggle(modifier: code) }
+            modifierButtons[code] = b
+            stack.addArrangedSubview(b)
+        }
+        let keys: [(String, String)] = [
+            ("Esc", "Escape"), ("Tab", "Tab"), ("←", "ArrowLeft"), ("↑", "ArrowUp"), ("↓", "ArrowDown"),
+            ("→", "ArrowRight"), ("Home", "Home"), ("End", "End"), ("PgUp", "PageUp"), ("PgDn", "PageDown"),
+            ("Del", "Delete"), ("Ins", "Insert"),
+        ] + (1...12).map { ("F\($0)", "F\($0)") }
+        for (title, code) in keys {
+            stack.addArrangedSubview(button(title) { [weak self] in self?.controller?.press(code) })
+        }
+        if secureAttention {
+            stack.addArrangedSubview(button(L10n.t("mobile.ctrl_alt_del")) { [weak self] in
+                self?.controller?.ctrlAltDel()
+            })
+        }
+        refresh(held: controller?.held ?? [])
+    }
+
+    func refresh(held: [String]) {
+        for (code, b) in modifierButtons {
+            b.backgroundColor = held.contains(code) ? .systemBlue : .secondarySystemBackground
+            b.setTitleColor(held.contains(code) ? .white : .label, for: .normal)
+        }
+    }
+
+    /// A key: its width from its text (the system's filled buttons were 140
+    /// points wide on iOS 27 in landscape, build 17).
+    private func button(_ title: String, action: @escaping () -> Void) -> UIButton {
+        let font = UIFont.systemFont(ofSize: 15, weight: .medium)
+        let b = UIButton(type: .custom, primaryAction: UIAction { _ in
+            UIDevice.current.playInputClick()
+            action()
+        })
+        b.setTitle(title, for: .normal)
+        b.titleLabel?.font = font
+        b.setTitleColor(.label, for: .normal)
+        b.setTitleColor(.secondaryLabel, for: .highlighted)
+        b.backgroundColor = .secondarySystemBackground
+        b.layer.cornerRadius = 7
+        let width = ceil((title as NSString).size(withAttributes: [.font: font]).width) + 22
+        b.widthAnchor.constraint(equalToConstant: max(40, width)).isActive = true
+        return b
+    }
+}
+
+extension KeyBar: UIInputViewAudioFeedback {
+    var enableInputClicksWhenVisible: Bool { true }
+}

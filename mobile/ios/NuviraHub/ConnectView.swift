@@ -1,0 +1,381 @@
+// The Connect tab: the computer's ID and password, the recent connections, and the
+// session page (the computer's screen with its menu).
+
+import Security
+import SwiftUI
+
+/// A computer connected to lately (on this server).
+struct RecentComputer: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var server: String
+    var last: Date
+}
+
+enum Recents {
+    private static let key = "recentComputers"
+
+    static var all: [RecentComputer] {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: key),
+                  let list = try? JSONDecoder().decode([RecentComputer].self, from: data) else { return [] }
+            return list
+        }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(Array(newValue.prefix(30))), forKey: key) }
+    }
+
+    static func add(id: String, name: String) {
+        let server = Nuvira.server
+        var list = all.filter { !($0.id == id && $0.server == server) }
+        list.insert(RecentComputer(id: id, name: name, server: server, last: Date()), at: 0)
+        all = list
+    }
+
+    static func remove(_ computer: RecentComputer) {
+        all = all.filter { $0 != computer }
+        Passwords.set(nil, id: computer.id, server: computer.server)
+    }
+}
+
+/// Passwords the person chose to remember, in the Keychain (this device only).
+enum Passwords {
+    private static func query(id: String, server: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "dev.nuvirahub.app.computer",
+            kSecAttrAccount as String: "\(server)|\(id)",
+        ]
+    }
+
+    static func get(id: String, server: String) -> String? {
+        var q = query(id: id, server: server)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func set(_ password: String?, id: String, server: String) {
+        let q = query(id: id, server: server)
+        SecItemDelete(q as CFDictionary)
+        guard let password, !password.isEmpty else { return }
+        var add = q
+        add[kSecValueData as String] = Data(password.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+}
+
+struct ConnectView: View {
+    @ObservedObject var model: AppModel
+    @State private var computerID = ""
+    @State private var password = ""
+    @State private var remember = UserDefaults.standard.bool(forKey: "rememberPassword")
+    @State private var recents = Recents.all
+    @State private var session: ViewerSession?
+    @State private var ended: String?
+    @State private var showSettings = false
+    @FocusState private var focus: Field?
+
+    private enum Field { case id, password }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(L10n.t("mobile.remote_id"), text: $computerID)
+                        .keyboardType(.numberPad)
+                        .font(.system(.title3, design: .monospaced))
+                        .focused($focus, equals: .id)
+                        .onChange(of: computerID) { _ in
+                            if let saved = Passwords.get(id: cleanID, server: Nuvira.server) { password = saved }
+                        }
+                    SecureField(L10n.t("mobile.password"), text: $password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focus, equals: .password)
+                        .onSubmit(connect)
+                    Toggle(L10n.t("mobile.remember_password"), isOn: $remember)
+                        .onChange(of: remember) { on in UserDefaults.standard.set(on, forKey: "rememberPassword") }
+                    Button(action: connect) {
+                        Text(L10n.t("mobile.connect")).font(.headline).frame(maxWidth: .infinity)
+                    }
+                    .disabled(cleanID.isEmpty)
+                } footer: {
+                    Text(L10n.t("mobile.connect_hint"))
+                }
+                Section(L10n.t("mobile.recent")) {
+                    if recents.isEmpty {
+                        Text(L10n.t("mobile.no_recent")).foregroundStyle(.secondary)
+                    }
+                    ForEach(recents) { computer in
+                        Button {
+                            // Not saved: the password typed for this same ID is kept.
+                            let typedFor = cleanID
+                            computerID = computer.id
+                            password = Passwords.get(id: computer.id, server: computer.server)
+                                ?? (typedFor == computer.id ? password : "")
+                            if password.isEmpty { focus = .password } else { connect() }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(computer.name.isEmpty ? computer.id : computer.name).font(.body.weight(.semibold))
+                                Text(computer.server.isEmpty ? grouped(computer.id) : "\(grouped(computer.id)) · \(computer.server)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                        .swipeActions {
+                            Button(L10n.t("mobile.forget"), role: .destructive) {
+                                Recents.remove(computer)
+                                recents = Recents.all
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(L10n.t("mobile.tab_connect"))
+            .toolbar {
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel(L10n.t("mobile.settings"))
+            }
+            .sheet(isPresented: $showSettings) {
+                SettingsView(sharing: model.sharing) { model.serverChanged() }
+            }
+            .alert(L10n.t("mobile.session_ended"), isPresented: Binding(
+                get: { ended != nil }, set: { if !$0 { ended = nil } })
+            ) {
+                Button(L10n.t("mobile.ok")) { ended = nil }
+            } message: {
+                Text(ended ?? "")
+            }
+        }
+        .fullScreenCover(item: $session, onDismiss: { recents = Recents.all }) { session in
+            SessionView(session: session) { reason in
+                if session.reached {
+                    Recents.add(id: session.target, name: session.agent)
+                    if remember { Passwords.set(password, id: session.target, server: Nuvira.server) }
+                }
+                self.session = nil
+                if !reason.isEmpty {
+                    let text = L10n.reason(reason)
+                    ended = session.reached ? text : "\(L10n.t("mobile.connect_failed")): \(text)"
+                }
+            }
+        }
+    }
+
+    private var cleanID: String { computerID.filter { !$0.isWhitespace } }
+
+    private func connect() {
+        guard !cleanID.isEmpty else { return }
+        focus = nil
+        let session = ViewerSession(target: cleanID)
+        session.start(password: password)
+        self.session = session
+    }
+
+    private func grouped(_ id: String) -> String {
+        guard id.count == 9, id.allSatisfy(\.isNumber) else { return id }
+        let c = Array(id)
+        return "\(String(c[0..<3])) \(String(c[3..<6])) \(String(c[6..<9]))"
+    }
+}
+
+/// The computer's screen, its menu, and what comes before it (connecting, the
+/// person's consent, the two-factor code).
+struct SessionView: View {
+    @ObservedObject var session: ViewerSession
+    /// The session is over: why ('@' key or text, empty when the phone ended it).
+    var close: (String) -> Void
+    @StateObject private var controls = ScreenControls()
+    @State private var code = ""
+    @State private var showStats = false
+    @State private var showHelp = true
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.ignoresSafeArea()
+            RemoteScreen(session: session, controls: controls)
+                .ignoresSafeArea(.keyboard)
+                .opacity(session.phase == .connected ? 1 : 0)
+            if session.phase == .connected {
+                toolbar
+            } else {
+                waiting
+            }
+        }
+        .statusBarHidden(session.phase == .connected)
+        .persistentSystemOverlays(.hidden)
+        .onChange(of: session.phase) { phase in
+            if case .ended(let reason) = phase { close(reason) }
+            if phase == .connected { UIApplication.shared.isIdleTimerDisabled = true }
+        }
+        .onAppear {
+            // Ended before the page was up (it could not start).
+            if case .ended(let reason) = session.phase { close(reason) }
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            session.stop()
+        }
+        // In the background iOS stops the app: the session ends now, the computer
+        // is told (it would otherwise wait for it).
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { session.stop() }
+        }
+        .alert(L10n.t("mobile.code_title"), isPresented: Binding(
+            get: { session.phase == .code }, set: { _ in })
+        ) {
+            TextField("123456", text: $code).keyboardType(.numberPad)
+            Button(L10n.t("mobile.cancel"), role: .cancel) { session.give(code: "") }
+            Button(L10n.t("mobile.ok")) { session.give(code: code); code = "" }
+        } message: {
+            Text(L10n.t("mobile.code_message"))
+        }
+        .sheet(isPresented: $session.chatOpen) {
+            ViewerChat(session: session)
+                .presentationDetents([.medium, .large])
+        }
+    }
+
+    private var waiting: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            ProgressView().tint(.white).scaleEffect(1.4)
+            Text(session.phase == .pending ? L10n.t("mobile.pending") : L10n.t("mobile.connecting"))
+                .foregroundStyle(.white).multilineTextAlignment(.center)
+            Text(session.target).font(.system(.body, design: .monospaced)).foregroundStyle(.gray)
+            Button(L10n.t("mobile.cancel")) { session.stop() }
+                .buttonStyle(.bordered).tint(.white)
+            Spacer()
+        }
+        .padding()
+    }
+
+    /// A button of the bar: 52 x 44 points to tap (the icons alone were too small
+    /// to hit, build 17).
+    private func icon(_ name: String) -> some View {
+        Image(systemName: name).frame(width: 52, height: 44).contentShape(Rectangle())
+    }
+
+    /// A small bar at the top centre (where title bars are usually empty).
+    private var toolbar: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Button { controls.keyboard.toggle() } label: { icon("keyboard") }
+                    .accessibilityLabel(L10n.t("mobile.keyboard"))
+                Menu {
+                    Picker(selection: $controls.pointerMode) {
+                        Label(L10n.t("mobile.touch_mode"), systemImage: "hand.point.up.left").tag(false)
+                        Label(L10n.t("mobile.pointer_mode"), systemImage: "cursorarrow.motionlines").tag(true)
+                    } label: { EmptyView() }
+                    if session.displays.count > 1 {
+                        Menu(L10n.t("mobile.screens")) {
+                            ForEach(Array(session.displays.enumerated()), id: \.element.id) { n, display in
+                                Button {
+                                    session.select(display: display.index)
+                                } label: {
+                                    if display.index == session.currentDisplay {
+                                        Label(L10n.t("mobile.screen_n", ["n": "\(n + 1)"]), systemImage: "checkmark")
+                                    } else {
+                                        Text(L10n.t("mobile.screen_n", ["n": "\(n + 1)"]))
+                                    }
+                                }
+                            }
+                            Button(L10n.t("mobile.all_screens")) { session.select(display: allDisplays) }
+                        }
+                    }
+                    if session.secureAttention {
+                        Button(L10n.t("mobile.ctrl_alt_del")) { session.ctrlAltDel() }
+                    }
+                    Button { session.chatOpen = true } label: { Label(L10n.t("mobile.chat"), systemImage: "bubble.left") }
+                    Toggle(L10n.t("mobile.stats"), isOn: $showStats)
+                } label: {
+                    icon("ellipsis.circle")
+                }
+                .accessibilityLabel(L10n.t("mobile.more"))
+                Button(role: .destructive) { session.stop() } label: { icon("xmark") }
+                    .accessibilityLabel(L10n.t("mobile.disconnect"))
+            }
+            .buttonStyle(.borderless)
+            .font(.system(size: 21, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8).padding(.vertical, 2)
+            .background(Capsule().fill(.black.opacity(0.55)))
+            if showStats {
+                StatsView(prefix: "\(session.agent) · \(L10n.t(session.direct ? "mobile.direct" : "mobile.relayed"))",
+                          stats: session.stats)
+            }
+            if showHelp {
+                Text(L10n.t(controls.pointerMode ? "mobile.gestures_pointer" : "mobile.gestures"))
+                    .font(.caption).foregroundStyle(.white).multilineTextAlignment(.center)
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.7)))
+                    .padding(.horizontal, 24)
+                    .onTapGesture { showHelp = false }
+                    .task {
+                        try? await Task.sleep(nanoseconds: 6_000_000_000)
+                        showHelp = false
+                    }
+            }
+        }
+        .padding(.top, 4)
+    }
+}
+
+/// The numbers line: only this view follows the numbers.
+private struct StatsView: View {
+    let prefix: String
+    @ObservedObject var stats: StatsLine
+
+    var body: some View {
+        Text("\(prefix) · \(stats.text)")
+            .font(.caption2.monospacedDigit()).foregroundStyle(.white)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Capsule().fill(.black.opacity(0.55)))
+    }
+}
+
+struct ViewerChat: View {
+    @ObservedObject var session: ViewerSession
+    @State private var draft = ""
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(session.chat) { line in
+                            Text(line.text)
+                                .padding(8)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(
+                                    line.fromTechnician ? Color(.secondarySystemBackground) : Color.accentColor.opacity(0.18)))
+                                .frame(maxWidth: .infinity, alignment: line.fromTechnician ? .leading : .trailing)
+                        }
+                    }
+                    .padding()
+                }
+                HStack {
+                    TextField(L10n.t("mobile.chat_placeholder"), text: $draft)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(send)
+                    Button(L10n.t("mobile.send"), action: send).disabled(draft.isEmpty)
+                }
+                .padding()
+            }
+            .navigationTitle(session.agent.isEmpty ? L10n.t("mobile.chat") : session.agent)
+            .navigationBarTitleDisplayMode(.inline)
+            // Closing by dragging the sheet down was not found (build 17).
+            .toolbar {
+                Button(L10n.t("mobile.done")) { session.chatOpen = false }
+            }
+        }
+    }
+
+    private func send() {
+        session.send(chat: draft)
+        draft = ""
+    }
+}
