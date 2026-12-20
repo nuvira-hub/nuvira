@@ -43,6 +43,43 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Development certificates before the run
+        # The revoke step at the end takes away only those made during this run:
+        # an earlier run revoked them all, also the fixed one of the development
+        # builds, and the app it had signed would not install (2026-12-20).
+        if: ${{ inputs.testflight || contains(github.event.head_commit.message, '[testflight]') || inputs.devbuild || contains(github.event.head_commit.message, '[devbuild]') }}
+        env:
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/asc"
+          "$RUNNER_TEMP/asc/bin/pip" install --quiet pyjwt cryptography
+          cat > "$RUNNER_TEMP/asc.py" <<'EOF'
+          import base64, json, os, time, urllib.request
+          import jwt
+          key = base64.b64decode(os.environ["ASC_API_KEY_P8"])
+          now = int(time.time())
+          token = jwt.encode(
+              {"iss": os.environ["APPLE_API_ISSUER_ID"], "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"},
+              key, algorithm="ES256", headers={"kid": os.environ["ASC_API_KEY_ID"]})
+          def call(method, path):
+              request = urllib.request.Request("https://api.appstoreconnect.apple.com" + path, method=method,
+                                               headers={"Authorization": "Bearer " + token})
+              body = urllib.request.urlopen(request).read()
+              return json.loads(body) if body else {}
+          def development():
+              return call("GET", "/v1/certificates?filter[certificateType]=DEVELOPMENT&limit=200")["data"]
+          EOF
+          "$RUNNER_TEMP/asc/bin/python" - <<'EOF'
+          import os, sys
+          sys.path.insert(0, os.environ["RUNNER_TEMP"])
+          from asc import development
+          ids = [cert["id"] for cert in development()]
+          open(os.path.join(os.environ["RUNNER_TEMP"], "certs-before.txt"), "w").write("\n".join(ids) + "\n")
+          print("development certificates before the run:", len(ids))
+          EOF
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
@@ -186,10 +223,12 @@ jobs:
           retention-days: 3
 
       - name: Revoke the run's development certificates
-        # Every run's automatic signing makes a new "Apple Development" certificate
-        # (its private key dies with the runner): the team may hold only a few of
-        # them, then the archive fails ("reached the maximum number of
-        # certificates", run 24). The distribution ones are left alone.
+        # Every run's automatic signing may make a new "Apple Development"
+        # certificate (its private key dies with the runner): the team may hold
+        # only a few of them, then the archive fails ("reached the maximum number
+        # of certificates", run 24). Only those made during this run go, never
+        # the fixed one of the development builds (secret IOS_DEV_CERT_ID); the
+        # distribution ones are left alone.
         if: ${{ always() && (inputs.testflight || contains(github.event.head_commit.message, '[testflight]') || inputs.devbuild || contains(github.event.head_commit.message, '[devbuild]')) }}
         env:
           IOS_DEV_CERT_ID: ${{ secrets.IOS_DEV_CERT_ID }}
@@ -197,24 +236,17 @@ jobs:
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
-          python3 -m venv "$RUNNER_TEMP/asc"
-          "$RUNNER_TEMP/asc/bin/pip" install --quiet pyjwt cryptography
+          before="$RUNNER_TEMP/certs-before.txt"
+          if [ ! -s "$before" ]; then echo "no list from the start of the run: nothing revoked"; exit 0; fi
           "$RUNNER_TEMP/asc/bin/python" - <<'EOF'
-          import base64, json, os, time, urllib.request
-          import jwt
-          key = base64.b64decode(os.environ["ASC_API_KEY_P8"])
-          now = int(time.time())
-          token = jwt.encode(
-              {"iss": os.environ["APPLE_API_ISSUER_ID"], "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"},
-              key, algorithm="ES256", headers={"kid": os.environ["ASC_API_KEY_ID"]})
-          def call(method, path):
-              request = urllib.request.Request("https://api.appstoreconnect.apple.com" + path, method=method,
-                                               headers={"Authorization": "Bearer " + token})
-              body = urllib.request.urlopen(request).read()
-              return json.loads(body) if body else {}
-          for cert in call("GET", "/v1/certificates?filter[certificateType]=DEVELOPMENT&limit=200")["data"]:
-              # Never the fixed one of the development builds (secret IOS_DEV_CERT_ID).
-              if cert["attributes"]["displayName"] == "Created via API" and cert["id"] != os.environ.get("IOS_DEV_CERT_ID"):
+          import os, sys
+          sys.path.insert(0, os.environ["RUNNER_TEMP"])
+          from asc import call, development
+          before = set(open(os.path.join(os.environ["RUNNER_TEMP"], "certs-before.txt")).read().split())
+          for cert in development():
+              if cert["id"] in before or cert["id"] == os.environ.get("IOS_DEV_CERT_ID"):
+                  continue
+              if cert["attributes"]["displayName"] == "Created via API":
                   call("DELETE", "/v1/certificates/" + cert["id"])
                   print("revoked", cert["id"])
           EOF
