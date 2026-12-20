@@ -48,6 +48,9 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
     private var wheelRest = CGPoint.zero
     private var dragStart: (finger: CGPoint, pointer: CGPoint)?
     private var hardwareDown: Set<String> = []
+    /// The tap felt when a drag starts: kept and prepared (one made on the spot
+    /// was not felt, build 17).
+    private let haptic = UIImpactFeedbackGenerator(style: .heavy)
 
     init(session: ViewerSession, controls: ScreenControls) {
         self.session = session
@@ -82,6 +85,9 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         twoFingerTap.numberOfTouchesRequired = 2
         let secondaryClick = UITapGestureRecognizer(target: self, action: #selector(twoFingerTapped(_:)))
         secondaryClick.buttonMaskRequired = .secondary
+        // Only a mouse or trackpad: for a finger iOS ignores the button mask, and
+        // every tap was a right click too (build 17, 2026-12-20).
+        secondaryClick.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
         hold.minimumPressDuration = 0.35
         hold.allowableMovement = 12
@@ -106,6 +112,9 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         picture.addInteraction(UIPointerInteraction(delegate: self))
         NotificationCenter.default.addObserver(
             self, selector: #selector(keyboardHidden), name: UIResponder.keyboardDidHideNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardFrame(_:)), name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil)
     }
 
     private var moveGesture: UIPanGestureRecognizer?
@@ -114,6 +123,7 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         super.viewDidAppear(animated)
         // The hardware keyboard's keys come here when the on-screen one is closed.
         becomeFirstResponder()
+        haptic.prepare()
     }
 
     override var canBecomeFirstResponder: Bool { true }
@@ -150,7 +160,17 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         let content = picture.frame.size
         scroll.contentInset = UIEdgeInsets(
             top: max(0, (bounds.height - content.height) / 2), left: max(0, (bounds.width - content.width) / 2),
-            bottom: 0, right: 0)
+            bottom: keyboardInset, right: 0)
+    }
+
+    /// How much of the screen the keyboard covers: the picture can be scrolled
+    /// above it.
+    private var keyboardInset: CGFloat = 0
+
+    @objc private func keyboardFrame(_ note: Notification) {
+        guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        keyboardInset = max(0, scroll.frame.maxY - view.convert(frame, from: nil).minY)
+        center()
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
@@ -163,16 +183,30 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         moveGesture?.isEnabled = controls.pointerMode
         scroll.panGestureRecognizer.isEnabled = !controls.pointerMode
         keyInput.update(os: session.remoteOS, secureAttention: session.secureAttention)
-        if controls.keyboard && !keyInput.isFirstResponder {
-            keyInput.becomeFirstResponder()
-        } else if !controls.keyboard && keyInput.isFirstResponder {
-            keyInput.resignFirstResponder()
-            becomeFirstResponder()
+        // Only when the page asks for a change: the keyboard closed by iOS's own key
+        // stays closed (it came back at every refresh of the page, build 17).
+        if controls.keyboard != keyboardAsked {
+            keyboardAsked = controls.keyboard
+            if controls.keyboard {
+                keyInput.becomeFirstResponder()
+            } else if keyInput.isFirstResponder {
+                keyInput.resignFirstResponder()
+                becomeFirstResponder()
+            }
         }
     }
 
+    private var keyboardAsked = false
+
+    /// Closed by iOS (its key, or another app in front): the page's button off.
     @objc private func keyboardHidden() {
-        if controls.keyboard && !keyInput.isFirstResponder { controls.keyboard = false }
+        guard controls.keyboard else { return }
+        keyboardAsked = false
+        controls.keyboard = false
+        if keyInput.isFirstResponder {
+            keyInput.resignFirstResponder()
+            becomeFirstResponder()
+        }
     }
 
     // MARK: pointer
@@ -222,7 +256,8 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         let finger = normalized(g.location(in: picture))
         switch g.state {
         case .began:
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            haptic.impactOccurred()
+            haptic.prepare()
             if controls.pointerMode {
                 dragStart = (finger, pointer)
             } else {
@@ -283,9 +318,14 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         switch g.state {
         case .began:
             wheelRest = .zero
+            // A mouse wheel or a trackpad: always the wheel. Two fingers: decided
+            // by their first movement ([decideTwoFingers]).
+            wheelMode = isMouse(g) ? true : nil
+            fingersApart = g.numberOfTouches == 2 ? distance(g) : 0
             if isMouse(g) || !controls.pointerMode { session.move(normalized(g.location(in: picture))) }
         case .changed:
-            if scroll.isZooming { return }
+            if wheelMode == nil { wheelMode = decideTwoFingers(g) }
+            guard wheelMode == true else { return }
             let delta = g.translation(in: view)
             g.setTranslation(.zero, in: view)
             // Fingers down: the page goes up, as on the phone.
@@ -299,8 +339,35 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
                 session.wheel(dx: dx, dy: dy)
             }
         default:
-            break
+            wheelMode = nil
         }
+    }
+
+    /// Two fingers: the wheel (`true`), a pinch (`false`), or not known yet (`nil`).
+    /// With two fingers iOS's pinch starts at once and moves the picture, so the
+    /// wheel never came (build 17): fingers moving together are the wheel, and the
+    /// pinch is cancelled for this gesture; fingers coming closer or apart zoom.
+    private var wheelMode: Bool?
+    private var fingersApart: CGFloat = 0
+
+    private func decideTwoFingers(_ g: UIPanGestureRecognizer) -> Bool? {
+        guard g.numberOfTouches == 2, fingersApart > 0 else { return nil }
+        let change = abs(distance(g) / fingersApart - 1)
+        let moved = g.translation(in: view)
+        if change > 0.12 { return false }
+        guard hypot(moved.x, moved.y) > 14 else { return nil }
+        if let pinch = scroll.pinchGestureRecognizer {
+            pinch.isEnabled = false
+            pinch.isEnabled = true
+        }
+        g.setTranslation(.zero, in: view)
+        return true
+    }
+
+    private func distance(_ g: UIGestureRecognizer) -> CGFloat {
+        let a = g.location(ofTouch: 0, in: view)
+        let b = g.location(ofTouch: 1, in: view)
+        return hypot(a.x - b.x, a.y - b.y)
     }
 
     /// iPad: a mouse moved with its button down.
@@ -523,25 +590,27 @@ final class KeyBar: UIInputView {
 
     func refresh(held: [String]) {
         for (code, b) in modifierButtons {
-            var config = b.configuration
-            config?.baseBackgroundColor = held.contains(code) ? .systemBlue : .secondarySystemBackground
-            config?.baseForegroundColor = held.contains(code) ? .white : .label
-            b.configuration = config
+            b.backgroundColor = held.contains(code) ? .systemBlue : .secondarySystemBackground
+            b.setTitleColor(held.contains(code) ? .white : .label, for: .normal)
         }
     }
 
+    /// A key: its width from its text (the system's filled buttons were 140
+    /// points wide on iOS 27 in landscape, build 17).
     private func button(_ title: String, action: @escaping () -> Void) -> UIButton {
-        var config = UIButton.Configuration.filled()
-        config.title = title
-        config.baseBackgroundColor = .secondarySystemBackground
-        config.baseForegroundColor = .label
-        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
-        config.cornerStyle = .medium
-        let b = UIButton(configuration: config, primaryAction: UIAction { _ in
+        let font = UIFont.systemFont(ofSize: 15, weight: .medium)
+        let b = UIButton(type: .custom, primaryAction: UIAction { _ in
             UIDevice.current.playInputClick()
             action()
         })
-        b.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+        b.setTitle(title, for: .normal)
+        b.titleLabel?.font = font
+        b.setTitleColor(.label, for: .normal)
+        b.setTitleColor(.secondaryLabel, for: .highlighted)
+        b.backgroundColor = .secondarySystemBackground
+        b.layer.cornerRadius = 7
+        let width = ceil((title as NSString).size(withAttributes: [.font: font]).width) + 22
+        b.widthAnchor.constraint(equalToConstant: max(40, width)).isActive = true
         return b
     }
 }

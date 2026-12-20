@@ -111,8 +111,11 @@ struct ConnectView: View {
                     }
                     ForEach(recents) { computer in
                         Button {
+                            // Not saved: the password typed for this same ID is kept.
+                            let typedFor = cleanID
                             computerID = computer.id
-                            password = Passwords.get(id: computer.id, server: computer.server) ?? ""
+                            password = Passwords.get(id: computer.id, server: computer.server)
+                                ?? (typedFor == computer.id ? password : "")
                             if password.isEmpty { focus = .password } else { connect() }
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
@@ -251,11 +254,17 @@ struct SessionView: View {
         .padding()
     }
 
+    /// A button of the bar: 52 x 44 points to tap (the icons alone were too small
+    /// to hit, build 17).
+    private func icon(_ name: String) -> some View {
+        Image(systemName: name).frame(width: 52, height: 44).contentShape(Rectangle())
+    }
+
     /// A small bar at the top centre (where title bars are usually empty).
     private var toolbar: some View {
         VStack(spacing: 6) {
-            HStack(spacing: 4) {
-                Button { controls.keyboard.toggle() } label: { Image(systemName: "keyboard") }
+            HStack(spacing: 6) {
+                Button { controls.keyboard.toggle() } label: { icon("keyboard") }
                     .accessibilityLabel(L10n.t("mobile.keyboard"))
                 Menu {
                     Picker(selection: $controls.pointerMode) {
@@ -284,16 +293,16 @@ struct SessionView: View {
                     Button { session.chatOpen = true } label: { Label(L10n.t("mobile.chat"), systemImage: "bubble.left") }
                     Toggle(L10n.t("mobile.stats"), isOn: $showStats)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    icon("ellipsis.circle")
                 }
                 .accessibilityLabel(L10n.t("mobile.more"))
-                Button(role: .destructive) { session.stop() } label: { Image(systemName: "xmark") }
+                Button(role: .destructive) { session.stop() } label: { icon("xmark") }
                     .accessibilityLabel(L10n.t("mobile.disconnect"))
             }
             .buttonStyle(.borderless)
-            .font(.system(size: 17, weight: .semibold))
+            .font(.system(size: 21, weight: .semibold))
             .foregroundStyle(.white)
-            .padding(.horizontal, 10).padding(.vertical, 6)
+            .padding(.horizontal, 8).padding(.vertical, 2)
             .background(Capsule().fill(.black.opacity(0.55)))
             if showStats {
                 Text("\(session.agent) · \(L10n.t(session.direct ? "mobile.direct" : "mobile.relayed")) · \(session.stats)")
@@ -347,6 +356,10 @@ struct ViewerChat: View {
             }
             .navigationTitle(session.agent.isEmpty ? L10n.t("mobile.chat") : session.agent)
             .navigationBarTitleDisplayMode(.inline)
+            // Closing by dragging the sheet down was not found (build 17).
+            .toolbar {
+                Button(L10n.t("mobile.done")) { session.chatOpen = false }
+            }
         }
     }
 
