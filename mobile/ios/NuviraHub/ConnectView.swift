@@ -302,7 +302,9 @@ struct SessionView: View {
             .background(GeometryReader { g in Color.clear.preference(key: BarSize.self, value: g.size) })
             .onPreferenceChange(BarSize.self) { barSize = $0 }
             .simultaneousGesture(
-                DragGesture(minimumDistance: 8)
+                // Measured on the screen: in the bar's own space the finger moved with the bar,
+                // and the bar shook while dragged (build 39).
+                DragGesture(minimumDistance: 8, coordinateSpace: .global)
                     .onChanged { dragged = $0.translation }
                     .onEnded { drag in
                         if roomX > 0 { barX = min(max((barX * roomX + drag.translation.width) / roomX, 0), 1) }
