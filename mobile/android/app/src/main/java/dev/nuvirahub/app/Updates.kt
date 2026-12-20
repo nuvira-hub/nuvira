@@ -6,6 +6,7 @@
 package dev.nuvirahub.app
 
 import android.content.Context
+import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,8 +26,17 @@ object Updates {
     /** The download page in the app's language. */
     fun page() = "https://nuvirahub.dev/${L10n.language}/download/#android"
 
+    // getInstallSourceInfo exists from Android 11; before it, the deprecated
+    // getInstallerPackageName (calling the newer one there crashed the app at start).
     private fun fromPlay(context: Context) = try {
-        context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName == "com.android.vending"
+        val pm = context.packageManager
+        val installer = if (Build.VERSION.SDK_INT >= 30) {
+            pm.getInstallSourceInfo(context.packageName).installingPackageName
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getInstallerPackageName(context.packageName)
+        }
+        installer == "com.android.vending"
     } catch (_: Exception) {
         false
     }

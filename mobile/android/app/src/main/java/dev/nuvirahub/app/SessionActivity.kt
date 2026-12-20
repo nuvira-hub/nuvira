@@ -183,7 +183,7 @@ private fun SessionPage(session: ViewerSession, close: (String) -> Unit) {
     val controls = remember { ScreenControls() }
     // The screen view: the key bar's keys go through it, with the modifiers held.
     val screen = remember { arrayOfNulls<RemoteScreenView>(1) }
-    val activity = androidx.compose.ui.platform.LocalContext.current as SessionActivity
+    val activity = androidx.activity.compose.LocalActivity.current as SessionActivity
     var confirmClose by remember { mutableStateOf(false) }
     val phase = session.phase
 
