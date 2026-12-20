@@ -46,7 +46,9 @@ final class ViewerSession: ObservableObject, Identifiable {
     @Published private(set) var currentDisplay: UInt32 = 0
     @Published private(set) var chat: [ChatLine] = []
     @Published var chatOpen = false
-    @Published private(set) var stats = ""
+    /// The numbers, apart: they change every 2 s and would redraw the whole page
+    /// (an open menu pulsed with them, build 21).
+    let stats = StatsLine()
     /// The session reached the computer (for the recent list).
     @Published private(set) var reached = false
 
@@ -206,7 +208,7 @@ final class ViewerSession: ObservableObject, Identifiable {
             chatOpen = true
         case "stats":
             let fps = (event["fps"] as? NSNumber)?.doubleValue ?? 0
-            stats = String(format: "%.0f fps · %d kbit/s · %d ms", fps, int("kbps"), int("rtt_ms"))
+            stats.text = String(format: "%.0f fps · %d kbit/s · %d ms", fps, int("kbps"), int("rtt_ms"))
             NSLog("%@", "NuviraHub viewer stats: fps \(String(format: "%.1f", fps)) kbps \(int("kbps")) rtt \(int("rtt_ms")) latency \(int("latency_ms")) frames \(renderer.shown)")
         case "ended":
             let reason = event["reason"] as? String ?? ""
@@ -216,6 +218,12 @@ final class ViewerSession: ObservableObject, Identifiable {
             break
         }
     }
+}
+
+/// The session's numbers, observed only by the line that shows them.
+@MainActor
+final class StatsLine: ObservableObject {
+    @Published var text = ""
 }
 
 /// What the C callbacks reach, from the core's threads: the session's events (on

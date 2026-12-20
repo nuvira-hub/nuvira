@@ -305,10 +305,8 @@ struct SessionView: View {
             .padding(.horizontal, 8).padding(.vertical, 2)
             .background(Capsule().fill(.black.opacity(0.55)))
             if showStats {
-                Text("\(session.agent) · \(L10n.t(session.direct ? "mobile.direct" : "mobile.relayed")) · \(session.stats)")
-                    .font(.caption2.monospacedDigit()).foregroundStyle(.white)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(.black.opacity(0.55)))
+                StatsView(prefix: "\(session.agent) · \(L10n.t(session.direct ? "mobile.direct" : "mobile.relayed"))",
+                          stats: session.stats)
             }
             if showHelp {
                 Text(L10n.t(controls.pointerMode ? "mobile.gestures_pointer" : "mobile.gestures"))
@@ -324,6 +322,19 @@ struct SessionView: View {
             }
         }
         .padding(.top, 4)
+    }
+}
+
+/// The numbers line: only this view follows the numbers.
+private struct StatsView: View {
+    let prefix: String
+    @ObservedObject var stats: StatsLine
+
+    var body: some View {
+        Text("\(prefix) · \(stats.text)")
+            .font(.caption2.monospacedDigit()).foregroundStyle(.white)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Capsule().fill(.black.opacity(0.55)))
     }
 }
 
