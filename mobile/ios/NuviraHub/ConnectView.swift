@@ -216,6 +216,14 @@ struct SessionView: View {
     @State private var showStats = false
     @State private var showHelp = true
     @Environment(\.scenePhase) private var scenePhase
+    // Where the bar is (0...1 of the room left around it) and whether it is folded
+    // into one button: the person moves it off what they need to see (it sat over
+    // the remote screen in landscape, 2026-12-20). Kept for the next sessions.
+    @AppStorage("sessionBarX") private var barX = 0.5
+    @AppStorage("sessionBarY") private var barY = 0.0
+    @AppStorage("sessionBarFolded") private var folded = false
+    @State private var dragged: CGSize = .zero
+    @State private var barSize: CGSize = .zero
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -224,7 +232,8 @@ struct SessionView: View {
                 .ignoresSafeArea(.keyboard)
                 .opacity(session.phase == .connected ? 1 : 0)
             if session.phase == .connected {
-                toolbar
+                GeometryReader { geo in movable(in: geo.size) }
+                help
             } else {
                 waiting
             }
@@ -283,69 +292,114 @@ struct SessionView: View {
         Image(systemName: name).frame(width: 52, height: 44).contentShape(Rectangle())
     }
 
-    /// A small bar at the top centre (where title bars are usually empty).
-    private var toolbar: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 6) {
-                Button { controls.keyboard.toggle() } label: { icon("keyboard") }
-                    .accessibilityLabel(L10n.t("mobile.keyboard"))
-                Menu {
-                    Picker(selection: $controls.pointerMode) {
-                        Label(L10n.t("mobile.touch_mode"), systemImage: "hand.point.up.left").tag(false)
-                        Label(L10n.t("mobile.pointer_mode"), systemImage: "cursorarrow.motionlines").tag(true)
-                    } label: { EmptyView() }
-                    if session.displays.count > 1 {
-                        Menu(L10n.t("mobile.screens")) {
-                            ForEach(Array(session.displays.enumerated()), id: \.element.id) { n, display in
-                                Button {
-                                    session.select(display: display.index)
-                                } label: {
-                                    if display.index == session.currentDisplay {
-                                        Label(L10n.t("mobile.screen_n", ["n": "\(n + 1)"]), systemImage: "checkmark")
-                                    } else {
-                                        Text(L10n.t("mobile.screen_n", ["n": "\(n + 1)"]))
+    /// The bar where the person left it (at first top centre, where title bars are
+    /// usually empty); dragged anywhere, also by its buttons.
+    private func movable(in area: CGSize) -> some View {
+        let roomX = max(area.width - barSize.width, 0), roomY = max(area.height - barSize.height, 0)
+        let x = min(max(barX * roomX + dragged.width, 0), roomX)
+        let y = min(max(barY * roomY + dragged.height, 0), roomY)
+        return bar
+            .background(GeometryReader { g in Color.clear.preference(key: BarSize.self, value: g.size) })
+            .onPreferenceChange(BarSize.self) { barSize = $0 }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { dragged = $0.translation }
+                    .onEnded { drag in
+                        if roomX > 0 { barX = min(max((barX * roomX + drag.translation.width) / roomX, 0), 1) }
+                        if roomY > 0 { barY = min(max((barY * roomY + drag.translation.height) / roomY, 0), 1) }
+                        dragged = .zero
+                    }
+            )
+            .offset(x: x, y: y)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// The buttons, or folded into one that opens them again.
+    @ViewBuilder private var bar: some View {
+        if folded {
+            Button { folded = false } label: { icon("arrow.up.left.and.arrow.down.right") }
+                .accessibilityLabel(L10n.t("mobile.unfold_bar"))
+                .buttonStyle(.borderless)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(.white)
+                .background(Capsule().fill(.black.opacity(0.55)))
+                .padding(4)
+        } else {
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Button { controls.keyboard.toggle() } label: { icon("keyboard") }
+                        .accessibilityLabel(L10n.t("mobile.keyboard"))
+                    Menu {
+                        Picker(selection: $controls.pointerMode) {
+                            Label(L10n.t("mobile.touch_mode"), systemImage: "hand.point.up.left").tag(false)
+                            Label(L10n.t("mobile.pointer_mode"), systemImage: "cursorarrow.motionlines").tag(true)
+                        } label: { EmptyView() }
+                        if session.displays.count > 1 {
+                            Menu(L10n.t("mobile.screens")) {
+                                ForEach(Array(session.displays.enumerated()), id: \.element.id) { n, display in
+                                    Button {
+                                        session.select(display: display.index)
+                                    } label: {
+                                        if display.index == session.currentDisplay {
+                                            Label(L10n.t("mobile.screen_n", ["n": "\(n + 1)"]), systemImage: "checkmark")
+                                        } else {
+                                            Text(L10n.t("mobile.screen_n", ["n": "\(n + 1)"]))
+                                        }
                                     }
                                 }
+                                Button(L10n.t("mobile.all_screens")) { session.select(display: allDisplays) }
                             }
-                            Button(L10n.t("mobile.all_screens")) { session.select(display: allDisplays) }
                         }
+                        if session.secureAttention {
+                            Button(L10n.t("mobile.ctrl_alt_del")) { session.ctrlAltDel() }
+                        }
+                        Button { session.chatOpen = true } label: { Label(L10n.t("mobile.chat"), systemImage: "bubble.left") }
+                        Toggle(L10n.t("mobile.stats"), isOn: $showStats)
+                    } label: {
+                        icon("ellipsis.circle")
                     }
-                    if session.secureAttention {
-                        Button(L10n.t("mobile.ctrl_alt_del")) { session.ctrlAltDel() }
-                    }
-                    Button { session.chatOpen = true } label: { Label(L10n.t("mobile.chat"), systemImage: "bubble.left") }
-                    Toggle(L10n.t("mobile.stats"), isOn: $showStats)
-                } label: {
-                    icon("ellipsis.circle")
+                    .accessibilityLabel(L10n.t("mobile.more"))
+                    Button(role: .destructive) { session.stop() } label: { icon("xmark") }
+                        .accessibilityLabel(L10n.t("mobile.disconnect"))
+                    Button { folded = true } label: { icon("arrow.down.right.and.arrow.up.left") }
+                        .accessibilityLabel(L10n.t("mobile.fold_bar"))
                 }
-                .accessibilityLabel(L10n.t("mobile.more"))
-                Button(role: .destructive) { session.stop() } label: { icon("xmark") }
-                    .accessibilityLabel(L10n.t("mobile.disconnect"))
+                .buttonStyle(.borderless)
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .background(Capsule().fill(.black.opacity(0.55)))
+                if showStats {
+                    StatsView(prefix: "\(session.agent) · \(L10n.t(session.direct ? "mobile.direct" : "mobile.relayed"))",
+                              stats: session.stats)
+                }
             }
-            .buttonStyle(.borderless)
-            .font(.system(size: 21, weight: .semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 8).padding(.vertical, 2)
-            .background(Capsule().fill(.black.opacity(0.55)))
-            if showStats {
-                StatsView(prefix: "\(session.agent) · \(L10n.t(session.direct ? "mobile.direct" : "mobile.relayed"))",
-                          stats: session.stats)
-            }
-            if showHelp {
-                Text(L10n.t(controls.pointerMode ? "mobile.gestures_pointer" : "mobile.gestures"))
-                    .font(.caption).foregroundStyle(.white).multilineTextAlignment(.center)
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.7)))
-                    .padding(.horizontal, 24)
-                    .onTapGesture { showHelp = false }
-                    .task {
-                        try? await Task.sleep(nanoseconds: 6_000_000_000)
-                        showHelp = false
-                    }
-            }
+            .padding(4)
         }
-        .padding(.top, 4)
     }
+
+    /// How the gestures work, for the first seconds: top centre, whatever the bar does.
+    @ViewBuilder private var help: some View {
+        if showHelp {
+            Text(L10n.t(controls.pointerMode ? "mobile.gestures_pointer" : "mobile.gestures"))
+                .font(.caption).foregroundStyle(.white).multilineTextAlignment(.center)
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.7)))
+                .padding(.horizontal, 24)
+                .padding(.top, 64)
+                .onTapGesture { showHelp = false }
+                .task {
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    showHelp = false
+                }
+        }
+    }
+}
+
+/// The bar's size, measured, to keep it inside the screen.
+private struct BarSize: PreferenceKey {
+    static var defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) { value = nextValue() }
 }
 
 /// The numbers line: only this view follows the numbers.
