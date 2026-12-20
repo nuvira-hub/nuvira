@@ -223,6 +223,10 @@ struct SessionView: View {
     @AppStorage("sessionBarY") private var barY = 0.0
     @AppStorage("sessionBarFolded") private var folded = false
     @State private var dragged: CGSize = .zero
+    /// When a drag of the bar ended: the button under the finger must not fire
+    /// on release (it closed the session from the X, build 40).
+    @State private var dragEnded = Date.distantPast
+    @State private var dragging = false
     @State private var barSize: CGSize = .zero
 
     var body: some View {
@@ -288,6 +292,11 @@ struct SessionView: View {
 
     /// A button of the bar: 52 x 44 points to tap (the icons alone were too small
     /// to hit, build 17).
+    /// A button's action, unless the bar is being dragged or just was.
+    private func tap(_ action: @escaping () -> Void) -> () -> Void {
+        { if !dragging && Date().timeIntervalSince(dragEnded) > 0.4 { action() } }
+    }
+
     private func icon(_ name: String) -> some View {
         Image(systemName: name).frame(width: 52, height: 44).contentShape(Rectangle())
     }
@@ -301,12 +310,14 @@ struct SessionView: View {
         return bar
             .background(GeometryReader { g in Color.clear.preference(key: BarSize.self, value: g.size) })
             .onPreferenceChange(BarSize.self) { barSize = $0 }
-            .simultaneousGesture(
+            .highPriorityGesture(
                 // Measured on the screen: in the bar's own space the finger moved with the bar,
                 // and the bar shook while dragged (build 39).
                 DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                    .onChanged { dragged = $0.translation }
+                    .onChanged { dragging = true; dragged = $0.translation }
                     .onEnded { drag in
+                        dragging = false
+                        dragEnded = Date()
                         if roomX > 0 { barX = min(max((barX * roomX + drag.translation.width) / roomX, 0), 1) }
                         if roomY > 0 { barY = min(max((barY * roomY + drag.translation.height) / roomY, 0), 1) }
                         dragged = .zero
@@ -319,7 +330,7 @@ struct SessionView: View {
     /// The buttons, or folded into one that opens them again.
     @ViewBuilder private var bar: some View {
         if folded {
-            Button { folded = false } label: { icon("arrow.up.left.and.arrow.down.right") }
+            Button(action: tap { folded = false }) { icon("arrow.up.left.and.arrow.down.right") }
                 .accessibilityLabel(L10n.t("mobile.unfold_bar"))
                 .buttonStyle(.borderless)
                 .font(.system(size: 19, weight: .semibold))
@@ -329,7 +340,7 @@ struct SessionView: View {
         } else {
             VStack(spacing: 6) {
                 HStack(spacing: 6) {
-                    Button { controls.keyboard.toggle() } label: { icon("keyboard") }
+                    Button(action: tap { controls.keyboard.toggle() }) { icon("keyboard") }
                         .accessibilityLabel(L10n.t("mobile.keyboard"))
                     Menu {
                         Picker(selection: $controls.pointerMode) {
@@ -361,9 +372,9 @@ struct SessionView: View {
                         icon("ellipsis.circle")
                     }
                     .accessibilityLabel(L10n.t("mobile.more"))
-                    Button(role: .destructive) { session.stop() } label: { icon("xmark") }
+                    Button(role: .destructive, action: tap { session.stop() }) { icon("xmark") }
                         .accessibilityLabel(L10n.t("mobile.disconnect"))
-                    Button { folded = true } label: { icon("arrow.down.right.and.arrow.up.left") }
+                    Button(action: tap { folded = true }) { icon("arrow.down.right.and.arrow.up.left") }
                         .accessibilityLabel(L10n.t("mobile.fold_bar"))
                 }
                 .buttonStyle(.borderless)
