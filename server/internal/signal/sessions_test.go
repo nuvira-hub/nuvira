@@ -2,6 +2,7 @@ package signal
 
 import (
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -143,5 +144,51 @@ func TestLocalSessionReport(t *testing.T) {
 	s.report(agent, &pb.SessionReport{SessionId: "lan-x", Local: true})
 	if len(o.events) != 1 {
 		t.Fatalf("incomplete reports taken: %+v", o.events)
+	}
+}
+
+// slowObserver records the kinds of the session events once handled, the request
+// slowly (as the session log reading the account of the viewer's token).
+type slowObserver struct {
+	observer
+	mu    sync.Mutex
+	kinds []string
+}
+
+func (o *slowObserver) SessionEvent(ev ext.SessionEvent) {
+	if ev.Kind == ext.SessionRequested {
+		time.Sleep(300 * time.Millisecond)
+	}
+	o.mu.Lock()
+	o.kinds = append(o.kinds, ev.Kind)
+	o.mu.Unlock()
+}
+
+// The request is handed to the modules before the agent sees it: an agent that
+// accepts at once (on the local network, within a millisecond) made the session
+// log update a row it had not written yet, and the session stayed "requested"
+// (iPhone with an address book sign-in, 2026-12-20).
+func TestRequestEventBeforeTheAgentHearsOfIt(t *testing.T) {
+	o := &slowObserver{}
+	ts := startServer(t, o)
+	agent := ts.device(t, "agent")
+	viewer := ts.dial(t)
+	if err := viewer.register(nil, "viewer", true); err != nil {
+		t.Fatal(err)
+	}
+	ts.waitOnline(t, agent.id, true)
+	_ = viewer.send(&pb.ClientMessage{Msg: &pb.ClientMessage_Connect{Connect: &pb.Connect{DeviceId: agent.id, AccountToken: "t"}}})
+	m, err := agent.readUntil(5*time.Second, func(m *pb.ServerMessage) bool { return m.GetIncoming() != nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = agent.send(&pb.ClientMessage{Msg: &pb.ClientMessage_Accept{Accept: &pb.Accept{SessionId: m.GetIncoming().SessionId}}})
+	if _, err := viewer.readUntil(5*time.Second, func(m *pb.ServerMessage) bool { return m.GetRoute() != nil }); err != nil {
+		t.Fatalf("no route for the viewer: %v", err)
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.kinds) != 2 || o.kinds[0] != ext.SessionRequested || o.kinds[1] != ext.SessionAccepted {
+		t.Fatalf("events in this order: %v", o.kinds)
 	}
 }

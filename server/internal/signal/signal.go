@@ -716,6 +716,12 @@ func (s *Server) connect(viewer *client, typed, accountToken string) {
 		ViewerPublicKey: viewer.device.PublicKey,
 		Limits:          limits,
 	}
+	// The modules hear of the request before the agent does: an agent that
+	// accepts at once (local network, within a millisecond) would otherwise have
+	// its acceptance handled while the request still was (the session log reads
+	// the token's account first), and the session stayed "requested".
+	s.event(ext.SessionEvent{ID: p.id, Kind: ext.SessionRequested, ViewerID: viewer.device.ID, ViewerName: viewer.device.Name,
+		AgentID: agent.device.ID, AgentName: agent.device.Name, ViewerToken: accountToken})
 	s.mu.Lock()
 	p.agent, p.incoming = agent, incoming
 	s.mu.Unlock()
@@ -723,10 +729,10 @@ func (s *Server) connect(viewer *client, typed, accountToken string) {
 	if err != nil {
 		s.dropSession(p.id)
 		_ = viewer.send(errorMsg("@server.unreachable", p.id))
+		s.event(ext.SessionEvent{ID: p.id, Kind: ext.SessionRejected, ViewerID: viewer.device.ID, ViewerName: viewer.device.Name,
+			AgentID: agent.device.ID, AgentName: agent.device.Name, Reason: "@server.unreachable", ViewerToken: accountToken})
 		return
 	}
-	s.event(ext.SessionEvent{ID: p.id, Kind: ext.SessionRequested, ViewerID: viewer.device.ID, ViewerName: viewer.device.Name,
-		AgentID: agent.device.ID, AgentName: agent.device.Name, ViewerToken: accountToken})
 }
 
 // pendingOf returns the requests sent to the agent's connection old and not
