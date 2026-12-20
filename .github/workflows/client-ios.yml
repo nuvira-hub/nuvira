@@ -116,3 +116,35 @@ jobs:
             "${auth[@]}" | tail -n 60
           test "${PIPESTATUS[0]}" -eq 0
           rm -f "$key"
+
+      - name: Revoke the run's development certificates
+        # Every run's automatic signing makes a new "Apple Development" certificate
+        # (its private key dies with the runner): the team may hold only a few of
+        # them, then the archive fails ("reached the maximum number of
+        # certificates", run 24). The distribution ones are left alone.
+        if: ${{ always() && (inputs.testflight || contains(github.event.head_commit.message, '[testflight]')) }}
+        env:
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/asc"
+          "$RUNNER_TEMP/asc/bin/pip" install --quiet pyjwt cryptography
+          "$RUNNER_TEMP/asc/bin/python" - <<'EOF'
+          import base64, json, os, time, urllib.request
+          import jwt
+          key = base64.b64decode(os.environ["ASC_API_KEY_P8"])
+          now = int(time.time())
+          token = jwt.encode(
+              {"iss": os.environ["APPLE_API_ISSUER_ID"], "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"},
+              key, algorithm="ES256", headers={"kid": os.environ["ASC_API_KEY_ID"]})
+          def call(method, path):
+              request = urllib.request.Request("https://api.appstoreconnect.apple.com" + path, method=method,
+                                               headers={"Authorization": "Bearer " + token})
+              body = urllib.request.urlopen(request).read()
+              return json.loads(body) if body else {}
+          for cert in call("GET", "/v1/certificates?filter[certificateType]=DEVELOPMENT&limit=200")["data"]:
+              if cert["attributes"]["displayName"] == "Created via API":
+                  call("DELETE", "/v1/certificates/" + cert["id"])
+                  print("revoked", cert["id"])
+          EOF
