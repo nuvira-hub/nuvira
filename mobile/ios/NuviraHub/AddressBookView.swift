@@ -57,10 +57,17 @@ struct BookEntry: Codable, Identifiable, Equatable {
     var lastSeen: Int64 = 0
     var computerName: String = ""
 
-    /// The entry's name, or its ID when it has none.
+    /// The entry's name, else the computer's, else its ID (as on the desktop).
     var title: String {
         let n = name.trimmingCharacters(in: .whitespaces)
-        return n.isEmpty ? BookEntry.grouped(deviceId) : n
+        if !n.isEmpty { return n }
+        return computerName.isEmpty ? BookEntry.grouped(deviceId) : computerName
+    }
+
+    /// Row 2: the computer's own name when it says more than the title, and the ID.
+    var subtitle: String {
+        let id = BookEntry.grouped(deviceId)
+        return computerName.isEmpty || computerName == title ? id : "\(computerName) · \(id)"
     }
 
     static func grouped(_ id: String) -> String {
@@ -73,7 +80,7 @@ struct BookEntry: Codable, Identifiable, Equatable {
         let q = query.lowercased()
         let compact = q.filter { !$0.isWhitespace }
         if !compact.isEmpty && deviceId.contains(compact) { return true }
-        return [name, company, contact, computerName, group, email, phone].contains { $0.lowercased().contains(q) }
+        return [name, company, contact, computerName, group, email, phone, notes].contains { $0.lowercased().contains(q) }
             || tags.contains { $0.lowercased().contains(q) }
     }
 }
@@ -508,9 +515,7 @@ struct AddressBookView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.title).font(.body.weight(.semibold))
                     // Row 2: the computer's own name and the ID (as on the desktop).
-                    Text(entry.computerName.isEmpty ? BookEntry.grouped(entry.deviceId)
-                         : "\(entry.computerName) · \(BookEntry.grouped(entry.deviceId))")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text(entry.subtitle).font(.caption).foregroundStyle(.secondary)
                     if !entry.company.isEmpty || !entry.contact.isEmpty {
                         Text([entry.company, entry.contact].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary)
@@ -695,45 +700,66 @@ private struct EntryEditor: View {
 
     private var isNew: Bool { entry.id == 0 }
 
+    /// A field with its name on the left: the name stays when the field is filled
+    /// (placeholders alone hid it, build 28).
+    private func field(_ key: String, _ text: Binding<String>, prompt: String = "") -> some View {
+        LabeledContent(L10n.t(key)) {
+            TextField(L10n.t(key), text: text, prompt: Text(prompt))
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
-                if isNew && book.editableBooks.count > 1 {
-                    Picker(L10n.t("entry.book"), selection: $entry.bookId) {
-                        ForEach(book.editableBooks) { b in Text(b.title).tag(b.id) }
+            ScrollViewReader { scroll in
+                Form {
+                    if isNew && book.editableBooks.count > 1 {
+                        Picker(L10n.t("entry.book"), selection: $entry.bookId) {
+                            ForEach(book.editableBooks) { b in Text(b.title).tag(b.id) }
+                        }
                     }
-                }
-                Section {
-                    TextField(L10n.t("entry.id"), text: $entry.deviceId)
-                        .keyboardType(.numbersAndPunctuation)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.system(.body, design: .monospaced))
-                    TextField(L10n.t("entry.name"), text: $entry.name)
-                    SecureField(L10n.t("entry.password"), text: $entry.password)
-                        .textContentType(.password)
-                }
-                Section {
-                    TextField(L10n.t("entry.company"), text: $entry.company)
-                    TextField(L10n.t("entry.contact"), text: $entry.contact)
-                    TextField(L10n.t("entry.phone"), text: $entry.phone).keyboardType(.phonePad)
-                    TextField(L10n.t("entry.email"), text: $entry.email)
-                        .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    TextField(L10n.t("entry.group"), text: $entry.group)
-                    TextField(L10n.t("entry.tags"), text: $tags, prompt: Text(L10n.t("entry.tags_placeholder")))
-                        .textInputAutocapitalization(.never)
-                }
-                Section(L10n.t("entry.notes")) {
-                    TextEditor(text: $entry.notes).frame(minHeight: 80)
-                }
-                if let error {
-                    Text(error).foregroundStyle(.red)
-                }
-                if !isNew {
                     Section {
-                        Button(L10n.t("entry.delete"), role: .destructive) { confirmDelete = true }
-                            .frame(maxWidth: .infinity)
+                        field("entry.id", $entry.deviceId)
+                            .keyboardType(.numbersAndPunctuation)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.system(.body, design: .monospaced))
+                            .id("top")
+                        field("entry.name", $entry.name)
+                        LabeledContent(L10n.t("entry.password")) {
+                            SecureField(L10n.t("entry.password"), text: $entry.password, prompt: Text(""))
+                                .textContentType(.password)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    } footer: {
+                        // Here, next to the ID (the usual cause), not at the bottom of
+                        // the page out of sight (build 28).
+                        if let error {
+                            Text(error).foregroundStyle(.red).font(.callout)
+                        }
                     }
+                    Section {
+                        field("entry.company", $entry.company)
+                        field("entry.contact", $entry.contact)
+                        field("entry.phone", $entry.phone).keyboardType(.phonePad)
+                        field("entry.email", $entry.email)
+                            .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        field("entry.group", $entry.group)
+                        field("entry.tags", $tags, prompt: L10n.t("entry.tags_placeholder"))
+                            .textInputAutocapitalization(.never)
+                    }
+                    Section(L10n.t("entry.notes")) {
+                        TextEditor(text: $entry.notes).frame(minHeight: 80)
+                    }
+                    if !isNew {
+                        Section {
+                            Button(L10n.t("entry.delete"), role: .destructive) { confirmDelete = true }
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+                .onChange(of: error) { error in
+                    if error != nil { withAnimation { scroll.scrollTo("top", anchor: .top) } }
                 }
             }
             .disabled(saving)
