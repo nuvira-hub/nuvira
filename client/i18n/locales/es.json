@@ -1202,5 +1202,7 @@
   "mobile.relayed": "a través del servidor",
   "mobile.gestures": "Tocar: clic · Tocar con dos dedos: clic derecho · Mantener y mover: arrastrar · Dos dedos arriba o abajo: rueda · Pellizcar: zoom",
   "mobile.gestures_pointer": "Mover un dedo: mover el puntero · Tocar: clic · Tocar con dos dedos: clic derecho · Mantener y mover: arrastrar · Dos dedos arriba o abajo: rueda · Pellizcar: zoom",
-  "mobile.connect_hint": "El ID y la contraseña están en NuviraHub en el ordenador."
+  "mobile.connect_hint": "El ID y la contraseña están en NuviraHub en el ordenador.",
+  "mobile.force_relay": "Solo relé (prueba)",
+  "mobile.force_relay_hint": "Solo en las builds de TestFlight: las conexiones a los ordenadores pasan siempre por el servidor, nunca directas."
 }

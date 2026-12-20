@@ -315,6 +315,7 @@ struct SettingsView: View {
     var serverChanged: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var server = Nuvira.server
+    @AppStorage(TestBuild.forceRelayKey) private var forceRelay = false
 
     var body: some View {
         NavigationStack {
@@ -329,6 +330,13 @@ struct SettingsView: View {
                     Text(L10n.t("mobile.server"))
                 } footer: {
                     Text(L10n.t(sharing ? "mobile.server_locked" : "mobile.server_hint"))
+                }
+                if TestBuild.active {
+                    Section {
+                        Toggle(L10n.t("mobile.force_relay"), isOn: $forceRelay)
+                    } footer: {
+                        Text(L10n.t("mobile.force_relay_hint"))
+                    }
                 }
             }
             .navigationTitle(L10n.t("mobile.settings"))

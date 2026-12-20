@@ -1202,5 +1202,7 @@
   "mobile.relayed": "über den Server",
   "mobile.gestures": "Tippen: Klick · Mit zwei Fingern tippen: Rechtsklick · Halten und bewegen: Ziehen · Zwei Finger nach oben oder unten: Scrollen · Zusammenziehen: Zoom",
   "mobile.gestures_pointer": "Einen Finger bewegen: Zeiger bewegen · Tippen: Klick · Mit zwei Fingern tippen: Rechtsklick · Halten und bewegen: Ziehen · Zwei Finger nach oben oder unten: Scrollen · Zusammenziehen: Zoom",
-  "mobile.connect_hint": "ID und Passwort stehen in NuviraHub auf dem Computer."
+  "mobile.connect_hint": "ID und Passwort stehen in NuviraHub auf dem Computer.",
+  "mobile.force_relay": "Nur Relay (Test)",
+  "mobile.force_relay_hint": "Nur in TestFlight-Builds: Verbindungen zu Computern laufen immer über den Server, nie direkt."
 }

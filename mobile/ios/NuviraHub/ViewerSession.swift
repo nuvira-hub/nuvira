@@ -69,6 +69,13 @@ final class ViewerSession: ObservableObject, Identifiable {
         let bridge = Unmanaged.passRetained(Bridge(deliver: deliver, renderer: renderer))
         self.bridge = bridge
         renderer.onBroken = { DispatchQueue.main.async(execute: keyframe) }
+        // A TestFlight build can be told to use the relay only, to try it where the
+        // direct way would always win (the transport reads NUVIRA_FORCE_RELAY).
+        if TestBuild.active && UserDefaults.standard.bool(forKey: TestBuild.forceRelayKey) {
+            setenv("NUVIRA_FORCE_RELAY", "1", 1)
+        } else {
+            unsetenv("NUVIRA_FORCE_RELAY")
+        }
         handle = nuvira_view_start(
             Nuvira.server, Nuvira.deviceName, target, password, viewEvent, viewFrame, bridge.toOpaque())
         if handle == nil {
@@ -218,6 +225,12 @@ final class ViewerSession: ObservableObject, Identifiable {
             break
         }
     }
+}
+
+/// Switches meant for testing, shown only in TestFlight builds.
+enum TestBuild {
+    static let forceRelayKey = "forceRelay"
+    static let active = Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
 }
 
 /// The session's numbers, observed only by the line that shows them.
