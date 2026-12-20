@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -45,6 +46,8 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material.icons.filled.Close
@@ -286,7 +289,23 @@ private fun ConnectTab(app: AppState) {
             }
         }
         items(app.recents, key = { "${it.server}|${it.id}" }) { computer ->
-            Box {
+            // Swipe left to forget (as on the iPhone), or the long press menu below.
+            val swipe = rememberSwipeToDismissBoxState()
+            SwipeToDismissBox(
+                swipe,
+                enableDismissFromStartToEnd = false,
+                onDismiss = {
+                    Recents.remove(computer)
+                    app.recents = Recents.all
+                },
+                backgroundContent = {
+                    Box(
+                        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) { Text(L10n.t("mobile.forget"), color = MaterialTheme.colorScheme.onErrorContainer) }
+                },
+            ) {
+            Box(Modifier.background(MaterialTheme.colorScheme.background)) {
                 Column(
                     Modifier.fillMaxWidth()
                         .combinedClickable(
@@ -316,6 +335,7 @@ private fun ConnectTab(app: AppState) {
                         forgetting = null
                     })
                 }
+            }
             }
         }
         item { Credits() }

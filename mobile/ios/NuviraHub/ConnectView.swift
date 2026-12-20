@@ -130,6 +130,13 @@ struct ConnectView: View {
                                 recents = Recents.all
                             }
                         }
+                        // A long press too, as on Android (people try it before swiping).
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                Recents.remove(computer)
+                                recents = Recents.all
+                            } label: { Label(L10n.t("mobile.forget"), systemImage: "trash") }
+                        }
                     }
                 }
             }
@@ -179,6 +186,10 @@ struct SessionHost: ViewModifier {
     var onDismiss: (() -> Void)?
     var reached: (ViewerSession) -> Void
     @State private var ended: String?
+    /// Why the session ended, shown once the session page is gone: an alert asked for
+    /// while the full-screen page is still going away is dropped by SwiftUI (a failed
+    /// connection closed the page with no message, 2026-12-20).
+    @State private var pending: String?
 
     func body(content: Content) -> some View {
         content
@@ -189,7 +200,13 @@ struct SessionHost: ViewModifier {
             } message: {
                 Text(ended ?? "")
             }
-            .fullScreenCover(item: $session, onDismiss: onDismiss) { session in
+            .fullScreenCover(item: $session, onDismiss: {
+                onDismiss?()
+                if let pending {
+                    self.pending = nil
+                    ended = pending
+                }
+            }) { session in
                 SessionView(session: session) { reason in
                     if session.reached {
                         Recents.add(id: session.target, name: session.agent)
@@ -198,7 +215,7 @@ struct SessionHost: ViewModifier {
                     self.session = nil
                     if !reason.isEmpty {
                         let text = L10n.reason(reason)
-                        ended = session.reached ? text : "\(L10n.t("mobile.connect_failed")): \(text)"
+                        pending = session.reached ? text : "\(L10n.t("mobile.connect_failed")): \(text)"
                     }
                 }
             }
