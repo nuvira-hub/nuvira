@@ -470,7 +470,12 @@ mod tests {
         );
         assert_eq!(
             top_level(&files),
-            vec![(0, "cartella è".to_owned(), true), (2, "日本.txt".to_owned(), false)]
+            // `safe_relative` drops "..": the entry lands as "x" inside the drop folder.
+            vec![
+                (0, "cartella è".to_owned(), true),
+                (2, "日本.txt".to_owned(), false),
+                (3, "x".to_owned(), false)
+            ]
         );
     }
 
