@@ -34,12 +34,29 @@
     cursor: default;
   }
   .bar { display: flex; align-items: center; gap: 2px; height: 100%; padding: 0 6px; }
-  .info { display: flex; align-items: center; gap: 7px; padding: 0 8px 0 4px; min-width: 0; flex: 1; }
+  .info { display: flex; align-items: center; gap: 7px; padding: 0 8px 0 4px; min-width: 0; flex: 1; overflow: hidden; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 0 1px var(--edge); flex: none; }
   .dot.direct { background: var(--ok); }
   .dot.relay { background: var(--warn); }
-  .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .stats { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* Name and statistics in a narrow window (fit() below): first the latency goes,
+     then the statistics (a notice is cut instead), then the computer's own name after
+     the address book's, then the buttons get closer (no Ctrl+Alt+Del text), then
+     a few of them go into the drop-downs; only then is the name cut. The whole text is in the tooltip. */
+  .name, .stats { flex: none; white-space: nowrap; }
+  .name { font-weight: 600; }
+  .name-sub { font-weight: 400; color: var(--muted); }
+  .stats { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .info[data-fit="1"] .stats-rest, .info[data-fit="2"] .stats-rest { display: none; }
+  .info.notice[data-fit="1"] .stats { flex: 0 1 auto; min-width: 4em; overflow: hidden; text-overflow: ellipsis; }
+  .info:is([data-fit="2"], [data-fit="3"], [data-fit="4"], [data-fit="5"], [data-fit="6"]) .stats { display: none; }
+  .info:is([data-fit="3"], [data-fit="4"], [data-fit="5"], [data-fit="6"]) .name-sub { display: none; }
+  /* A narrow window (800 px at 125 %): the buttons closer together. */
+  body.compact #sas .sas-text { display: none; }
+  body.compact .bar > button { min-width: 28px; padding: 0 5px; }
+  body.compact .bar > button.group { padding: 0 6px; }
+  body.compact .sep { margin: 0 2px; }
+  body.compact .info { gap: 5px; padding-right: 4px; }
+  .info[data-fit="6"] .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; flex: none; }
   button {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -86,8 +103,8 @@
 <div class="bar">
   <div class="info" id="info">
     <span class="dot" id="dot"></span>
-    <span class="name" id="name" data-i18n="tb.connecting">Connecting…</span>
-    <span class="stats" id="stats"></span>
+    <span class="name" id="name"><span id="name-main" data-i18n="tb.connecting">Connecting…</span><span class="name-sub" id="name-sub"></span></span>
+    <span class="stats" id="stats"><span id="stats-main"></span><span class="stats-rest" id="stats-rest"></span></span>
   </div>
   <div class="displays" id="displays"></div>
   <div class="sep" id="displays-sep" hidden></div>
@@ -169,7 +186,7 @@
   </button>
   <button id="sas" data-i18n-title="tb.sas">
     <svg viewBox="0 0 24 24"><rect x="2" y="2" width="9" height="9" rx="2"/><rect x="13" y="2" width="9" height="9" rx="2"/><rect x="7.5" y="13" width="9" height="9" rx="2"/></svg>
-    <span data-i18n="tb.sas_label">Ctrl+Alt+Del</span>
+    <span class="sas-text" data-i18n="tb.sas_label">Ctrl+Alt+Del</span>
   </button>
   <button id="record" data-menu="tools" data-i18n-title="tb.record" hidden>
     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle class="dot-rec" cx="12" cy="12" r="4"/></svg>
@@ -277,29 +294,75 @@
   showQuality();
   showGroups();
 
+  // The name and the statistics, made to fit the room left by the buttons.
+  let pathText = "";
+  function setName(name) {
+    // "Address book name — computer name" (shown_name in lib.rs): the second can go first.
+    const cut = name.lastIndexOf(" — ");
+    document.getElementById("name-main").textContent = cut > 0 ? name.slice(0, cut) : name;
+    document.getElementById("name-sub").textContent = cut > 0 ? name.slice(cut) : "";
+    fitInfo();
+  }
+  function setStats(text, notice) {
+    // "30 fps · 39 ms": the latency is dropped first; a notice is cut at its end.
+    const cut = notice ? -1 : text.indexOf(" · ");
+    document.getElementById("stats-main").textContent = cut > 0 ? text.slice(0, cut) : text;
+    document.getElementById("stats-rest").textContent = cut > 0 ? text.slice(cut) : "";
+    document.getElementById("info").classList.toggle("notice", notice);
+    fitInfo();
+  }
+  function fitInfo() {
+    const info = document.getElementById("info");
+    const full = (id) => document.getElementById(id).textContent;
+    info.title = [full("name"), full("stats"), pathText].filter(Boolean).join("\n");
+    // The first level at which it all fits; the buttons make room before the name is cut.
+    for (let level = 0; level <= 6; level++) {
+      info.dataset.fit = level;
+      document.body.classList.toggle("compact", level >= 4);
+      tighten(level >= 5);
+      if (level === 6 || info.scrollWidth <= info.clientWidth) break;
+    }
+  }
+  // In a very narrow window these go into the drop-downs (still in the bar while on).
+  const TIGHT = { screenshot: "tools", draw: "tools", mic: "tools", sas: "actions" };
+  let tight = false;
+  function tighten(on) {
+    if (on === tight) return;
+    tight = on;
+    for (const [id, group] of Object.entries(TIGHT)) {
+      const b = document.getElementById(id);
+      if (on) b.dataset.menu = group;
+      else delete b.dataset.menu;
+    }
+    showGroups();
+  }
+  // The window's width, and buttons shown or hidden, change the room.
+  const resized = new ResizeObserver(() => fitInfo());
+  resized.observe(document.querySelector(".bar"));
+  resized.observe(document.getElementById("info"));
+  if (document.fonts) document.fonts.ready.then(fitInfo);
+
   // Called by the viewer with the updated state.
   window.nuvira = {
     update(state) {
-      if ("name" in state) document.getElementById("name").textContent = state.name;
+      if ("name" in state) setName(state.name);
       // A notice (e.g. a file being sent) takes the place of the statistics for a few seconds.
       if ("stats" in state) {
         stats = state.stats;
-        if (!noticeTimer) document.getElementById("stats").textContent = stats;
+        if (!noticeTimer) setStats(stats, false);
       }
       if ("notice" in state) {
         clearTimeout(noticeTimer);
-        document.getElementById("stats").textContent = state.notice;
-        // A long notice is cut in the bar: whole on hover.
-        document.getElementById("stats").title = state.notice;
+        setStats(state.notice, true);
         noticeTimer = setTimeout(() => {
           noticeTimer = null;
-          document.getElementById("stats").textContent = stats;
-          document.getElementById("stats").title = "";
+          setStats(stats, false);
         }, state.sticky ? 60000 : 6000);
       }
       if ("path" in state) {
         document.getElementById("dot").className = "dot " + state.path;
-        document.getElementById("info").title = t(state.path === "direct" ? "tb.direct" : "tb.relay");
+        pathText = t(state.path === "direct" ? "tb.direct" : "tb.relay");
+        fitInfo();
       }
       if ("viewOnly" in state) document.getElementById("viewonly").classList.toggle("on", state.viewOnly);
       if ("fileManager" in state) {
