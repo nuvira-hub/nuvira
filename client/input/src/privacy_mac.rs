@@ -8,7 +8,7 @@
 //!   clicks through. The child ends when its standard input closes, so the black
 //!   screens go away with the agent even if the agent dies.
 //! - Capture: ScreenCaptureKit leaves out the windows of the child (filter by
-//!   process, see `nuvira_capture::hide_process`). The windows start transparent
+//!   process, window by window, see `nuvira_capture::hide_process`). The windows start transparent
 //!   and turn black only once the capture leaves them out, so the technician never
 //!   sees them; `NSWindowSharingNone` is set as well.
 //! - Screens added, removed or with a new mode while privacy mode is on: the
