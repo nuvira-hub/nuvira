@@ -137,7 +137,7 @@ fn begin(
     mtm: MainThreadMarker,
     files: RemoteFiles,
     view: *mut c_void,
-    done: Box<dyn FnOnce(Dropped)>,
+    done: DoneFn,
 ) -> Result<()> {
     // SAFETY: the caller's NSView pointer, alive while its window is.
     let view: &NSView = unsafe { view.cast::<NSView>().as_ref() }.context("no view")?;
@@ -264,8 +264,11 @@ fn write_queue() -> Retained<NSOperationQueue> {
         .clone()
 }
 
+/// Told once how the drag ended.
+type DoneFn = Box<dyn FnOnce(Dropped)>;
+
 struct SourceIvars {
-    done: RefCell<Option<Box<dyn FnOnce(Dropped)>>>,
+    done: RefCell<Option<DoneFn>>,
 }
 
 // The drag's source: copy out of the app only, the end told to `done`.
@@ -311,7 +314,7 @@ define_class!(
 );
 
 impl Source {
-    fn new(mtm: MainThreadMarker, done: Box<dyn FnOnce(Dropped)>) -> Retained<Self> {
+    fn new(mtm: MainThreadMarker, done: DoneFn) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(SourceIvars { done: RefCell::new(Some(done)) });
         // SAFETY: NSObject's init.
         unsafe { msg_send![super(this), init] }
