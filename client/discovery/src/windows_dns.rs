@@ -283,16 +283,65 @@ pub(crate) async fn withdraw_leftovers(id: &str, wait: Duration) -> Vec<String> 
 static BROWSES: Mutex<Option<HashMap<usize, Gathered>>> = Mutex::new(None);
 static NEXT: AtomicUsize = AtomicUsize::new(1);
 
+/// The resolves under way, by their number (their callback's context): the
+/// browse they belong to and the instance asked for.
+static RESOLVES: Mutex<Option<HashMap<usize, (usize, String)>>> = Mutex::new(None);
+
+/// How long the instances of a browse are given to answer their resolve.
+///
+/// The DNS Client service gives a registration's PTR and TXT records a TTL of
+/// 4500 s and its SRV record one of 120 s (RFC 6762 section 10), with no way to
+/// change them (`DNS_SERVICE_INSTANCE` has no TTL). An agent that leaves without
+/// a goodbye (killed on some Windows builds, a computer cut off the network)
+/// stays in the other computers' caches by its PTR and TXT records, up to 75 min
+/// or until the cache gives up on it after unanswered queries; a resolve needs
+/// its SRV record, gone from the caches 120 s after the agent last answered, and
+/// then nobody answers. A live agent answers at once (from the cache: a few ms;
+/// on the network: about 1 s, NUC 2026-12-21).
+const RESOLVE_WAIT: Duration = Duration::from_secs(2);
+
 #[derive(Default)]
 struct Gathered {
-    /// Instance name → its TXT strings (None: announced, TXT not seen yet).
+    /// Instance name: its TXT strings (None: announced, TXT not seen yet).
     instances: HashMap<String, Option<Vec<String>>>,
+    /// Instances whose resolve answered (lower case), with their TXT strings.
+    answered: HashMap<String, Vec<String>>,
+    /// Instances whose resolve finished without an answer (lower case).
+    failed: Vec<String>,
 }
 
-fn with_browse(key: usize, f: impl FnOnce(&mut Gathered)) {
-    if let Some(g) = BROWSES.lock().expect("browses").as_mut().and_then(|m| m.get_mut(&key)) {
-        f(g)
+impl Gathered {
+    /// The TXT strings of the instances that answered their resolve, and the
+    /// names of those that did not: records left behind ([`RESOLVE_WAIT`]).
+    /// Instances whose resolve could not be asked (not in `asked`) are kept as
+    /// browsed.
+    fn verified(self, asked: &[String]) -> (Vec<Vec<String>>, Vec<String>) {
+        let asked: std::collections::HashSet<String> = asked.iter().map(|n| n.to_lowercase()).collect();
+        let mut kept = Vec::new();
+        let mut stale = Vec::new();
+        for (name, txt) in self.instances {
+            let low = name.to_lowercase();
+            match self.answered.get(&low) {
+                Some(fresh) if !fresh.is_empty() => kept.push(fresh.clone()),
+                Some(_) => kept.extend(txt),
+                None if !asked.contains(&low) => kept.extend(txt),
+                None => stale.push(name),
+            }
+        }
+        (kept, stale)
     }
+
+    /// Every resolve asked has finished.
+    fn all_resolved(&self, asked: &[String]) -> bool {
+        asked.iter().all(|n| {
+            let low = n.to_lowercase();
+            self.answered.contains_key(&low) || self.failed.contains(&low)
+        })
+    }
+}
+
+fn with_browse<T>(key: usize, f: impl FnOnce(&mut Gathered) -> T) -> Option<T> {
+    BROWSES.lock().expect("browses").as_mut().and_then(|m| m.get_mut(&key)).map(f)
 }
 
 unsafe extern "system" fn browsed(status: u32, ctx: *const c_void, records: *const DNS_RECORDW) {
@@ -337,21 +386,32 @@ unsafe extern "system" fn browsed(status: u32, ctx: *const c_void, records: *con
 }
 
 unsafe extern "system" fn resolved(status: u32, ctx: *const c_void, instance: *const DNS_SERVICE_INSTANCE) {
-    if instance.is_null() {
-        return;
+    let asked = RESOLVES.lock().expect("resolves").as_ref().and_then(|m| m.get(&(ctx as usize)).cloned());
+    let txt = match (status, instance.is_null()) {
+        (0, false) => {
+            // SAFETY: a valid instance from dnsapi, freed below.
+            let i = unsafe { &*instance };
+            Some(
+                (0..i.dwPropertyCount as usize)
+                    .map(|n| unsafe { format!("{}={}", string(*i.keys.add(n)), string(*i.values.add(n))) })
+                    .collect::<Vec<String>>(),
+            )
+        }
+        _ => None,
+    };
+    if !instance.is_null() {
+        // SAFETY: the instance of the callback is a copy for the caller to free.
+        unsafe { DnsServiceFreeInstance(instance) };
     }
-    if status == 0 {
-        // SAFETY: a valid instance from dnsapi, freed below.
-        let i = unsafe { &*instance };
-        let name = unsafe { string(i.pszInstanceName) };
-        let txt: Vec<String> = (0..i.dwPropertyCount as usize)
-            .map(|n| unsafe { format!("{}={}", string(*i.keys.add(n)), string(*i.values.add(n))) })
-            .collect();
-        with_browse(ctx as usize, |g| {
-            g.instances.insert(name, Some(txt));
+    if let Some((key, name)) = asked {
+        let name = name.to_lowercase();
+        with_browse(key, |g| match txt {
+            Some(txt) => {
+                g.answered.insert(name, txt);
+            }
+            None => g.failed.push(name),
         });
     }
-    unsafe { DnsServiceFreeInstance(instance) };
 }
 
 pub(crate) async fn browse(wait: Duration) -> Result<Vec<Found>> {
@@ -359,10 +419,12 @@ pub(crate) async fn browse(wait: Duration) -> Result<Vec<Found>> {
     BROWSES.lock().expect("browses").get_or_insert_with(HashMap::new).insert(key, Gathered::default());
     let result = browse_into(key, wait).await;
     let gathered = BROWSES.lock().expect("browses").as_mut().and_then(|m| m.remove(&key));
-    result?;
-    Ok(gathered
-        .map(|g| g.instances.into_values().flatten().filter_map(|txt| Announcement::from_txt(&txt)).collect())
-        .unwrap_or_default())
+    let asked = result?;
+    let (kept, stale) = gathered.map(|g| g.verified(&asked)).unwrap_or_default();
+    if !stale.is_empty() {
+        debug!(?stale, "announced but not answering: left out");
+    }
+    Ok(kept.iter().filter_map(|txt| Announcement::from_txt(txt)).collect())
 }
 
 /// A browse or resolve under way: its handle, and the request with the strings it
@@ -376,11 +438,29 @@ struct Pending {
     _name: Box<[u16]>,
     _browse: Option<Box<DNS_SERVICE_BROWSE_REQUEST>>,
     _resolve: Option<Box<DNS_SERVICE_RESOLVE_REQUEST>>,
+    /// A resolve's number in [`RESOLVES`].
+    resolve_op: Option<usize>,
 }
 
 // Only dnsapi reads the requests; this side moves them and drops them after the
 // cancel.
 unsafe impl Send for Pending {}
+
+impl Pending {
+    fn new(name: Box<[u16]>) -> Self {
+        Pending { cancel: Box::default(), _name: name, _browse: None, _resolve: None, resolve_op: None }
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(op) = self.resolve_op
+            && let Some(m) = RESOLVES.lock().expect("resolves").as_mut()
+        {
+            m.remove(&op);
+        }
+    }
+}
 
 fn start_browse(key: usize) -> Result<Pending> {
     let name: Box<[u16]> = wide(&full_type()).into_boxed_slice();
@@ -391,9 +471,9 @@ fn start_browse(key: usize) -> Result<Pending> {
         Anonymous: DNS_SERVICE_BROWSE_REQUEST_0 { pBrowseCallback: Some(browsed) },
         pQueryContext: key as *mut c_void,
     });
-    let mut pending = Pending { cancel: Box::default(), _name: name, _browse: None, _resolve: None };
-    // SAFETY: the request and its name live in `pending` until after the cancel;
-    // the context is a number.
+    let mut pending = Pending::new(name);
+    // SAFETY: the request, its name and the handle live in `pending` until after
+    // the cancel; the context is a number.
     let status = unsafe { DnsServiceBrowse(&*request, &mut *pending.cancel) };
     if status != DNS_REQUEST_PENDING {
         bail!("DnsServiceBrowse failed: {status}");
@@ -403,15 +483,23 @@ fn start_browse(key: usize) -> Result<Pending> {
 }
 
 fn start_resolve(key: usize, instance: &str) -> Option<Pending> {
+    let op = NEXT.fetch_add(1, Ordering::Relaxed);
+    RESOLVES
+        .lock()
+        .expect("resolves")
+        .get_or_insert_with(HashMap::new)
+        .insert(op, (key, instance.to_string()));
     let mut name: Box<[u16]> = wide(instance).into_boxed_slice();
     let request = Box::new(DNS_SERVICE_RESOLVE_REQUEST {
         Version: DNS_QUERY_REQUEST_VERSION1.0,
         InterfaceIndex: 0,
         QueryName: PWSTR(name.as_mut_ptr()),
         pResolveCompletionCallback: Some(resolved),
-        pQueryContext: key as *mut c_void,
+        pQueryContext: op as *mut c_void,
     });
-    let mut pending = Pending { cancel: Box::default(), _name: name, _browse: None, _resolve: None };
+    let mut pending = Pending::new(name);
+    // Dropped (its number taken out of RESOLVES) when the resolve fails to start.
+    pending.resolve_op = Some(op);
     // SAFETY: as for the browse.
     if unsafe { DnsServiceResolve(&*request, &mut *pending.cancel) } != DNS_REQUEST_PENDING {
         return None;
@@ -420,7 +508,10 @@ fn start_resolve(key: usize, instance: &str) -> Option<Pending> {
     Some(pending)
 }
 
-async fn browse_into(key: usize, wait: Duration) -> Result<()> {
+/// Browses for `wait`, then resolves every instance found, which also tells the
+/// live ones from records left behind ([`RESOLVE_WAIT`]). The instances whose
+/// resolve was asked.
+async fn browse_into(key: usize, wait: Duration) -> Result<Vec<String>> {
     let browse = start_browse(key)?;
     tokio::time::sleep(wait).await;
     // SAFETY: the handle of the browse started above.
@@ -429,26 +520,90 @@ async fn browse_into(key: usize, wait: Duration) -> Result<()> {
     tokio::time::sleep(Duration::from_millis(200)).await;
     drop(browse);
 
-    // Instances announced without their TXT record in the same answer.
-    let missing: Vec<String> = BROWSES
-        .lock()
-        .expect("browses")
-        .as_ref()
-        .and_then(|m| m.get(&key))
-        .map(|g| g.instances.iter().filter(|(_, t)| t.is_none()).map(|(n, _)| n.clone()).collect())
-        .unwrap_or_default();
-    let cancels: Vec<Pending> = missing.iter().filter_map(|name| start_resolve(key, name)).collect();
-    if !cancels.is_empty() {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        for cancel in &cancels {
+    let names: Vec<String> = with_browse(key, |g| g.instances.keys().cloned().collect()).unwrap_or_default();
+    let mut asked = Vec::new();
+    let mut resolves = Vec::new();
+    for name in names {
+        if let Some(p) = start_resolve(key, &name) {
+            asked.push(name);
+            resolves.push(p);
+        }
+    }
+    if !resolves.is_empty() {
+        let deadline = tokio::time::Instant::now() + RESOLVE_WAIT;
+        while tokio::time::Instant::now() < deadline
+            && !with_browse(key, |g| g.all_resolved(&asked)).unwrap_or(true)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for p in &resolves {
             // SAFETY: handles of the resolves started above; one already completed
             // makes the cancel a no-op error.
-            unsafe { DnsServiceResolveCancel(&*cancel.cancel) };
+            unsafe { DnsServiceResolveCancel(&*p.cancel) };
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    Ok(())
+    Ok(asked)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn txt(id: &str, port: u16) -> Vec<String> {
+        vec![format!("id={id}"), format!("p={port}")]
+    }
+
+    #[test]
+    fn only_instances_that_answer_are_kept() {
+        let mut g = Gathered::default();
+        g.instances.insert("111111111._nuvira._udp.local".into(), Some(txt("111111111", 1)));
+        g.instances.insert("222222222._nuvira._udp.local".into(), Some(txt("222222222", 2)));
+        // Announced without TXT in the browse: its TXT from the resolve.
+        g.instances.insert("333333333._nuvira._udp.local".into(), None);
+        // Its resolve could not be asked: kept as browsed.
+        g.instances.insert("444444444._nuvira._udp.local".into(), Some(txt("444444444", 4)));
+        // A fresher TXT from the resolve.
+        g.answered.insert("111111111._nuvira._udp.local".into(), txt("111111111", 11));
+        g.answered.insert("333333333._nuvira._udp.local".into(), txt("333333333", 3));
+        g.failed.push("222222222._nuvira._udp.local".into());
+        // The case of the names may differ.
+        let asked: Vec<String> = ["111111111", "222222222", "333333333"]
+            .iter()
+            .map(|id| format!("{id}._NUVIRA._udp.local"))
+            .collect();
+        assert!(g.all_resolved(&asked));
+        let (mut kept, stale) = g.verified(&asked);
+        kept.sort();
+        assert_eq!(kept, vec![txt("111111111", 11), txt("333333333", 3), txt("444444444", 4)]);
+        assert_eq!(stale, vec!["222222222._nuvira._udp.local".to_string()]);
+    }
+
+    #[test]
+    fn an_instance_that_does_not_answer_in_time_is_stale() {
+        let mut g = Gathered::default();
+        g.instances.insert("555555555._nuvira._udp.local".into(), Some(txt("555555555", 5)));
+        g.instances.insert("666666666._nuvira._udp.local".into(), None);
+        let asked =
+            vec!["555555555._nuvira._udp.local".to_string(), "666666666._nuvira._udp.local".to_string()];
+        assert!(!g.all_resolved(&asked));
+        let (kept, mut stale) = g.verified(&asked);
+        stale.sort();
+        assert!(kept.is_empty());
+        assert_eq!(stale, asked);
+    }
+
+    #[test]
+    fn an_answer_without_txt_keeps_the_browsed_one() {
+        let mut g = Gathered::default();
+        g.instances.insert("777777777._nuvira._udp.local".into(), Some(txt("777777777", 7)));
+        g.answered.insert("777777777._nuvira._udp.local".into(), Vec::new());
+        let (kept, stale) = g.verified(&["777777777._nuvira._udp.local".to_string()]);
+        assert_eq!(kept, vec![txt("777777777", 7)]);
+        assert!(stale.is_empty());
+    }
+}
+
 /// Live, with the DNS Client service: `cargo test -p nuvira-discovery -- --ignored`.
 #[cfg(test)]
 mod live {
