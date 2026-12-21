@@ -122,6 +122,10 @@ pub enum Action {
     /// Tests: a panic inside the running event loop (`--actions N:panic`), to see
     /// the crash file written during a session. Never from the toolbar's page.
     TestPanic,
+    /// Linux: GTK's display scale changed (`watch_display_scale`), the session
+    /// window's WebViews are laid out again. Never from a page.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Relayout,
 }
 
 impl Action {
@@ -214,7 +218,7 @@ impl Toolbar {
     /// Repositions the toolbar (window resized or toolbar collapsed/expanded).
     pub fn layout(&self) {
         let size = if self.collapsed { TAB } else { BAR };
-        let _ = self.webview.set_bounds(bounds(&self.window, size));
+        place(&self.webview, bounds(&self.window, size));
     }
 
     pub fn set_collapsed(&mut self, collapsed: bool) {
@@ -276,7 +280,7 @@ impl ChatPanel {
     }
 
     pub fn layout(&self) {
-        let _ = self.webview.set_bounds(chat_bounds(&self.window));
+        place(&self.webview, chat_bounds(&self.window));
     }
 
     /// Adds a message; `mine`: written by the controlling side.
@@ -389,13 +393,13 @@ impl Menu {
         #[cfg(target_os = "linux")]
         {
             let _ = self.webview.set_visible(true);
-            let _ = self.webview.set_bounds(menu_bounds(&self.window, x, height));
+            place(&self.webview, menu_bounds(&self.window, x, height));
             while gtk::events_pending() {
                 gtk::main_iteration_do(false);
             }
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = self.webview.set_bounds(menu_bounds(&self.window, x, height));
+        place(&self.webview, menu_bounds(&self.window, x, height));
         let _ = self.webview.evaluate_script(&format!("window.nuvira && nuvira.show([{}])", list.join(",")));
         let _ = self.webview.set_visible(true);
         let _ = self.webview.focus();
@@ -411,6 +415,44 @@ impl Menu {
     }
 }
 
+/// Sets a WebView's bounds (from [`wry_rect`]). Linux: wry turns the pixels
+/// into GTK's points with the WebKit widget's scale, both to size the X window
+/// that holds the WebView and to lay out the widget. GTK does not give a new
+/// display scale to that X window (a foreign window for GDK: KDE 100 % -> 200 %
+/// during a session leaves it at 1 while the widget goes to 2), so one scale
+/// cannot serve both: the toolbar became half as wide with its page drawn twice
+/// as big (Kubuntu VM, 2026-12-21). The X window gets its pixels through wry with
+/// its own scale, the widget its points with the widget's.
+pub fn place(webview: &WebView, rect: Rect) {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::WidgetExt;
+        use wry::WebViewExtUnix;
+        use wry::dpi::{PhysicalPosition, PhysicalSize};
+        let widget = webview.webview();
+        let widget_scale = widget.scale_factor().max(1);
+        let top = widget.toplevel();
+        let window_scale =
+            top.as_ref().and_then(|t| t.window()).map_or(widget_scale, |w| w.scale_factor().max(1));
+        if widget_scale != window_scale
+            && let Some(top) = top
+        {
+            let f = widget_scale as f64 / window_scale as f64;
+            let (p, s) = (rect.position.to_physical::<f64>(1.0), rect.size.to_physical::<f64>(1.0));
+            let _ = webview.set_bounds(Rect {
+                position: PhysicalPosition::new((p.x * f).round(), (p.y * f).round()).into(),
+                size: PhysicalSize::new((s.width * f).round(), (s.height * f).round()).into(),
+            });
+            let scale = widget_scale as f64;
+            let (w, h) = ((s.width / scale).round() as i32, (s.height / scale).round() as i32);
+            top.size_allocate(&gtk::Allocation::new(0, 0, w, h));
+            tracing::debug!(widget_scale, window_scale, w, h, "WebView placed with GTK's two scales");
+            return;
+        }
+    }
+    let _ = webview.set_bounds(rect);
+}
+
 /// Bounds of a child WebView for wry, from a rectangle in the window's logical
 /// pixels (winit's scale). On Linux wry turns them into GTK's units with GTK's
 /// own scale, a whole number, while winit's scale is Xft.dpi / 96: with KDE at
@@ -423,7 +465,7 @@ impl Menu {
 pub fn wry_rect(window: &Window, x: f64, y: f64, width: f64, height: f64) -> Rect {
     #[cfg(target_os = "linux")]
     {
-        let scale = window.scale_factor();
+        let scale = crate::scale::of(window);
         Rect {
             position: wry::dpi::PhysicalPosition::new((x * scale).round(), (y * scale).round()).into(),
             size: wry::dpi::PhysicalSize::new((width * scale).round(), (height * scale).round()).into(),
@@ -441,7 +483,7 @@ pub fn wry_rect(window: &Window, x: f64, y: f64, width: f64, height: f64) -> Rec
 
 /// Under the toolbar, from the button's left edge, kept inside the window.
 fn menu_bounds(window: &Window, x: f64, height: f64) -> Rect {
-    let inner = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let inner = window.inner_size().to_logical::<f64>(crate::scale::of(window));
     let bar_left = ((inner.width - BAR.0.min(inner.width)) / 2.0).round();
     let w = MENU_WIDTH.min(inner.width);
     let h = height.min((inner.height - BAR.1 - 2.0).max(0.0));
@@ -529,13 +571,13 @@ impl Notice {
 
     pub fn layout(&self) {
         let size = if self.code.get() { CODE } else { NOTICE };
-        let _ = self.webview.set_bounds(notice_bounds(&self.window, size));
+        place(&self.webview, notice_bounds(&self.window, size));
     }
 }
 
 /// In the middle of the window.
 fn notice_bounds(window: &Window, size: (f64, f64)) -> Rect {
-    let inner = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let inner = window.inner_size().to_logical::<f64>(crate::scale::of(window));
     let w = size.0.min(inner.width - 2.0 * CHAT_MARGIN).max(0.0);
     let h = size.1.min(inner.height).max(0.0);
     wry_rect(window, ((inner.width - w) / 2.0).round(), ((inner.height - h) / 2.0).round(), w, h)
@@ -604,7 +646,7 @@ pub fn retry_in_use(mut build: impl FnMut() -> wry::Result<WebView>) -> wry::Res
 
 /// On the right, below the toolbar.
 fn chat_bounds(window: &Window) -> Rect {
-    let inner = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let inner = window.inner_size().to_logical::<f64>(crate::scale::of(window));
     let w = CHAT.0.min(inner.width - 2.0 * CHAT_MARGIN).max(0.0);
     let top = BAR.1 + CHAT_MARGIN;
     let h = CHAT.1.min(inner.height - top - CHAT_MARGIN).max(0.0);
@@ -613,7 +655,7 @@ fn chat_bounds(window: &Window) -> Rect {
 
 /// At the top centre, at most as wide as the window.
 fn bounds(window: &Window, (w, h): (f64, f64)) -> Rect {
-    let inner = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let inner = window.inner_size().to_logical::<f64>(crate::scale::of(window));
     let w = w.min(inner.width);
     wry_rect(window, ((inner.width - w) / 2.0).round(), 0.0, w, h)
 }

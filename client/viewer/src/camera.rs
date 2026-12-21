@@ -564,7 +564,7 @@ impl Camera {
             Phase::Ended(_) => (MESSAGE, false, true),
             Phase::Showing => (PICKER, true, self.feed.devices().len() > 1),
         };
-        let _ = ui.webview.set_bounds(box_bounds(&ui.window, size, corner));
+        crate::toolbar::place(&ui.webview, box_bounds(&ui.window, size, corner));
         if let Err(e) = ui.webview.set_visible(visible) {
             error!("camera box: {e}");
         }
@@ -602,7 +602,7 @@ fn sentence(text: &str) -> String {
 
 /// `size` in the middle of the window, or at its top left (`corner`).
 fn box_bounds(window: &Window, size: (f64, f64), corner: bool) -> Rect {
-    let inner = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let inner = window.inner_size().to_logical::<f64>(crate::scale::of(window));
     let w = size.0.min(inner.width - 2.0 * MARGIN).max(0.0);
     let h = size.1.min(inner.height).max(0.0);
     let (x, y) = match corner {

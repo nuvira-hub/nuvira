@@ -121,28 +121,29 @@ impl App {
                     // the new factor), so asking for it changed nothing and a
                     // 1x -> Retina switch doubled the picture (rented Mac, 2026-12-04).
                     let size = self.auto_size.expected().unwrap_or_else(|| window.inner_size());
-                    if self.auto_size.set_actual && inner_size_writer.request_inner_size(size).is_ok() {
-                        info!(scale_factor, "scaling changed: the window keeps its real size");
+                    // Linux also in fit: see below.
+                    if (self.auto_size.set_actual || cfg!(target_os = "linux"))
+                        && inner_size_writer.request_inner_size(size).is_ok()
+                    {
+                        info!(scale_factor, "scaling changed: the window keeps its size in pixels");
                     }
                     self.auto_size.sized(size, Instant::now());
+                } else if cfg!(target_os = "linux")
+                    && let Some(window) = &self.window
+                {
+                    // Linux: the window keeps its pixels also after being resized
+                    // by hand. winit asks for the old size times the change, but
+                    // the desktop has already given the window its size for the
+                    // new scale (KWin with Xwayland), and the two together shrank
+                    // or grew it at each change (1920x1077 -> 1080x583 -> 270x146,
+                    // Kubuntu VM, 2026-12-21).
+                    let _ = inner_size_writer.request_inner_size(window.inner_size());
                 }
                 // The WebViews' bounds follow the scale (`toolbar::wry_rect`): laid
                 // out again also when the window keeps its size and no `Resized`
                 // comes (KDE 200 % -> 100 %: the toolbar stayed 960 pixels wide at
                 // the left of a 1920-pixel window, Kubuntu VM, 2026-12-21).
-                if let Some(toolbar) = &self.toolbar {
-                    toolbar.layout();
-                }
-                if let Some(chat) = &self.chat {
-                    chat.layout();
-                }
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.hide();
-                }
-                self.notice_under_menu();
-                if let Some(notice) = &self.notice {
-                    notice.layout();
-                }
+                self.relayout_webviews(true);
             }
             WindowEvent::RedrawRequested => {
                 if let Some(r) = self.renderer.as_mut() {
@@ -177,8 +178,8 @@ impl App {
                     let size = window.inner_size();
                     let inside = crate::drag_out::inside(position.x, position.y, size.width, size.height);
                     // Near the edge: the drag's selection taken ahead (Linux, Wayland).
-                    let ahead =
-                        self.drag_out.ahead(position.x, position.y, size.width, size.height, window.scale_factor());
+                    let scale = crate::scale::of(window);
+                    let ahead = self.drag_out.ahead(position.x, position.y, size.width, size.height, scale);
                     if let Some(ahead) = ahead {
                         self.drag_ahead(ahead);
                     }

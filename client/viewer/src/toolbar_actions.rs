@@ -14,6 +14,26 @@ impl App {
         self.notice_under_menu();
     }
 
+    /// The session window's WebViews at the window's size and scale again; with
+    /// `close_menu` (winit's `ScaleFactorChanged`) an open menu closes, its place
+    /// was for the old scale. Without it when GTK's scale changed
+    /// (`watch_display_scale`): an open menu is placed again when it next shows.
+    pub(super) fn relayout_webviews(&mut self, close_menu: bool) {
+        if let Some(toolbar) = &self.toolbar {
+            toolbar.layout();
+        }
+        if let Some(chat) = &self.chat {
+            chat.layout();
+        }
+        if close_menu && let Some(menu) = self.menu.as_mut() {
+            menu.hide();
+        }
+        self.notice_under_menu();
+        if let Some(notice) = &self.notice {
+            notice.layout();
+        }
+    }
+
     /// The notice in the middle of the window hides while a drop-down menu is open
     /// (`toolbar::Notice::set_under_menu`).
     pub(super) fn notice_under_menu(&self) {
@@ -34,6 +54,7 @@ impl App {
             Action::DrawUndo => self.undo_drawing(),
             Action::DrawClear => self.clear_drawings(),
             Action::DrawTest => self.draw_test(),
+            Action::Relayout => self.relayout_webviews(false),
             Action::TestPanic => panic!("test panic asked with --actions (inside the event loop)"),
             Action::ViewOnly => {
                 if !self.view_only {

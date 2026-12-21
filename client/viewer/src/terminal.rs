@@ -206,7 +206,7 @@ impl Terminals {
             }
             WindowEvent::Resized(_) => {
                 if let Some(term) = self.windows.get(&window) {
-                    let _ = term.webview.set_bounds(full(&term.window));
+                    crate::toolbar::place(&term.webview, full(&term.window));
                 }
             }
             WindowEvent::Focused(true) => {
@@ -228,6 +228,6 @@ impl Terminals {
 }
 
 fn full(window: &Window) -> Rect {
-    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let size = window.inner_size().to_logical::<f64>(crate::scale::of(window));
     crate::toolbar::wry_rect(window, 0.0, 0.0, size.width, size.height)
 }
