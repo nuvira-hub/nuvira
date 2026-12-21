@@ -57,6 +57,9 @@ type RawMode = (String, i32, i32, f64, f64, Vec<f64>, HashMap<String, OwnedValue
 type RawMonitor = (Spec, Vec<RawMode>, HashMap<String, OwnedValue>);
 type RawLogical = (i32, i32, f64, u32, bool, Vec<Spec>, HashMap<String, OwnedValue>);
 type State = (u32, Vec<RawMonitor>, Vec<RawLogical>, HashMap<String, OwnedValue>);
+/// A logical monitor as `ApplyMonitorsConfig` takes it: x, y, scale, transform,
+/// primary, and its monitors (connector, mode, properties).
+type ApplyLogical = (i32, i32, f64, u32, bool, Vec<(String, String, HashMap<String, Value<'static>>)>);
 
 fn blocking<T: Send + 'static>(f: impl AsyncFnOnce(Connection) -> Result<T> + Send + 'static) -> Result<T> {
     std::thread::spawn(move || {
@@ -158,7 +161,7 @@ pub fn set_mode(connector: &str, mode_id: &str) -> Result<()> {
                 x += w;
             }
         }
-        let logical: Vec<(i32, i32, f64, u32, bool, Vec<(String, String, HashMap<String, Value>)>)> = monitors
+        let logical: Vec<ApplyLogical> = monitors
             .iter()
             .map(|m| (m.x, m.y, m.scale, m.transform, m.primary, vec![(m.connector.clone(), m.current.clone(), HashMap::new())]))
             .collect();
