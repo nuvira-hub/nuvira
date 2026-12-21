@@ -106,6 +106,9 @@ struct UiState {
     /// "windows", "linux", "macos": some texts and buttons depend on it.
     platform: String,
     device_id: Option<String>,
+    /// This app's ID as the one who connects (its viewer key's, on the same server):
+    /// the one computers' and the console's lists of who may connect name (A1).
+    technician_id: Option<String>,
     /// This computer's alias on the server (typed instead of the ID), and why the
     /// one asked for is not it.
     alias: String,
@@ -490,7 +493,11 @@ fn start_agent_with(app: &AppHandle, ask: bool) {
     if let Some(old) = state.agent.lock().expect("agent").take() {
         old.abort();
     }
+    // Learnt again once the agent is on its server (maybe another one now).
+    state.ui.lock().expect("state").technician_id = None;
     if !controllable() {
+        // Only a viewer: its ID is the one to give.
+        agent_link::learn_technician_id(app);
         return;
     }
     #[cfg(target_os = "macos")]

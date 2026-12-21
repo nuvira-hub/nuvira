@@ -67,6 +67,7 @@ use crate::render::Renderer;
 use crate::report::Report;
 
 pub use cli::run;
+pub use net::technician_id;
 
 /// Smallest reduction (window / remote screen) at which the agent still sends its
 /// whole screen in a fitted view: at most ~2.25 times the pixels of the window.

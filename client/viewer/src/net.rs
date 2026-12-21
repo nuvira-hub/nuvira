@@ -22,6 +22,7 @@ mod video;
 
 use session::session;
 pub use connect::LanMemory;
+pub use connect::technician_id;
 pub(crate) use connect::LAN_FIRST_WAIT;
 pub use transfer::part_path;
 

@@ -503,6 +503,50 @@ fn own_id(identity: &std::path::Path, tag: &str) -> String {
     }
 }
 
+/// This viewer's own ID on `server_name`: the ID a computer's list and the console's
+/// list of who may connect name it by, not the "Your ID" of the app's own computer
+/// (A1, docs/42-access-rules.md). Kept from the last session there; otherwise the
+/// viewer's key registers once to learn it, as a session would.
+pub async fn technician_id(server_name: &str, server_key: Option<&str>) -> Result<String> {
+    technician_id_of(&nuvira_transport::identity::data_dir().join("viewer.key"), server_name, server_key)
+        .await
+}
+
+async fn technician_id_of(
+    identity_path: &std::path::Path,
+    server_name: &str,
+    server_key: Option<&str>,
+) -> Result<String> {
+    use nuvira_transport::signal;
+    let server_name = signal::server_or_public(server_name).to_string();
+    let identity_path = identity_path.to_path_buf();
+    let server_key = server_key.map(nuvira_transport::parse_fingerprint).transpose()?;
+    let expected = server_key.or_else(|| signal::known_server::get(&server_name));
+    if let Some(fingerprint) = &expected {
+        let kept = own_id(&identity_path, &nuvira_discovery::server_tag(fingerprint));
+        if !kept.is_empty() {
+            return Ok(kept);
+        }
+    }
+    let path = identity_path.clone();
+    let identity = tokio::task::spawn_blocking(move || {
+        nuvira_transport::identity::Identity::load_or_create_within(&path, Some(Duration::from_secs(20)))
+    })
+    .await??;
+    let server = nuvira_transport::resolve_addr(&server_name, signal::DEFAULT_PORT)?;
+    let name = nuvira_transport::device_name();
+    let device = signal::DeviceInfo { name: &name, reachable: false, alias: None };
+    let ws_url = nuvira_transport::ws::default_url(&server_name, server);
+    let sig =
+        signal::connect_auto(server, &ws_url, signal::TransportMode::Auto, expected, &identity, &device)
+            .await?;
+    if expected.is_none() {
+        signal::known_server::remember(&server_name, &sig.server_fingerprint)?;
+    }
+    keep_own_id(&identity_path, &sig.server_fingerprint, &sig.device_id);
+    Ok(sig.device_id.clone())
+}
+
 /// What the viewer proves and says on the local network: its password and its
 /// ID, and the secret of its reconnection token when it has one
 /// (`LanSecret.resume`).
@@ -2683,6 +2727,36 @@ secret",
         assert!(place.next(t0).is_some(), "dialed again");
         place.for_now = LAN_FOR_NOW_DIALS;
         assert_eq!(place.next(t0), None, "at most 20 answered");
+    }
+
+    /// The technician ID shown in the app is the one kept from the last session on
+    /// that server (no new registration); another server's is not taken for it.
+    #[tokio::test]
+    async fn the_technician_id_is_the_one_kept_for_the_server() {
+        let dir = std::env::temp_dir().join(format!("nuvira-techid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let identity = dir.join("viewer.key");
+        let fingerprint = [7u8; 32];
+        let key = "07".repeat(32);
+        keep_own_id(&identity, &fingerprint, "150626607");
+        // An address nobody answers at (TEST-NET-1): a registration would not end in time.
+        let server = "192.0.2.1:21616";
+        let id =
+            tokio::time::timeout(Duration::from_secs(2), technician_id_of(&identity, server, Some(&key)))
+                .await
+                .expect("kept, not asked again")
+                .unwrap();
+        assert_eq!(id, "150626607");
+        let other = "08".repeat(32);
+        let asked = tokio::time::timeout(
+            Duration::from_millis(300),
+            technician_id_of(&identity, server, Some(&other)),
+        )
+        .await;
+        assert!(!matches!(asked, Ok(Ok(_))), "another server's ID is not this one's");
+        let _ = std::fs::remove_file(own_id_path(&identity));
+        let _ = std::fs::remove_file(&identity);
+        let _ = std::fs::remove_dir(&dir);
     }
 
     /// The server's lists refused the viewer: final (no local network after it,

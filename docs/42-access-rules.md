@@ -235,10 +235,14 @@ cut off.
 ## Known limits
 
 - The ID a viewer is known by is its viewer key's (`viewer.key`), not the "Your
-  ID" the app shows (the device key's): the computer's list and the console's
-  computers' IDs need the viewer's, which a person learns from the connection
-  request at the computer or from the session log. Accounts do not have this
-  problem.
+  ID" of the app's own computer (the device key's). Since 2026-12-21 the app
+  shows it under "Your ID" as "Your ID as technician", with its own copy button
+  (also when the app can only control others), and the help texts of the
+  computer's list and of the console's list say to enter that one. The app keeps
+  it per server (`viewer.lan-id`, written at every session); when there is none
+  for the server it is on, the viewer key registers once to learn it, as a
+  session would. The mobile apps and the web client do not show theirs: for the
+  web client, list the account it is signed in with.
 - An account in the computer's own list is matched by name: renaming the account
   on the server leaves the old name in the list (the console's lists keep the
   account itself).
