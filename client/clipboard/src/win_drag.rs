@@ -3,8 +3,12 @@
 //! - The agent ([`probe`]): what is being dragged at the pointer, as Barrier does
 //!   it: a topmost, almost transparent window under the pointer that is an OLE
 //!   drop target, a small move of the pointer so that the drag in progress (in
-//!   Explorer) looks at it, the files read from its `DragEnter` (`CF_HDROP`), the
-//!   window gone and Esc pressed to cancel the drag there. It must run in a
+//!   Explorer) looks at it, the files read from its `DragEnter` (`CF_HDROP`), then
+//!   the left button let go over the window, which refuses the drop, so that the
+//!   drag there ends without one, and the window gone. (An Esc went to the window
+//!   with the keyboard: when it was not the drag's, the drag went on, and a drop
+//!   back over the session window reached the remote window under the pointer,
+//!   B44, Lenovo 2026-12-21.) It must run in a
 //!   process of the person at the PC (medium integrity): Explorer cannot drag
 //!   onto a window of a SYSTEM process (UIPI), so the service's agent runs it in
 //!   a helper started as the person (`nuvira_agent::drag_user`).
@@ -17,6 +21,7 @@
 //!   the mouse captured).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -39,9 +44,8 @@ use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput, VK_ESCAPE,
-    VK_LBUTTON,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput, VK_LBUTTON,
 };
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -61,12 +65,16 @@ use crate::win_files::DataObject;
 const PROBE_SIZE: i32 = 96;
 /// How long the probe waits for the drag in progress to come over its window.
 pub const PROBE_WAIT: Duration = Duration::from_millis(700);
+/// How long the probe waits for the drag to leave its window after the release.
+const RELEASE_WAIT: Duration = Duration::from_millis(300);
 
 /// The agent: the files dragged at the pointer right now (none: nothing is
-/// dragged, or not files). When there are files, the drag there is cancelled
-/// (Esc), since the viewer takes it over. Blocks for at most [`PROBE_WAIT`] and
-/// a little more; runs on a thread of its own (OLE wants one it can own).
-pub fn probe() -> Result<Vec<PathBuf>> {
+/// dragged, or not files). When there are files and the button is still held,
+/// it is let go over the probe, which refuses the drop: the drag there ends
+/// without one, since the viewer takes it over. Blocks for at most
+/// [`PROBE_WAIT`] and a little more; runs on a thread of its own (OLE wants one
+/// it can own).
+pub fn probe() -> Result<crate::drag::Probed> {
     let (tx, rx) = channel();
     std::thread::Builder::new().name("drag-probe".into()).spawn(move || {
         let _ = tx.send(probe_here());
@@ -74,7 +82,7 @@ pub fn probe() -> Result<Vec<PathBuf>> {
     rx.recv_timeout(PROBE_WAIT + Duration::from_secs(3)).context("the drag probe did not answer")?
 }
 
-fn probe_here() -> Result<Vec<PathBuf>> {
+fn probe_here() -> Result<crate::drag::Probed> {
     // SAFETY: once on this thread of its own, undone at its end.
     unsafe { OleInitialize(None) }.context("OleInitialize")?;
     let result = probe_window();
@@ -82,7 +90,7 @@ fn probe_here() -> Result<Vec<PathBuf>> {
     result
 }
 
-fn probe_window() -> Result<Vec<PathBuf>> {
+fn probe_window() -> Result<crate::drag::Probed> {
     let began = Instant::now();
     // Real pixels: the window, the pointer and the moves in the same units on
     // every monitor whatever its scaling.
@@ -122,8 +130,9 @@ fn probe_window() -> Result<Vec<PathBuf>> {
     }
     .context("probe window")?;
     let seen = Arc::new(Mutex::new(None::<Vec<PathBuf>>));
-    let target: IDropTarget = ProbeTarget { seen: seen.clone() }.into();
-    let result = (|| -> Result<Vec<PathBuf>> {
+    let left = Arc::new(AtomicBool::new(false));
+    let target: IDropTarget = ProbeTarget { seen: seen.clone(), left: left.clone() }.into();
+    let result = (|| -> Result<crate::drag::Probed> {
         // Alpha 1 of 255: invisible, but still a window the pointer is over
         // (fully transparent or WS_EX_TRANSPARENT windows are passed through).
         unsafe { SetLayeredWindowAttributes(hwnd, Default::default(), 1, LWA_ALPHA) }?;
@@ -164,22 +173,61 @@ fn probe_window() -> Result<Vec<PathBuf>> {
             files = seen.as_ref().map_or(0, Vec::len),
             "drag probe done"
         );
-        Ok(seen.unwrap_or_default())
+        let files = seen.unwrap_or_default();
+        // The drag goes on in the viewer: here it ends over this window, which
+        // refuses it, so nothing is dropped.
+        let released = !files.is_empty() && release_over_probe(&left);
+        Ok(crate::drag::Probed { files, released })
     })();
     unsafe {
         let _ = RevokeDragDrop(hwnd);
         let _ = DestroyWindow(hwnd);
     }
     pump();
-    let files = result?;
-    if !files.is_empty() {
-        // The drag goes on in the viewer: cancelled here, nothing is dropped.
-        press_escape();
-        info!(files = files.len(), "files dragged on this desktop: the drag goes to the viewer");
+    let probed = result?;
+    if !probed.files.is_empty() {
+        info!(
+            files = probed.files.len(),
+            released = probed.released,
+            "files dragged on this desktop: the drag goes to the viewer"
+        );
     } else {
         debug!("nothing dragged here (or not files)");
     }
-    Ok(files)
+    Ok(probed)
+}
+
+/// Lets go of the left button, if still held, over the probe (registered and
+/// under the pointer, refusing the drop): the drag's loop then leaves it
+/// without a drop, whatever window has the keyboard. Waits for the drag to
+/// leave (`left`), at most [`RELEASE_WAIT`]. Whether the button was let go.
+fn release_over_probe(left: &AtomicBool) -> bool {
+    // SAFETY: a plain state query.
+    if unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 == 0 {
+        debug!("the button was already released: nothing to let go");
+        return false;
+    }
+    left.store(false, Ordering::SeqCst);
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_LEFTUP, ..Default::default() } },
+    };
+    // SAFETY: one mouse input.
+    unsafe {
+        SendInput(&[input], size_of::<INPUT>() as i32);
+    }
+    let at = Instant::now();
+    while at.elapsed() < RELEASE_WAIT && !left.load(Ordering::SeqCst) {
+        pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let ended = left.load(Ordering::SeqCst);
+    info!(
+        ended,
+        ms = at.elapsed().as_millis() as u64,
+        "button let go over the probe: the drag here ends without a drop"
+    );
+    true
 }
 
 fn pump() {
@@ -226,28 +274,13 @@ fn absolute(pixel: i32, extent: i32) -> i32 {
     ((pixel.clamp(0, extent - 1) as i64 * 65535 + (extent as i64 - 1) / 2) / (extent as i64 - 1)) as i32
 }
 
-fn press_escape() {
-    let key = |up: bool| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: VK_ESCAPE,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
-                ..Default::default()
-            },
-        },
-    };
-    // SAFETY: two keyboard inputs.
-    unsafe {
-        SendInput(&[key(false), key(true)], size_of::<INPUT>() as i32);
-    }
-}
-
 /// The probe's drop target: reads the dragged files when the drag comes over
 /// it and never takes the drop.
 #[implement(IDropTarget)]
 struct ProbeTarget {
     seen: Arc<Mutex<Option<Vec<PathBuf>>>>,
+    /// The drag left the window, or ended over it (refused).
+    left: Arc<AtomicBool>,
 }
 
 impl IDropTarget_Impl for ProbeTarget_Impl {
@@ -276,6 +309,7 @@ impl IDropTarget_Impl for ProbeTarget_Impl {
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
+        self.left.store(true, Ordering::SeqCst);
         Ok(())
     }
 
@@ -287,6 +321,7 @@ impl IDropTarget_Impl for ProbeTarget_Impl {
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         refuse(effect);
+        self.left.store(true, Ordering::SeqCst);
         Ok(())
     }
 }

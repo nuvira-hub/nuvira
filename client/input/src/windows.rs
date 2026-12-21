@@ -361,10 +361,35 @@ impl InputInjector for SendInputInjector {
         }
         self.held.clear();
     }
+
+    fn forget_button(&mut self, button: Button) {
+        self.held.remove(&Held::Button(button as i32));
+    }
 }
 
 impl Drop for SendInputInjector {
     fn drop(&mut self) {
         self.release_all();
+    }
+}
+
+#[cfg(test)]
+mod forget_tests {
+    use super::*;
+
+    /// A button let go by someone else is no longer held: the viewer's release
+    /// of it is then left out (and nothing is released at the session's end).
+    #[test]
+    fn a_forgotten_button_is_not_released_again() {
+        let mut injector = SendInputInjector::new(ScreenRect { left: 0, top: 0, width: 640, height: 480 });
+        assert!(injector.track(Held::Button(Button::Left as i32), true));
+        injector.forget_button(Button::Left);
+        assert!(injector.held.is_empty());
+        // The release that follows changes nothing, so `button` sends nothing.
+        assert!(!injector.track(Held::Button(Button::Left as i32), false));
+        // Forgetting a button not held is harmless; a new press is tracked again.
+        injector.forget_button(Button::Right);
+        assert!(injector.track(Held::Button(Button::Left as i32), true));
+        injector.held.clear();
     }
 }

@@ -30,6 +30,9 @@ pub(crate) enum InputCmd {
     Event(InputEvent),
     /// Screen change: mouse coordinates refer to this one.
     Screen(nuvira_input::ScreenRect),
+    /// The button was let go by someone else (the drag probe, B44): no longer
+    /// held by the injector.
+    Forget(nuvira_proto::v1::Button),
 }
 
 /// Injects input on a dedicated thread, which can follow the active desktop
@@ -45,6 +48,10 @@ pub(crate) fn input_thread(
                 InputCmd::Event(event) => event,
                 InputCmd::Screen(screen) => {
                     injector.set_screen(screen);
+                    continue;
+                }
+                InputCmd::Forget(button) => {
+                    injector.forget_button(button);
                     continue;
                 }
             };
