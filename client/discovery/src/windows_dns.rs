@@ -367,9 +367,12 @@ pub(crate) async fn browse(wait: Duration) -> Result<Vec<Found>> {
 
 /// A browse or resolve under way: its handle, and the request with the strings it
 /// points to, which dnsapi keeps using until the request is cancelled (freed
-/// earlier, every browse crashed).
+/// earlier, every browse crashed). The handle is boxed too: dnsapi writes to it
+/// after the call that filled it (moved with the rest, every browse of a debug
+/// build crashed in `DnsServiceBrowseCancel`, a jump to address 0; NUC
+/// 2026-12-21).
 struct Pending {
-    cancel: DNS_SERVICE_CANCEL,
+    cancel: Box<DNS_SERVICE_CANCEL>,
     _name: Box<[u16]>,
     _browse: Option<Box<DNS_SERVICE_BROWSE_REQUEST>>,
     _resolve: Option<Box<DNS_SERVICE_RESOLVE_REQUEST>>,
@@ -388,11 +391,10 @@ fn start_browse(key: usize) -> Result<Pending> {
         Anonymous: DNS_SERVICE_BROWSE_REQUEST_0 { pBrowseCallback: Some(browsed) },
         pQueryContext: key as *mut c_void,
     });
-    let mut pending =
-        Pending { cancel: DNS_SERVICE_CANCEL::default(), _name: name, _browse: None, _resolve: None };
+    let mut pending = Pending { cancel: Box::default(), _name: name, _browse: None, _resolve: None };
     // SAFETY: the request and its name live in `pending` until after the cancel;
     // the context is a number.
-    let status = unsafe { DnsServiceBrowse(&*request, &mut pending.cancel) };
+    let status = unsafe { DnsServiceBrowse(&*request, &mut *pending.cancel) };
     if status != DNS_REQUEST_PENDING {
         bail!("DnsServiceBrowse failed: {status}");
     }
@@ -409,10 +411,9 @@ fn start_resolve(key: usize, instance: &str) -> Option<Pending> {
         pResolveCompletionCallback: Some(resolved),
         pQueryContext: key as *mut c_void,
     });
-    let mut pending =
-        Pending { cancel: DNS_SERVICE_CANCEL::default(), _name: name, _browse: None, _resolve: None };
+    let mut pending = Pending { cancel: Box::default(), _name: name, _browse: None, _resolve: None };
     // SAFETY: as for the browse.
-    if unsafe { DnsServiceResolve(&*request, &mut pending.cancel) } != DNS_REQUEST_PENDING {
+    if unsafe { DnsServiceResolve(&*request, &mut *pending.cancel) } != DNS_REQUEST_PENDING {
         return None;
     }
     pending._resolve = Some(request);
@@ -423,7 +424,7 @@ async fn browse_into(key: usize, wait: Duration) -> Result<()> {
     let browse = start_browse(key)?;
     tokio::time::sleep(wait).await;
     // SAFETY: the handle of the browse started above.
-    unsafe { DnsServiceBrowseCancel(&browse.cancel) };
+    unsafe { DnsServiceBrowseCancel(&*browse.cancel) };
     // Callbacks still on their way find their browse gone or ignore the cancel.
     tokio::time::sleep(Duration::from_millis(200)).await;
     drop(browse);
@@ -442,9 +443,24 @@ async fn browse_into(key: usize, wait: Duration) -> Result<()> {
         for cancel in &cancels {
             // SAFETY: handles of the resolves started above; one already completed
             // makes the cancel a no-op error.
-            unsafe { DnsServiceResolveCancel(&cancel.cancel) };
+            unsafe { DnsServiceResolveCancel(&*cancel.cancel) };
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     Ok(())
+}
+/// Live, with the DNS Client service: `cargo test -p nuvira-discovery -- --ignored`.
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    /// A debug build of a browse crashed in `DnsServiceBrowseCancel` while the
+    /// cancel handles were moved after the call that filled them.
+    #[tokio::test]
+    #[ignore = "needs the DNS Client service and a network"]
+    async fn browse_and_resolve_do_not_crash() {
+        for _ in 0..3 {
+            browse(Duration::from_millis(500)).await.expect("browse");
+        }
+    }
 }
