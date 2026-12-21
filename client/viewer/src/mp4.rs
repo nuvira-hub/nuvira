@@ -10,7 +10,10 @@
 //! With the remote computer's sound, a second track holds its Opus packets as they
 //! arrived (48 kHz, 20 ms each), in fragments of their own of about a second. The
 //! track has no holes: missing packets (silence not sent, losses) are filled with a
-//! silent packet.
+//! silent packet. Its `trak` and `trex` are written as `free` boxes of the same size
+//! and become `trak` and `trex` when the first packets are written: a file never
+//! declares a sound track without samples (Firefox cannot play or seek such a file),
+//! also when the remote computer stayed silent or the viewer crashed.
 //!
 //! A third track (`wvtt`, ISO/IEC 14496-30) marks what happened in the session
 //! (files, chat, clipboard...): one cue per event, with its JSON in `iden` and a text
@@ -297,6 +300,9 @@ pub struct Mp4Writer<W: Write + Seek> {
     keyframes: Vec<(u64, u64)>,
     end_time: u64,
     audio: Option<AudioTrack>,
+    /// Positions of the type of the sound track's `trak` and `trex`, written as
+    /// `free` until the first packets are written.
+    audio_hidden: Option<[u64; 2]>,
     text: TextTrack,
 }
 
@@ -323,9 +329,20 @@ impl<W: Write + Seek> Mp4Writer<W> {
                 b.extend_from_slice(brand);
             }
         });
-        let moov = moov(&info, sps, pps, audio_silence.is_some(), created);
+        let mut moov = moov(&info, sps, pps, audio_silence.is_some(), created);
         // The mehd duration is the last 8 bytes of the mehd box, found by its name.
         let mehd = find(&moov, b"mehd").context("mehd")?;
+        let moov_at = start + ftyp.len() as u64;
+        let audio_hidden = match audio_silence {
+            Some(_) => {
+                let types = audio_boxes(&moov).context("sound track boxes")?;
+                for at in types {
+                    moov[at..at + 4].copy_from_slice(b"free");
+                }
+                Some(types.map(|at| moov_at + at as u64))
+            }
+            None => None,
+        };
         out.write_all(&ftyp)?;
         out.write_all(&moov)?;
         Ok(Self {
@@ -335,10 +352,11 @@ impl<W: Write + Seek> Mp4Writer<W> {
             pending: Vec::new(),
             last_duration: LAST_SAMPLE_TICKS,
             sequence: 0,
-            mehd_at: start + ftyp.len() as u64 + mehd as u64 + 12,
+            mehd_at: moov_at + mehd as u64 + 12,
             keyframes: Vec::new(),
             end_time: 0,
             audio: audio_silence.map(|silence| AudioTrack { silence, pending: Vec::new(), next_slot: 0 }),
+            audio_hidden,
             text: TextTrack::default(),
         })
     }
@@ -465,6 +483,15 @@ impl<W: Write + Seek> Mp4Writer<W> {
         }
         let packets = std::mem::take(&mut audio.pending);
         let base = (audio.next_slot - packets.len() as u64) * u64::from(AUDIO_PACKET_TICKS);
+        // The first packets: the sound track is declared now, just before them.
+        if let Some([trak, trex]) = self.audio_hidden.take() {
+            let end = self.out.stream_position()?;
+            self.out.seek(SeekFrom::Start(trak))?;
+            self.out.write_all(b"trak")?;
+            self.out.seek(SeekFrom::Start(trex))?;
+            self.out.write_all(b"trex")?;
+            self.out.seek(SeekFrom::Start(end))?;
+        }
         self.sequence += 1;
         let entries: Vec<(u32, u32, Option<u32>)> =
             packets.iter().map(|p| (AUDIO_PACKET_TICKS, p.len() as u32, None)).collect();
@@ -623,6 +650,45 @@ fn full(kind: &[u8; 4], version: u8, flags: u32, body: impl FnOnce(&mut Vec<u8>)
         put32(b, (u32::from(version) << 24) | (flags & 0xff_ffff));
         body(b);
     })
+}
+
+/// Offsets in `moov` of the type of the sound track's `trak` and of its `trex` (in
+/// `mvex`), found by walking the boxes and reading the track IDs.
+fn audio_boxes(moov: &[u8]) -> Option<[usize; 2]> {
+    // The boxes inside the box at `at`: (type, offset).
+    let inside = |at: usize| {
+        let end = at + u32::from_be_bytes(moov.get(at..at + 4)?.try_into().ok()?) as usize;
+        let mut out = Vec::new();
+        let mut child = at + 8;
+        while child + 8 <= end.min(moov.len()) {
+            let size = u32::from_be_bytes(moov[child..child + 4].try_into().ok()?) as usize;
+            if size < 8 {
+                return None;
+            }
+            out.push((&moov[child + 4..child + 8], child));
+            child += size;
+        }
+        Some(out)
+    };
+    let id = |at: usize| Some(u32::from_be_bytes(moov.get(at..at + 4)?.try_into().ok()?));
+    let mut trak = None;
+    let mut trex = None;
+    for (kind, at) in inside(0)? {
+        if kind == b"trak" {
+            // tkhd version 0: header, version and flags, two times, then the ID.
+            let tkhd = inside(at)?.into_iter().find(|(k, _)| *k == b"tkhd")?.1;
+            if id(tkhd + 20)? == AUDIO_TRACK {
+                trak = Some(at + 4);
+            }
+        } else if kind == b"mvex" {
+            for (kind, at) in inside(at)? {
+                if kind == b"trex" && id(at + 12)? == AUDIO_TRACK {
+                    trex = Some(at + 4);
+                }
+            }
+        }
+    }
+    Some([trak?, trex?])
 }
 
 /// Offset of the first box named `kind` inside `data` (searching nested boxes).
@@ -1315,6 +1381,84 @@ mod tests {
         assert_eq!(trex, [1, 3]);
         // No events: no sample.
         assert!(parse::events(&file).is_empty());
+    }
+
+    /// The track IDs declared in `moov` (`trak`) and in `mvex` (`trex`).
+    fn declared(file: &[u8]) -> (Vec<u32>, Vec<u32>) {
+        let traks = parse::tracks(file).iter().map(|t| t.0).collect();
+        let mvex = parse::at(file, &[b"moov", b"mvex"]);
+        let trex = parse::children(mvex)
+            .into_iter()
+            .filter(|(k, _, _)| k == b"trex")
+            .map(|(_, b, _)| parse::u32_at(b, 4))
+            .collect();
+        (traks, trex)
+    }
+
+    /// Any bytes do for packets here: they are not decoded.
+    const SILENCE: [u8; 3] = [0xf8, 0xff, 0xfe];
+
+    #[test]
+    fn no_sound_no_sound_track() {
+        // A session with sound (the writer has a sound track) but no packet came.
+        let keys: Vec<bool> = (0..30).map(|i| i % 20 == 0).collect();
+        let frames = encode(320, 240, &keys);
+        let (sps, pps) = param_sets(&frames[0]);
+        let cursor = std::io::Cursor::new(Vec::new());
+        let mut w = Mp4Writer::create(cursor, &sps, &pps, Some(SILENCE.to_vec()), 0).unwrap();
+        for (i, frame) in frames.iter().enumerate() {
+            w.push(frame, i as u64 * 9000, keys[i]).unwrap();
+        }
+        w.push_cue(500, "{}", "event").unwrap();
+        let file = w.finish().unwrap().into_inner();
+        assert_eq!(declared(&file), (vec![1, 3], vec![1, 3]));
+        // In their place, free boxes of the same size (the moov keeps its size).
+        let moov = parse::at(&file, &[b"moov"]);
+        assert_eq!(parse::children(moov).iter().filter(|(k, _, _)| k == b"free").count(), 1);
+        let mvex = parse::at(&file, &[b"moov", b"mvex"]);
+        assert_eq!(parse::children(mvex).iter().filter(|(k, _, _)| k == b"free").count(), 1);
+        assert!(parse::samples(&file, AUDIO_TRACK).is_empty());
+        assert_eq!(parse::samples(&file, VIDEO_TRACK).len(), 30);
+        assert_eq!(parse::events(&file).len(), 2);
+        let mehd = find(&file, b"mehd").unwrap();
+        assert_eq!(u64::from_be_bytes(file[mehd + 12..mehd + 20].try_into().unwrap()), 3000);
+    }
+
+    #[test]
+    fn sound_declares_its_track_with_samples() {
+        // The sound starts at 1.5 s: the slots before it are silence. While no
+        // packet is written, the file (as a crash would leave it) has no sound track.
+        let keys: Vec<bool> = (0..30).map(|i| i % 20 == 0).collect();
+        let frames = encode(320, 240, &keys);
+        let (sps, pps) = param_sets(&frames[0]);
+        let cursor = std::io::Cursor::new(Vec::new());
+        let mut w = Mp4Writer::create(cursor, &sps, &pps, Some(SILENCE.to_vec()), 0).unwrap();
+        for (i, frame) in frames.iter().enumerate() {
+            w.push(frame, i as u64 * 9000, keys[i]).unwrap();
+            if i == 15 {
+                assert_eq!(declared(w.out.get_ref()), (vec![1, 3], vec![1, 3]));
+            }
+            if i >= 15 {
+                // Two packets of 20 ms for each frame of 100 ms, from slot 75 (1.5 s).
+                let slot = 75 + (i as u64 - 15) * 5;
+                w.push_audio(&[1, 2, 3, 4], slot).unwrap();
+                w.push_audio(&[5, 6, 7, 8], slot + 1).unwrap();
+            }
+        }
+        let file = w.finish().unwrap().into_inner();
+        assert_eq!(declared(&file), (vec![1, 2, 3], vec![1, 2, 3]));
+        let moov = parse::at(&file, &[b"moov"]);
+        assert!(!parse::children(moov).iter().any(|(k, _, _)| k == b"free"));
+        let audio = parse::samples(&file, AUDIO_TRACK);
+        // Slots 0 to 146 (the last pair at 145 and 146), without holes.
+        assert_eq!(audio.len(), 147);
+        for (n, (start, duration, data)) in audio.iter().enumerate() {
+            assert_eq!((*start, *duration), (n as u64 * 960, 960));
+            if n < 75 {
+                assert_eq!(data, &SILENCE);
+            }
+        }
+        assert_eq!(audio[75].2, [1, 2, 3, 4]);
     }
 
     #[test]

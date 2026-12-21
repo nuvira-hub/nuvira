@@ -628,11 +628,31 @@ mod tests {
         let count = |kind: &[u8]| data.windows(4).filter(|x| *x == kind).count();
         assert_eq!(count(b"trak"), 3);
         assert_eq!(count(b"dOps"), 1);
+        let tracks: Vec<u32> = crate::mp4::parse::tracks(&data).iter().map(|t| t.0).collect();
+        assert_eq!(tracks, [1, 2, 3]);
+        assert_eq!(crate::mp4::parse::samples(&data, 2).len(), 150);
         // The audio fragments: 1 s each.
         assert!(count(b"moof") >= 5, "{} fragments", count(b"moof"));
         if let Some(keep) = std::env::var_os("NUVIRA_KEEP_TEST_MP4") {
             std::fs::copy(&files[0], keep).unwrap();
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_sound_no_sound_track() {
+        // A session with sound where the remote computer stayed silent: no packet.
+        let dir = std::env::temp_dir().join(format!("nuvira-rec-test-silent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut rec = Recorder::new(dir.clone(), "test".into(), None, true);
+        for f in frames(320, 240, 30, 1, 1_000_000) {
+            rec.push(&f, f.capture_us + 30_000).unwrap();
+        }
+        let files = rec.finish().unwrap();
+        let data = std::fs::read(&files[0]).unwrap();
+        let tracks: Vec<u32> = crate::mp4::parse::tracks(&data).iter().map(|t| t.0).collect();
+        assert_eq!(tracks, [1, 3]);
+        assert!(crate::mp4::parse::samples(&data, 2).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -818,6 +838,50 @@ mod tests {
             rec.tick().unwrap();
         }
         rec.finish().unwrap();
+
+        // A session with sound where the remote computer stayed silent (no packet,
+        // no sound track), and one where the sound starts at 5 s (silence before).
+        for (name, sound_from) in [("events-silent", None), ("events-late-sound", Some(250u64))] {
+            let mut rec = Recorder::new(out.clone(), name.into(), None, true);
+            let mut encoder = nuvira_audio::opus::Encoder::new().unwrap();
+            let mut seq = 0u32;
+            let mut audio_slot = 0u64;
+            for (i, f) in moving_frames(640, 360, 100, 1, START, fps).iter().enumerate() {
+                rec.push(f, f.capture_us + OFFSET).unwrap();
+                if i % 30 == 20 {
+                    let on = i % 60 == 20;
+                    let json = format!(r#"{{"kind":"privacy","on":{on}}}"#);
+                    rec.event(f.capture_us + OFFSET, &json, if on { "Privacy on" } else { "Privacy off" })
+                        .unwrap();
+                }
+                while let Some(from) = sound_from
+                    && START + audio_slot * 20_000 <= f.capture_us
+                {
+                    if audio_slot >= from {
+                        let pcm: Vec<f32> = (0..nuvira_audio::FRAME)
+                            .flat_map(|n| {
+                                let t = (audio_slot as usize * nuvira_audio::FRAME + n) as f32 / 48_000.0;
+                                let v = (t * 440.0 * std::f32::consts::TAU).sin() * 0.2;
+                                [v, v]
+                            })
+                            .collect();
+                        let packet = encoder.encode(&pcm).unwrap();
+                        rec.push_audio(seq, &packet, START + audio_slot * 20_000 + OFFSET).unwrap();
+                        seq += 1;
+                    }
+                    audio_slot += 1;
+                }
+                rec.tick().unwrap();
+            }
+            let files = rec.finish().unwrap();
+            let data = std::fs::read(&files[0]).unwrap();
+            let tracks: Vec<u32> = parse::tracks(&data).iter().map(|t| t.0).collect();
+            let sound = parse::samples(&data, 2).len();
+            match sound_from {
+                None => assert_eq!((tracks.as_slice(), sound), (&[1, 3][..], 0)),
+                Some(_) => assert!(tracks == [1, 2, 3] && sound >= 495, "{tracks:?} {sound}"),
+            }
+        }
 
         // Every kind, with sound; then another size (a second file starting with
         // "screen").
