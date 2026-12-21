@@ -7,8 +7,9 @@ viewer while it runs: frames, latency, bitrate, losses, QUIC state, CPU and
 memory of the process, one line per interval. It is meant for measurements on
 real machines (the same figures the benchmark suite measures in loopback) and
 for diagnosing a slow session. **It is off unless an environment variable turns
-it on**: there is no setting in the app, no command-line option, no change to
-the window, and nothing is sent to the other side or to the server.
+it on** (in the web client of NuviraHub Pro, a page parameter: see below):
+there is no setting in the app, no command-line option, no change to the
+window, and nothing is sent to the other side or to the server.
 
 ## Turning it on and off
 
@@ -137,6 +138,33 @@ log, not here, as it may contain an address). When the viewer closes its window
 the agent usually reads `closed_by_peer` or `stream_stopped_by_peer` (the
 viewer stopped the video stream first): both are a normal end.
 
+## Web client (NuviraHub Pro)
+
+The web client writes the same lines as the desktop viewer when its page is
+opened with `?stats=1` (or `on`, `true`, `yes`), for example
+`https://your-server/web/?stats=1`. Without the parameter nothing is recorded.
+
+- Each line goes to the browser's console as it is made. The page also keeps
+  the lines and saves them only when asked from the console:
+  `nuviraStats.files()` lists the kept files, `nuviraStats.download()` saves
+  all of them (one every 300 ms: Chromium drops downloads started all at once
+  after the tenth), `nuviraStats.download(name)` one. Nothing is sent to the
+  server or anywhere else.
+- File names and parts as on the desktop:
+  `viewer-<yyyymmdd-hhmmss>-<session>.jsonl`, then `<…>.2.jsonl` and so on
+  when a part would pass 50 MiB, each part starting with the header and its
+  `part`. The page keeps the last 20 files in memory (older parts and sessions
+  are dropped) and loses them when the tab is closed or reloaded.
+- Header: `os` `web`, `path` `websocket` (a browser's session is always QUIC
+  inside a WebSocket, through the relay), `decoder` `webcodecs`, `width` and
+  `height` from the agent's video format, `app_version` of the web client.
+  The interval is always 1000 ms.
+- `null` for what a page cannot know: `cpu_ms`, `rss_mb`, `threads`,
+  `decode_queue_wait_ms` (the page drops frames instead of queueing them) and
+  `fec`.
+- An interval line is about 500 bytes, so one 50 MiB part is about 29 hours
+  of session.
+
 ## Relay statistics (server)
 
 With `NUVIRA_RELAY_STATS=5s` nuvira-server adds a line to its log every 5 s
@@ -208,11 +236,6 @@ nuvira-bench compare --base OUT/A --new OUT/B --markdown compare.md --info-only
   metrics use: a session of two full 50 MB parts takes about 80 MB of memory
   (it took about 1 GB when the lines were kept whole).
 
-## Not done yet
-
-- **Web client** (Pro): the `?stats=1` page parameter (the same lines to the
-  browser's console, a download from the console only) is done on the Pro
-  branch `fix/web-permissions-stats`, not merged yet.
 
 ## Tests of 2026-11-17
 
@@ -251,5 +274,15 @@ the process sample, the agent's feedback sums, `fec::Receiver::take_rebuilt`. Go
   repeated, the summary last in part 3; `nuvira-bench import-stats` reads the
   three files as one session (173 111 intervals). A real agent or viewer
   session long enough to fill 50 MB (hours) was not run.
+- **Web client, Pro** (2026-12-21): headless Chromium 156 and Firefox 157 on
+  the NUC against a local Pro server and agent: header, intervals and summary
+  in the console, the downloads equal to the console's lines, nothing without
+  the parameter; with the WebAssembly built with a 3000-byte part limit (test
+  only), 23 parts in about 2 minutes: every part starts with its header, no
+  line split, the last 20 kept and all 20 downloaded; `import-stats` joins them
+  with the agent's file of the same session. The real 50 MiB limit is covered
+  by a unit test; a web session long enough to fill a real part (about 29
+  hours) was not run. Safari on iPhone: the lines in the console, the download
+  not tried in a normal tab.
 - **macOS: NOT TRIED** (no Mac available). The macOS process sample (`getrusage`,
   `proc_pidinfo`) was only type-checked for aarch64-apple-darwin.
