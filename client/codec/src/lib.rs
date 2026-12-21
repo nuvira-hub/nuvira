@@ -7,6 +7,8 @@
 //! - `openh264`: software H.264, available everywhere (fallback);
 //! - `vaapi`: H.264 with VA-API, Intel and AMD graphics cards (Linux);
 //! - `nvenc`: H.264 with NVENC, NVIDIA graphics cards (Linux; preferred to VA-API);
+//! - `vaapi::dec`: H.264 decoding with VA-API (Linux, opt-in), its syntax parsed
+//!   by `h264`;
 //!
 //! Intermediate format: YUV 4:2:0 BT.601 limited range (I420 for OpenH264,
 //! NV12 for hardware encoders), see [`convert`].
@@ -14,6 +16,8 @@
 pub mod convert;
 #[cfg(windows)]
 pub mod gpu;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod h264;
 #[cfg(windows)]
 mod mf;
 #[cfg(windows)]
@@ -41,7 +45,7 @@ pub use crate::mfdec::{MfDecoder, SharedSurface};
 pub use crate::nvenc::NvencEncoder;
 pub use crate::openh264::{OpenH264Decoder, OpenH264Encoder};
 #[cfg(target_os = "linux")]
-pub use crate::vaapi::VaapiEncoder;
+pub use crate::vaapi::{VaapiDecoder, VaapiEncoder};
 #[cfg(target_os = "macos")]
 pub use crate::vt::VtEncoder;
 #[cfg(target_os = "macos")]
@@ -572,7 +576,7 @@ pub fn create_encoder(
 }
 
 /// H.264 decoder for this system: OpenH264, or the graphics card's with
-/// `NUVIRA_DECODER=hardware` (see the `mfdec` and `vtdec` modules). On Windows
+/// `NUVIRA_DECODER=hardware` (see the `mfdec`, `vtdec` and `vaapi::dec` modules). On Windows
 /// its pictures stay on the GPU when the renderer asked for them
 /// ([`set_native_frames`]).
 pub fn best_decoder() -> anyhow::Result<Box<dyn VideoDecoder>> {
@@ -592,6 +596,15 @@ pub fn best_decoder() -> anyhow::Result<Box<dyn VideoDecoder>> {
     if std::env::var("NUVIRA_DECODER").as_deref() == Ok("hardware") {
         let decoder = if native_frames() { VtDecoder::native() } else { VtDecoder::new() };
         match decoder {
+            Ok(d) => return Ok(Box::new(d)),
+            Err(e) => tracing::info!("hardware decoder not available ({e:#}): OpenH264"),
+        }
+    }
+    // Linux, on request: VA-API, the picture read back into RAM for either
+    // renderer. Not the default (see `vaapi::dec` for the measurements).
+    #[cfg(target_os = "linux")]
+    if std::env::var("NUVIRA_DECODER").as_deref() == Ok("hardware") {
+        match VaapiDecoder::new() {
             Ok(d) => return Ok(Box::new(d)),
             Err(e) => tracing::info!("hardware decoder not available ({e:#}): OpenH264"),
         }

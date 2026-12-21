@@ -68,6 +68,37 @@ fn driver_survives_within(settings: EncoderSettings, limit: std::time::Duration)
     verdict.map_err(|e| anyhow!(e))
 }
 
+/// What [`decoder_survives`] found in this process.
+static DECODER_PROBE: std::sync::Mutex<Probe> = std::sync::Mutex::new(Probe::Untried);
+
+/// [`driver_survives`] for the decoder: `test` (opening the driver and decoding
+/// a test stream) is run first in a child process, so that a driver that aborts
+/// instead of failing ends the child, not the viewer. Same verdicts as
+/// [`driver_survives_within`]: kept for the process, a time-out tried once more.
+pub(super) fn decoder_survives(test: fn() -> bool) -> Result<()> {
+    if IN_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
+    let mut probe = DECODER_PROBE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Probe::Done(verdict) = &*probe {
+        return verdict.clone().map_err(|e| anyhow!(e));
+    }
+    let none = tracing::Dispatch::none();
+    let verdict = try_in_child(std::time::Duration::from_secs(15), || {
+        IN_PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
+        tracing::dispatcher::with_default(&none, test)
+    });
+    let timed_out = verdict.as_ref().is_err_and(|e| e.contains("did not answer"));
+    *probe = match &*probe {
+        Probe::Untried if timed_out => {
+            warn!("VA-API: the decoder test did not answer; tried again at the next decoder");
+            Probe::TimedOutOnce
+        }
+        _ => Probe::Done(verdict.clone()),
+    };
+    verdict.map_err(|e| anyhow!(e))
+}
+
 /// Exit code of the child of [`try_in_child`] that a fatal signal ended: this
 /// plus the signal.
 const PROBE_CRASHED: i32 = 100;

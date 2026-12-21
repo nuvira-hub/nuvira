@@ -35,6 +35,7 @@
 //! - If the driver fails during the session (screen too large, GPU reset) the
 //!   encoder goes on with OpenH264, since the pipeline does not recreate it.
 
+mod dec;
 mod display;
 mod headers;
 mod probe;
@@ -49,9 +50,10 @@ use tracing::{debug, info, warn};
 
 use crate::{BgraImage, EncodedFrame, EncoderSettings, OpenH264Encoder, VideoEncoder};
 use self::display::{Display, shared_display};
+pub use self::dec::VaapiDecoder;
 pub(crate) use self::headers::nal_types;
 use self::headers::{ParameterSets, level};
-use self::probe::driver_survives;
+use self::probe::{decoder_survives, driver_survives};
 use self::qp::QpControl;
 use self::vpp::{MOD_LINEAR, Vpp};
 
@@ -65,6 +67,8 @@ const VA_INVALID_ID: VAId = 0xffff_ffff;
 const PROFILE_MAIN: c_int = 6;
 const PROFILE_HIGH: c_int = 7;
 const PROFILE_CONSTRAINED_BASELINE: c_int = 13;
+/// Decoding (`VAEntrypointVLD`).
+const ENTRY_VLD: c_int = 1;
 const ENTRY_ENC_SLICE: c_int = 6;
 const ENTRY_ENC_SLICE_LP: c_int = 8;
 
@@ -402,6 +406,7 @@ struct Va {
     sync_surface: unsafe extern "C" fn(VADisplay, VAId) -> VAStatus,
     derive_image: unsafe extern "C" fn(VADisplay, VAId, *mut Image) -> VAStatus,
     create_image: unsafe extern "C" fn(VADisplay, *mut ImageFormat, c_int, c_int, *mut Image) -> VAStatus,
+    get_image: unsafe extern "C" fn(VADisplay, VAId, c_int, c_int, c_uint, c_uint, VAId) -> VAStatus,
     put_image: unsafe extern "C" fn(
         VADisplay,
         VAId,
@@ -462,6 +467,7 @@ fn load() -> Result<Va> {
             sync_surface: sym!(va, "vaSyncSurface"),
             derive_image: sym!(va, "vaDeriveImage"),
             create_image: sym!(va, "vaCreateImage"),
+            get_image: sym!(va, "vaGetImage"),
             put_image: sym!(va, "vaPutImage"),
             destroy_image: sym!(va, "vaDestroyImage"),
             _va: va,
