@@ -225,7 +225,9 @@ impl Gate<'_> {
         Ok(())
     }
 
-    /// `Err` with the reason to show to the viewer.
+    /// `Err` with the reason to show to the viewer. Without watching the viewer's
+    /// stream: the tests' entry; sessions go through [`authorize_with_code`].
+    #[cfg(test)]
     async fn authorize(&self, auth: &Auth, pending: Option<&mut FramedSend>) -> Result<(), String> {
         self.authorize_watching(auth, pending, None).await
     }
