@@ -116,9 +116,11 @@ pub(crate) async fn browse(wait: Duration) -> Result<Vec<Found>> {
     ifaces.sort_unstable();
     ifaces.dedup();
     let probe = crate::mdns_probe::ask(&names, &ifaces, RESOLVE_WAIT);
-    let resolves = async {
-        let mut resolved = Vec::new();
-        for (name, places) in &items {
+    // All at once: one that does not answer (an instance gone, its SRV record no
+    // longer usable) costs its 2 s once, not once per instance.
+    let resolves = futures_util::future::join_all(items.iter().map(|(name, places)| {
+        let server = &server;
+        async move {
             let (iface, proto) = places[0];
             type Resolved = (i32, i32, String, String, String, String, i32, String, u16, Vec<Vec<u8>>, u32);
             let args = (iface, proto, name.as_str(), SERVICE_TYPE, "local", PROTO_UNSPEC, LOOKUP_NO_ADDRESS);
@@ -127,19 +129,23 @@ pub(crate) async fn browse(wait: Duration) -> Result<Vec<Found>> {
                 Ok(Ok(r)) => {
                     let txt: Vec<String> =
                         r.9.into_iter().map(|b| String::from_utf8_lossy(&b).into_owned()).collect();
-                    if let Some(a) = Announcement::from_txt(&txt) {
-                        resolved.push((name.clone(), a));
-                    }
+                    Announcement::from_txt(&txt).map(|a| (name.clone(), a))
                 }
-                Ok(Err(e)) => debug!("Avahi could not resolve {name}: {e}"),
-                Err(_) => debug!("Avahi did not resolve {name} in time"),
+                Ok(Err(e)) => {
+                    debug!("Avahi could not resolve {name}: {e}");
+                    None
+                }
+                Err(_) => {
+                    debug!("Avahi did not resolve {name} in time");
+                    None
+                }
             }
         }
-        resolved
-    };
+    }));
     let (probe, resolved) = tokio::join!(probe, resolves);
     Ok(resolved
         .into_iter()
+        .flatten()
         .filter(|(name, _)| match &probe {
             Some((asked, heard)) => {
                 let probed =
