@@ -382,7 +382,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        FileConfig, check_contact, file_config, load_settings_from, pick_service_key, save_settings_to, set_contact,
+        FileConfig, check_contact, file_config, load_settings_from, pick_service_key, save_settings_to,
+        set_contact, unreadable_token_is_new_in,
     };
     use crate::Settings;
 
