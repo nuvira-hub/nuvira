@@ -16,6 +16,8 @@
 set -eu
 mode=$1
 dist=$2
+# A relative output folder is taken from where the script was started, not from mobile/android.
+case $dist in /* | [A-Za-z]:*) ;; *) dist="$PWD/$dist" ;; esac
 cd "$(dirname "$0")/../mobile/android"
 case $mode in signed|unsigned) ;; *) echo "usage: $0 <signed|unsigned> <out-dir>" >&2; exit 2 ;; esac
 

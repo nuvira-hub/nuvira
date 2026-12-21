@@ -99,7 +99,7 @@ jobs:
         run: ./gradlew --no-daemon --stacktrace :app:bundleRelease :app:assembleRelease
 
       - name: Check
-        run: sh tools/check-android-build.sh ${{ steps.key.outputs.signed == 'true' && 'signed' || 'unsigned' }} dist
+        run: sh tools/check-android-build.sh ${{ steps.key.outputs.signed == 'true' && 'signed' || 'unsigned' }} "$GITHUB_WORKSPACE/dist"
 
       - uses: actions/upload-artifact@v4
         with:
