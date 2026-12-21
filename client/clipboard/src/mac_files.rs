@@ -300,7 +300,7 @@ fn in_app_container(path: &Path) -> bool {
 /// `name` in Unicode normalization form C. Names come from the other side as
 /// they are there (form C from Windows and Linux), while a path from the file
 /// system or Finder can be decomposed ("e" + U+0301 for "é").
-fn nfc(name: &str) -> String {
+pub(crate) fn nfc(name: &str) -> String {
     if name.is_ascii() {
         return name.to_owned();
     }
@@ -433,8 +433,9 @@ fn denied(error: &std::io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EPERM | libc::EACCES))
 }
 
-/// Fills the pasted copy of entry `index` (a file, or a folder and all it holds).
-fn fill(files: &RemoteFiles, index: usize, pasted: &Path) -> Result<()> {
+/// Fills the pasted copy of entry `index` (a file, or a folder and all it
+/// holds); also a dragged entry dropped there (`mac_drag_source`).
+pub(crate) fn fill(files: &RemoteFiles, index: usize, pasted: &Path) -> Result<()> {
     let entry = files.files.get(index).context("no such entry")?;
     let top = crate::list::safe_relative(&entry.path).context("bad name")?;
     if !entry.dir {

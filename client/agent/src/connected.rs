@@ -2570,7 +2570,8 @@ async fn dragged_here(
 }
 
 /// The files dragged at the pointer (blocking): as SYSTEM, by a helper started
-/// as the person (Explorer cannot drag onto a SYSTEM window).
+/// as the person (Explorer cannot drag onto a SYSTEM window). macOS: the agent
+/// runs in the person's session (a LaunchAgent), it reads their drag pasteboard.
 fn find_dragged() -> anyhow::Result<nuvira_clipboard::drag::Probed> {
     #[cfg(windows)]
     {
@@ -2580,11 +2581,11 @@ fn find_dragged() -> anyhow::Result<nuvira_clipboard::drag::Probed> {
             nuvira_clipboard::drag::probe()
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         nuvira_clipboard::drag::probe()
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Ok(nuvira_clipboard::drag::Probed::default())
     }

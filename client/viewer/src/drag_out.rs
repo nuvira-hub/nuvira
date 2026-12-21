@@ -4,9 +4,9 @@
 //! with it held: the agent is asked what is dragged there (`DragOut`). It
 //! answers with the files (and cancels the drag on its side), or with none; with
 //! files, and the button still held, the window starts a drag of them here
-//! (`nuvira_clipboard::drag::start` on Windows, `drag::Source` on Linux): dropped
-//! in a folder they are copied there, their contents asked of the agent as for a
-//! paste. Once per press.
+//! (`nuvira_clipboard::drag::start` on Windows and macOS, `drag::Source` on
+//! Linux): dropped in a folder they are copied there, their contents asked of
+//! the agent as for a paste. Once per press.
 //!
 //! Linux on a Wayland desktop: the window is X11 through XWayland, and the
 //! compositor carries the drag on to its own windows only if the drag's
@@ -113,13 +113,24 @@ impl DragOut {
         self.left_down && self.asked == Some(id)
     }
 
+    /// macOS: the drag of remote files ended, and the window never got the
+    /// release of the button (the drag session had the mouse): whether the
+    /// release is still to be sent to the agent (once).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn drag_ended(&mut self) -> bool {
+        std::mem::take(&mut self.left_down)
+    }
+
     /// A drag of remote files is running here: Esc is the drag's (it cancels
     /// it), not a key for the remote computer. Windows: the drag's loop takes
-    /// the keyboard itself.
+    /// the keyboard itself. macOS: the session does not, the window gets it and
+    /// tells the drag (`drag::cancel`); its key-up may come just after the end.
     pub(crate) fn takes_escape(&self) -> bool {
         #[cfg(target_os = "linux")]
         return self.source.dragging();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        return nuvira_clipboard::drag::dragging();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         return false;
     }
 }
@@ -128,6 +139,15 @@ impl DragOut {
 /// `width` x `height`.
 pub(crate) fn inside(x: f64, y: f64, width: u32, height: u32) -> bool {
     x >= 0.0 && y >= 0.0 && x < width as f64 && y < height as f64
+}
+
+/// macOS: the window's content view (`NSView*`), where the drag starts.
+#[cfg(target_os = "macos")]
+pub(crate) fn ns_view(window: &winit::window::Window) -> Option<*mut std::ffi::c_void> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else { return None };
+    Some(appkit.ns_view.as_ptr())
 }
 
 /// Windows: the drag took the mouse, so the window never got the release of the
@@ -176,6 +196,22 @@ mod tests {
         assert_ne!(next, id);
         assert!(!d.answered(id));
         assert!(d.answered(next));
+    }
+
+    #[test]
+    fn the_end_of_a_drag_releases_the_button_once() {
+        let mut d = DragOut::default();
+        d.button(true);
+        let id = d.moved(false).expect("asked");
+        assert!(d.answered(id));
+        // The drag session had the mouse: the release is sent once.
+        assert!(d.drag_ended());
+        assert!(!d.drag_ended());
+        assert!(!d.answered(id));
+        // Released in the window before the drag ended: nothing more to send.
+        d.button(true);
+        d.button(false);
+        assert!(!d.drag_ended());
     }
 
     #[test]

@@ -33,13 +33,17 @@ mod x11_drag_source;
 #[cfg(target_os = "linux")]
 mod x11_files;
 #[cfg(target_os = "macos")]
+mod mac_drag;
+#[cfg(target_os = "macos")]
+mod mac_drag_source;
+#[cfg(target_os = "macos")]
 mod mac_files;
 
 pub use share::{RemoteFiles, Sharing};
 
 /// Files dragged out of the remote picture (A15 b): the agent finds what is
 /// dragged at its pointer ([`drag::probe`]), the viewer drags it on its own
-/// desktop ([`drag::start`]).
+/// desktop (`drag::start` on Windows and macOS, `drag::Source` on Linux).
 pub mod drag {
     use std::path::PathBuf;
 
@@ -49,6 +53,10 @@ pub mod drag {
     pub use crate::x11_drag::probe;
     #[cfg(target_os = "linux")]
     pub use crate::x11_drag_source::{Dropped, Source};
+    #[cfg(target_os = "macos")]
+    pub use crate::mac_drag::{pressed, probe};
+    #[cfg(target_os = "macos")]
+    pub use crate::mac_drag_source::{Dropped, cancel, dragging, start};
 
     /// What the drag probe found at the pointer (the agent's side).
     #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -64,24 +72,25 @@ pub mod drag {
         pub released: bool,
     }
 
-    /// This agent can find files dragged on its desktop: Windows, Linux on X11
-    /// (macOS designed, not built: `NSPasteboard(name: .drag)`).
+    /// This agent can find files dragged on its desktop: Windows, Linux on X11,
+    /// macOS in a person's session (`NSPasteboard(name: .drag)`).
     pub fn can_probe() -> bool {
         #[cfg(target_os = "linux")]
         return crate::x11_drag::available();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        return crate::mac_drag::available();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         return cfg!(windows);
     }
 
     /// This viewer can drag the remote files on its desktop: Windows, Linux
     /// with an X11 display (the viewer's window is X11 also on Wayland
-    /// desktops, through XWayland) (macOS `NSFilePromiseProvider` designed,
-    /// not built).
+    /// desktops, through XWayland), macOS (`NSFilePromiseProvider`).
     pub fn can_start() -> bool {
         #[cfg(target_os = "linux")]
         return std::env::var_os("DISPLAY").is_some();
         #[cfg(not(target_os = "linux"))]
-        return cfg!(windows);
+        return cfg!(any(windows, target_os = "macos"));
     }
 
     /// The files of a `text/uri-list` (`file://` URIs, one a line; comments and
