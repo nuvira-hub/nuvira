@@ -11,9 +11,9 @@ use tracing::{debug, info, warn};
 
 use super::{
     ATTRIB_ENC_PACKED_HEADERS, ATTRIB_NOT_SUPPORTED, ATTRIB_RATE_CONTROL, ATTRIB_RT_FORMAT, ENTRY_ENC_SLICE,
-    ENTRY_ENC_SLICE_LP, ENTRY_VIDEO_PROC, PACKED_PICTURE, PACKED_SEQUENCE, PROFILE_CONSTRAINED_BASELINE,
-    PROFILE_HIGH, PROFILE_MAIN, PROFILE_NONE, RC_CBR, RC_CQP, RC_VBR, RT_FORMAT_YUV420, VA_INVALID_ID,
-    VA_STATUS_SUCCESS, VAConfigAttrib, VADisplay, VAId, Va, va,
+    ENTRY_ENC_SLICE_LP, ENTRY_VIDEO_PROC, ENTRY_VLD, PACKED_PICTURE, PACKED_SEQUENCE,
+    PROFILE_CONSTRAINED_BASELINE, PROFILE_HIGH, PROFILE_MAIN, PROFILE_NONE, RC_CBR, RC_CQP, RC_VBR,
+    RT_FORMAT_YUV420, VA_INVALID_ID, VA_STATUS_SUCCESS, VAConfigAttrib, VADisplay, VAId, Va, va,
 };
 use super::vpp::{VPP_TOLERANCE, dmabuf_modifiers, vpp_check};
 
@@ -54,6 +54,21 @@ pub(super) fn shared_display() -> Result<&'static Display> {
     let display: &'static Display = Box::leak(Box::new(Display::open()?));
     *slot = Some(display);
     Ok(display)
+}
+
+/// The display the decoders of this process use: the first render node whose
+/// driver decodes H.264 (`VAEntrypointVLD`), opened once and never terminated,
+/// as [`shared_display`]. Kept apart from the encoders' display, which is
+/// chosen for encoding (a node can do one and not the other). A failure is
+/// kept too: the decoder is then OpenH264 for the rest of the process.
+pub(super) fn decode_display() -> Result<&'static Display> {
+    static DISPLAY: std::sync::Mutex<Option<std::result::Result<&'static Display, String>>> =
+        std::sync::Mutex::new(None);
+    let mut slot = DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
+    let found = slot.get_or_insert_with(|| {
+        Display::open_decoder().map(|d| &*Box::leak(Box::new(d))).map_err(|e| format!("{e:#}"))
+    });
+    found.clone().map_err(|e| anyhow::anyhow!(e))
 }
 
 /// The render nodes to try, `renderD128` to `renderD135` under `dev`: those of
@@ -128,6 +143,49 @@ impl Display {
             Err(_) => render_nodes(std::path::Path::new("/dev/dri"), std::path::Path::new("/sys/class/drm")),
         };
         Self::open_paths(va, paths, encoder)
+    }
+
+    /// The first render node whose driver decodes H.264. A node whose driver
+    /// does not is left initialised (see [`shared_display`]), once per process.
+    fn open_decoder() -> Result<Self> {
+        let va = va()?;
+        let paths: Vec<String> = match std::env::var("NUVIRA_VAAPI_DEVICE") {
+            Ok(path) => vec![path],
+            Err(_) => render_nodes(std::path::Path::new("/dev/dri"), std::path::Path::new("/sys/class/drm")),
+        };
+        let mut errors = Vec::new();
+        for path in paths {
+            match Self::open_one(va, &path, false) {
+                Ok(display) if !display.decode_profiles().is_empty() => return Ok(display),
+                Ok(display) => errors.push(format!("{path} ({}): no H.264 decoding", display.vendor)),
+                Err(e) => errors.push(format!("{path}: {e:#}")),
+            }
+        }
+        if errors.is_empty() {
+            bail!("no DRM render node");
+        }
+        bail!("{}", errors.join("; "))
+    }
+
+    /// The H.264 profiles this driver decodes (`VAEntrypointVLD`), of
+    /// Constrained Baseline, Main and High.
+    pub(super) fn decode_profiles(&self) -> Vec<c_int> {
+        let va = self.va;
+        let mut found = Vec::new();
+        // SAFETY: buffers sized as libva asks.
+        unsafe {
+            let max = (va.max_entrypoints)(self.dpy).max(1) as usize;
+            for profile in [PROFILE_CONSTRAINED_BASELINE, PROFILE_MAIN, PROFILE_HIGH] {
+                let mut list = vec![0 as c_int; max];
+                let mut n = 0;
+                if (va.query_entrypoints)(self.dpy, profile, list.as_mut_ptr(), &mut n) == VA_STATUS_SUCCESS
+                    && list[..n.max(0) as usize].contains(&ENTRY_VLD)
+                {
+                    found.push(profile);
+                }
+            }
+        }
+        found
     }
 
     fn open_paths(va: &'static Va, paths: Vec<String>, encoder: bool) -> Result<Self> {

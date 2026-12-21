@@ -140,6 +140,39 @@ Tried 2026-11-13: builds on Debian 12; unit test of the reading (a memfd for the
 
 Mutter gave linear DMA-BUFs (`modifier=0`), the import never failed, no freezes in any of the three. A few fps less with DMA-BUF (glxgears' own rate differs between runs; to look at). Next: the modifiers the GPU prefers (tiled), asked from VA-API, instead of linear only; keeping the buffer until the encoder has read it (now it goes back to the compositor at once, so a picture may be partly newer).
 
+## Hardware decoder in the viewer (VA-API)
+
+`client/codec/src/vaapi/dec.rs` and `client/codec/src/h264.rs`, branch `feature/linux-vaapi-decoder` (2026-12-21): with `NUVIRA_DECODER=hardware` the Linux viewer decodes H.264 on the graphics card through VA-API, as Media Foundation does on Windows and VideoToolbox on macOS. Opt-in like them; without the variable, or when anything below fails, the viewer uses OpenH264 as before.
+
+- **Device:** the first render node whose driver decodes H.264 (`VAEntrypointVLD` for Constrained Baseline, Main or High), in the encoder's order (Intel and AMD first, nouveau left out); `NUVIRA_VAAPI_DEVICE` picks one. Its own display, opened once per process and never terminated, as the encoder's.
+- **What is decoded:** VA-API takes the syntax, not the stream, so NuviraHub parses SPS, PPS and slice headers itself (`h264.rs`: scaling lists, picture order count types 0, 1 and 2, the reference marking with sliding window and memory management operations, long-term references, gaps in `frame_num`, reference list 0 with its modifications, weighted prediction tables) and gives the driver the picture, IQ matrix and slice parameters (structures checked against libva 2.23's `offsetof` in compile-time asserts). Accepted is what the agents' encoders send: progressive 4:2:0 8-bit frames, I and P slices, one slice group, CAVLC or CABAC, any number of slices per picture. B, SP and SI slices, interlaced pictures, other chroma formats and bit depths, and slice groups are refused with an error. Pictures come out in decoding order, one for each frame given: every agent encoder sends no reordering.
+- **Safe fallback:** before the first decoder of a process a short OpenH264 stream (an IDR and P frames, 176x100 so that it is cropped) is decoded in a child process (`fork`, as the encoder's driver test: a driver that aborts ends only the child), then again in the process; the pictures must equal OpenH264's. A driver that crashes, does not answer, fails or decodes otherwise is not used for the process and the viewer starts with OpenH264 ("hardware decoder not available (...): OpenH264"). An error during the session (a stream feature refused, a reference missing, the driver failing) makes the viewer go over to OpenH264 at the next keyframe, as for the other hardware decoders (`net/video.rs`).
+- **To the screen:** the decoded NV12 surface is read back into the I420 frame both renderers take (wgpu and the CPU one): `vaDeriveImage` mapped in place, or `vaGetImage` into an image of ours where the driver cannot map its surfaces (`NUVIRA_VAAPI_READBACK=get` forces it). The mapping is uncached memory on Intel (i965 maps its tiled surfaces through the GTT): each row is read with SSE4.1 streaming loads (`movntdqa`), which brought the readback of a 1080p picture on the Haswell from 12.5 ms (plain copy) to 1.8 ms (`vaGetImage`: 4.2 ms). Pictures are not handed to the renderer on the GPU (no DMA-BUF import into wgpu): on the Haswell wgpu finds no adapter (Mesa's Vulkan for Haswell is incomplete) and the viewer draws with the CPU, so the picture must be in RAM anyway.
+- **Measured** 2026-12-21 on MSI (i7-4770S, HD Graphics 4600, i965 2.4.1, the only VA-API decoder at hand), `decbench` decoding 240 frames of a stream made by the NUC's Quick Sync encoder through Media Foundation (the stream a Windows agent sends, CABAC), pictures identical to OpenH264's:
+
+| | OpenH264 | VA-API (of which readback) | CPU time, OpenH264 / VA-API |
+|---|---|---|---|
+| 1080p, Ubuntu 26.10 (libva 2.23) | 3.2 ms | 6.9 ms (1.8) | 3.1 / 1.9 ms a frame |
+| 1440p, Ubuntu 26.10 | 7.1 ms | 8.9 ms | 6.6 / 3.1 ms |
+| 1080p, Mint 22.3 (libva 2.20, kernel 6.14) | 3.5 ms | 4.9 ms (1.7) | |
+| 1440p, Mint 22.3 | 6.9 ms | 8.3 ms (3.1) | |
+| 1080p, Fedora 45 (libva 2.24, i965 2.4.0.pre1) | 3.7 ms | 6.9 ms (1.9) | |
+
+  Sessions from the NUC (agent with `--synthetic WxH@60 --encoder hardware`, Quick Sync through Media Foundation) to the viewer on MSI with `--actual-size`, 30 s each, the CPU renderer:
+
+| | fps | decoding | latency p50 / p95 | viewer CPU in 30 s |
+|---|---|---|---|---|
+| 1080p, Ubuntu GNOME Wayland, VA-API (2 runs) | 57.1, 46.9 | 6.7, 6.8 ms | 31.7 / 41.0, 29.9 / 51.1 ms | 19.5, 16.5 s |
+| the same, OpenH264 | 47.0, 47.6 | 9.0, 9.0 ms | 33.6 / 55.9, 39.4 / 58.1 ms | 25.2, 25.8 s |
+| 1440p, Ubuntu, VA-API | 40.3 | 10.3 ms | 39.6 / 66.6 ms | 17.2 s |
+| 1440p, Ubuntu, OpenH264 | 38.6 | 14.5 ms | 44.1 / 71.4 ms | 27.2 s |
+| 1080p, Mint Cinnamon X11, VA-API (2 runs) | 49.9, 46.9 | 5.6, 5.5 ms | 33.2 / 53.6, 29.2 / 48.1 ms | 18.4, 17.8 s |
+| the same, OpenH264 | 47.0, 51.1 | 8.9, 9.0 ms | 36.9 / 57.1, 37.3 / 56.8 ms | 25.9, 27.5 s |
+
+  About a third less viewer CPU and lower latency with the agents' hardware-encoded streams. With an OpenH264 stream (an agent without a hardware encoder, 1080p at 30 fps) OpenH264 decodes it faster (3.6 against 7.2 ms) and the CPU was about the same (8.7 against 7.7 s in 20 s). A 5-minute VA-API session at 1080p 60: 47.5 fps, no fallback, the viewer's largest memory 194 MB as in the 30-second runs. `NUVIRA_VAAPI_DEVICE=/dev/null` in a session: "hardware decoder not available": OpenH264, as expected.
+- **Not the default:** it helps on this old Intel with the CPU renderer, but the decoding takes longer than OpenH264 in wall time on small or software-encoded streams, and it is tried on one GPU and driver only.
+- **Not tried:** iHD (Intel Broadwell and later: needs the Lenovo's UHD 620 live session with its owner), AMD radeonsi and NVIDIA (`nvidia-vaapi-driver`), any machine where wgpu runs (so the readback into wgpu's upload path is tried only through the unit tests and the CPU renderer), streams of NVENC, VideoToolbox and the Linux VA-API encoder (only Quick Sync through Media Foundation and OpenH264 were decoded), long-term references in a real stream (the agents do not use them; the marking is unit-tested), a driver failing in the middle of a session (the fallback is the viewer's existing one, the decoder's errors unit-tested), and a session on Fedora 45 KDE (unit tests, saved streams and `decbench` only: MSI was at its sign-in screen).
+
 ## Unattended access
 
 A systemd **user** service, `nuvira-agent.service`, runs the agent as the person's own user (not root), with the permanent password (its hash in `~/.config/nuvira/service.env`, mode 0600). The app installs and removes it from Settings → Unattended access, or `nuvira service install [--server HOST] [--server-key FP] [--password-file FILE]` and `nuvira service uninstall` (`client/service/src/user.rs`). Options are read as for `deploy` ([34-linux-deployment.md](34-linux-deployment.md)): `--name=value` works too, an unknown or repeated option stops the command, and the password file needs at least 8 characters.
