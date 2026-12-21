@@ -14,7 +14,7 @@ use std::os::windows::io::FromRawHandle;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tracing::debug;
+use tracing::{debug, info};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
@@ -52,7 +52,7 @@ pub fn print_dragged() {
 pub fn drag_probe_as_user() -> anyhow::Result<Vec<PathBuf>> {
     use anyhow::Context;
     let token = crate::files::session_user_token()?.context("nobody signed in")?;
-    let dragged: Option<Dragged> = run_helper(token, "--drag-probe", DRAG_MARK);
+    let dragged: Option<Dragged> = run_helper(token, "--drag-probe", DRAG_MARK, true);
     // SAFETY: the token from WTSQueryUserToken, closed once.
     unsafe {
         let _ = CloseHandle(token);
@@ -83,7 +83,7 @@ pub fn print() {
 /// them; `None` when it has neither files nor text, or it cannot be read.
 pub fn read_as_user() -> Option<nuvira_clipboard::Content> {
     let token = crate::files::session_user_token().ok()??;
-    let seen: Option<Seen> = run_helper(token, "--clipboard-files", MARK);
+    let seen: Option<Seen> = run_helper(token, "--clipboard-files", MARK, false);
     // SAFETY: the token from WTSQueryUserToken, closed once.
     unsafe {
         let _ = CloseHandle(token);
@@ -96,8 +96,11 @@ pub fn read_as_user() -> Option<nuvira_clipboard::Content> {
 }
 
 /// Runs this program as the person with `option`, and reads the JSON it prints
-/// after `mark`.
-fn run_helper<T: serde::de::DeserializeOwned>(token: HANDLE, option: &str, mark: &str) -> Option<T> {
+/// after `mark`. `log`: the helper's own log lines (its standard error, in the
+/// same pipe) go to this agent's log; otherwise they are dropped. The drag
+/// helper's are kept: its "drag probe done" line (how soon the drag came over)
+/// was in the log only when the agent was not the service's.
+fn run_helper<T: serde::de::DeserializeOwned>(token: HANDLE, option: &str, mark: &str, log: bool) -> Option<T> {
     let exe = std::env::current_exe().ok()?;
     // The command-line agent takes the option directly; the app as "agent ...".
     let args = match exe.file_stem().and_then(|s| s.to_str()) {
@@ -161,6 +164,11 @@ fn run_helper<T: serde::de::DeserializeOwned>(token: HANDLE, option: &str, mark:
         let _ = CloseHandle(info.hProcess);
         let _ = CloseHandle(info.hThread);
         let out = reader.join().ok()?;
+        if log {
+            for line in out.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(mark)) {
+                info!("helper {option} as the person: {line}");
+            }
+        }
         let line = out.lines().find_map(|l| l.strip_prefix(mark))?;
         serde_json::from_str(line).ok()
     }
