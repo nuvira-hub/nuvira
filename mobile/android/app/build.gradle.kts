@@ -46,6 +46,10 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Native debug symbols for Play's crash reports (functions and lines): in the
+            // AAB (BUNDLE-METADATA) and as build/outputs/native-debug-symbols/release/
+            // native-debug-symbols.zip; the libraries in the app are stripped.
+            ndk { debugSymbolLevel = "FULL" }
         }
     }
 
@@ -65,11 +69,6 @@ android {
             assets.directories.add("build/generated/nuvira/assets")
             res.directories.add("build/generated/nuvira/res")
         }
-    }
-
-    packaging {
-        // The Rust library is stripped by cargo already.
-        jniLibs.keepDebugSymbols += "**/libnuvira_mobile.so"
     }
 }
 
@@ -115,13 +114,17 @@ val buildRust by tasks.registering(Exec::class) {
     workingDir = rootDir.resolve("../..")
     val ndk = androidComponents.sdkComponents.ndkDirectory
     doFirst { environment("ANDROID_NDK_HOME", ndk.get().asFile.path) }
-    // Small library: no debug information, symbols stripped.
-    environment("CARGO_PROFILE_RELEASE_DEBUG", "0")
-    environment("CARGO_PROFILE_RELEASE_STRIP", "symbols")
+    // Line tables and symbols kept here: the Android build strips the library it packs
+    // and keeps them aside as the native debug symbols for Play (debugSymbolLevel).
+    environment("CARGO_PROFILE_RELEASE_DEBUG", "line-tables-only")
+    environment("CARGO_PROFILE_RELEASE_STRIP", "none")
     providers.environmentVariable("NUVIRA_ANDROID_TARGET_DIR").orNull?.let { environment("CARGO_TARGET_DIR", it) }
     val args = mutableListOf("cargo", "ndk", "--platform", "26", "-o", out.path)
     rustAbis.forEach { args += listOf("-t", it) }
     args += listOf("rustc", "--release", "-p", "nuvira-mobile", "--crate-type", "cdylib")
+    // A build ID (the linker leaves it out otherwise): crash reports name it, and it ties
+    // a crash to its native debug symbols.
+    args += listOf("--", "-C", "link-arg=-Wl,--build-id=sha1")
     commandLine(args)
 }
 

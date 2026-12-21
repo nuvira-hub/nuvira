@@ -1,0 +1,112 @@
+name: nuvira-android
+
+# NuviraHub for Android (mobile/android, Rust core client/mobile).
+# Every push and pull request that touches them, and by hand: the release AAB (for
+# Google Play) and APK, with R8 and the native debug symbols, checked by
+# tools/check-android-build.sh and kept as the artifact nuvirahub-android.
+# Signed with the Play upload key when it is in the secrets (NUVIRA_UPLOAD_KEYSTORE_BASE64,
+# NUVIRA_UPLOAD_STORE_PASSWORD, NUVIRA_UPLOAD_KEY_ALIAS, NUVIRA_UPLOAD_KEY_PASSWORD);
+# without them (forks) and in every pull request: unsigned, so the build is still checked.
+# Nothing goes to Play from here: the owner uploads the AAB (Play Console or the API).
+# The signed APK carries the upload key, not Google's app signing key: it is for tests
+# only, never for the website (the site's APK is Play's universal APK).
+# versionCode: the version_code given by hand, otherwise the run number; for Play it must
+# be higher than the last one there.
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: versionCode (higher than the last one on Play; empty = run number)
+        type: string
+        default: ''
+  push:
+    paths:
+      - 'client/mobile/**'
+      - 'client/transport/**'
+      - 'client/proto/**'
+      - 'client/secret/**'
+      - 'client/i18n/locales/**'
+      - 'Cargo.lock'
+      - 'mobile/android/**'
+      - 'tools/check-android-build.sh'
+      - '.github/workflows/client-android.yml'
+  pull_request:
+    paths:
+      - 'client/mobile/**'
+      - 'client/transport/**'
+      - 'client/proto/**'
+      - 'client/secret/**'
+      - 'client/i18n/locales/**'
+      - 'Cargo.lock'
+      - 'mobile/android/**'
+      - 'tools/check-android-build.sh'
+      - '.github/workflows/client-android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    env:
+      # As ndkVersion in mobile/android/app/build.gradle.kts.
+      NDK_VERSION: 29.0.14206865
+      NUVIRA_BUILD_NUMBER: ${{ inputs.version_code || github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tools
+        run: |
+          cargo install cargo-ndk --locked --version 4.1.2
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Upload key
+        # Never in pull requests: their artifacts are open to anyone.
+        id: key
+        if: github.event_name != 'pull_request'
+        env:
+          NUVIRA_UPLOAD_KEYSTORE_BASE64: ${{ secrets.NUVIRA_UPLOAD_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$NUVIRA_UPLOAD_KEYSTORE_BASE64" ]; then
+            echo "::warning::No upload key in the secrets: the build is not signed."
+            exit 0
+          fi
+          umask 077
+          echo "$NUVIRA_UPLOAD_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.jks"
+          echo "NUVIRA_UPLOAD_STORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: AAB and APK
+        working-directory: mobile/android
+        env:
+          NUVIRA_UPLOAD_STORE_PASSWORD: ${{ steps.key.outputs.signed == 'true' && secrets.NUVIRA_UPLOAD_STORE_PASSWORD || '' }}
+          NUVIRA_UPLOAD_KEY_ALIAS: ${{ steps.key.outputs.signed == 'true' && secrets.NUVIRA_UPLOAD_KEY_ALIAS || '' }}
+          NUVIRA_UPLOAD_KEY_PASSWORD: ${{ steps.key.outputs.signed == 'true' && secrets.NUVIRA_UPLOAD_KEY_PASSWORD || '' }}
+        run: ./gradlew --no-daemon --stacktrace :app:bundleRelease :app:assembleRelease
+
+      - name: Check
+        run: sh tools/check-android-build.sh ${{ steps.key.outputs.signed == 'true' && 'signed' || 'unsigned' }} dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nuvirahub-android
+          path: dist/
+          if-no-files-found: error
+
+      - name: Remove the upload key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks"
