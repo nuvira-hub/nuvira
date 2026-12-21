@@ -34,6 +34,7 @@ mod printing;
 mod recorder;
 mod render;
 mod report;
+mod scale;
 mod session_stats;
 mod terminal;
 mod tools;
@@ -437,6 +438,7 @@ fn event_loop() -> Result<EventLoop<NetEvent>> {
         builder.with_x11();
         let event_loop = builder.build()?;
         keep_gtk_x11_errors(&event_loop);
+        watch_display_scale(&event_loop);
         return Ok(event_loop);
     }
     #[allow(unreachable_code)]
@@ -463,6 +465,49 @@ fn keep_gtk_x11_errors(event_loop: &EventLoop<NetEvent>) {
         }
         other
     }));
+}
+
+/// A display scale changed during the session (Kubuntu VM, KDE Wayland, the
+/// viewer through Xwayland, 2026-12-21).
+///
+/// winit reads the scale from Xft.dpi, but only when XSETTINGS or RandR change:
+/// KDE's XSETTINGS have no Xft/DPI and change before KDE rewrites Xft.dpi in the
+/// X resources, so winit read the old value each time and stayed one change
+/// behind (100 % -> 200 %: no `ScaleFactorChanged`; then 200 % -> 100 %: one
+/// that said 2). winit already reloads on a change of the X resources
+/// (`RESOURCE_MANAGER` on the root window) but never asks for that event: it is
+/// asked for here on winit's own X connection, keeping the root window's other
+/// events.
+///
+/// GTK learns a new scale from XSETTINGS on its own connection: the session
+/// window's WebViews are laid out again then (`toolbar::place`).
+#[cfg(target_os = "linux")]
+fn watch_display_scale(event_loop: &EventLoop<NetEvent>) {
+    use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    use x11_dl::xlib;
+    if let Some(display) = event_loop.display_handle().ok().and_then(|h| match h.as_raw() {
+        RawDisplayHandle::Xlib(h) => h.display.map(|d| (d.as_ptr() as *mut xlib::Display, h.screen)),
+        _ => None,
+    }) && let Ok(x) = xlib::Xlib::open()
+    {
+        // SAFETY: winit's open display, on the thread that runs its event loop,
+        // before the loop starts.
+        unsafe {
+            let (display, screen) = display;
+            let root = (x.XRootWindow)(display, screen);
+            let mut attrs: xlib::XWindowAttributes = std::mem::zeroed();
+            if (x.XGetWindowAttributes)(display, root, &mut attrs) != 0 {
+                (x.XSelectInput)(display, root, attrs.your_event_mask | xlib::PropertyChangeMask);
+                (x.XFlush)(display);
+            }
+        }
+    }
+    if let Some(screen) = gtk::gdk::Screen::default() {
+        let proxy = event_loop.create_proxy();
+        screen.connect_monitors_changed(move |_| {
+            let _ = proxy.send_event(NetEvent::Toolbar(toolbar::Action::Relayout));
+        });
+    }
 }
 
 /// Icon of the session windows: the N inside a screen, distinct from the app's.
@@ -1571,6 +1616,11 @@ impl ApplicationHandler<NetEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        match &event {
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => scale::changed(id, *scale_factor),
+            WindowEvent::Destroyed => scale::forget(id),
+            _ => {}
+        }
         self.window_input(event_loop, id, event);
         #[cfg(windows)]
         self.sync_win_keys();

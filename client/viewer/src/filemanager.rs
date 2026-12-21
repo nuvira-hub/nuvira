@@ -213,7 +213,7 @@ impl FileManager {
             WindowEvent::CloseRequested => self.ui = None,
             WindowEvent::Resized(_) => {
                 if let Some(ui) = &self.ui {
-                    let _ = ui.webview.set_bounds(full(&ui.window));
+                    crate::toolbar::place(&ui.webview, full(&ui.window));
                 }
             }
             _ => {}
@@ -688,7 +688,7 @@ fn safe_local_name(name: &str) -> String {
 }
 
 fn full(window: &Window) -> Rect {
-    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let size = window.inner_size().to_logical::<f64>(crate::scale::of(window));
     crate::toolbar::wry_rect(window, 0.0, 0.0, size.width, size.height)
 }
 
