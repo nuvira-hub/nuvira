@@ -51,6 +51,10 @@ pub enum NetEvent {
     /// The answer to a drag out of the picture (A15 b): the files dragged there,
     /// to drag on here, or none.
     DragOut { id: u32, files: Option<nuvira_clipboard::RemoteFiles> },
+    /// macOS: a drag of remote files here ended; the window did not get the
+    /// release of the button (the drag session had the mouse).
+    #[cfg(target_os = "macos")]
+    DragOutEnded,
     Connected {
         agent: String,
         /// Direct path; otherwise through the server's relay.

@@ -52,6 +52,15 @@ pub(crate) fn input_thread(
             if let Some(name) = nuvira_capture::desktop::follow_input_desktop() {
                 info!("input on desktop {name}");
             }
+            // macOS: the drag pasteboard as it is before this press, so that a
+            // drag out of the picture counts only a drag of this press (A15 b).
+            #[cfg(target_os = "macos")]
+            if let Some(nuvira_proto::v1::input_event::Event::MouseButton(b)) = &event.event
+                && b.down
+                && b.button == nuvira_proto::v1::Button::Left as i32
+            {
+                nuvira_clipboard::drag::pressed();
+            }
             if let Err(e) = injector.inject(&event) {
                 warn!("input not injected: {e:#}");
             }

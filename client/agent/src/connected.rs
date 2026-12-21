@@ -2551,7 +2551,8 @@ async fn dragged_here(id: u32, sharing: &Arc<nuvira_clipboard::Sharing>) -> nuvi
 }
 
 /// The files dragged at the pointer (blocking): as SYSTEM, by a helper started
-/// as the person (Explorer cannot drag onto a SYSTEM window).
+/// as the person (Explorer cannot drag onto a SYSTEM window). macOS: the agent
+/// runs in the person's session (a LaunchAgent), it reads their drag pasteboard.
 fn find_dragged() -> anyhow::Result<Vec<std::path::PathBuf>> {
     #[cfg(windows)]
     {
@@ -2561,11 +2562,11 @@ fn find_dragged() -> anyhow::Result<Vec<std::path::PathBuf>> {
             nuvira_clipboard::drag::probe()
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         nuvira_clipboard::drag::probe()
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Ok(Vec::new())
     }

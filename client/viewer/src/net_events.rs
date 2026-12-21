@@ -858,8 +858,29 @@ impl App {
                         tracing::info!("drag of the remote files not started: {e:#}");
                     }
                 }
-                #[cfg(not(any(windows, target_os = "linux")))]
+                // macOS: an AppKit drag session from the window, running in its
+                // event loop; it has the mouse until the drop, so the release
+                // is sent to the agent when it ends (`DragOutEnded`).
+                #[cfg(target_os = "macos")]
+                {
+                    let Some(view) = self.window.as_ref().and_then(crate::drag_out::ns_view) else { return };
+                    let proxy = self.proxy.clone();
+                    let done = move |dropped: nuvira_clipboard::drag::Dropped| {
+                        tracing::info!(?dropped, "drag of the remote files ended");
+                        let _ = proxy.send_event(NetEvent::DragOutEnded);
+                    };
+                    if let Err(e) = nuvira_clipboard::drag::start(files, view, done) {
+                        tracing::info!("drag of the remote files not started: {e:#}");
+                    }
+                }
+                #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
                 drop(files);
+            }
+            #[cfg(target_os = "macos")]
+            NetEvent::DragOutEnded => {
+                if self.drag_out.drag_ended() {
+                    self.send(Event::MouseButton(MouseButton { button: Button::Left as i32, down: false }));
+                }
             }
             NetEvent::ScreenSize { width, height } => {
                 self.pointer.screen = (width, height);

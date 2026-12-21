@@ -433,8 +433,9 @@ fn denied(error: &std::io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EPERM | libc::EACCES))
 }
 
-/// Fills the pasted copy of entry `index` (a file, or a folder and all it holds).
-fn fill(files: &RemoteFiles, index: usize, pasted: &Path) -> Result<()> {
+/// Fills the pasted copy of entry `index` (a file, or a folder and all it
+/// holds); also a dragged entry dropped there (`mac_drag_source`).
+pub(crate) fn fill(files: &RemoteFiles, index: usize, pasted: &Path) -> Result<()> {
     let entry = files.files.get(index).context("no such entry")?;
     let top = crate::list::safe_relative(&entry.path).context("bad name")?;
     if !entry.dir {
