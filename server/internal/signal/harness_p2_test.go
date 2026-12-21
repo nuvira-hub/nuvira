@@ -196,13 +196,22 @@ func (c *testClient) readUntil(timeout time.Duration, want func(*pb.ServerMessag
 }
 
 func registerMsg(pub ed25519.PublicKey, name string, apiOnly bool) *pb.ClientMessage {
+	return registerMsgProtocol(pub, name, apiOnly, 2)
+}
+
+func registerMsgProtocol(pub ed25519.PublicKey, name string, apiOnly bool, protocol uint32) *pb.ClientMessage {
 	return &pb.ClientMessage{Msg: &pb.ClientMessage_Register{Register: &pb.Register{
-		PublicKey: pub, DeviceName: name, Os: "test", AppVersion: "p2", ProtocolVersion: 2, ApiOnly: apiOnly,
+		PublicKey: pub, DeviceName: name, Os: "test", AppVersion: "p2", ProtocolVersion: protocol, ApiOnly: apiOnly,
 	}}}
 }
 
 // register runs Register / Challenge / Proof with key (a new one if nil).
 func (c *testClient) register(key ed25519.PrivateKey, name string, apiOnly bool) error {
+	return c.registerProtocol(key, name, apiOnly, 2)
+}
+
+// registerProtocol is register announcing the signalling protocol version given.
+func (c *testClient) registerProtocol(key ed25519.PrivateKey, name string, apiOnly bool, protocol uint32) error {
 	if key == nil {
 		_, k, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
@@ -211,7 +220,7 @@ func (c *testClient) register(key ed25519.PrivateKey, name string, apiOnly bool)
 		key = k
 	}
 	c.key = key
-	if err := c.send(registerMsg(key.Public().(ed25519.PublicKey), name, apiOnly)); err != nil {
+	if err := c.send(registerMsgProtocol(key.Public().(ed25519.PublicKey), name, apiOnly, protocol)); err != nil {
 		return err
 	}
 	msg, err := c.read(5 * time.Second)

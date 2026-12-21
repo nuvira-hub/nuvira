@@ -37,6 +37,12 @@ const ProtocolVersion = 1
 // Incoming.limits.
 const limitsProtocol = 2
 
+// deviceNoAnswerProtocol is the first signalling protocol version whose viewers
+// know the message key "@agent.device_no_answer" (an older one would show the
+// raw key): the expiry of a request the agent never answered says the device
+// did not answer, not the person at it.
+const deviceNoAnswerProtocol = 3
+
 // Prefix signed together with the nonce: prevents reusing the signature elsewhere.
 const registerContext = "nuvira-register-v1"
 
@@ -70,7 +76,8 @@ type client struct {
 	// Last GetPresence, to limit how often it is asked.
 	lastPresence time.Time
 	// Signalling protocol version of the device (Register): from 2 an agent
-	// applies the limits of each session.
+	// applies the limits of each session; from 3 a viewer knows
+	// "@agent.device_no_answer".
 	protocol uint32
 	// Register.instance: random per process of the device (empty: older device).
 	instance []byte
@@ -880,6 +887,17 @@ func (s *Server) reject(agent *client, id, reason string) {
 	s.event(ext.SessionEvent{ID: id, Kind: ext.SessionRejected, AgentID: agent.device.ID, Reason: reason})
 }
 
+// noAnswerKey is the message for a viewer whose request the agent never
+// answered (the agent asks the person and answers within its own 30 s, so the
+// 60 s expiry means the device itself is not answering). Older viewers do not
+// know "@agent.device_no_answer" and get the key they know.
+func noAnswerKey(viewer *client) string {
+	if viewer.protocol < deviceNoAnswerProtocol {
+		return "@agent.no_answer"
+	}
+	return "@agent.device_no_answer"
+}
+
 func (s *Server) blocksLoop(ctx context.Context) {
 	t := time.NewTicker(reloadEvery)
 	defer t.Stop()
@@ -922,7 +940,7 @@ func (s *Server) expire(now time.Time) {
 	}
 	s.mu.Unlock()
 	for _, p := range expired {
-		_ = p.viewer.send(errorMsg("@agent.no_answer", p.id))
+		_ = p.viewer.send(errorMsg(noAnswerKey(p.viewer), p.id))
 		s.event(ext.SessionEvent{ID: p.id, Kind: ext.SessionExpired, AgentID: p.agentID})
 	}
 	s.forgetRouted(now)
