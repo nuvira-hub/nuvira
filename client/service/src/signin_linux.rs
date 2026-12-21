@@ -347,7 +347,7 @@ fn x_auth_of(args: &[&[u8]], display: &str) -> Option<PathBuf> {
     if !matches!(name, "Xorg" | "X" | "Xorg.bin") {
         return None;
     }
-    if !args.iter().any(|a| *a == display.as_bytes()) {
+    if !args.contains(&display.as_bytes()) {
         return None;
     }
     let i = args.iter().position(|a| *a == b"-auth")?;
