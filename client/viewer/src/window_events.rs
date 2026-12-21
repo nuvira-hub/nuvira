@@ -126,6 +126,23 @@ impl App {
                     }
                     self.auto_size.sized(size, Instant::now());
                 }
+                // The WebViews' bounds follow the scale (`toolbar::wry_rect`): laid
+                // out again also when the window keeps its size and no `Resized`
+                // comes (KDE 200 % -> 100 %: the toolbar stayed 960 pixels wide at
+                // the left of a 1920-pixel window, Kubuntu VM, 2026-12-21).
+                if let Some(toolbar) = &self.toolbar {
+                    toolbar.layout();
+                }
+                if let Some(chat) = &self.chat {
+                    chat.layout();
+                }
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.hide();
+                }
+                self.notice_under_menu();
+                if let Some(notice) = &self.notice {
+                    notice.layout();
+                }
             }
             WindowEvent::RedrawRequested => {
                 if let Some(r) = self.renderer.as_mut() {

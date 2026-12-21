@@ -28,7 +28,6 @@ use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
-use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::net::{CamCmd, FrameSlot, NetEvent};
@@ -610,7 +609,7 @@ fn box_bounds(window: &Window, size: (f64, f64), corner: bool) -> Rect {
         true => (MARGIN, MARGIN),
         false => (((inner.width - w) / 2.0).round(), ((inner.height - h) / 2.0).round()),
     };
-    Rect { position: LogicalPosition::new(x, y).into(), size: LogicalSize::new(w, h).into() }
+    crate::toolbar::wry_rect(window, x, y, w, h)
 }
 
 #[cfg(test)]

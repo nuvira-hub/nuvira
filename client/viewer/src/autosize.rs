@@ -383,6 +383,10 @@ fn work_area(window: &Window) -> Option<Area> {
 
     let monitor = window.current_monitor()?;
     let (pos, size, scale) = (monitor.position(), monitor.size(), monitor.scale_factor());
+    let screen = Area { x: pos.x, y: pos.y, width: size.width, height: size.height };
+    if let Some(area) = wm_work_area_rescaled().and_then(|wm| intersect(wm, screen)) {
+        return Some(area);
+    }
     let from_gdk = window.outer_position().ok().and_then(|at| {
         let outer = window.outer_size();
         let display = gtk::gdk::Display::default()?;
@@ -417,6 +421,88 @@ fn work_area(window: &Window) -> Option<Area> {
         y: pos.y + (margin / 2) as i32,
         width: size.width - margin,
         height: size.height - margin,
+    })
+}
+
+/// The window manager's work area (`_NET_WORKAREA` of the current desktop) in
+/// the X screen's pixels, when the window manager gives it in other units:
+/// `_NET_DESKTOP_GEOMETRY` should be the X screen's size and is not. KWin
+/// (Plasma 6.6 on Wayland, X11 applications scaling themselves), after the
+/// display scale is changed during the session, gives both in other units: on a
+/// 1920x1200 screen, 100 % → 200 % gave 960x600 and 960x546, 200 % → 150 %
+/// 2560x1600 and 2560x1492. GDK takes them for pixels, so at 200 % the work area
+/// was a quarter of the screen and a 1024x640 remote screen "did not fit": the
+/// window opened maximised with the picture enlarged instead of at real size
+/// (Kubuntu VM, 2026-12-21). After a new login at 200 % the work area is in
+/// pixels again (1920x1092) while the desktop stays 960x600: a work area that
+/// does not lie inside the desktop is not in its units and is left to GDK.
+/// `None` when the units agree (GDK's answer is then right) or the properties
+/// are missing.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn wm_work_area_rescaled() -> Option<Area> {
+    use gtk::gdk;
+
+    let root = gdk::Screen::default()?.root_window()?;
+    // GDK counts the root window in its own scale's pixels.
+    let gdk_scale = root.scale_factor().max(1) as i64;
+    let root_size = (root.width() as i64 * gdk_scale, root.height() as i64 * gdk_scale);
+    let cardinals = |name: &str| -> Option<Vec<i64>> {
+        let (_, format, data) =
+            gdk::property_get(&root, &gdk::Atom::intern(name), &gdk::Atom::intern("CARDINAL"), 0, 1024, 0)?;
+        // Format 32 arrives as C longs.
+        const LONG: usize = std::mem::size_of::<libc::c_long>();
+        if format != 32 {
+            return None;
+        }
+        // c_long is i32 on 32-bit Linux: the cast is needed there.
+        #[allow(clippy::unnecessary_cast)]
+        let values =
+            data.as_chunks::<LONG>().0.iter().map(|c| libc::c_long::from_ne_bytes(*c) as i64).collect();
+        Some(values)
+    };
+    let desktop = cardinals("_NET_DESKTOP_GEOMETRY")?;
+    let work = cardinals("_NET_WORKAREA")?;
+    let current = cardinals("_NET_CURRENT_DESKTOP").and_then(|v| v.first().copied()).unwrap_or(0);
+    let at = usize::try_from(current).ok()?.checked_mul(4)?;
+    let work = work.get(at..at + 4).or_else(|| work.get(..4))?;
+    rescale_wm_area([work[0], work[1], work[2], work[3]], (*desktop.first()?, *desktop.get(1)?), root_size)
+}
+
+/// See [`wm_work_area_rescaled`]: `work` (x, y, width, height) from the window
+/// manager's units, in which the desktop is `desktop`, to the X screen's pixels
+/// (`root`). `None` when the two sizes agree or a value is unusable.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn rescale_wm_area(work: [i64; 4], desktop: (i64, i64), root: (i64, i64)) -> Option<Area> {
+    if desktop == root || desktop.0 <= 0 || desktop.1 <= 0 || root.0 <= 0 || root.1 <= 0 {
+        return None;
+    }
+    // Not in the desktop's units (KWin after a new login: pixels).
+    if work[0] < 0 || work[1] < 0 || work[0] + work[2] > desktop.0 || work[1] + work[3] > desktop.1 {
+        return None;
+    }
+    let (fx, fy) = (root.0 as f64 / desktop.0 as f64, root.1 as f64 / desktop.1 as f64);
+    let [x, y, w, h] = work.map(|v| v as f64);
+    let (x0, y0) = ((x * fx).round().max(0.0), (y * fy).round().max(0.0));
+    let (x1, y1) = (((x + w) * fx).round().min(root.0 as f64), ((y + h) * fy).round().min(root.1 as f64));
+    (x1 > x0 && y1 > y0).then_some(Area {
+        x: x0 as i32,
+        y: y0 as i32,
+        width: (x1 - x0) as u32,
+        height: (y1 - y0) as u32,
+    })
+}
+
+/// The part of `a` inside `b`, if any.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn intersect(a: Area, b: Area) -> Option<Area> {
+    let (x0, y0) = (a.x.max(b.x) as i64, a.y.max(b.y) as i64);
+    let x1 = (a.x as i64 + a.width as i64).min(b.x as i64 + b.width as i64);
+    let y1 = (a.y as i64 + a.height as i64).min(b.y as i64 + b.height as i64);
+    (x1 > x0 && y1 > y0).then_some(Area {
+        x: x0 as i32,
+        y: y0 as i32,
+        width: (x1 - x0) as u32,
+        height: (y1 - y0) as u32,
     })
 }
 
@@ -614,5 +700,49 @@ mod tests {
         // The size asked for never came: after the grace, a change is the person's.
         assert!(!auto.resized(PhysicalSize::new(1600, 850), ms(2000)));
         assert!(auto.resized(PhysicalSize::new(1200, 700), ms(2100)));
+    }
+
+    #[test]
+    fn kwin_work_area_in_its_own_units_is_rescaled() {
+        // Plasma 6.6 Wayland, X11 applications scaling themselves, 1920x1200 screen
+        // with a 54-point panel at the bottom (Kubuntu VM, 2026-12-21).
+        // 200 %: desktop 960x600, work area 960x546.
+        assert_eq!(
+            rescale_wm_area([0, 0, 960, 546], (960, 600), (1920, 1200)),
+            Some(Area { x: 0, y: 0, width: 1920, height: 1092 })
+        );
+        // 150 %: desktop 2560x1600, work area 2560x1492.
+        assert_eq!(
+            rescale_wm_area([0, 0, 2560, 1492], (2560, 1600), (1920, 1200)),
+            Some(Area { x: 0, y: 0, width: 1920, height: 1119 })
+        );
+        // A panel on the left, rounding kept inside the screen.
+        assert_eq!(
+            rescale_wm_area([27, 0, 933, 600], (960, 600), (1920, 1200)),
+            Some(Area { x: 54, y: 0, width: 1866, height: 1200 })
+        );
+        // The 1024x640 remote screen with KDE's 56-pixel title bar now fits.
+        let work = rescale_wm_area([0, 0, 960, 546], (960, 600), (1920, 1200)).unwrap();
+        assert!(fits((1024, 640), (0, 56), work));
+    }
+
+    #[test]
+    fn a_work_area_in_screen_pixels_is_left_to_gdk() {
+        // GNOME, Cinnamon, KDE at 100 %: the units agree.
+        assert_eq!(rescale_wm_area([0, 0, 1280, 746], (1280, 800), (1280, 800)), None);
+        // Unusable values.
+        assert_eq!(rescale_wm_area([0, 0, 960, 546], (0, 600), (1920, 1200)), None);
+        assert_eq!(rescale_wm_area([0, 0, 0, 546], (960, 600), (1920, 1200)), None);
+        // KWin after a new login at 200 %: the work area in pixels, the desktop not.
+        assert_eq!(rescale_wm_area([0, 0, 1920, 1092], (960, 600), (1920, 1200)), None);
+    }
+
+    #[test]
+    fn the_work_area_is_cut_to_the_monitor() {
+        let screen = Area { x: 1920, y: 0, width: 1280, height: 800 };
+        // Two monitors: the desktop's work area spans both.
+        let desktop = Area { x: 0, y: 0, width: 3200, height: 1092 };
+        assert_eq!(intersect(desktop, screen), Some(Area { x: 1920, y: 0, width: 1280, height: 800 }));
+        assert_eq!(intersect(Area { x: 0, y: 0, width: 1920, height: 1092 }, screen), None);
     }
 }
