@@ -15,7 +15,6 @@ use anyhow::{Context, Result};
 use nuvira_proto::v1::{DisplayInfo, Quality};
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
-use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::net::NetEvent;
@@ -412,6 +411,34 @@ impl Menu {
     }
 }
 
+/// Bounds of a child WebView for wry, from a rectangle in the window's logical
+/// pixels (winit's scale). On Linux wry turns them into GTK's units with GTK's
+/// own scale, a whole number, while winit's scale is Xft.dpi / 96: with KDE at
+/// 150 % (Xwayland scaling left to the applications) GTK says 1 and winit 1.5,
+/// so the toolbar got 2/3 of its width at the left of the window and the View
+/// menu lost its last items (Kubuntu VM, 2026-12-21). In physical pixels the
+/// box is right at any scale; WebKitGTK already draws the page at Xft.dpi / 96
+/// (its devicePixelRatio is 1.5 there), so the page's CSS pixels are winit's
+/// logical pixels again.
+pub fn wry_rect(window: &Window, x: f64, y: f64, width: f64, height: f64) -> Rect {
+    #[cfg(target_os = "linux")]
+    {
+        let scale = window.scale_factor();
+        Rect {
+            position: wry::dpi::PhysicalPosition::new((x * scale).round(), (y * scale).round()).into(),
+            size: wry::dpi::PhysicalSize::new((width * scale).round(), (height * scale).round()).into(),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        Rect {
+            position: wry::dpi::LogicalPosition::new(x, y).into(),
+            size: wry::dpi::LogicalSize::new(width, height).into(),
+        }
+    }
+}
+
 /// Under the toolbar, from the button's left edge, kept inside the window.
 fn menu_bounds(window: &Window, x: f64, height: f64) -> Rect {
     let inner = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -419,7 +446,7 @@ fn menu_bounds(window: &Window, x: f64, height: f64) -> Rect {
     let w = MENU_WIDTH.min(inner.width);
     let h = height.min((inner.height - BAR.1 - 2.0).max(0.0));
     let left = (bar_left + x).min(inner.width - w).max(0.0).round();
-    Rect { position: LogicalPosition::new(left, BAR.1 + 2.0).into(), size: LogicalSize::new(w, h).into() }
+    wry_rect(window, left, BAR.1 + 2.0, w, h)
 }
 
 /// Message in the middle of the window while there is no image yet (connecting,
@@ -511,11 +538,7 @@ fn notice_bounds(window: &Window, size: (f64, f64)) -> Rect {
     let inner = window.inner_size().to_logical::<f64>(window.scale_factor());
     let w = size.0.min(inner.width - 2.0 * CHAT_MARGIN).max(0.0);
     let h = size.1.min(inner.height).max(0.0);
-    Rect {
-        position: LogicalPosition::new(((inner.width - w) / 2.0).round(), ((inner.height - h) / 2.0).round())
-            .into(),
-        size: LogicalSize::new(w, h).into(),
-    }
+    wry_rect(window, ((inner.width - w) / 2.0).round(), ((inner.height - h) / 2.0).round(), w, h)
 }
 
 /// WebView child of the session window, with the page's messages forwarded to the viewer.
@@ -585,20 +608,14 @@ fn chat_bounds(window: &Window) -> Rect {
     let w = CHAT.0.min(inner.width - 2.0 * CHAT_MARGIN).max(0.0);
     let top = BAR.1 + CHAT_MARGIN;
     let h = CHAT.1.min(inner.height - top - CHAT_MARGIN).max(0.0);
-    Rect {
-        position: LogicalPosition::new((inner.width - w - CHAT_MARGIN).round(), top).into(),
-        size: LogicalSize::new(w, h).into(),
-    }
+    wry_rect(window, (inner.width - w - CHAT_MARGIN).round(), top, w, h)
 }
 
 /// At the top centre, at most as wide as the window.
 fn bounds(window: &Window, (w, h): (f64, f64)) -> Rect {
     let inner = window.inner_size().to_logical::<f64>(window.scale_factor());
     let w = w.min(inner.width);
-    Rect {
-        position: LogicalPosition::new(((inner.width - w) / 2.0).round(), 0.0).into(),
-        size: LogicalSize::new(w, h).into(),
-    }
+    wry_rect(window, ((inner.width - w) / 2.0).round(), 0.0, w, h)
 }
 
 /// Quality name used by the page.

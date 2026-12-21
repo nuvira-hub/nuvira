@@ -19,7 +19,6 @@ use tracing::{info, warn};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
-use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::net::{NetEvent, TunnelCmd};
@@ -244,10 +243,7 @@ fn launch(kind: &str, port: u16) -> Result<()> {
 
 fn full(window: &Window) -> Rect {
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
-    Rect {
-        position: LogicalPosition::new(0.0, 0.0).into(),
-        size: LogicalSize::new(size.width, size.height).into(),
-    }
+    crate::toolbar::wry_rect(window, 0.0, 0.0, size.width, size.height)
 }
 
 #[cfg(test)]
