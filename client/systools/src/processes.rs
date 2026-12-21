@@ -79,7 +79,12 @@ impl Lister {
         self.can_end = can_end;
         processes.sort_by_key(|p| p.pid);
         tracing::debug!(count = processes.len(), "system tools: processes listed");
-        ProcessList { processes, cpus: self.cpus, memory_total: self.sys.total_memory() }
+        ProcessList {
+            processes,
+            cpus: self.cpus,
+            memory_total: self.sys.total_memory(),
+            memory_used: self.sys.used_memory().min(self.sys.total_memory()),
+        }
     }
 }
 
@@ -264,6 +269,14 @@ mod tests {
         // GitHub Actions); a real computer many.
         let at_least = if std::env::var_os("CI").is_some() { 1 } else { 5 };
         assert!(first.processes.len() > at_least && first.cpus >= 1 && first.memory_total > 0);
+        // The system's figure, never above the total (the processes' sizes added up
+        // may be: shared memory counted more than once).
+        assert!(
+            first.memory_used > 0 && first.memory_used <= first.memory_total,
+            "used {} of {}",
+            first.memory_used,
+            first.memory_total
+        );
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let list = l.list();
         let me = list.processes.iter().find(|p| p.pid == std::process::id()).expect("this process");

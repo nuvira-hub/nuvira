@@ -875,6 +875,10 @@ message ProcessList {
   repeated ProcessInfo processes = 1;
   uint32 cpus = 2;
   uint64 memory_total = 3; // bytes
+  // Bytes in use on the whole computer (total less available), as the system
+  // counts it; 0 from older agents. The processes' sizes added up count shared
+  // memory more than once (Linux: "4.0 GB of 3.8 GB").
+  uint64 memory_used = 4;
 }
 
 // started must match the process's (an ID reused by another process is refused).

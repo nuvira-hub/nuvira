@@ -410,7 +410,10 @@
     }
     if (!rows.length) body.append(emptyRow(7, procs.loaded ? t("tools.nothing") : t("tools.loading")));
     const cpu = procs.list.reduce((s, p) => s + p.cpu, 0);
-    const used = procs.list.reduce((s, p) => s + p.memory, 0);
+    // The system's own figure; an older agent sends none: the processes' sizes added
+    // up, which count shared memory more than once, so never above the total.
+    const sum = procs.list.reduce((s, p) => s + p.memory, 0);
+    const used = procs.used || (procs.total ? Math.min(sum, procs.total) : sum);
     $("p-summary").textContent = procs.loaded ? t("tools.p_summary", {
       count: procs.list.length, cpu: Math.min(100, cpu).toFixed(0),
       memory: bytes(used), total: procs.total ? bytes(procs.total) : "?",
@@ -620,6 +623,7 @@
         procs.list = a.processes.processes;
         procs.cpus = a.processes.cpus;
         procs.total = a.processes.memory_total;
+        procs.used = a.processes.memory_used || 0;
         procs.loaded = true;
         // Processes asked to end that are gone are forgotten.
         for (const key of procs.ending.keys()) if (!procs.list.some((x) => procKey(x) === key)) procs.ending.delete(key);
@@ -766,7 +770,7 @@
         if (m.op !== "request") return;
         const r = m.req;
         let a = { id: m.id, error: "" };
-        if (r.processes) a.processes = { processes: procList.map((p) => ({ ...p, cpu: Math.max(0, p.cpu + (Math.random() - .5)) })), cpus: 8, memory_total: 16e9 };
+        if (r.processes) a.processes = { processes: procList.map((p) => ({ ...p, cpu: Math.max(0, p.cpu + (Math.random() - .5)) })), cpus: 8, memory_total: 16e9, memory_used: 9.5e9 };
         if (r.services) a.services = { services: svcState };
         if (r.logs) a.logs = { entries: logList.filter((e) => !r.logs.level || e.level <= r.logs.level), sources: ["System", "Application", "Security"], truncated: false };
         if (r.end_process && r.end_process.pid === 3456) a.error = t("system.denied");
