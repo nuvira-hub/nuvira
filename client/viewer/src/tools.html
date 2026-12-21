@@ -174,7 +174,7 @@
   <p class="note" id="s-readonly" data-i18n="tools.s_readonly_note" hidden></p>
   <div class="table-wrap">
     <table>
-      <colgroup><col><col style="width:170px"><col style="width:110px"><col style="width:190px"><col style="width:80px"><col style="width:230px"></colgroup>
+      <colgroup><col><col style="width:170px"><col id="s-col-state" style="width:110px"><col id="s-col-start" style="width:190px"><col id="s-col-scope" style="width:80px"><col id="s-col-act" style="width:230px"></colgroup>
       <thead><tr>
         <th class="sortable" data-sort="display_name" data-i18n="tools.s_display_name">Name</th>
         <th class="sortable" data-sort="name" data-i18n="tools.s_name">Service</th>
@@ -297,6 +297,43 @@
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !$("dialog").hidden) $("d-cancel").click();
   });
+
+  // --- columns as wide as their words ---
+  // A column of fixed width holds one of a few words (a state, a level) or
+  // buttons: it is made as wide as the longest of them, and its header with the
+  // sort mark, in this language and font, never narrower than its usual width. At 110 px
+  // "In esecuzione" lost its last letter in WebKitGTK (Mint, 2026-12-21).
+  const measure = (() => {
+    const ctx = document.createElement("canvas").getContext("2d");
+    return (text, weight, size) => {
+      const style = getComputedStyle(document.body);
+      ctx.font = `${weight || "normal"} ${size || style.fontSize} ${style.fontFamily}`;
+      return ctx.measureText(text).width;
+    };
+  })();
+  // extra: what a cell adds to its text (a state's dot and gap, a list's arrow).
+  function fitWidth(min, header, keys, extra = 0) {
+    const cells = Math.max(0, ...keys.map((k) => measure(t(k)))) + extra;
+    const head = header ? measure(t(header) + " ▾", "500") : 0;
+    // 8 px padding on each side, and a pixel or two of rounding.
+    return Math.ceil(Math.max(min, Math.max(cells, head) + 16 + 2)) + "px";
+  }
+  const STATES = ["running", "stopped", "starting", "stopping", "failed", "unknown"].map((s) => "tools.state_" + s);
+  const START_KEYS = ["auto", "delayed", "manual", "disabled"].map((s) => "tools.start_" + s);
+  function fitServiceColumns() {
+    $("s-col-state").style.width = fitWidth(110, "tools.s_state", STATES, 14);
+    // On Windows the start type is a list: its padding and arrow.
+    $("s-col-start").style.width = fitWidth(190, "tools.s_start", START_KEYS, 40);
+    $("s-col-scope").style.width = fitWidth(80, "tools.s_scope", ["tools.scope_system", "tools.scope_user"]);
+    // The three small buttons of a user's service (12 px, 8 px padding and a
+    // border each side, 6 px apart): "Neu starten" went under the scroll bar.
+    const buttons = ["tools.s_start_action", "tools.s_stop", "tools.s_restart"]
+      .reduce((sum, k) => sum + measure(t(k), "", "12px") + 18, 12);
+    $("s-col-act").style.width = Math.ceil(Math.max(230, buttons + 16 + 8)) + "px";
+  }
+  fitServiceColumns();
+  // The page's font may still be loading: measured again once it is there.
+  if (document.fonts) document.fonts.ready.then(fitServiceColumns);
 
   // --- formatting ---
   function bytes(n) {
@@ -556,7 +593,8 @@
     body.replaceChildren();
     // The event ID column only where there are IDs (Windows).
     const ids = logs.entries.some((e) => e.event_id);
-    const cols = [["150px", "tools.l_time"], ["110px", "tools.l_level"], ["190px", "tools.l_source"]];
+    const levels = Object.values(LEVELS);
+    const cols = [["150px", "tools.l_time"], [fitWidth(110, "tools.l_level", levels, 14), "tools.l_level"], ["190px", "tools.l_source"]];
     if (ids) cols.push(["70px", "tools.l_event", "num"]);
     cols.push(["", "tools.l_message"]);
     $("l-cols").replaceChildren(...cols.map(([w]) => { const c = el("col"); if (w) c.style.width = w; return c; }));
