@@ -181,6 +181,8 @@ fn main() {
     let fps: u64 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(0);
     let (w, h) = (1920u32, 1080u32);
     let (cw, ch) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
+    // The struct update fills the macOS and Windows fields.
+    #[cfg_attr(target_os = "linux", allow(clippy::needless_update))]
     let frame = YuvFrame {
         width: w,
         height: h,

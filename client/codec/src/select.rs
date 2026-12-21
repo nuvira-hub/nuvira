@@ -94,7 +94,7 @@ fn measure_with(mut encode: impl FnMut(usize) -> anyhow::Result<()>) -> anyhow::
 /// its device manager set already; without it the warm-up makes a device of its
 /// own and leaves an MFT only activated. The agent's goes through
 /// [`warm_up_with`].
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn warm_up(
     plan: EncoderPlan,
     settings: EncoderSettings,

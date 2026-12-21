@@ -619,6 +619,11 @@ pub fn spawn_root_bundle_updates(
     }
 }
 
+/// ETXTBSY ("Text file busy"): 26 on Linux and macOS.
+const fn libc_etxtbsy() -> i32 {
+    26
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,9 +766,4 @@ mod tests {
         assert!(!aside_of(&exe).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-/// ETXTBSY ("Text file busy"): 26 on Linux and macOS.
-const fn libc_etxtbsy() -> i32 {
-    26
 }

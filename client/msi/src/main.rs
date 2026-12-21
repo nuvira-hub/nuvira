@@ -175,6 +175,7 @@ const SCHEMA: &[(&str, &str, &str)] = &[
 ];
 
 /// Names of the columns of `table`, from [`SCHEMA`].
+#[cfg(windows)]
 fn columns(table: &str) -> Result<Vec<&'static str>> {
     let (_, columns, _) = SCHEMA.iter().find(|(name, _, _)| *name == table).context("unknown table")?;
     Ok(columns.split(',').filter_map(|c| c.trim().strip_prefix('`')?.split('`').next()).collect())
@@ -491,6 +492,8 @@ mod db {
 
 #[cfg(not(windows))]
 mod db {
+    // Only named by `build`: the stub never reads the values.
+    #[allow(dead_code)]
     pub enum P<'a> {
         I2(i32),
         I4(i32),

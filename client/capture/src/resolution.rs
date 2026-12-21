@@ -588,7 +588,7 @@ mod platform {
     use crate::Display;
 
     pub enum Screen {
-        X11(x11::Screen),
+        X11(Box<x11::Screen>),
         Gnome(gnome::Screen),
     }
 
@@ -599,7 +599,11 @@ mod platform {
 
     impl Screen {
         pub fn of(display: &Display) -> Result<Self> {
-            Ok(if crate::wayland() { Self::Gnome(gnome::Screen::of(display)?) } else { Self::X11(x11::Screen::of(display)?) })
+            Ok(if crate::wayland() {
+                Self::Gnome(gnome::Screen::of(display)?)
+            } else {
+                Self::X11(Box::new(x11::Screen::of(display)?))
+            })
         }
 
         pub fn key(&self) -> String {
@@ -831,7 +835,7 @@ mod x11 {
             .filter_map(|id| res.modes.iter().find(|m| m.id == *id))
             .map(|m| {
                 let total = m.htotal as u64 * m.vtotal as u64;
-                let refresh = if total == 0 { 0 } else { m.dot_clock as u64 * 1000 / total };
+                let refresh = (m.dot_clock as u64 * 1000).checked_div(total).unwrap_or(0);
                 (m.id, Size { width: m.width.into(), height: m.height.into() }, refresh)
             })
             .collect();
