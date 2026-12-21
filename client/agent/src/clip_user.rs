@@ -35,21 +35,25 @@ const DRAG_MARK: &str = "NUVIRA-DRAGGED ";
 struct Dragged {
     files: Vec<PathBuf>,
     error: Option<String>,
+    /// The helper let go of the left button over its probe (B44).
+    #[serde(default)]
+    released: bool,
 }
 
 /// `--drag-probe`: prints the files dragged at the pointer (as the person who
-/// started it; the drag there is cancelled when there are some) and exits.
+/// started it; when there are some, the drag there ends without a drop) and
+/// exits.
 pub fn print_dragged() {
     let dragged = match nuvira_clipboard::drag::probe() {
-        Ok(files) => Dragged { files, error: None },
-        Err(e) => Dragged { files: Vec::new(), error: Some(format!("{e:#}")) },
+        Ok(probed) => Dragged { files: probed.files, error: None, released: probed.released },
+        Err(e) => Dragged { files: Vec::new(), error: Some(format!("{e:#}")), released: false },
     };
     println!("{DRAG_MARK}{}", serde_json::to_string(&dragged).unwrap_or_default());
 }
 
 /// The files dragged at the pointer, found by this program started as the
 /// person signed in (the service's agent, as SYSTEM).
-pub fn drag_probe_as_user() -> anyhow::Result<Vec<PathBuf>> {
+pub fn drag_probe_as_user() -> anyhow::Result<nuvira_clipboard::drag::Probed> {
     use anyhow::Context;
     let token = crate::files::session_user_token()?.context("nobody signed in")?;
     let dragged: Option<Dragged> = run_helper(token, "--drag-probe", DRAG_MARK, true);
@@ -60,7 +64,7 @@ pub fn drag_probe_as_user() -> anyhow::Result<Vec<PathBuf>> {
     let dragged = dragged.context("the drag helper gave no answer")?;
     match dragged.error {
         Some(e) => anyhow::bail!("{e}"),
-        None => Ok(dragged.files),
+        None => Ok(nuvira_clipboard::drag::Probed { files: dragged.files, released: dragged.released }),
     }
 }
 
@@ -171,5 +175,23 @@ fn run_helper<T: serde::de::DeserializeOwned>(token: HANDLE, option: &str, mark:
         }
         let line = out.lines().find_map(|l| l.strip_prefix(mark))?;
         serde_json::from_str(line).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The drag helper's answer carries whether it let go of the button; an
+    /// answer without the field (an older helper) means it did not.
+    #[test]
+    fn drag_helper_answer_carries_the_release() {
+        let sent = Dragged { files: vec![PathBuf::from(r"C:\x\a.txt")], error: None, released: true };
+        let back: Dragged = serde_json::from_str(&serde_json::to_string(&sent).unwrap()).unwrap();
+        assert!(back.released);
+        assert_eq!(back.files, sent.files);
+        let old: Dragged = serde_json::from_str(r#"{"files":["C:\\x\\a.txt"],"error":null}"#).unwrap();
+        assert!(!old.released);
+        assert_eq!(old.files.len(), 1);
     }
 }

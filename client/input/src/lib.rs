@@ -45,6 +45,12 @@ pub trait InputInjector: Send {
 
     /// The transmitted screen changed: mouse coordinates refer to this one.
     fn set_screen(&mut self, screen: ScreenRect);
+
+    /// `button`, pressed by this injector, was let go by someone else (the
+    /// drag probe released it over its own window, A15 b): no longer held, so
+    /// that the viewer's release, when it comes, is left out like any release
+    /// of a button not pressed here.
+    fn forget_button(&mut self, _button: nuvira_proto::v1::Button) {}
 }
 
 /// Most characters typed from one [`nuvira_proto::v1::Text`]: a longer one is cut.
@@ -108,6 +114,10 @@ impl InputInjector for Checked {
 
     fn set_screen(&mut self, screen: ScreenRect) {
         self.0.set_screen(screen);
+    }
+
+    fn forget_button(&mut self, button: nuvira_proto::v1::Button) {
+        self.0.forget_button(button);
     }
 }
 
@@ -245,6 +255,9 @@ mod tests {
             fn set_screen(&mut self, screen: ScreenRect) {
                 self.0.lock().unwrap().push(format!("screen {}", screen.width));
             }
+            fn forget_button(&mut self, button: nuvira_proto::v1::Button) {
+                self.0.lock().unwrap().push(format!("forget {button:?}"));
+            }
         }
         let seen = Seen::default();
         let log = seen.0.clone();
@@ -254,10 +267,11 @@ mod tests {
         checked.inject(&mv(0.25, 0.75)).unwrap();
         checked.set_screen(ScreenRect { left: 0, top: 0, width: 640, height: 480 });
         checked.release_all();
+        checked.forget_button(nuvira_proto::v1::Button::Left);
         let log = log.lock().unwrap().clone();
-        assert_eq!(log.len(), 3, "{log:?}");
+        assert_eq!(log.len(), 4, "{log:?}");
         assert!(log[0].contains("x: 0.25, y: 0.75"), "{log:?}");
-        assert_eq!(log[1..], ["screen 640".to_string(), "release_all".to_string()]);
+        assert_eq!(log[1..], ["screen 640".to_string(), "release_all".to_string(), "forget Left".to_string()]);
     }
 
     #[test]
