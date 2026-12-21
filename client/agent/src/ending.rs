@@ -30,8 +30,8 @@ pub(crate) fn closed_normally(e: &anyhow::Error) -> bool {
     })
 }
 
-/// How long a viewer that stopped reading the video is waited for to close the
-/// connection (it does so at once: see [`video_stopped`]).
+/// How long a viewer that stopped reading a stream is waited for to close the
+/// connection (it does so at once: see [`stopped_then_closed`]).
 const STOP_THEN_CLOSE: Duration = Duration::from_secs(2);
 
 /// The viewer stopped reading a stream with code 0 (quinn's STOP_SENDING when a
@@ -44,18 +44,20 @@ fn stopped_by_peer(e: &anyhow::Error) -> bool {
     })
 }
 
-/// Sending video failed with `e`. At the end of a session the viewer drops its video
-/// stream (STOP_SENDING, code 0) just before it closes the connection, so the
-/// agent's next write fails with "stopped by peer" before the close arrives: that
-/// close, when it comes soon, is how the session ended (normally with code 0, see
-/// [`closed_normally`]). Without one in [`STOP_THEN_CLOSE`] the stop stays the
-/// error (review AGT-7).
-pub(crate) async fn video_stopped(conn: &Connection, e: anyhow::Error) -> anyhow::Error {
+/// A session ended with `e`. At the end of a session the viewer drops its
+/// session's streams (video, control: STOP_SENDING, code 0) just before it closes
+/// the connection, so an agent's write in between fails with "sending stopped by
+/// peer: error 0" before the close arrives: that close, when it comes soon, is how
+/// the session ended (normally with code 0, see [`closed_normally`]). Without one
+/// in [`STOP_THEN_CLOSE`] the stop stays the error (review AGT-7; B42: any stream,
+/// not only the video).
+pub(crate) async fn stopped_then_closed(conn: &Connection, e: anyhow::Error) -> anyhow::Error {
     if !stopped_by_peer(&e) {
         return e;
     }
+    tracing::debug!("the viewer stopped a stream, waiting for its close: {e:#}");
     match tokio::time::timeout(STOP_THEN_CLOSE, conn.closed()).await {
-        Ok(closed) => anyhow::Error::new(closed).context("the viewer stopped the video"),
+        Ok(closed) => anyhow::Error::new(closed).context(format!("the viewer stopped a stream ({e:#})")),
         Err(_) => e,
     }
 }
@@ -228,9 +230,37 @@ mod video_end_tests {
             viewer.close(0u32.into(), b"end of session");
             viewer
         });
-        let e = video_stopped(&agent, e).await;
+        let e = stopped_then_closed(&agent, e).await;
         assert!(closed_normally(&e), "{e:#}");
         assert!(normal_end(Err(e.context("sending video"))).is_ok());
+        drop(close.await);
+    }
+
+    /// B42: not only the video. The viewer drops its control stream unread just
+    /// before its close (code 0): the agent's control write in between fails with
+    /// "stopped by peer: error 0", and the close that follows is the end.
+    #[tokio::test]
+    async fn a_stop_of_the_control_stream_then_the_close_is_a_normal_end() {
+        let (agent, viewer, _video, _rx) = pair().await;
+        let (send, mut recv) = viewer.open_bi().await.unwrap();
+        let mut viewer_ctrl = FramedSend::new(send);
+        viewer_ctrl.send(&VideoFrame::default()).await.unwrap();
+        let (agent_send, _agent_recv) = agent.accept_bi().await.unwrap();
+        let mut ctrl = FramedSend::new(agent_send);
+        ctrl.send(&VideoFrame::default()).await.unwrap();
+        let mut first = [0u8; 1];
+        recv.read_exact(&mut first).await.unwrap();
+        let e = stopped(&mut ctrl, recv).await.context("control channel");
+        assert!(stopped_by_peer(&e) && !closed_normally(&e), "{e:#}");
+        let close = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            viewer.close(0u32.into(), b"end of session");
+            viewer
+        });
+        let e = stopped_then_closed(&agent, e).await;
+        assert!(closed_normally(&e), "{e:#}");
+        assert!(format!("{e:#}").contains("control channel"), "the stopped write is kept in the text: {e:#}");
+        assert!(normal_end(Err(e)).is_ok());
         drop(close.await);
     }
 
@@ -239,7 +269,7 @@ mod video_end_tests {
         let (agent, _viewer, mut video, rx) = pair().await;
         let e = stopped(&mut video, rx).await;
         let start = Instant::now();
-        let e = video_stopped(&agent, e).await;
+        let e = stopped_then_closed(&agent, e).await;
         assert!(start.elapsed() >= STOP_THEN_CLOSE);
         assert!(stopped_by_peer(&e) && !closed_normally(&e), "{e:#}");
         assert!(normal_end(Err(e)).is_err());
@@ -250,9 +280,9 @@ mod video_end_tests {
         let (agent, viewer, mut video, rx) = pair().await;
         let e = stopped(&mut video, rx).await;
         viewer.close(1u32.into(), b"failed");
-        let e = video_stopped(&agent, e).await;
+        let e = stopped_then_closed(&agent, e).await;
         assert!(!closed_normally(&e), "{e:#}");
-        assert!(format!("{e:#}").contains("the viewer stopped the video"), "{e:#}");
+        assert!(format!("{e:#}").contains("the viewer stopped a stream"), "{e:#}");
     }
 
     /// The agent leaves and its thread is then held (the session taken down,
@@ -301,9 +331,9 @@ mod video_end_tests {
         assert!(stopped_by_peer(&stop_with_code(0)));
         assert!(!stopped_by_peer(&stop_with_code(3)));
         let start = Instant::now();
-        let e = video_stopped(&agent, stop_with_code(3)).await;
+        let e = stopped_then_closed(&agent, stop_with_code(3)).await;
         assert!(format!("{e}").contains("error 3"), "{e:#}");
-        let e = video_stopped(&agent, anyhow!("encoder failed")).await;
+        let e = stopped_then_closed(&agent, anyhow!("encoder failed")).await;
         assert_eq!(format!("{e}"), "encoder failed");
         assert!(start.elapsed() < STOP_THEN_CLOSE);
     }

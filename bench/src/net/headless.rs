@@ -672,6 +672,30 @@ impl HeadlessSession {
         }
         stats
     }
+
+    /// Ends the session as the agent sees the real viewer's end on a link where
+    /// a frame is on its way (`client/viewer` `net/session.rs`: the session's
+    /// futures are dropped, then up to 500 ms for the agent's reason, then the
+    /// close): the video stream is dropped first (quinn sends STOP_SENDING with
+    /// code 0), and the connection is closed with code 0 only after `gap`, with the
+    /// control stream still open. The agent's video writes in between fail with
+    /// "sending stopped by peer: error 0" before the close arrives (B42).
+    pub async fn stop_then_close(mut self, gap: Duration) {
+        self.shared.closed.store(true, Relaxed);
+        // The first task receives the video (`from_connection`).
+        let video = self.tasks.remove(0);
+        video.abort();
+        let _ = video.await;
+        tokio::time::sleep(gap).await;
+        self.conn.close(0u32.into(), b"end of session");
+        for t in self.tasks.drain(..) {
+            t.abort();
+            let _ = t.await;
+        }
+        if let Some(d) = self.decoder.take() {
+            let _ = tokio::task::spawn_blocking(move || d.join()).await;
+        }
+    }
 }
 
 impl Drop for HeadlessSession {
