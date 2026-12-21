@@ -433,7 +433,16 @@ pub(super) async fn open_connection(
                     // is there, otherwise the server is waited for.
                     None => match lan.connect(&identity, None).await {
                         Some(Ok(done)) => Ok(done),
-                        Some(Err(l)) if !lan.resuming => Err(l),
+                        Some(Err(l)) if !lan.resuming && lan_answered(&l) => Err(l),
+                        // Announced there but its place did not answer (a firewall on
+                        // the computer, a record of an agent gone): the server, still
+                        // on its way, is waited for. Ending here closed sessions whose
+                        // relay needed more than 5 s (the WebSocket fallback, Lenovo
+                        // W11 behind ESET, 2026-12-21).
+                        Some(Err(l)) if !lan.resuming => {
+                            info!("not reached on the local network ({l:#}): through the server");
+                            via_server.await.map_err(|e| lan.worse(l, e))
+                        }
                         // With a token the computer does not take on the local network
                         // (a session through the server): the server still decides.
                         Some(Err(_)) | None => via_server.await,
@@ -1291,6 +1300,13 @@ fn server_decided(e: &anyhow::Error) -> bool {
 /// connect either): a wrong password, or nothing matched. Busy, restarting, a
 /// session closing there come from an agent that is leaving as often as not
 /// during a reconnection: tried again.
+/// The computer on the local network answered (a refusal, "not now"): its word
+/// ends the attempt there. Otherwise it was not reached (no answer, no
+/// connection), and the server may still connect.
+fn lan_answered(e: &anyhow::Error) -> bool {
+    decisive(e) || answered(e)
+}
+
 fn decisive(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Denied>()
         .is_some_and(|d| matches!(d.0.as_str(), "@agent.wrong_password" | "@viewer.lan_refused"))
@@ -2783,6 +2799,12 @@ secret",
         assert!(leaving(&Denied("@agent.restarting".into()).into()));
         assert!(!answered(&Denied("@agent.wrong_password".into()).into()));
         assert!(!answered(&anyhow::anyhow!("the computer did not answer on the local network")));
+        assert!(lan_answered(&Denied("@agent.wrong_password".into()).into()));
+        assert!(lan_answered(&Denied("@agent.busy".into()).into()));
+        assert!(!lan_answered(&anyhow::anyhow!("the computer did not answer on the local network")));
+        assert!(!lan_answered(&anyhow::anyhow!(
+            "the computer did not answer on the local network within 5 s"
+        )));
         assert_eq!(ForNow("text".into()).to_string(), "text", "the text as before");
     }
 
