@@ -90,7 +90,10 @@ echo "build ID $packed_id in the library and in its symbols"
 if [ "$mode" = signed ]; then
   "$apksigner" verify --verbose --print-certs "$apk" > "$tmp/apksigner.txt" || { cat "$tmp/apksigner.txt"; fail "apksigner"; }
   grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' "$tmp/apksigner.txt" || fail "APK without v2 signature"
-  apk_cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$tmp/apksigner.txt")
+  # "Signer #1 certificate ..." or, with newer build-tools and SDK ranges, "Signer (minSdkVersion=...) certificate ...".
+  apk_cert=$(sed -n 's/^Signer.* certificate SHA-256 digest: //p' "$tmp/apksigner.txt" | sort -u)
+  [ "$(printf '%s\n' "$apk_cert" | grep -c .)" -le 1 ] || { cat "$tmp/apksigner.txt"; fail "the APK carries more than one certificate"; }
+  [ -n "$apk_cert" ] || { cat "$tmp/apksigner.txt"; fail "no certificate digest in apksigner's output"; }
   "$jarsigner" -verify "$aab" > "$tmp/jarsigner.txt" 2>&1 || { cat "$tmp/jarsigner.txt"; fail "jarsigner"; }
   grep -q '^jar verified' "$tmp/jarsigner.txt" || { cat "$tmp/jarsigner.txt"; fail "AAB not signed"; }
   aab_cert=$("$keytool" -printcert -jarfile "$aab" | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1 | tr -d ':' | tr 'A-F' 'a-f' | tr -d '\r')
