@@ -47,6 +47,7 @@ use app_update::{start_auto_restart, start_update_checks, started_as, wait_for_p
 use outgoing::launch_viewer;
 use settings::{
     apply_branding, apply_file_config, apply_policy, file_invite, load_settings, policy_server, record_dir, save_settings,
+    service_server_key,
 };
 use settings_ui::print_choice;
 
@@ -638,14 +639,21 @@ async fn set_server(app: AppHandle, server: String) -> Result<Option<String>, St
         if current.as_deref().is_none_or(|s| !s.eq_ignore_ascii_case(wanted)) {
             #[cfg(windows)]
             {
-                let params = format!("service install --server \"{server}\"");
+                let mut params = format!("service install --server \"{server}\"");
+                if let Some(key) = service_server_key(&server, None) {
+                    params += &format!(" --server-key {key}");
+                }
                 tauri::async_runtime::spawn_blocking(move || run_service_command(params))
                     .await
                     .map_err(|e| e.to_string())??;
             }
             #[cfg(unix)]
             {
-                let opts = nuvira_service::user::InstallOptions { server: server.clone(), server_key: None, password: None };
+                let opts = nuvira_service::user::InstallOptions {
+                    server: server.clone(),
+                    server_key: service_server_key(&server, None),
+                    password: None,
+                };
                 tauri::async_runtime::spawn_blocking(move || nuvira_service::user::install(&opts))
                     .await
                     .map_err(|e| e.to_string())?
@@ -1040,7 +1048,7 @@ fn main() {
     {
         let opts = nuvira_service::user::InstallOptions {
             server: settings.server.clone(),
-            server_key: settings.server_key.clone(),
+            server_key: service_server_key(&settings.server, settings.server_key.as_deref()),
             password: None,
         };
         match nuvira_service::user::heal(&opts) {
@@ -1367,9 +1375,10 @@ async fn install_service(app: AppHandle, password: String, change: Option<bool>)
             // they are here, and kept for the service.
             nuvira_service::user::ask_screen_permission().map_err(|e| nuvira_i18n::message(&format!("{e:#}")))?;
             nuvira_service::user::ask_folder_access();
+            let server_key = service_server_key(&settings.server, settings.server_key.as_deref());
             let opts = nuvira_service::user::InstallOptions {
                 server: settings.server,
-                server_key: settings.server_key,
+                server_key,
                 password: (!password.is_empty()).then_some(password),
             };
             let generated = nuvira_service::user::install(&opts).map_err(|e| format!("{e:#}"))?;
@@ -1398,7 +1407,8 @@ async fn install_service(app: AppHandle, password: String, change: Option<bool>)
         // Changing the password: the sign-in screen keeps a copy of the old one until
         // the system's part is brought up to date.
         let signin_before = change && nuvira_service::system::installed();
-        let note = tauri::async_runtime::spawn_blocking(move || install_system(&settings.server, settings.server_key.as_deref()))
+        let key = service_server_key(&settings.server, settings.server_key.as_deref());
+        let note = tauri::async_runtime::spawn_blocking(move || install_system(&settings.server, key.as_deref()))
             .await
             .ok()
             .flatten();
@@ -1424,7 +1434,7 @@ async fn install_service(app: AppHandle, password: String, change: Option<bool>)
             let tag = nuvira_agent::random_password();
             let password_file = std::env::temp_dir().join(format!("nuvira-{tag}.pw"));
             let mut params = format!("service install --server \"{}\"", settings.server);
-            if let Some(key) = &settings.server_key {
+            if let Some(key) = service_server_key(&settings.server, settings.server_key.as_deref()) {
                 params += &format!(" --server-key {key}");
             }
             if !password.is_empty() {

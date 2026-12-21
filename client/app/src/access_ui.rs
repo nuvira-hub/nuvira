@@ -125,7 +125,8 @@ fn save(edit: Edit, _service: bool) -> Result<String, String> {
     if nuvira_service::system::installed() {
         let settings = crate::load_settings();
         // Not brought up to date (no administrator password, or an error): said plainly.
-        let note = crate::install_system(&settings.server, settings.server_key.as_deref());
+        let key = crate::service_server_key(&settings.server, settings.server_key.as_deref());
+        let note = crate::install_system(&settings.server, key.as_deref());
         if note.is_some_and(|n| n != t("install.hid_allow_mac")) {
             return Ok(format!("{} {}", t("access.saved"), t("access.signin_old")));
         }

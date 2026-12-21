@@ -114,6 +114,38 @@ pub(crate) fn apply_policy(settings: &mut Settings) {
     }
 }
 
+/// The fingerprint of `server` to give the service when it is installed or moved:
+/// `configured` (the settings' own, from the file name, the customisation or the
+/// policies, when they are about this server), else the one this app pinned at its
+/// first connection to it (`servers.txt`). The settings often have none (a server
+/// typed in by hand, or kept from the service's): reinstalling unattended access
+/// then wrote the service without its server's key (Linux unit without
+/// `--server-key`, 2026-12-21), and a Windows service, whose data folder has no
+/// pins of its own, would have taken whatever answered first. None for the public
+/// server: its fingerprint is built in.
+pub(crate) fn service_server_key(server: &str, configured: Option<&str>) -> Option<String> {
+    use nuvira_transport::signal::known_server;
+    pick_service_key(server, configured, |s| {
+        known_server::get(s).map(|fp| nuvira_transport::fingerprint_hex(&fp))
+    })
+}
+
+fn pick_service_key(
+    server: &str,
+    configured: Option<&str>,
+    pinned: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    use nuvira_transport::signal::{PUBLIC_SERVER, known_server, server_or_public};
+    if let Some(key) = configured.filter(|k| nuvira_transport::parse_fingerprint(k).is_ok()) {
+        return Some(key.to_string());
+    }
+    let server = server_or_public(server);
+    if known_server::key(server) == known_server::key(PUBLIC_SERVER) {
+        return None;
+    }
+    pinned(server)
+}
+
 /// Applies the server in the file name, if any, to the saved settings.
 pub(crate) fn apply_file_config(settings: &mut Settings) {
     let name =
@@ -319,7 +351,9 @@ fn set_contact(settings: &mut Settings, name: &str, email: &str) -> bool {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{FileConfig, check_contact, file_config, load_settings_from, save_settings_to, set_contact};
+    use super::{
+        FileConfig, check_contact, file_config, load_settings_from, pick_service_key, save_settings_to, set_contact,
+    };
     use crate::Settings;
 
     const KEY: &str = "eb4a40cdaac1e2d3948c053723f7a42f9aa6bcbcc7520f228cea427a15070fe3";
@@ -409,6 +443,23 @@ mod tests {
         assert_eq!(loaded.token, None);
         assert!(loaded.no_print && loaded.server == "s");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_service_gets_the_pinned_key() {
+        let other = "1".repeat(64);
+        let pinned = |s: &str| (s == "nas.example").then(|| other.clone());
+        // The settings' own key wins.
+        assert_eq!(pick_service_key("nas.example", Some(KEY), pinned).as_deref(), Some(KEY));
+        // None in the settings (or a broken one): the one pinned at the first connection.
+        assert_eq!(pick_service_key("nas.example", None, pinned), Some(other.clone()));
+        assert_eq!(pick_service_key("nas.example", Some("123"), pinned), Some(other.clone()));
+        // Never seen: none, the service checks it at its first connection.
+        assert_eq!(pick_service_key("new.example", None, pinned), None);
+        // The public server: its key is built in, nothing to give.
+        let never = |_: &str| -> Option<String> { panic!("the public server's key is built in") };
+        assert_eq!(pick_service_key("", None, never), None);
+        assert_eq!(pick_service_key("Connect.NuviraHub.dev:21116", None, never), None);
     }
 
     #[test]
