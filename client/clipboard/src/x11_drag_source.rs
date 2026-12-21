@@ -23,12 +23,26 @@
 //! (`QueryPointer`, every 10 ms). The keyboard it grabs, as drags do, for Esc
 //! (without the grab, from the keyboard's state, `QueryKeymap`, which can miss a
 //! quick press). The release still goes to the viewer's window, which sends
-//! it to the agent as any other. On a Wayland desktop the viewer is an X11
-//! window through XWayland: there the drop reaches X11 windows only.
+//! it to the agent as any other.
+//!
+//! On a Wayland desktop the viewer is an X11 window through XWayland, and the
+//! compositor carries an X11 drag on to its own (Wayland) windows only if the
+//! drag began over an X11 window: it looks where the pointer is when
+//! `XdndSelection` gets an owner (Mutter, `meta-xwayland-dnd.c`
+//! `find_dnd_candidate_device`: the pointer's surface must be XWayland's; KWin,
+//! `Dnd::selectionClaimed`: the focused pointer surface, which stays the
+//! viewer's while the button is held). The agent's answer comes when the
+//! pointer is already out of the window, too late for Mutter: so the viewer
+//! takes the selection ahead ([`Source::arm`]), while the button is held near
+//! the window's edge. Until files come no `XdndEnter` is sent, so no window
+//! sees a drag (Mutter and KWin set no drag target, and let the X11 source
+//! draw the pointer); `TARGETS` already names `text/uri-list`, as Mutter reads
+//! it once, when the selection gets its owner. Without files it is let go at the
+//! release, or as soon as the pointer is back well inside the window.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -52,6 +66,10 @@ const XK_ESCAPE: u32 = 0xff1b;
 const TICK: Duration = Duration::from_millis(10);
 /// How long a target may take to answer a position (then it counts as refusing).
 const STATUS_WAIT: Duration = Duration::from_secs(2);
+/// How often a target that refused is asked again while the pointer is still:
+/// KWin answers a position at once, before the Wayland window under it has
+/// said what it takes, and asks nothing more itself.
+const ASK_AGAIN: Duration = Duration::from_millis(100);
 /// How long after a drag Esc is still taken for it (see [`Source::dragging`]).
 const ESC_AFTER: Duration = Duration::from_millis(500);
 /// How long a target may take to finish a drop (it reads the list first).
@@ -67,16 +85,57 @@ pub enum Dropped {
 }
 
 /// The viewer's drags of remote files: the file system they are shown in
-/// (mounted at the first drag, unmounted when this is dropped) and the drag
-/// running, if any.
+/// (mounted at the first drag, unmounted when this is dropped), the drag
+/// running, if any, and the selection taken ahead of one.
 pub struct Source {
     fuse: std::sync::OnceLock<Option<Arc<crate::fuse_files::Mounted>>>,
     copies: AtomicU32,
     dragging: Arc<AtomicBool>,
     /// When the last drag ended.
-    ended: Arc<std::sync::Mutex<Option<Instant>>>,
+    ended: Arc<Mutex<Option<Instant>>>,
     /// Without FUSE: where the files are fetched (created at the first drop).
     fetched: PathBuf,
+    /// The selection taken ahead ([`Source::arm`]), shared with its thread.
+    armed: Option<Arc<Mutex<Slot>>>,
+}
+
+/// Called once with how a drag ended.
+type Done = Box<dyn FnOnce(Result<Dropped>) + Send>;
+
+/// Between [`Source`] and the thread that took the selection ahead.
+enum Slot {
+    /// The selection is the thread's; nothing is dragged yet.
+    Armed,
+    /// Files came: the thread drags them.
+    Go(Items, Option<u32>, Done),
+    /// Not wanted any more: the thread lets the selection go.
+    Disarm,
+    /// The thread is done with the slot (or about to be): a drag starts afresh.
+    Closed,
+}
+
+/// What the armed thread does after a look at the slot.
+enum Next {
+    Wait,
+    Drag(Items, Option<u32>, Done),
+    Stop,
+}
+
+impl Slot {
+    /// The thread's look, the left button held or not: files are dragged;
+    /// without them it waits while armed and held, else it stops. Except for
+    /// waiting, the slot is closed: what [`Source`] puts there afterwards is
+    /// not taken.
+    fn next(&mut self, held: bool) -> Next {
+        match std::mem::replace(self, Slot::Closed) {
+            Slot::Armed if held => {
+                *self = Slot::Armed;
+                Next::Wait
+            }
+            Slot::Go(items, own, done) => Next::Drag(items, own, done),
+            Slot::Armed | Slot::Disarm | Slot::Closed => Next::Stop,
+        }
+    }
 }
 
 impl Default for Source {
@@ -93,6 +152,7 @@ impl Source {
             dragging: Default::default(),
             ended: Default::default(),
             fetched: PathBuf::new(),
+            armed: None,
         }
     }
 
@@ -104,10 +164,45 @@ impl Source {
             || self.ended.lock().expect("ended").is_some_and(|t| t.elapsed() < ESC_AFTER)
     }
 
+    /// Takes `XdndSelection` now, while the pointer is still over the viewer's
+    /// window with the left button held (near its edge, maybe on the way out):
+    /// on a Wayland desktop the compositor carries a drag on to its own
+    /// windows only if it began over an X11 window (see the module). Nothing
+    /// is offered until [`Source::start`]; without it the selection is let go
+    /// at [`Source::disarm`] or when the button is released. On a thread of
+    /// its own: this returns at once.
+    pub fn arm(&mut self) {
+        if self.dragging.load(Ordering::Acquire) {
+            return;
+        }
+        if self.armed.as_ref().is_some_and(|slot| matches!(*slot.lock().expect("slot"), Slot::Armed)) {
+            return;
+        }
+        let slot = Arc::new(Mutex::new(Slot::Armed));
+        let shared = slot.clone();
+        let spawned = std::thread::Builder::new().name("drag-armed".into()).spawn(move || armed(&shared));
+        match spawned {
+            Ok(_) => self.armed = Some(slot),
+            Err(e) => debug!("selection not taken ahead: {e}"),
+        }
+    }
+
+    /// The selection taken ahead is not needed (no files, or the pointer is
+    /// back inside the window): let go. A drag already given to it goes on.
+    pub fn disarm(&mut self) {
+        if let Some(slot) = self.armed.take() {
+            let mut slot = slot.lock().expect("slot");
+            if matches!(*slot, Slot::Armed) {
+                *slot = Slot::Disarm;
+            }
+        }
+    }
+
     /// Drags `files` (the other side's) from where the pointer is, until the
     /// left button is released or Esc is pressed; `own` is the viewer's window
-    /// (not a target). The drag runs on a thread of its own: this returns at
-    /// once, `done` is called with how it ended.
+    /// (not a target). With the selection taken ahead, its thread drags them.
+    /// The drag runs on a thread of its own: this returns at once, `done` is
+    /// called with how it ended.
     pub fn start(
         &mut self,
         files: RemoteFiles,
@@ -139,24 +234,67 @@ impl Source {
             }
         };
         let (dragging, ended) = (self.dragging.clone(), self.ended.clone());
-        let spawned = std::thread::Builder::new().name("drag-out".into()).spawn(move || {
+        let done: Done = Box::new(move |result| {
             // The mount stays while the drag's thread may still name it.
-            let _fuse = fuse;
-            let result = run(items, own);
+            drop(fuse);
             *ended.lock().expect("ended") = Some(Instant::now());
             dragging.store(false, Ordering::Release);
             done(result);
         });
+        if let Some(slot) = self.armed.take() {
+            let mut slot = slot.lock().expect("slot");
+            if matches!(*slot, Slot::Armed) {
+                debug!("the remote files dragged with the selection taken ahead");
+                *slot = Slot::Go(items, own, done);
+                return Ok(());
+            }
+        }
+        // `done` clears `dragging` only once called: an error here clears it.
+        let dragging = self.dragging.clone();
+        let spawned = std::thread::Builder::new().name("drag-out".into()).spawn(move || {
+            let result = Prepared::new().and_then(|mut p| p.drag(&items, own));
+            done(result);
+        });
         if let Err(e) = spawned {
-            self.dragging.store(false, Ordering::Release);
+            dragging.store(false, Ordering::Release);
             return Err(e.into());
         }
         Ok(())
     }
 }
 
+/// The thread of a selection taken ahead: holds it until files come (then
+/// drags them) or it is not wanted (disarmed, or the button released).
+fn armed(slot: &Mutex<Slot>) {
+    let prepared = Prepared::new().inspect_err(|e| debug!("selection not taken ahead: {e:#}")).ok();
+    if prepared.is_some() {
+        debug!("drag selection taken ahead");
+    }
+    loop {
+        // The button, seen before the slot: files put there while it was held
+        // are still dragged (the drag then sees the release itself).
+        let held = prepared.as_ref().is_some_and(|p| p.serve().is_ok() && p.held().unwrap_or(false));
+        match slot.lock().expect("slot").next(held) {
+            Next::Wait => std::thread::sleep(TICK),
+            Next::Stop => {
+                debug!(held, "drag selection taken ahead let go");
+                return;
+            }
+            Next::Drag(items, own, done) => {
+                let result = match prepared {
+                    Some(mut p) => p.drag(&items, own),
+                    None => Prepared::new().and_then(|mut p| p.drag(&items, own)),
+                };
+                done(result);
+                return;
+            }
+        }
+    }
+}
+
 impl Drop for Source {
     fn drop(&mut self) {
+        self.disarm();
         // Copies still running from the mount end with it (as for pastes).
         drop(self.fuse.take());
         if !self.fetched.as_os_str().is_empty() {
@@ -205,6 +343,9 @@ enum Out {
 enum Release {
     /// The target's answer to the last position is still awaited.
     Wait,
+    /// The target refused so far: asked once more, at the release, before
+    /// it is left (the position to send; the answer is awaited as for `Wait`).
+    Ask(Out),
     /// Dropped on the target, which takes it.
     Drop(Target),
     /// Not dropped: left (the target, if any, is told).
@@ -222,6 +363,10 @@ struct Xdnd {
     moved: bool,
     accepted: bool,
     at: (i16, i16),
+    /// When the last position was sent.
+    sent: Option<Instant>,
+    /// Asked once more at the release.
+    asked: bool,
 }
 
 impl Xdnd {
@@ -240,20 +385,31 @@ impl Xdnd {
                 out.push(Out::Enter(new));
                 out.push(Out::Position(new, x, y));
                 self.waiting = Some(now);
+                self.sent = Some(now);
                 self.target = Some(new);
             }
             return;
         }
         let Some(target) = self.target else { return };
+        // One position at a time: the next once the target answered (or gave up).
+        let waiting = self.waiting.is_some_and(|since| now.duration_since(since) < STATUS_WAIT);
         if !moved {
+            // Still: a refusing target is asked again now and then, as it may
+            // take the files once its own window has had its say (KWin).
+            let due = self.sent.is_none_or(|sent| now.duration_since(sent) >= ASK_AGAIN);
+            if !self.accepted && !waiting && due {
+                out.push(Out::Position(target, x, y));
+                self.waiting = Some(now);
+                self.sent = Some(now);
+            }
             return;
         }
-        // One position at a time: the next once the target answered (or gave up).
-        if self.waiting.is_some_and(|since| now.duration_since(since) < STATUS_WAIT) {
+        if waiting {
             self.moved = true;
         } else {
             out.push(Out::Position(target, x, y));
             self.waiting = Some(now);
+            self.sent = Some(now);
             self.moved = false;
         }
     }
@@ -266,6 +422,7 @@ impl Xdnd {
         if std::mem::take(&mut self.moved) {
             out.push(Out::Position(target, self.at.0, self.at.1));
             self.waiting = Some(now);
+            self.sent = Some(now);
         }
     }
 
@@ -274,6 +431,13 @@ impl Xdnd {
         let Some(target) = self.target else { return Release::Leave(None) };
         if self.waiting.is_some_and(|since| now.duration_since(since) < STATUS_WAIT) {
             return Release::Wait;
+        }
+        // KWin hands the drop to the Wayland window at the release, and that
+        // window may say only then that it takes the files.
+        if !self.accepted && self.waiting.is_none() && !std::mem::replace(&mut self.asked, true) {
+            self.waiting = Some(now);
+            self.sent = Some(now);
+            return Release::Ask(Out::Position(target, self.at.0, self.at.1));
         }
         self.target = None;
         if self.accepted && self.waiting.is_none() {
@@ -307,98 +471,164 @@ struct Atoms {
 }
 
 fn atoms(conn: &RustConnection) -> Result<Atoms> {
-    let intern = |name: &[u8]| -> Result<u32> { Ok(conn.intern_atom(false, name)?.reply()?.atom) };
+    // All asked at once: one round trip (the selection is taken right after).
+    let names: [&[u8]; 14] = [
+        b"XdndAware",
+        b"XdndProxy",
+        b"XdndEnter",
+        b"XdndPosition",
+        b"XdndStatus",
+        b"XdndLeave",
+        b"XdndDrop",
+        b"XdndFinished",
+        b"XdndSelection",
+        b"XdndTypeList",
+        b"XdndActionCopy",
+        b"TARGETS",
+        b"text/uri-list",
+        b"NUVIRA_DRAG_TIME",
+    ];
+    let cookies = names.map(|name| conn.intern_atom(false, name));
+    let mut atoms = [0u32; 14];
+    for (atom, cookie) in atoms.iter_mut().zip(cookies) {
+        *atom = cookie?.reply()?.atom;
+    }
+    let [
+        aware,
+        proxy,
+        enter,
+        position,
+        status,
+        leave,
+        drop,
+        finished,
+        selection,
+        type_list,
+        copy,
+        targets,
+        uri_list,
+        time,
+    ] = atoms;
     Ok(Atoms {
-        aware: intern(b"XdndAware")?,
-        proxy: intern(b"XdndProxy")?,
-        enter: intern(b"XdndEnter")?,
-        position: intern(b"XdndPosition")?,
-        status: intern(b"XdndStatus")?,
-        leave: intern(b"XdndLeave")?,
-        drop: intern(b"XdndDrop")?,
-        finished: intern(b"XdndFinished")?,
-        selection: intern(b"XdndSelection")?,
-        type_list: intern(b"XdndTypeList")?,
-        copy: intern(b"XdndActionCopy")?,
-        targets: intern(b"TARGETS")?,
-        uri_list: intern(b"text/uri-list")?,
-        time: intern(b"NUVIRA_DRAG_TIME")?,
+        aware,
+        proxy,
+        enter,
+        position,
+        status,
+        leave,
+        drop,
+        finished,
+        selection,
+        type_list,
+        copy,
+        targets,
+        uri_list,
+        time,
     })
 }
 
-/// The X side of one drag.
-struct Drag<'a> {
-    conn: &'a RustConnection,
+/// The X side of a drag: a window of its own that owns `XdndSelection` (taken
+/// as soon as this is made, maybe ahead of the drag; let go when dropped).
+struct Prepared {
+    conn: RustConnection,
     atoms: Atoms,
     root: u32,
     window: u32,
     own: Option<u32>,
-    /// The server's time when the drag took the selection, and when that was here.
+    /// The server's time when the selection was taken, and when that was here.
     time0: (u32, Instant),
+    /// The dragged list (`text/uri-list`): empty until there are files.
     uris: Vec<u8>,
 }
 
-fn run(items: Items, own: Option<u32>) -> Result<Dropped> {
-    let (conn, screen) = x11rb::connect(None).context("X11 display for the drag")?;
-    let root = conn.setup().roots[screen].root;
-    let atoms = atoms(&conn)?;
-    let pointer = conn.query_pointer(root)?.reply()?;
-    if !button1(pointer.mask) {
-        bail!("the button was released before the drag could start");
+impl Prepared {
+    /// Connects, makes the window and takes the selection, first of all (the
+    /// compositor looks where the pointer is when it is taken).
+    fn new() -> Result<Self> {
+        let (conn, screen) = x11rb::connect(None).context("X11 display for the drag")?;
+        let root = conn.setup().roots[screen].root;
+        let atoms = atoms(&conn)?;
+        let window = conn.generate_id()?;
+        conn.create_window(
+            0,
+            window,
+            root,
+            -10,
+            -10,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )?;
+        // At once: the server's time is asked afterwards (a round trip).
+        conn.set_selection_owner(window, atoms.selection, x11rb::CURRENT_TIME)?;
+        conn.flush()?;
+        let types = [atoms.uri_list];
+        conn.change_property32(PropMode::REPLACE, window, atoms.type_list, AtomEnum::ATOM, &types)?;
+        let mut prepared =
+            Prepared { conn, atoms, root, window, own: None, time0: (0, Instant::now()), uris: Vec::new() };
+        let time = server_time(&prepared.conn, window, prepared.atoms.time)?;
+        prepared.time0 = (time, Instant::now());
+        if prepared.conn.get_selection_owner(prepared.atoms.selection)?.reply()?.owner != window {
+            bail!("the drag's selection is taken by another program");
+        }
+        Ok(prepared)
     }
-    let window = conn.generate_id()?;
-    conn.create_window(
-        0,
-        window,
-        root,
-        -10,
-        -10,
-        1,
-        1,
-        0,
-        WindowClass::INPUT_ONLY,
-        0,
-        &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
-    )?;
-    let types = [atoms.uri_list];
-    conn.change_property32(PropMode::REPLACE, window, atoms.type_list, AtomEnum::ATOM, &types)?;
-    let time = server_time(&conn, window, atoms.time)?;
-    conn.set_selection_owner(window, atoms.selection, time)?;
-    if conn.get_selection_owner(atoms.selection)?.reply()?.owner != window {
-        bail!("the drag's selection is taken by another program");
+
+    /// Whether the left button is held.
+    fn held(&self) -> Result<bool> {
+        Ok(button1(self.conn.query_pointer(self.root)?.reply()?.mask))
     }
-    let uris: String =
-        items.paths().iter().map(|p| format!("{}\r\n", crate::x11_files::file_uri(p))).collect();
-    let escape = crate::x11_drag::keycode(&conn, XK_ESCAPE)?;
-    // The keyboard for the drag: Esc comes as an event, and does not reach the
-    // viewer's window (nor the remote computer).
-    let grabbed = conn
-        .grab_keyboard(false, root, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?
-        .reply()
-        .is_ok_and(|r| r.status == GrabStatus::SUCCESS);
-    if !grabbed {
-        debug!("keyboard not grabbed for the drag: Esc read from its state");
+
+    /// Drags `items` until the drop or the cancel (Esc, or released where
+    /// files are not taken); `own` is the viewer's window.
+    fn drag(&mut self, items: &Items, own: Option<u32>) -> Result<Dropped> {
+        if !self.held()? {
+            bail!("the button was released before the drag could start");
+        }
+        self.own = own;
+        self.uris = items
+            .paths()
+            .iter()
+            .map(|p| format!("{}\r\n", crate::x11_files::file_uri(p)))
+            .collect::<String>()
+            .into_bytes();
+        let escape = crate::x11_drag::keycode(&self.conn, XK_ESCAPE)?;
+        // The keyboard for the drag: Esc comes as an event, and does not reach the
+        // viewer's window (nor the remote computer).
+        let grabbed = self
+            .conn
+            .grab_keyboard(false, self.root, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?
+            .reply()
+            .is_ok_and(|r| r.status == GrabStatus::SUCCESS);
+        if !grabbed {
+            debug!("keyboard not grabbed for the drag: Esc read from its state");
+        }
+        info!(entries = items.paths().len(), "remote files dragged here");
+        let result = self.follow(items, escape, grabbed);
+        if grabbed {
+            let _ = self.conn.ungrab_keyboard(x11rb::CURRENT_TIME);
+            let _ = self.conn.flush();
+        }
+        if let Ok(dropped) = &result {
+            info!(?dropped, "drag of the remote files over");
+        }
+        result
     }
-    let mut drag = Drag {
-        conn: &conn,
-        atoms,
-        root,
-        window,
-        own,
-        time0: (time, Instant::now()),
-        uris: uris.into_bytes(),
-    };
-    info!(entries = items.paths().len(), "remote files dragged here");
-    let result = drag.follow(&items, escape, grabbed);
-    if grabbed {
-        let _ = conn.ungrab_keyboard(x11rb::CURRENT_TIME);
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        // Let go first (the compositor ends its side of the drag), then the window.
+        let owner = self.conn.get_selection_owner(self.atoms.selection).ok().and_then(|c| c.reply().ok());
+        if owner.is_some_and(|r| r.owner == self.window) {
+            let _ = self.conn.set_selection_owner(x11rb::NONE, self.atoms.selection, x11rb::CURRENT_TIME);
+        }
+        let _ = self.conn.destroy_window(self.window);
+        let _ = self.conn.sync();
     }
-    let _ = conn.destroy_window(window);
-    let _ = conn.flush();
-    if let Ok(dropped) = &result {
-        info!(?dropped, "drag of the remote files over");
-    }
-    result
 }
 
 /// The server's current time: a change of a property of `window` (its event
@@ -417,7 +647,7 @@ fn server_time(conn: &RustConnection, window: u32, property: u32) -> Result<u32>
     bail!("the X server did not tell its time")
 }
 
-impl Drag<'_> {
+impl Prepared {
     /// The drag, from the pointer's moves to the drop or the cancel.
     fn follow(&mut self, items: &Items, escape: Option<u8>, grabbed: bool) -> Result<Dropped> {
         let mut xdnd = Xdnd::default();
@@ -460,6 +690,7 @@ impl Drag<'_> {
                 released_at.get_or_insert(now);
                 match xdnd.release(now) {
                     Release::Wait => {}
+                    Release::Ask(position) => self.send(&[position])?,
                     Release::Leave(target) => {
                         if let Some(target) = target {
                             self.send(&[Out::Leave(target)])?;
@@ -600,13 +831,18 @@ impl Drag<'_> {
     fn answer(&self, req: &SelectionRequestEvent) -> Result<()> {
         let a = &self.atoms;
         let property = if req.property == x11rb::NONE { req.target } else { req.property };
+        // The type is named at once, even taken ahead without files yet: Mutter
+        // asks for TARGETS as soon as the selection has an owner and keeps that
+        // list for the drop (`meta-selection-source-x11.c`). The list itself is
+        // there only with files.
+        let offered = !self.uris.is_empty();
         let answered = if req.selection != a.selection || req.owner != self.window {
             false
         } else if req.target == a.targets {
             let list = [a.targets, a.uri_list];
             self.conn.change_property32(PropMode::REPLACE, req.requestor, property, AtomEnum::ATOM, &list)?;
             true
-        } else if req.target == a.uri_list {
+        } else if req.target == a.uri_list && offered {
             debug!(requestor = req.requestor, "the target reads the dragged list");
             self.conn.change_property8(PropMode::REPLACE, req.requestor, property, a.uri_list, &self.uris)?;
             true
@@ -700,6 +936,10 @@ mod tests {
         assert_eq!(x.release(t0), Release::Leave(None));
         x.pointer(Some(A), 5, 6, t0, &mut out);
         x.status(A.window, false, t0, &mut out);
+        // Asked once more first, then left if it still refuses.
+        assert_eq!(x.release(t0), Release::Ask(Out::Position(A, 5, 6)));
+        assert_eq!(x.release(t0), Release::Wait);
+        x.status(A.window, false, t0, &mut out);
         assert_eq!(x.release(t0), Release::Leave(Some(A)));
         // A target that never answers: left once it had its time.
         let mut x = Xdnd::default();
@@ -720,6 +960,42 @@ mod tests {
     }
 
     #[test]
+    fn a_refusing_target_is_asked_again_while_the_pointer_is_still() {
+        let t0 = Instant::now();
+        let mut x = Xdnd::default();
+        let mut out = Vec::new();
+        x.pointer(Some(A), 1, 1, t0, &mut out);
+        x.status(A.window, false, t0, &mut out);
+        out.clear();
+        // Too soon: nothing.
+        x.pointer(Some(A), 1, 1, t0 + ASK_AGAIN / 2, &mut out);
+        assert!(out.is_empty());
+        x.pointer(Some(A), 1, 1, t0 + ASK_AGAIN, &mut out);
+        assert_eq!(out, vec![Out::Position(A, 1, 1)]);
+        out.clear();
+        // Not again before the answer.
+        x.pointer(Some(A), 1, 1, t0 + ASK_AGAIN * 3, &mut out);
+        assert!(out.is_empty());
+        // Now it takes them: dropped at the release, and no more asking.
+        x.status(A.window, true, t0 + ASK_AGAIN * 3, &mut out);
+        x.pointer(Some(A), 1, 1, t0 + ASK_AGAIN * 10, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(x.release(t0 + ASK_AGAIN * 10), Release::Drop(A));
+    }
+
+    #[test]
+    fn a_target_taking_the_files_only_at_the_release_gets_them() {
+        let t0 = Instant::now();
+        let mut x = Xdnd::default();
+        let mut out = Vec::new();
+        x.pointer(Some(A), 5, 6, t0, &mut out);
+        x.status(A.window, false, t0, &mut out);
+        assert_eq!(x.release(t0), Release::Ask(Out::Position(A, 5, 6)));
+        x.status(A.window, true, t0, &mut out);
+        assert_eq!(x.release(t0), Release::Drop(A));
+    }
+
+    #[test]
     fn esc_leaves_the_target() {
         let t0 = Instant::now();
         let mut x = Xdnd::default();
@@ -728,6 +1004,36 @@ mod tests {
         x.pointer(Some(A), 1, 1, t0, &mut out);
         assert_eq!(x.cancel(), Some(Out::Leave(A)));
         assert_eq!(x.cancel(), None);
+    }
+
+    #[test]
+    fn the_selection_taken_ahead_waits_for_files_while_the_button_is_held() {
+        let go = || Slot::Go(Items::Mounted(vec![PathBuf::from("/a")]), Some(7), Box::new(|_| {}));
+        // Held, nothing yet: waits, still armed.
+        let mut slot = Slot::Armed;
+        assert!(matches!(slot.next(true), Next::Wait));
+        assert!(matches!(slot, Slot::Armed));
+        // Released without files: let go, and closed (a later drag starts afresh).
+        assert!(matches!(slot.next(false), Next::Stop));
+        assert!(matches!(slot, Slot::Closed));
+        assert!(matches!(slot.next(true), Next::Stop));
+        // Files: dragged, also when the button was released meanwhile (the
+        // drag sees the release itself and ends).
+        for held in [true, false] {
+            let mut slot = go();
+            match slot.next(held) {
+                Next::Drag(items, own, _) => {
+                    assert_eq!(items.paths(), [PathBuf::from("/a")]);
+                    assert_eq!(own, Some(7));
+                }
+                _ => panic!("files not dragged"),
+            }
+            assert!(matches!(slot, Slot::Closed));
+        }
+        // Disarmed (no files, or back inside the window): let go.
+        let mut slot = Slot::Disarm;
+        assert!(matches!(slot.next(true), Next::Stop));
+        assert!(matches!(slot, Slot::Closed));
     }
 
     #[test]
