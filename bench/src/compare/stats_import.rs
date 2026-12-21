@@ -20,6 +20,7 @@
 //! session cut before its summary has these computed from the intervals (noted).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -42,18 +43,89 @@ pub struct Session {
     pub width: Option<u64>,
     pub height: Option<u64>,
     pub interval_ms: Option<u64>,
-    pub intervals: Vec<Value>,
+    pub intervals: Vec<Interval>,
     pub summary: Option<Value>,
     pub files: Vec<String>,
     parts: BTreeSet<u64>,
+}
+
+/// The fields of an interval line that [`Session::metrics`] reads. An interval is
+/// kept as these numbers only: a part of 50 MB is about 75 000 lines, and kept
+/// whole as JSON values the lines took ten times the file's size in memory.
+const FIELDS: &[&[&str]] = &[
+    &["t_ms"],
+    &["frames_sent"],
+    &["frames_shown"],
+    &["frames_captured"],
+    &["frames_skipped"],
+    &["frames_received"],
+    &["frames_dropped_slot"],
+    &["keyframes"],
+    &["keyframe_requests"],
+    &["cpu_ms"],
+    &["rss_mb"],
+    &["threads"],
+    &["kbps_sent"],
+    &["kbps_received"],
+    &["send_blocked_ms"],
+    &["abr_target_kbps"],
+    &["fec_ratio"],
+    &["decode_queue_wait_ms"],
+    &["freezes"],
+    &["freeze_ms"],
+    &["rtt_ms"],
+    &["quic", "rtt_ms"],
+    &["quic", "lost_packets"],
+    &["quic", "congestion_events"],
+    &["capture_ms", "p50"],
+    &["capture_ms", "p95"],
+    &["encode_ms", "p50"],
+    &["encode_ms", "p95"],
+    &["feedback", "latency_p50_ms"],
+    &["feedback", "frames_lost"],
+    &["feedback", "shards_lost"],
+    &["latency_ms", "p50"],
+    &["latency_ms", "p95"],
+    &["latency_ms", "max"],
+    &["transit_ms", "p50"],
+    &["decode_ms", "p50"],
+    &["decode_ms", "p95"],
+    &["render_ms", "p50"],
+    &["render_ms", "p95"],
+    &["fec", "shards_lost"],
+    &["fec", "frames_rebuilt"],
+    &["fec", "frames_lost"],
+];
+
+/// One interval line: the numbers of [`FIELDS`] in that order, NaN for `null` or missing.
+#[derive(Debug, Clone)]
+pub struct Interval(Box<[f64]>);
+
+impl Interval {
+    fn from_line(v: &Value) -> Self {
+        Self(FIELDS.iter().map(|path| num(v, path).unwrap_or(f64::NAN)).collect())
+    }
+
+    /// The value at `path`, one of [`FIELDS`].
+    pub fn get(&self, path: &[&str]) -> Option<f64> {
+        self.at(field(path))
+    }
+
+    fn at(&self, i: usize) -> Option<f64> {
+        Some(self.0[i]).filter(|x| x.is_finite())
+    }
+}
+
+fn field(path: &[&str]) -> usize {
+    FIELDS.iter().position(|f| *f == path).unwrap_or_else(|| panic!("{path:?} is not in FIELDS"))
 }
 
 fn str_of(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
-/// One part of a session's file: part number, header, the other lines, file name.
-type Part = (u64, Value, Vec<Value>, String);
+/// One part of a session's file: part number, header, intervals, summary, file name.
+type Part = (u64, Value, Vec<Interval>, Option<Value>, String);
 
 /// Reads the sessions of the given files and folders (`*.jsonl` below a folder).
 pub fn read_sessions(inputs: &[PathBuf]) -> Result<Vec<Session>> {
@@ -70,17 +142,19 @@ pub fn read_sessions(inputs: &[PathBuf]) -> Result<Vec<Session>> {
     // (side, session) -> parts
     let mut groups: BTreeMap<(String, String), Vec<Part>> = BTreeMap::new();
     for f in &files {
-        let text = std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?;
+        let file = std::fs::File::open(f).with_context(|| format!("reading {}", f.display()))?;
         let name = f.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
-        let mut current: Option<(Value, Vec<Value>)> = None;
-        let mut flush = |cur: Option<(Value, Vec<Value>)>| {
-            if let Some((h, lines)) = cur {
+        let mut current: Option<(Value, Vec<Interval>, Option<Value>)> = None;
+        let mut flush = |cur: Option<(Value, Vec<Interval>, Option<Value>)>| {
+            if let Some((h, intervals, summary)) = cur {
                 let key = (str_of(&h, "side"), str_of(&h, "session"));
                 let part = h.get("part").and_then(Value::as_u64).unwrap_or(1);
-                groups.entry(key).or_default().push((part, h, lines, name.clone()));
+                groups.entry(key).or_default().push((part, h, intervals, summary, name.clone()));
             }
         };
-        for (i, line) in text.lines().enumerate() {
+        // Line by line: a rotated part is 50 MB.
+        for (i, line) in std::io::BufReader::new(file).lines().enumerate() {
+            let line = line.with_context(|| format!("reading {}", f.display()))?;
             let line = line.trim();
             if line.is_empty() {
                 continue;
@@ -97,10 +171,11 @@ pub fn read_sessions(inputs: &[PathBuf]) -> Result<Vec<Session>> {
                         bail!("{} line {}: side must be agent or viewer", f.display(), i + 1);
                     }
                     flush(current.take());
-                    current = Some((v, Vec::new()));
+                    current = Some((v, Vec::new(), None));
                 }
-                Some("interval") | Some("summary") => match current.as_mut() {
-                    Some((_, lines)) => lines.push(v),
+                Some(kind @ ("interval" | "summary")) => match current.as_mut() {
+                    Some((_, intervals, _)) if kind == "interval" => intervals.push(Interval::from_line(&v)),
+                    Some((_, _, summary)) => *summary = Some(v),
                     None => bail!("{} line {}: a line before the header", f.display(), i + 1),
                 },
                 // Unknown line types (a later schema addition) are skipped.
@@ -113,7 +188,7 @@ pub fn read_sessions(inputs: &[PathBuf]) -> Result<Vec<Session>> {
     for ((side, session), mut parts) in groups {
         parts.sort_by_key(|p| p.0);
         let mut s = Session { side, session, ..Default::default() };
-        for (part, h, lines, file) in parts {
+        for (part, h, intervals, summary, file) in parts {
             if s.parts.is_empty() {
                 s.os = str_of(&h, "os");
                 s.path = str_of(&h, "path");
@@ -127,12 +202,9 @@ pub fn read_sessions(inputs: &[PathBuf]) -> Result<Vec<Session>> {
             if !s.files.contains(&file) {
                 s.files.push(file);
             }
-            for l in lines {
-                if l.get("type").and_then(Value::as_str) == Some("summary") {
-                    s.summary = Some(l);
-                } else {
-                    s.intervals.push(l);
-                }
+            s.intervals.extend(intervals);
+            if summary.is_some() {
+                s.summary = summary;
             }
         }
         out.push(s);
@@ -167,22 +239,25 @@ pub type SessionMetric = (&'static str, Better, Gate, f64);
 impl Session {
     /// The intervals that medians are taken over: without the first one when
     /// there are others.
-    fn steady(&self) -> &[Value] {
+    fn steady(&self) -> &[Interval] {
         &self.intervals[usize::from(self.intervals.len() > 1)..]
     }
 
     fn med(&self, path: &[&str]) -> Option<f64> {
-        let v: Vec<f64> = self.steady().iter().filter_map(|l| num(l, path)).collect();
+        let i = field(path);
+        let v: Vec<f64> = self.steady().iter().filter_map(|l| l.at(i)).collect();
         (!v.is_empty()).then(|| median(&v))
     }
 
     fn sum(&self, path: &[&str]) -> Option<f64> {
-        let v: Vec<f64> = self.intervals.iter().filter_map(|l| num(l, path)).collect();
+        let i = field(path);
+        let v: Vec<f64> = self.intervals.iter().filter_map(|l| l.at(i)).collect();
         (!v.is_empty()).then(|| v.iter().sum())
     }
 
     fn max(&self, path: &[&str]) -> Option<f64> {
-        self.intervals.iter().filter_map(|l| num(l, path)).reduce(f64::max)
+        let i = field(path);
+        self.intervals.iter().filter_map(|l| l.at(i)).reduce(f64::max)
     }
 
     fn summary(&self, path: &[&str]) -> Option<f64> {
@@ -193,7 +268,7 @@ impl Session {
     pub fn seconds(&self) -> Option<f64> {
         self.summary(&["seconds"])
             .or_else(|| {
-                self.intervals.iter().filter_map(|l| num(l, &["t_ms"])).reduce(f64::max).map(|t| t / 1000.0)
+                self.intervals.iter().filter_map(|l| l.get(&["t_ms"])).reduce(f64::max).map(|t| t / 1000.0)
             })
             .filter(|s| *s > 0.0)
     }
@@ -280,6 +355,13 @@ impl Session {
         m
     }
 
+    /// Parts below the last one that were not in the input (the oldest go first
+    /// when a folder holds more than 20 statistics files).
+    pub fn missing_parts(&self) -> Vec<u64> {
+        let last = self.parts.last().copied().unwrap_or(0);
+        (1..last).filter(|p| !self.parts.contains(p)).collect()
+    }
+
     pub fn bench_id(&self) -> &'static str {
         if self.side == "agent" { "B-STATS-AGENT" } else { "B-STATS-VIEWER" }
     }
@@ -319,6 +401,14 @@ pub fn import(
             }
             if s.intervals.is_empty() {
                 notes.push(format!("session {}: no interval line", s.session));
+            }
+            let missing = s.missing_parts();
+            if !missing.is_empty() {
+                notes.push(format!(
+                    "session {}: part(s) {} missing (deleted when more than 20 files were kept?): the counts and medians of the intervals cover the parts read only",
+                    s.session,
+                    missing.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
+                ));
             }
             for (name, spec) in s.metrics() {
                 values.entry(name).or_insert((spec, Vec::new())).1.push(spec.3);
@@ -527,6 +617,21 @@ mod tests {
         assert_eq!(doc["results"][0]["case"], "chrome-lan");
         assert_eq!(doc["results"][0]["params"]["resolution"][0], "?");
         assert!(doc["results"][0]["notes"][0].as_str().unwrap().contains("no summary line"));
+        assert_eq!(doc["results"][0]["notes"].as_array().unwrap().len(), 1, "{}", doc["results"][0]["notes"]);
+
+        // Only the last parts left (the first deleted by the 20-file limit): one
+        // session from part 2 on, with a note.
+        let only = dir.join("only-later-parts");
+        std::fs::create_dir_all(&only).unwrap();
+        let p3 = format!("{}\n{}\n", h(3), i(4000, 40, "9"));
+        std::fs::write(only.join("viewer-x-s1.2.jsonl"), format!("{}\n{}\n", h(2), i(3000, 30, "7"))).unwrap();
+        std::fs::write(only.join("viewer-x-s1.4.jsonl"), p3.replace(r#""part":3"#, r#""part":4"#)).unwrap();
+        let later = read_sessions(std::slice::from_ref(&only)).unwrap();
+        assert_eq!((later.len(), later[0].intervals.len()), (1, 2));
+        assert_eq!(later[0].missing_parts(), vec![1, 3]);
+        let doc = import(&later, "B", 1, None, &BTreeMap::new()).unwrap();
+        let notes = doc["results"][0]["notes"].to_string();
+        assert!(notes.contains("part(s) 1, 3 missing"), "{notes}");
 
         // A wrong schema or a line before the header is an error.
         std::fs::write(dir.join("bad.jsonl"), h(1).replace("nuvira-stats/1", "nuvira-stats/9")).unwrap();

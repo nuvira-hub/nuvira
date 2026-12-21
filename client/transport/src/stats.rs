@@ -1220,6 +1220,111 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An agent's interval as the real one (docs/48), about 700 bytes, numbered by `frames_sent`.
+    struct AgentLike {
+        n: u64,
+    }
+
+    impl Source for AgentLike {
+        fn header(&mut self, o: &mut Obj<'_>) {
+            o.str("encoder", "openh264").str("plan", "Software").u64("width", 1920).u64("height", 1080);
+            o.u64("fps_max", 60);
+        }
+
+        fn interval(&mut self, o: &mut Obj<'_>, _dt: Duration) {
+            self.n += 1;
+            let ms = |o: &mut Obj<'_>| {
+                o.f64("p50", 1.093).f64("p95", 1.514).f64("max", 1.514);
+            };
+            o.u64("frames_captured", 59).u64("frames_sent", self.n).u64("frames_skipped", 1);
+            o.u64("keyframes", 0).u64("keyframe_requests", 0).obj("capture_ms", ms).obj("encode_ms", ms);
+            o.f64("send_blocked_ms", 0.418).u64("bytes_sent", 74483).u64("kbps_sent", 597);
+            o.u64("abr_target_kbps", 4000).null("fec_ratio").obj("feedback", |f| {
+                f.u64("reports", 4).u64("latency_p50_ms", 11).u64("latency_min_ms", 10);
+                f.u64("transit_p50_ms", 0).null("frames_lost").null("shards_lost");
+            });
+            o.obj("quic", |q| {
+                q.f64("rtt_ms", 0.306).u64("cwnd", 943821).u64("sent_packets", 85).u64("lost_packets", 0);
+                q.u64("congestion_events", 0).u64("udp_tx_bytes", 79306);
+            });
+        }
+
+        fn summary(&mut self, o: &mut Obj<'_>, seconds: f64) {
+            o.u64("frames", self.n).f64("fps", self.n as f64 / seconds.max(0.001)).null("latency_ms");
+            o.u64("kbps", 597);
+        }
+    }
+
+    /// The real writer at the real limit: more than 100 MB of agent lines, written as
+    /// fast as the thread can (interval 0), so the session runs into a third part.
+    /// Checks that every part ends below 50 MB but within one line of it, starts with
+    /// the header and its `part`, and that no line is split, lost or repeated.
+    /// `NUVIRA_STATS_ROTATION_KEEP=<folder>`: the files are left there (for
+    /// `nuvira-bench import-stats`). Writes ~110 MB to the temp folder:
+    /// `cargo test --release -p nuvira-transport rotation_at_50_mb -- --ignored`.
+    #[test]
+    #[ignore]
+    fn rotation_at_50_mb() {
+        let keep = std::env::var_os("NUVIRA_STATS_ROTATION_KEEP").map(PathBuf::from);
+        let dir = keep.clone().unwrap_or_else(|| temp_dir("rotate50"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut w = Writer {
+            config: Config { dir: dir.clone(), interval: Duration::ZERO },
+            side: "agent",
+            session: "rot50".into(),
+            path: "relay".into(),
+            source: Box::new(AgentLike { n: 0 }),
+            header_fields: None,
+            process: ProcessSampler::default(),
+            rotate_bytes: ROTATE_BYTES,
+            keep: KEEP_FILES,
+        };
+        let t = std::thread::spawn(move || w.go(&rx, 1_794_960_000));
+        let stem = "agent-20261118-000000-rot50";
+        let third = dir.join(format!("{stem}.3.jsonl"));
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while !third.metadata().is_ok_and(|m| m.len() > 1 << 20) {
+            assert!(Instant::now() < deadline, "no third part in 10 minutes");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        tx.send(None).unwrap();
+        t.join().unwrap();
+        let mut next_frame = 1;
+        for part in 1..=3u32 {
+            let name = Output::name(stem, part);
+            let text = std::fs::read_to_string(dir.join(&name)).unwrap();
+            assert!(text.ends_with('\n'), "{name}: last line not ended");
+            let size = text.len() as u64;
+            assert!(size <= ROTATE_BYTES, "{name}: {size} bytes");
+            let lines: Vec<&str> = text.lines().collect();
+            assert!(lines[0].starts_with(r#"{"type":"header","schema":"nuvira-stats/1","side":"agent","#), "{name}");
+            assert!(lines[0].ends_with(&format!(r#""fps_max":60,"interval_ms":0,"part":{part}}}"#)), "{}", lines[0]);
+            assert_eq!(lines.iter().filter(|l| l.contains(r#""type":"header""#)).count(), 1, "{name}");
+            for (i, l) in lines.iter().enumerate().skip(1) {
+                assert!(l.starts_with('{') && l.ends_with('}'), "{name} line {}: split: {l}", i + 1);
+                if l.starts_with(r#"{"type":"summary""#) {
+                    assert_eq!((part, i), (3, lines.len() - 1), "the summary is the last line of the last part");
+                    continue;
+                }
+                assert!(l.starts_with(r#"{"type":"interval","t_ms":"#), "{name} line {}: {l}", i + 1);
+                let n = l.split(r#""frames_sent":"#).nth(1).and_then(|r| r.split(',').next()).unwrap();
+                assert_eq!(n.parse::<u64>().unwrap(), next_frame, "{name} line {}: a line lost or repeated", i + 1);
+                next_frame += 1;
+            }
+            if part < 3 {
+                // Closed at the limit: the next line (an interval is never longer than 1 KB) did not fit.
+                assert!(size > ROTATE_BYTES - 1024, "{name}: closed early at {size} bytes");
+            } else {
+                assert!(lines.last().unwrap().starts_with(r#"{"type":"summary""#));
+            }
+        }
+        assert!(!dir.join(format!("{stem}.4.jsonl")).exists());
+        if keep.is_none() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     #[test]
     fn process_sample() {
         let mut p = ProcessSampler::default();

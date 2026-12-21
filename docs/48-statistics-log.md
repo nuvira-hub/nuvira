@@ -200,6 +200,13 @@ nuvira-bench compare --base OUT/A --new OUT/B --markdown compare.md --info-only
   `threads`, `decode_queue_wait_ms`, `fec` of the web client) leaves the metric
   out for that session, never a 0. A session cut before its summary has fps,
   kbps, latency and CPU computed from the intervals, with a note.
+- A session whose first parts are no longer there (the 20-file limit deletes
+  the oldest; the web client keeps its last 20 parts) is still one session,
+  with a note naming the missing parts: the summary covers the whole session,
+  the sums and medians of the intervals only the parts read.
+- Files are read line by line and each interval is kept as the numbers the
+  metrics use: a session of two full 50 MB parts takes about 80 MB of memory
+  (it took about 1 GB when the lines were kept whole).
 
 ## Not done yet
 
@@ -236,5 +243,13 @@ the process sample, the agent's feedback sums, `fec::Receiver::take_rebuilt`. Go
   the project's internal benchmark notes. With the log on, CPU ms per frame of the agent
   changed by -2.8 to +0.4% (within noise), allocations per frame of the agent by -0.07 to +0.01 (none on
   the hot path).
+- **Rotation at 50 MB** (2026-12-21, NUC, Windows 11): `rotation_at_50_mb`
+  (ignored by default: `cargo test --release -p nuvira-transport rotation_at_50_mb -- --ignored`)
+  runs the real writer at the real limit with agent lines as fast as it can
+  (about 110 MB in 8 s): parts 1 and 2 closed 592 and 448 bytes below 50 MiB,
+  each part starts with the header and its `part`, no line split, lost or
+  repeated, the summary last in part 3; `nuvira-bench import-stats` reads the
+  three files as one session (173 111 intervals). A real agent or viewer
+  session long enough to fill 50 MB (hours) was not run.
 - **macOS: NOT TRIED** (no Mac available). The macOS process sample (`getrusage`,
   `proc_pidinfo`) was only type-checked for aarch64-apple-darwin.
