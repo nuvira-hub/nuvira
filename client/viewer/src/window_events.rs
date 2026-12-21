@@ -158,6 +158,12 @@ impl App {
                 {
                     let size = window.inner_size();
                     let inside = crate::drag_out::inside(position.x, position.y, size.width, size.height);
+                    // Near the edge: the drag's selection taken ahead (Linux, Wayland).
+                    let ahead =
+                        self.drag_out.ahead(position.x, position.y, size.width, size.height, window.scale_factor());
+                    if let Some(ahead) = ahead {
+                        self.drag_ahead(ahead);
+                    }
                     if let Some(id) = self.drag_out.moved(inside) {
                         tracing::debug!(id, "pointer out of the window with the button held: asking what is dragged");
                         self.send_control(nuvira_proto::v1::control_message::Msg::DragOut(
@@ -195,8 +201,10 @@ impl App {
                     winit::event::MouseButton::Forward => Button::Forward,
                     winit::event::MouseButton::Other(_) => return,
                 };
-                if button == Button::Left {
-                    self.drag_out.button(state == ElementState::Pressed);
+                if button == Button::Left
+                    && let Some(ahead) = self.drag_out.button(state == ElementState::Pressed)
+                {
+                    self.drag_ahead(ahead);
                 }
                 self.send(Event::MouseButton(MouseButton {
                     button: button as i32,
@@ -220,6 +228,16 @@ impl App {
                 self.key_to_remote(code, event.state == ElementState::Pressed, event.repeat);
             }
             _ => {}
+        }
+    }
+
+    /// The drag's selection taken ahead, or let go (Linux: see `drag_out`).
+    fn drag_ahead(&mut self, ahead: crate::drag_out::Ahead) {
+        tracing::debug!(?ahead, "drag selection ahead");
+        #[cfg(target_os = "linux")]
+        match ahead {
+            crate::drag_out::Ahead::Take => self.drag_out.source.arm(),
+            crate::drag_out::Ahead::LetGo => self.drag_out.source.disarm(),
         }
     }
 

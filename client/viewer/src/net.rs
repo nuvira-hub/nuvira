@@ -51,6 +51,9 @@ pub enum NetEvent {
     /// The answer to a drag out of the picture (A15 b): the files dragged there,
     /// to drag on here, or none.
     DragOut { id: u32, files: Option<nuvira_clipboard::RemoteFiles> },
+    /// Whether a drag out of the picture is asked of the agent now (it does
+    /// them, files go through the clipboard and the session allows it).
+    DragOutOffered(bool),
     Connected {
         agent: String,
         /// Direct path; otherwise through the server's relay.

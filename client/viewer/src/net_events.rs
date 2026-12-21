@@ -825,7 +825,18 @@ impl App {
                 }
             }
             NetEvent::DragOut { id, files } => {
-                let Some(files) = files else { return };
+                let Some(files) = files else {
+                    // Nothing dragged there: the selection taken ahead for this press
+                    // goes now, with the button still held. Mutter (GNOME) loses the
+                    // release over a Wayland window while its drag has no target: X11
+                    // would keep the button down until the pointer is back over an X11
+                    // window.
+                    #[cfg(target_os = "linux")]
+                    if self.drag_out.answered(id) {
+                        self.drag_out.source.disarm();
+                    }
+                    return;
+                };
                 if !self.drag_out.answered(id) {
                     tracing::debug!(id, "files dragged there, but the button was released here meanwhile");
                     return;
@@ -860,6 +871,12 @@ impl App {
                 }
                 #[cfg(not(any(windows, target_os = "linux")))]
                 drop(files);
+            }
+            NetEvent::DragOutOffered(on) => {
+                // Taken ahead only by an X11 window on a Wayland desktop (XWayland).
+                let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some();
+                tracing::debug!(on, wayland, "drag out of the picture offered");
+                self.drag_out.set_take_ahead(on && wayland);
             }
             NetEvent::ScreenSize { width, height } => {
                 self.pointer.screen = (width, height);

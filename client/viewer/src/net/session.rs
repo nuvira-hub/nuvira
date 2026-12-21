@@ -429,6 +429,10 @@ async fn run_session(
         let (mic_tx, mut mic_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let mut mic_seq = 0u32;
         let mut files_allowed = true;
+        let drag_out_offered = |clipboard_allowed: bool, files_allowed: bool| {
+            agent_drag && files_by_clipboard && clipboard_allowed && files_allowed
+        };
+        let _ = proxy.send_event(NetEvent::DragOutOffered(drag_out_offered(clipboard_allowed, files_allowed)));
         loop {
             tokio::select! {
                 _ = ping.tick() => {
@@ -451,7 +455,7 @@ async fn run_session(
                     // A drag out of the picture: asked only of agents that do it,
                     // while files go through the clipboard.
                     if let Msg::DragOut(d) = &msg
-                        && !(agent_drag && files_by_clipboard && clipboard_allowed && files_allowed)
+                        && !drag_out_offered(clipboard_allowed, files_allowed)
                     {
                         debug!(id = d.id, agent_drag, files_by_clipboard, "drag out of the picture not asked");
                         continue;
@@ -634,6 +638,7 @@ async fn run_session(
                         info!(?p, "permissions of the session");
                         clipboard_allowed = p.clipboard;
                         files_allowed = p.files;
+                        let _ = proxy.send_event(NetEvent::DragOutOffered(drag_out_offered(clipboard_allowed, files_allowed)));
                         if !(p.clipboard && p.files) {
                             sharing.forget();
                             // The agent's files leave this clipboard: a paste would only fail.

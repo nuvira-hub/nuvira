@@ -53,6 +53,13 @@ pub fn probe() -> Result<Vec<PathBuf>> {
     let uri_list = atom(b"text/uri-list")?;
     let property = atom(b"NUVIRA_DRAGGED")?;
 
+    // An XDND source owns the selection while it drags: without an owner
+    // nothing is dragged, and the answer comes at once rather than after the
+    // whole wait (the viewer may hold its own drag selection until then).
+    if conn.get_selection_owner(selection)?.reply()?.owner == x11rb::NONE {
+        info!("drag probe done: no drag (XdndSelection has no owner)");
+        return Ok(Vec::new());
+    }
     let pointer = conn.query_pointer(root)?.reply()?;
     let (x, y) = (pointer.root_x, pointer.root_y);
     let window = conn.generate_id()?;
