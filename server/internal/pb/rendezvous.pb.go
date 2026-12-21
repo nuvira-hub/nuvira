@@ -1179,7 +1179,8 @@ type Register struct {
 	DeviceName string                 `protobuf:"bytes,2,opt,name=device_name,json=deviceName,proto3" json:"device_name,omitempty"`
 	Os         string                 `protobuf:"bytes,3,opt,name=os,proto3" json:"os,omitempty"`
 	AppVersion string                 `protobuf:"bytes,4,opt,name=app_version,json=appVersion,proto3" json:"app_version,omitempty"`
-	// 1; 2: as an agent it applies Incoming.limits.
+	// 1; 2: as an agent it applies Incoming.limits; 3: as a viewer it knows the
+	// message key "@agent.device_no_answer" (request expired, the agent never answered).
 	ProtocolVersion uint32 `protobuf:"varint,5,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
 	// The device is not reachable: it receives no connection requests (viewer,
 	// app using the address book). Several connections with the same key can
