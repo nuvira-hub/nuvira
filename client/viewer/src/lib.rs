@@ -1002,6 +1002,7 @@ impl App {
         // The dialog blocks its own thread, not the session.
         let proxy = self.proxy.clone();
         let safe_mode = self.restart_safe_mode;
+        let parent = self.window.as_deref().and_then(msgbox::parent_of);
         std::thread::spawn(move || {
             let (normal, safe) = (t("viewer.restart_normal"), t("viewer.restart_safe_mode"));
             let cancel = t("viewer.cancel");
@@ -1010,7 +1011,8 @@ impl App {
                 false => rfd::MessageButtons::YesNo,
             };
             // A box that could not be shown answers Cancel: no restart.
-            let answer = msgbox::show(rfd::MessageLevel::Warning, t("viewer.restart_title"), text, buttons);
+            let answer =
+                msgbox::show(parent, rfd::MessageLevel::Warning, t("viewer.restart_title"), text, buttons);
             let action = match answer {
                 rfd::MessageDialogResult::Yes => Some(toolbar::Action::RestartConfirmed),
                 rfd::MessageDialogResult::Custom(c) if c == normal => Some(toolbar::Action::RestartConfirmed),
@@ -1044,9 +1046,10 @@ impl App {
         // The dialog blocks its own thread, not the window (as the restart's).
         let proxy = self.proxy.clone();
         let title = tf("viewer.closed_title", &[("agent", &self.shown())]);
+        let parent = self.window.as_deref().and_then(msgbox::parent_of);
         std::thread::spawn(move || {
             let level = if information { rfd::MessageLevel::Info } else { rfd::MessageLevel::Warning };
-            let _ = msgbox::show(level, title, message, rfd::MessageButtons::Ok);
+            let _ = msgbox::show(parent, level, title, message, rfd::MessageButtons::Ok);
             let _ = proxy.send_event(NetEvent::ClosedDialogAnswered);
         });
     }
@@ -1131,9 +1134,15 @@ impl App {
         };
         let text = tf("viewer.handover_confirm", &[("name", &name)]);
         let proxy = self.proxy.clone();
+        let parent = self.window.as_deref().and_then(msgbox::parent_of);
         std::thread::spawn(move || {
-            let answer =
-                msgbox::show(rfd::MessageLevel::Info, t("viewer.handover_title"), text, rfd::MessageButtons::OkCancel);
+            let answer = msgbox::show(
+                parent,
+                rfd::MessageLevel::Info,
+                t("viewer.handover_title"),
+                text,
+                rfd::MessageButtons::OkCancel,
+            );
             if answer == rfd::MessageDialogResult::Ok {
                 let _ = proxy.send_event(NetEvent::Toolbar(toolbar::Action::HandOverConfirmed(id)));
             }
