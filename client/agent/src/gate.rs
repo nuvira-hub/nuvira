@@ -233,8 +233,17 @@ impl Gate<'_> {
             Some(local) if !local.verified => "",
             _ => self.request.viewer_id.as_str(),
         };
+        // The viewer's account on the server (Pro), as the server checked it.
+        let account = self.request.viewer_account.as_str();
+        // The console's list of the server (A1) on the local network: the server
+        // refuses the sessions it routes itself, before they get here.
+        if self.local.is_some() && !crate::lan::console_allows(ctx, listed) {
+            info!(viewer, "not among those the server's console allows to connect");
+            set("not_allowed");
+            return Err(NOT_ALLOWED.into());
+        }
         // Who may connect, also with the temporary password when the rules say so.
-        let attended_allowed = rules.as_ref().map_or(true, |r| r.allows(listed, true));
+        let attended_allowed = rules.as_ref().map_or(true, |r| r.allows(listed, account, true));
         if (!auth.handover.is_empty() || !auth.support_ticket.is_empty()) && !attended_allowed {
             info!(viewer, "this computer is not among those allowed to connect");
             set("not_allowed");
@@ -291,7 +300,7 @@ impl Gate<'_> {
                 set("not_allowed");
                 return Err("@agent.access_rules_invalid".into());
             };
-            if !rules.allows(listed, false) {
+            if !rules.allows(listed, account, false) {
                 info!(viewer, "this computer is not among those allowed to connect");
                 set("not_allowed");
                 return Err(NOT_ALLOWED.into());
@@ -429,7 +438,9 @@ impl Gate<'_> {
             Some(local) if !local.verified => "",
             _ => self.request.viewer_id.as_str(),
         };
-        if !rules.as_ref().map_or(!unattended, |r| r.allows(listed, !unattended)) {
+        let account = self.request.viewer_account.as_str();
+        let console = self.local.is_none() || crate::lan::console_allows(ctx, listed);
+        if !console || !rules.as_ref().map_or(!unattended, |r| r.allows(listed, account, !unattended)) {
             info!(viewer = self.request.viewer_id, "this computer is not among those allowed to connect");
             set("not_allowed");
             return Some(Err(NOT_ALLOWED.into()));
@@ -623,6 +634,7 @@ pub(crate) mod gate_characterisation {
             handover: Mutex::new(None),
             resume: Default::default(),
             policy: Default::default(),
+            console_access: Mutex::new(None),
             support_ticket: Mutex::new(None),
             support_request: Mutex::new(None),
             allow_privacy: AtomicBool::new(true),
@@ -660,7 +672,13 @@ pub(crate) mod gate_characterisation {
     }
 
     fn request(viewer: &str, join: bool) -> Request {
-        Request { viewer_id: viewer.into(), viewer_name: "Tech".into(), limits: Policy::default(), join }
+        Request {
+            viewer_id: viewer.into(),
+            viewer_name: "Tech".into(),
+            limits: Policy::default(),
+            join,
+            viewer_account: String::new(),
+        }
     }
 
     fn password(p: &str) -> Auth {
@@ -942,6 +960,66 @@ pub(crate) mod gate_characterisation {
         // An empty viewer ID is never on the list.
         let v = authorize(&f.ctx, &request("", false), &password(PERMANENT)).await;
         assert_eq!(v.result, Err(NOT_ALLOWED.into()));
+    }
+
+    /// A1: the device's own list names accounts of the server; the server vouches
+    /// for the viewer's account (Incoming.viewer_account). On the local network
+    /// there is no account: only IDs count there.
+    #[tokio::test]
+    async fn allow_list_with_accounts() {
+        let rules = r#"{"allow":[{"id":"","account":"Mario"}],"allow_attended":true}"#;
+        let f = fixture("allow-account", true, false, Some(rules));
+        let signed_in = |account: &str| Request { viewer_account: account.into(), ..request(VIEWER, false) };
+        assert_eq!(authorize(&f.ctx, &signed_in("mario"), &password(PERMANENT)).await.result, Ok(()));
+        assert_eq!(authorize(&f.ctx, &signed_in("mario"), &password(TEMPORARY)).await.result, Ok(()));
+        for other in [signed_in("anna"), signed_in(""), request(VIEWER, false)] {
+            let v = authorize(&f.ctx, &other, &password(PERMANENT)).await;
+            assert_eq!(
+                (v.result, v.access),
+                (Err(NOT_ALLOWED.into()), "not_allowed"),
+                "{:?}",
+                other.viewer_account
+            );
+        }
+        // Direct on the local network: the account is never known there.
+        let access = std::sync::Mutex::new("");
+        let lan = lan_gate(&f.ctx, &signed_in(""), &access, VIEWER_KEY, true);
+        assert_eq!(lan.authorize(&password(PERMANENT), None).await, Err(NOT_ALLOWED.into()));
+    }
+
+    /// A1: the console's list of the server (ConsoleAccess) holds for direct
+    /// connections on the local network, before any password: only a viewer whose
+    /// ID the server vouched for and that the list names. Through the server it is
+    /// not checked here (the server refused the others before).
+    #[tokio::test]
+    async fn console_list_on_the_local_network() {
+        let f = fixture("console-lan", true, false, None);
+        let listed = request("999 888 777", false);
+        *f.ctx.console_access.lock().unwrap() =
+            Some(nuvira_proto::v1::ConsoleAccess { on: true, viewer_ids: vec!["999888777".into()] });
+        let lan = |req, verified| {
+            let access = std::sync::Mutex::new("");
+            async move {
+                let g = lan_gate(&f.ctx, req, &access, VIEWER_KEY, verified);
+                let r = g.authorize(&password(PERMANENT), None).await;
+                drop(g);
+                (r, *access.lock().unwrap())
+            }
+        };
+        assert_eq!(lan(&listed, true).await, (Ok(()), "permanent"));
+        // The same ID claimed with another key (not vouched for): refused before the password.
+        assert_eq!(lan(&listed, false).await, (Err(NOT_ALLOWED.into()), "not_allowed"));
+        let other = request(VIEWER, false);
+        assert_eq!(lan(&other, true).await, (Err(NOT_ALLOWED.into()), "not_allowed"));
+        // Through the server: the server's check counts.
+        assert_eq!(authorize(&f.ctx, &other, &password(PERMANENT)).await.result, Ok(()));
+        // A list with no device ID (accounts only): nobody directly.
+        *f.ctx.console_access.lock().unwrap() =
+            Some(nuvira_proto::v1::ConsoleAccess { on: true, viewer_ids: vec![] });
+        assert_eq!(lan(&listed, true).await, (Err(NOT_ALLOWED.into()), "not_allowed"));
+        // No list: as before.
+        *f.ctx.console_access.lock().unwrap() = None;
+        assert_eq!(lan(&other, true).await, (Ok(()), "permanent"));
     }
 
     #[tokio::test]

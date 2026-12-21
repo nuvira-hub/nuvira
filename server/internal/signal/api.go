@@ -131,6 +131,21 @@ func (s *Server) Presence(books *pb.Books) {
 	}
 }
 
+// SendConsoleAccess sends a device the change of who may connect to it by the
+// modules' lists (nil: no list), on its own signalling connection.
+func (s *Server) SendConsoleAccess(deviceID string, access *pb.ConsoleAccess) bool {
+	s.mu.Lock()
+	c := s.online[deviceID]
+	s.mu.Unlock()
+	if c == nil || c.apiOnly {
+		return false
+	}
+	if access == nil {
+		access = &pb.ConsoleAccess{}
+	}
+	return c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_ConsoleAccess{ConsoleAccess: access}}) == nil
+}
+
 // BroadcastPolicy sends the new rules to every device connected.
 func (s *Server) BroadcastPolicy(policy *pb.Policy) {
 	s.mu.Lock()

@@ -59,6 +59,55 @@ fn policy_file(server: &str) -> String {
     format!("policy-{server}.bin")
 }
 
+/// The console's lists of who may connect (A1), kept like the rules.
+fn console_access_file(server: &str) -> String {
+    format!("console-access-{server}.bin")
+}
+
+/// Who may connect by the console's lists of the server (`None` or "on" false: no
+/// list), as the server sent it at the registration or later: applied to direct
+/// connections on the local network ([`Gate`]) and kept for when the server cannot
+/// be reached ([`restore`]). A server that sends none (an open server, a Pro
+/// server without a list for this computer) removes the one kept.
+pub(crate) fn set_console_access(ctx: &SessionContext, access: Option<nuvira_proto::v1::ConsoleAccess>) {
+    let access = access.filter(|a| a.on);
+    match &access {
+        Some(a) => info!(viewers = a.viewer_ids.len(), "the console's list of who may connect applies here"),
+        None => {
+            if ctx.console_access.lock().expect("console access").is_some() {
+                info!("the console's list of who may connect no longer applies here");
+            }
+        }
+    }
+    if let Some(server) = ctx.lan_id.lock().expect("lan id").as_ref().map(|l| l.server.clone()) {
+        let path = ctx.access_dir.join(console_access_file(&server));
+        let kept = match &access {
+            Some(a) => std::fs::write(&path, a.encode_to_vec()),
+            None => match std::fs::remove_file(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            },
+        };
+        if let Err(e) = kept {
+            warn!("the console's list of who may connect not kept: {e}");
+        }
+    }
+    *ctx.console_access.lock().expect("console access") = access;
+}
+
+/// Whether the console's list (A1) lets the viewer of a direct connection in:
+/// `listed` is its ID when its key is the one the server vouched for, else empty.
+pub(crate) fn console_allows(ctx: &SessionContext, listed: &str) -> bool {
+    match ctx.console_access.lock().expect("console access").as_ref() {
+        None => true,
+        Some(a) => !listed.is_empty() && a.viewer_ids.iter().any(|id| same_id(id, listed)),
+    }
+}
+
+fn same_id(a: &str, b: &str) -> bool {
+    a.chars().filter(char::is_ascii_digit).eq(b.chars().filter(char::is_ascii_digit))
+}
+
 /// At start, before any registration: the ID and the rules kept for this server
 /// (`fingerprint`, when it is known), so that the computer is announced and
 /// reachable on the local network also when the server cannot be reached.
@@ -79,6 +128,20 @@ pub(crate) fn restore(ctx: &SessionContext, fingerprint: Option<&[u8]>) {
                 crate::policy::set_policy(ctx, policy);
             }
             Err(e) => warn!("kept rules not read: {e}"),
+        }
+    }
+    if let Ok(bytes) = std::fs::read(ctx.access_dir.join(console_access_file(&tag))) {
+        match nuvira_proto::v1::ConsoleAccess::decode(bytes.as_slice()) {
+            Ok(access) => {
+                info!("the console's list of who may connect as last known (the server was not reached yet)");
+                *ctx.console_access.lock().expect("console access") = Some(access).filter(|a| a.on);
+            }
+            // Unreadable: nobody on the local network rather than everybody.
+            Err(e) => {
+                warn!("kept list of who may connect not read: nobody may connect directly: {e}");
+                *ctx.console_access.lock().expect("console access") =
+                    Some(nuvira_proto::v1::ConsoleAccess { on: true, viewer_ids: Vec::new() });
+            }
         }
     }
 }
@@ -638,6 +701,8 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
         viewer_name: viewer_name.clone(),
         limits: Default::default(),
         join: false,
+        // No server here to vouch for an account.
+        viewer_account: String::new(),
     };
     let session_id = format!("lan-{}", nuvira_secret::random_password());
     let local = || LocalReport { viewer_id: viewer_id.clone(), viewer_name: viewer_name.clone(), started };
@@ -1046,5 +1111,42 @@ mod tests {
             assert_eq!(usual_port(&dir), None, "{bad:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A1: the console's list is kept for the server it came from and read back
+    /// at the next start; a server without one removes it; an unreadable one lets
+    /// nobody in directly.
+    #[test]
+    fn the_console_list_is_kept_and_restored() {
+        let fingerprint = [7u8; 32];
+        let f = crate::gate::gate_characterisation::fixture("console-keep", false, false, None);
+        let ctx = &f.ctx;
+        registered(ctx, "123456789", &fingerprint);
+        let list = nuvira_proto::v1::ConsoleAccess { on: true, viewer_ids: vec!["999888777".into()] };
+        set_console_access(ctx, Some(list.clone()));
+        assert!(
+            console_allows(ctx, "999 888 777")
+                && !console_allows(ctx, "111222333")
+                && !console_allows(ctx, "")
+        );
+        // The next start, before the server answers.
+        *ctx.console_access.lock().unwrap() = None;
+        restore(ctx, Some(&fingerprint));
+        assert_eq!(*ctx.console_access.lock().unwrap(), Some(list));
+        // Another server's start does not take it.
+        *ctx.console_access.lock().unwrap() = None;
+        restore(ctx, Some(&[8u8; 32]));
+        assert!(ctx.console_access.lock().unwrap().is_none());
+        // Unreadable: nobody directly.
+        let tag = nuvira_discovery::server_tag(&fingerprint);
+        std::fs::write(ctx.access_dir.join(console_access_file(&tag)), [0xff, 0xff, 0xff]).unwrap();
+        restore(ctx, Some(&fingerprint));
+        assert!(!console_allows(ctx, "999888777"));
+        // "on" false or none from the server: no list, the file removed.
+        set_console_access(ctx, Some(nuvira_proto::v1::ConsoleAccess::default()));
+        assert!(console_allows(ctx, "111222333"));
+        assert!(!ctx.access_dir.join(console_access_file(&tag)).exists());
+        set_console_access(ctx, None);
+        assert!(ctx.console_access.lock().unwrap().is_none());
     }
 }

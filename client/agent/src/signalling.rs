@@ -158,6 +158,7 @@ pub(crate) async fn signal_loop(
     // server cannot be reached, crate::lan) before the rules, which are kept too.
     crate::lan::registered(ctx, &signal.device_id, &signal.server_fingerprint);
     set_policy(ctx, signal.policy);
+    crate::lan::set_console_access(ctx, signal.console_access);
     if let Some(path) = &opts.info_file {
         // In automated tests the viewer reads ID and password from here.
         let password = ctx.password.lock().expect("password").clone();
@@ -284,6 +285,10 @@ pub(crate) async fn signal_loop(
                     ctx.lan_wake.notify_one();
                     None
                 }
+                Some(server_message::Msg::ConsoleAccess(access)) => {
+                    crate::lan::set_console_access(ctx, Some(access));
+                    None
+                }
                 Some(server_message::Msg::ScanNetwork(request)) => {
                     if scanning.as_ref().is_some_and(|s| !s.is_finished()) {
                         Some(client_message::Msg::NetworkScan(nuvira_proto::v1::NetworkScan {
@@ -305,8 +310,12 @@ pub(crate) async fn signal_loop(
                         viewer_name: inc.viewer_name,
                         limits: inc.limits.unwrap_or_default(),
                         join: false,
+                        viewer_account: inc.viewer_account,
                     };
                     info!("connection request from {} ({})", request.viewer_name, request.viewer_id);
+                    if !request.viewer_account.is_empty() {
+                        info!(account = request.viewer_account, "the viewer's account on the server");
+                    }
                     if request.limits != Default::default() {
                         info!(limits = ?request.limits, "limits of this session");
                     }
@@ -936,6 +945,7 @@ mod tests {
             viewer_name: "T".into(),
             limits: Default::default(),
             join,
+            viewer_account: String::new(),
         };
         assert!(joins_nothing(&f.ctx, &request(true)), "ended: nothing to join");
         assert!(!joins_nothing(&f.ctx, &request(false)), "not a join");

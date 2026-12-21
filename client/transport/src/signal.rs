@@ -46,6 +46,9 @@ pub struct Signal {
     /// The device's alias on the server, and why the one it asked for is not it.
     pub alias: String,
     pub alias_error: String,
+    /// Who may connect to this device by the console's lists (NuviraHub Pro, A1),
+    /// as far as the device can check it: `None` without a list.
+    pub console_access: Option<nuvira_proto::v1::ConsoleAccess>,
     /// Server address: it is also the relay address.
     pub server: SocketAddr,
     /// Fingerprint of the server certificate seen in this connection.
@@ -342,9 +345,9 @@ async fn register(
     };
     let signature = identity.sign(&[REGISTER_CONTEXT, &nonce].concat())?;
     tx.send(client_message::Msg::Proof(Proof { signature })).await?;
-    let (device_id, policy, features, alias, alias_error) = match rx.recv().await? {
+    let (device_id, policy, features, alias, alias_error, console_access) = match rx.recv().await? {
         Some(server_message::Msg::Registered(r)) => {
-            (r.device_id, r.policy.unwrap_or_default(), r.features, r.alias, r.alias_error)
+            (r.device_id, r.policy.unwrap_or_default(), r.features, r.alias, r.alias_error, r.console_access)
         }
         Some(server_message::Msg::Error(e)) => bail!("the server refuses the registration: {}", e.message),
         other => bail!("unexpected answer to the registration: {other:?}"),
@@ -355,6 +358,7 @@ async fn register(
         features,
         alias,
         alias_error,
+        console_access,
         server,
         server_fingerprint,
         transport,

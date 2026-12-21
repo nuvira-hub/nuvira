@@ -224,6 +224,36 @@ type ConnectGuard interface {
 	AllowConnect(viewerIP, viewerID, agentID string) (ok bool, reason string)
 }
 
+// SessionAccess is implemented by modules that know the viewers' accounts and
+// keep lists of who may connect to a device (NuviraHub Pro, A1: the console's
+// lists per address book). The calls are synchronous: keep them short.
+type SessionAccess interface {
+	// ViewerAccount is the name of the account whose sign-in viewerToken is
+	// (Connect.account_token): "" without one, or with one no longer valid. It
+	// goes to the agent in Incoming.viewer_account.
+	ViewerAccount(viewerToken string) string
+	// MayConnect tells whether the viewer viewerID, signed in as account
+	// (possibly ""), may connect to agentID by the module's lists. A refusal is
+	// answered with NotAllowed before the agent hears of the request.
+	MayConnect(viewerID, account, agentID string) bool
+	// ConsoleAccess is what the device agentID can check of those lists by
+	// itself (direct connections on the local network): nil without a list.
+	// Sent in Registered; SendConsoleAccess sends it again when it changes.
+	ConsoleAccess(agentID string) *pb.ConsoleAccess
+}
+
+// NotAllowed is the key a viewer shows when it may not connect to a computer
+// (the agent's own refusal uses the same).
+const NotAllowed = "@agent.not_allowed"
+
+// ConsoleAccessSender is implemented by the Host of servers that can send a
+// device the change of its ConsoleAccess (a module asserts it on Env.Host).
+type ConsoleAccessSender interface {
+	// SendConsoleAccess sends it to the device's own signalling connection
+	// (nil: no list); false if the device is not connected.
+	SendConsoleAccess(deviceID string, access *pb.ConsoleAccess) bool
+}
+
 // MergeLimits adds the limits of b to a (each one that is on in either stays on).
 func MergeLimits(a, b *pb.Policy) *pb.Policy {
 	if b == nil {

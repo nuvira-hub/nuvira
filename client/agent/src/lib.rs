@@ -932,6 +932,7 @@ pub async fn serve_via_server(
             false => Default::default(),
         },
         policy: Default::default(),
+        console_access: Mutex::new(None),
         support_ticket: Mutex::new(None),
         support_request: Mutex::new(None),
         allow_privacy: AtomicBool::new(permissions.privacy),
@@ -1067,6 +1068,10 @@ struct SessionContext {
     hosts: reopen::Hosts,
     /// Rules of the server (confirmation always, no files, no clipboard).
     policy: Mutex<nuvira_proto::v1::Policy>,
+    /// Who may connect by the console's lists of the server (NuviraHub Pro, A1),
+    /// for direct connections on the local network (the server checks the sessions
+    /// it routes): `None` without a list ([`lan::set_console_access`]).
+    console_access: Mutex<Option<nuvira_proto::v1::ConsoleAccess>>,
     /// Ticket of the open support request: whoever presents it in a session is
     /// treated as the technician who took it, and still has to be accepted.
     support_ticket: Mutex<Option<String>>,
@@ -1194,6 +1199,10 @@ struct Request {
     limits: nuvira_proto::v1::Policy,
     /// It joins the session in progress ([`shared`]).
     join: bool,
+    /// The viewer's account on the server, as the server checked its sign-in
+    /// (Incoming.viewer_account, NuviraHub Pro); empty without one, and on the
+    /// local network without the server.
+    viewer_account: String,
 }
 
 /// See [`SessionContext::restarting`].

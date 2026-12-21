@@ -26,7 +26,7 @@ function renderAccess(state) {
   $("access-error").textContent = state.access.error ? t("access.unreadable") : "";
   if (accessDirty && accessDraft) return;
   accessDraft = {
-    allow: state.access.allow.map((a) => ({ id: a.id, name: a.name || "" })),
+    allow: state.access.allow.map((a) => ({ id: a.id || "", account: a.account || "", name: a.name || "" })),
     allow_attended: state.access.allow_attended,
     two_factor: state.access.two_factor,
     totp: "keep",
@@ -56,7 +56,9 @@ function drawAccess() {
     const row = document.createElement("div");
     row.className = "row";
     const label = document.createElement("span");
-    label.textContent = a.name ? `${a.name} — ${formatAccessId(a.id)}` : formatAccessId(a.id);
+    // An account of the server (A1) or a computer's ID.
+    const who = a.account ? t("access.account_entry", { name: a.account }) : formatAccessId(a.id);
+    label.textContent = a.name ? `${a.name} — ${who}` : who;
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = t("access.remove");
@@ -124,10 +126,20 @@ function accessMessage(text, ok) {
 
   $("access-allow-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    const id = $("access-allow-id").value.replace(/\D/g, "");
-    if (id.length < 6) return accessMessage(t("access.bad_id"), false);
-    if (accessDraft.allow.some((a) => a.id.replace(/\D/g, "") === id)) return accessMessage(t("access.already"), false);
-    accessDraft.allow.push({ id, name: $("access-allow-name").value.trim() });
+    const typed = $("access-allow-id").value.trim();
+    const name = $("access-allow-name").value.trim();
+    if (/^[\d\s-]+$/.test(typed)) {
+      // A computer's ID: digits (spaces and dashes as people write them).
+      const id = typed.replace(/\D/g, "");
+      if (id.length < 6) return accessMessage(t("access.bad_id"), false);
+      if (accessDraft.allow.some((a) => !a.account && a.id.replace(/\D/g, "") === id)) return accessMessage(t("access.already"), false);
+      accessDraft.allow.push({ id, account: "", name });
+    } else {
+      // An account of the server the computer is registered with (A1), case ignored.
+      if (!typed || typed.length > 128) return accessMessage(t("access.bad_id"), false);
+      if (accessDraft.allow.some((a) => a.account && a.account.toLowerCase() === typed.toLowerCase())) return accessMessage(t("access.already"), false);
+      accessDraft.allow.push({ id: "", account: typed, name });
+    }
     $("access-allow-form").reset();
     accessMessage("", true);
     accessChanged();

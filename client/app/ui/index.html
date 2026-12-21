@@ -388,12 +388,12 @@
         <div id="access-rules" class="settings-sub hidden">
           <h3 data-i18n="access.title">Who can connect, and how</h3>
           <p id="access-error" class="hint warn hidden"></p>
-          <h4 data-i18n="access.allow_title">Computers allowed</h4>
-          <p class="hint" data-i18n="access.allow_hint">Only these computers can connect with the permanent passwords. With none listed, every computer can.</p>
+          <h4 data-i18n="access.allow_title">Computers and accounts allowed</h4>
+          <p class="hint" data-i18n="access.allow_hint">Only these computers, or whoever is signed in to the app with these accounts of your NuviraHub Pro server, can connect with the permanent passwords. With none listed, every computer can.</p>
           <div id="access-allow" class="list hidden"></div>
           <p id="access-allow-empty" class="hint" data-i18n="access.allow_empty">No list: every computer can connect.</p>
           <form id="access-allow-form" class="inline-form">
-            <input id="access-allow-id" inputmode="numeric" autocomplete="off" data-i18n-placeholder="access.allow_id" placeholder="NuviraHub ID of the computer">
+            <input id="access-allow-id" autocomplete="off" data-i18n-placeholder="access.allow_id" placeholder="NuviraHub ID of the computer, or account">
             <input id="access-allow-name" autocomplete="off" data-i18n-placeholder="access.allow_name" placeholder="Name (optional)">
             <button type="submit" data-i18n="access.add">Add</button>
           </form>
