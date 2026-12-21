@@ -5,11 +5,17 @@
 Three rules protect the permanent passwords of a computer, set in the app
 (Settings, "Unattended access", "Who can connect, and how") and saved together:
 
-- **Computers allowed**: only the NuviraHub IDs in the list can connect with a
+- **Computers and accounts allowed**: only the NuviraHub IDs in the list, and
+  whoever is signed in to the app with an account of the list (NuviraHub Pro:
+  accounts of the server the computer is registered with), can connect with a
   permanent password; others are refused before anything else ("This computer
   does not accept connections from yours"). Empty, every computer can. With "Also
   with the temporary password" the list holds for attended sessions too (the
-  temporary password, the support queue's ticket, a session handed over).
+  temporary password, the support queue's ticket, a session handed over). The
+  same field takes an ID (digits, spaces and dashes) or an account's name (case
+  ignored); the account is the one the server checked from the viewer's sign-in
+  (`Incoming.viewer_account`), so it counts only through the server: on the
+  local network without the server only IDs count.
 - **Two-factor code**: besides the permanent password, the 6-digit code of an
   authenticator app (TOTP, RFC 6238: 30 seconds, HMAC-SHA1, as Google
   Authenticator, Microsoft Authenticator, Aegis expect). Turned on by scanning
@@ -22,6 +28,28 @@ Three rules protect the permanent passwords of a computer, set in the app
   the last three from the version with saved credentials). Those are off for the whole session and the person at the
   computer cannot switch them back on; without keyboard and mouse there is no
   privacy mode and no restart either. The main permanent password stays as it is.
+
+## The server's lists (NuviraHub Pro)
+
+The administrator of a Pro server can also say, per shared address book, who may
+connect to the computers in it (web console, Address books, the book's Sharing
+form; REST API `GET/PUT /api/v1/books/{id}/access`): accounts, every member of the
+book, and computers by ID. With the list on, the server refuses everyone else
+before the computer hears of the request (so before any password, also the
+temporary one, and with every version of the app) with the same message; the
+session log notes it as denied, "not allowed to connect". A computer in more than
+one book with a list must be allowed by each. These lists only narrow: the
+computer's own list and passwords are still checked after.
+
+Direct connections on the local network do not pass through the server. The
+computer gets what it can check itself of the lists, the IDs that every list
+holding it allows (`ConsoleAccess`, at the registration and when a list
+changes), keeps it next to the server's rules (`console-access-<server>.bin`)
+for when the server cannot be reached, and refuses there every other viewer, and
+every viewer whose ID the server never vouched for, before the password. A list
+of accounts only lets nobody in directly (an account cannot be checked without
+the server). A file that cannot be read lets nobody in directly; a server
+without lists (or an open server) removes it at the next registration.
 
 ## Where they are
 
@@ -58,6 +86,16 @@ the macOS package) do not show the section: rules from the organisation's
 policies are to come.
 
 ## Protocol
+
+- `Incoming.viewer_account` (field 6): the account of the viewer's sign-in
+  (`Connect.account_token`) as the Pro server checked it; empty otherwise.
+- `Registered.console_access` (field 6) and `ServerMessage.console_access`
+  (field 14): `ConsoleAccess { on, viewer_ids }`, the server's lists as far as the
+  computer can check them on the local network. Older agents ignore both; the
+  server's own refusal does not need them.
+- `access.json`: an entry is `{"id": "", "account": "name"}` for an account; `id`
+  is always written (empty), so that an agent of 0.99.18 or older reads it as an
+  ID that matches nobody (stricter) instead of a file it cannot read.
 
 - `Auth.code` (field 4): the two-factor code.
 - `Hello.two_factor` (viewer, field 27): it asks for the code when the agent
@@ -155,6 +193,10 @@ to let `nuvira` bypass the private window picker (Allow).
 Not tried yet: the polkit prompt itself on GNOME and KDE.
 
 ## Known limits
+
+- An account in the computer's own list is matched by name: renaming the account
+  on the server leaves the old name in the list (the console's lists keep the
+  account itself).
 
 - On Linux the box for the code does not take the keyboard by itself: a click
   into it first (Windows: it does).

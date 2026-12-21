@@ -983,7 +983,8 @@ pub(crate) mod gate_characterisation {
         }
         // Direct on the local network: the account is never known there.
         let access = std::sync::Mutex::new("");
-        let lan = lan_gate(&f.ctx, &signed_in(""), &access, VIEWER_KEY, true);
+        let nobody = signed_in("");
+        let lan = lan_gate(&f.ctx, &nobody, &access, VIEWER_KEY, true);
         assert_eq!(lan.authorize(&password(PERMANENT), None).await, Err(NOT_ALLOWED.into()));
     }
 
@@ -997,29 +998,32 @@ pub(crate) mod gate_characterisation {
         let listed = request("999 888 777", false);
         *f.ctx.console_access.lock().unwrap() =
             Some(nuvira_proto::v1::ConsoleAccess { on: true, viewer_ids: vec!["999888777".into()] });
-        let lan = |req, verified| {
+        async fn lan_verdict(
+            ctx: &SessionContext,
+            req: &Request,
+            verified: bool,
+        ) -> (Result<(), String>, &'static str) {
             let access = std::sync::Mutex::new("");
-            async move {
-                let g = lan_gate(&f.ctx, req, &access, VIEWER_KEY, verified);
-                let r = g.authorize(&password(PERMANENT), None).await;
-                drop(g);
-                (r, *access.lock().unwrap())
-            }
-        };
-        assert_eq!(lan(&listed, true).await, (Ok(()), "permanent"));
+            let g = lan_gate(ctx, req, &access, VIEWER_KEY, verified);
+            let r = g.authorize(&password(PERMANENT), None).await;
+            drop(g);
+            let a = *access.lock().unwrap();
+            (r, a)
+        }
+        assert_eq!(lan_verdict(&f.ctx, &listed, true).await, (Ok(()), "permanent"));
         // The same ID claimed with another key (not vouched for): refused before the password.
-        assert_eq!(lan(&listed, false).await, (Err(NOT_ALLOWED.into()), "not_allowed"));
+        assert_eq!(lan_verdict(&f.ctx, &listed, false).await, (Err(NOT_ALLOWED.into()), "not_allowed"));
         let other = request(VIEWER, false);
-        assert_eq!(lan(&other, true).await, (Err(NOT_ALLOWED.into()), "not_allowed"));
+        assert_eq!(lan_verdict(&f.ctx, &other, true).await, (Err(NOT_ALLOWED.into()), "not_allowed"));
         // Through the server: the server's check counts.
         assert_eq!(authorize(&f.ctx, &other, &password(PERMANENT)).await.result, Ok(()));
         // A list with no device ID (accounts only): nobody directly.
         *f.ctx.console_access.lock().unwrap() =
             Some(nuvira_proto::v1::ConsoleAccess { on: true, viewer_ids: vec![] });
-        assert_eq!(lan(&listed, true).await, (Err(NOT_ALLOWED.into()), "not_allowed"));
+        assert_eq!(lan_verdict(&f.ctx, &listed, true).await, (Err(NOT_ALLOWED.into()), "not_allowed"));
         // No list: as before.
         *f.ctx.console_access.lock().unwrap() = None;
-        assert_eq!(lan(&other, true).await, (Ok(()), "permanent"));
+        assert_eq!(lan_verdict(&f.ctx, &other, true).await, (Ok(()), "permanent"));
     }
 
     #[tokio::test]
