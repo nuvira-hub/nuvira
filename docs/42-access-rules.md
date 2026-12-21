@@ -5,11 +5,17 @@
 Three rules protect the permanent passwords of a computer, set in the app
 (Settings, "Unattended access", "Who can connect, and how") and saved together:
 
-- **Computers allowed**: only the NuviraHub IDs in the list can connect with a
+- **Computers and accounts allowed**: only the NuviraHub IDs in the list, and
+  whoever is signed in to the app with an account of the list (NuviraHub Pro:
+  accounts of the server the computer is registered with), can connect with a
   permanent password; others are refused before anything else ("This computer
   does not accept connections from yours"). Empty, every computer can. With "Also
   with the temporary password" the list holds for attended sessions too (the
-  temporary password, the support queue's ticket, a session handed over).
+  temporary password, the support queue's ticket, a session handed over). The
+  same field takes an ID (digits, spaces and dashes) or an account's name (case
+  ignored); the account is the one the server checked from the viewer's sign-in
+  (`Incoming.viewer_account`), so it counts only through the server: on the
+  local network without the server only IDs count.
 - **Two-factor code**: besides the permanent password, the 6-digit code of an
   authenticator app (TOTP, RFC 6238: 30 seconds, HMAC-SHA1, as Google
   Authenticator, Microsoft Authenticator, Aegis expect). Turned on by scanning
@@ -22,6 +28,28 @@ Three rules protect the permanent passwords of a computer, set in the app
   the last three from the version with saved credentials). Those are off for the whole session and the person at the
   computer cannot switch them back on; without keyboard and mouse there is no
   privacy mode and no restart either. The main permanent password stays as it is.
+
+## The server's lists (NuviraHub Pro)
+
+The administrator of a Pro server can also say, per shared address book, who may
+connect to the computers in it (web console, Address books, the book's Sharing
+form; REST API `GET/PUT /api/v1/books/{id}/access`): accounts, every member of the
+book, and computers by ID. With the list on, the server refuses everyone else
+before the computer hears of the request (so before any password, also the
+temporary one, and with every version of the app) with the same message; the
+session log notes it as denied, "not allowed to connect". A computer in more than
+one book with a list must be allowed by each. These lists only narrow: the
+computer's own list and passwords are still checked after.
+
+Direct connections on the local network do not pass through the server. The
+computer gets what it can check itself of the lists, the IDs that every list
+holding it allows (`ConsoleAccess`, at the registration and when a list
+changes), keeps it next to the server's rules (`console-access-<server>.bin`)
+for when the server cannot be reached, and refuses there every other viewer, and
+every viewer whose ID the server never vouched for, before the password. A list
+of accounts only lets nobody in directly (an account cannot be checked without
+the server). A file that cannot be read lets nobody in directly; a server
+without lists (or an open server) removes it at the next registration.
 
 ## Where they are
 
@@ -58,6 +86,16 @@ the macOS package) do not show the section: rules from the organisation's
 policies are to come.
 
 ## Protocol
+
+- `Incoming.viewer_account` (field 6): the account of the viewer's sign-in
+  (`Connect.account_token`) as the Pro server checked it; empty otherwise.
+- `Registered.console_access` (field 6) and `ServerMessage.console_access`
+  (field 14): `ConsoleAccess { on, viewer_ids }`, the server's lists as far as the
+  computer can check them on the local network. Older agents ignore both; the
+  server's own refusal does not need them.
+- `access.json`: an entry is `{"id": "", "account": "name"}` for an account; `id`
+  is always written (empty), so that an agent of 0.99.18 or older reads it as an
+  ID that matches nobody (stricter) instead of a file it cannot read.
 
 - `Auth.code` (field 4): the two-factor code.
 - `Hello.two_factor` (viewer, field 27): it asks for the code when the agent
@@ -154,7 +192,79 @@ to let `nuvira` bypass the private window picker (Allow).
 
 Not tried yet: the polkit prompt itself on GNOME and KDE.
 
+## Tests of 2026-12-21 (accounts and the server's lists)
+
+NUC, headless (local Pro server, synthetic agent, headless viewer): every case of
+the server's refusal (with and without an account, permanent and temporary
+password: the agent never heard of them), a listed account, member and ID let
+in, the list sent live and taken away live, kept in its file and read back at a
+start without the server, the computer's own entry "Lucia". Web console in
+headless Chromium and Firefox in the 5 languages.
+
+Linux, Ubuntu 26.04 VM: the branch's app in two sessions of their own on virtual
+X displays (own home, D-Bus and runtime folder; a stand-in for `systemctl
+--user` ran the unit's agent inside that session, so the person's systemd was
+not touched), clicked with xdotool; Pro server built for Linux on the VM:
+
+- the app's field: "Lucia" added as an account entry, shown "Lucia-tech —
+  account Lucia", saved to `access.json`; removed with Remove and saved again;
+- mario signed in to the app: refused by the computer ("This computer does not
+  accept connections from yours"); lucia let in (case ignored); mario with the
+  temporary password and the confirmation let in; with "Also with the temporary
+  password" refused at once, no question at the computer;
+- the console's list (mario only): mario let in, lucia refused by the server;
+  the list's IDs arrived live on the computer; server stopped: the viewer's ID
+  listed is let in on the local network, not listed refused there with the same
+  text;
+- web client (headless Chromium and Firefox through an SSH tunnel, so on
+  localhost): not signed in, refused with the same text ("Questo computer non
+  accetta connessioni dal tuo" in Italian); signed in as mario, session;
+- Kubuntu 26.04 VM: `nuvira access save --dir` with an account entry and `nuvira
+  access show`, the branch's agent (synthetic picture) on the same server:
+  lucia from the Ubuntu VM refused, mario let in;
+- session log: refusals by the lists and by the computer's own list are
+  "denied, not allowed".
+
+Found and fixed: the viewer went on to the local network after the server's
+refusal and showed the local network's vague text; the app's own agent left its
+listener and announcement on the local network running after unattended access
+was installed (direct connections reached it with the old agent's passwords, and
+the service agent's announcement collided with it); the field's placeholder was
+cut off.
+
+Windows, the same day (PC-LENOVO-ALE, Windows 11; the installed 0.99.17 service
+replaced by the branch's build for the test and put back afterwards; the
+branch's app started as a test instance next to it; test server on VM .41):
+`nuvira access save` on the service (an account and an ID) is applied: the
+listed ID and the listed account get in, an unlisted ID and another account
+are refused ("not allowed"). The app's field adds "Lucia-tech — account Lucia";
+"Save the rules" from the app (started as administrator, so with no UAC
+question) writes the service's rules, and the service then admits lucia and
+refuses mario. The app shows "Your ID as technician" (954 227 702) under "Your
+ID" with its copy button; an agent whose list holds that ID lets the app in and
+logs that same ID. Refused by the console's list, the Windows viewer says "This
+computer does not accept connections from yours" and does not try the local
+network. On Linux (VM .41) the shown technician ID is the one the agent logs,
+both when kept from earlier sessions and when learnt on a new data folder; an
+ID-only list admits the shown ID and refuses another. Not tried on Windows:
+the app agent's local-network part after installing unattended access from the
+app (needs the UAC question), the real tray app (the person's running app was
+left alone).
+
 ## Known limits
+
+- The ID a viewer is known by is its viewer key's (`viewer.key`), not the "Your
+  ID" of the app's own computer (the device key's). Since 2026-12-21 the app
+  shows it under "Your ID" as "Your ID as technician", with its own copy button
+  (also when the app can only control others), and the help texts of the
+  computer's list and of the console's list say to enter that one. The app keeps
+  it per server (`viewer.lan-id`, written at every session); when there is none
+  for the server it is on, the viewer key registers once to learn it, as a
+  session would. The mobile apps and the web client do not show theirs: for the
+  web client, list the account it is signed in with.
+- An account in the computer's own list is matched by name: renaming the account
+  on the server leaves the old name in the list (the console's lists keep the
+  account itself).
 
 - On Linux the box for the code does not take the keyboard by itself: a click
   into it first (Windows: it does).

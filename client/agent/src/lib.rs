@@ -932,6 +932,7 @@ pub async fn serve_via_server(
             false => Default::default(),
         },
         policy: Default::default(),
+        console_access: Mutex::new(None),
         support_ticket: Mutex::new(None),
         support_request: Mutex::new(None),
         allow_privacy: AtomicBool::new(permissions.privacy),
@@ -969,7 +970,13 @@ pub async fn serve_via_server(
     // local network, also while the server cannot be reached.
     let known = opts.server_key.or_else(|| nuvira_transport::signal::known_server::get(&opts.server_name));
     lan::restore(&ctx, known.as_ref().map(|f| f.as_slice()));
-    tokio::spawn(lan::run(ctx.clone(), identity.clone()));
+    // Goes with this future: the app runs its agent in a task it aborts when it
+    // hands over to the service's agent (unattended access installed) or starts
+    // again with another server. Spawned alone, the local network's part outlived
+    // it: its listener answered direct connections with the old agent's passwords
+    // and its announcement made the service agent's collide (live test of A1 on
+    // Linux, 2026-12-21).
+    let _lan = LanGuard { ctx: ctx.clone(), task: tokio::spawn(lan::run(ctx.clone(), identity.clone())) };
     // The service's agent sends its folder's crash reports to the developers (the
     // app does it for its own folder).
     if opts.unattended {
@@ -1024,6 +1031,34 @@ pub async fn serve_via_server(
     }
 }
 
+/// The local network's part of an agent ([`lan::run`]), ended with the future
+/// of [`serve_via_server`] that started it: the task is aborted, the listeners
+/// closed (their accept tasks end with them) and the announcement withdrawn.
+/// After [`leave`] there is nothing left to do but abort the task.
+struct LanGuard {
+    ctx: Arc<SessionContext>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for LanGuard {
+    fn drop(&mut self) {
+        self.task.abort();
+        let listeners = std::mem::take(&mut *self.ctx.lan_listeners.lock().expect("lan listeners"));
+        for endpoint in &listeners {
+            endpoint.close(0u32.into(), b"agent stopped");
+        }
+        let announcer = self.ctx.lan_announcer.lock().expect("lan announcer").take();
+        if !listeners.is_empty() || announcer.is_some() {
+            info!("the agent stops: its part on the local network goes with it");
+        }
+        if let Some(a) = announcer
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(a.withdraw(LAN_WITHDRAW_WAIT));
+        }
+    }
+}
+
 /// State shared between the signalling loop and the session in progress.
 pub(crate) mod stats;
 
@@ -1067,6 +1102,10 @@ struct SessionContext {
     hosts: reopen::Hosts,
     /// Rules of the server (confirmation always, no files, no clipboard).
     policy: Mutex<nuvira_proto::v1::Policy>,
+    /// Who may connect by the console's lists of the server (NuviraHub Pro, A1),
+    /// for direct connections on the local network (the server checks the sessions
+    /// it routes): `None` without a list ([`lan::set_console_access`]).
+    console_access: Mutex<Option<nuvira_proto::v1::ConsoleAccess>>,
     /// Ticket of the open support request: whoever presents it in a session is
     /// treated as the technician who took it, and still has to be accepted.
     support_ticket: Mutex<Option<String>>,
@@ -1194,6 +1233,10 @@ struct Request {
     limits: nuvira_proto::v1::Policy,
     /// It joins the session in progress ([`shared`]).
     join: bool,
+    /// The viewer's account on the server, as the server checked its sign-in
+    /// (Incoming.viewer_account, NuviraHub Pro); empty without one, and on the
+    /// local network without the server.
+    viewer_account: String,
 }
 
 /// See [`SessionContext::restarting`].

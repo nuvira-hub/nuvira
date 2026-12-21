@@ -1,9 +1,11 @@
 //! Rules of unattended access kept next to the device key (`access.json`), read
 //! at every session so that a change counts at once:
 //!
-//! - **who may connect** (`allow`): device IDs of the technicians' computers;
-//!   empty, everyone. It holds for the permanent passwords, and also for the
-//!   temporary one with `allow_attended`;
+//! - **who may connect** (`allow`): device IDs of the technicians' computers,
+//!   or accounts of the server (NuviraHub Pro: the server checks the viewer's
+//!   sign-in and names its account in `Incoming.viewer_account`); empty,
+//!   everyone. It holds for the permanent passwords, and also for the temporary
+//!   one with `allow_attended`;
 //! - **two-factor code** (`totp`): with a secret, every permanent password also
 //!   needs the 6-digit code of an authenticator app;
 //! - **profiles** (`profiles`): more permanent passwords, each with what it does
@@ -31,11 +33,19 @@ pub struct AccessRules {
     pub profiles: Vec<Profile>,
 }
 
-/// A technician's computer that may connect.
+/// A technician's computer, or a technician's account on the server, that may
+/// connect: either `id` or `account` is set.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Allowed {
-    /// Its NuviraHub ID (digits; spaces are ignored).
+    /// Its NuviraHub ID (digits; spaces are ignored). Always written, also empty:
+    /// an agent from before accounts (0.99.18) then reads an account's entry as
+    /// an ID that matches nobody (stricter), not as a file it cannot read.
+    #[serde(default)]
     pub id: String,
+    /// An account of the server the computer is registered with (its user name,
+    /// case ignored): the viewer's app is signed in with it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
     /// What the person calls it, only to show.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
@@ -78,14 +88,22 @@ impl AccessRules {
         std::fs::rename(&partial, &target)
     }
 
-    /// Whether the computer `viewer_id` may connect (`attended`: with the
-    /// temporary password, the support ticket or a hand-over).
-    pub fn allows(&self, viewer_id: &str, attended: bool) -> bool {
+    /// Whether the computer `viewer_id`, signed in on the server as `account`
+    /// (empty: none, or not known), may connect (`attended`: with the temporary
+    /// password, the support ticket or a hand-over).
+    pub fn allows(&self, viewer_id: &str, account: &str, attended: bool) -> bool {
         if self.allow.is_empty() || (attended && !self.allow_attended) {
             return true;
         }
         let id = digits(viewer_id);
-        !id.is_empty() && self.allow.iter().any(|a| digits(&a.id) == id)
+        let account = account.trim();
+        self.allow.iter().any(|a| {
+            if a.account.is_empty() {
+                !id.is_empty() && digits(&a.id) == id
+            } else {
+                !account.is_empty() && same_account(&a.account, account)
+            }
+        })
     }
 
     /// The profile whose password `given` is.
@@ -98,6 +116,15 @@ impl AccessRules {
     /// Checked before saving: IDs, names and hashes as expected.
     pub fn validate(&self) -> Result<(), String> {
         for a in &self.allow {
+            if !a.account.is_empty() {
+                if !a.id.is_empty() {
+                    return Err(format!("an ID and an account in one entry: {} {}", a.id, a.account));
+                }
+                if a.account.trim() != a.account || a.account.chars().count() > MAX_ACCOUNT {
+                    return Err(format!("not an account name: {}", a.account));
+                }
+                continue;
+            }
             let id = digits(&a.id);
             if id.len() < 6 || a.id.chars().any(|c| !c.is_ascii_digit() && !c.is_whitespace()) {
                 return Err(format!("not a NuviraHub ID: {}", a.id));
@@ -125,6 +152,26 @@ impl AccessRules {
 
 fn digits(id: &str) -> String {
     id.chars().filter(char::is_ascii_digit).collect()
+}
+
+/// Longest account name kept (the Pro server's names are shorter).
+const MAX_ACCOUNT: usize = 128;
+
+/// Account names compare without case, as the Pro server's (SQLite NOCASE: ASCII
+/// letters only; other letters are compared as they are).
+fn same_account(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+/// What the person typed for an entry: an ID (digits and spaces) or an account.
+pub fn entry_of(typed: &str, name: &str) -> Allowed {
+    let typed = typed.trim();
+    let name = name.trim().to_string();
+    if !typed.is_empty() && typed.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || c == '-') {
+        Allowed { id: digits(typed), account: String::new(), name }
+    } else {
+        Allowed { id: String::new(), account: typed.to_string(), name }
+    }
 }
 
 /// What the app shows of the rules: no hashes, no secret.
@@ -223,7 +270,12 @@ impl Edit {
         let allow = self
             .allow
             .into_iter()
-            .map(|a| Allowed { id: digits(&a.id), name: a.name.trim().to_string() })
+            .map(|a| match a.account.trim() {
+                "" => Allowed { id: digits(&a.id), account: String::new(), name: a.name.trim().to_string() },
+                account => {
+                    Allowed { id: a.id, account: account.to_string(), name: a.name.trim().to_string() }
+                }
+            })
             .collect();
         let rules = AccessRules { allow, allow_attended: self.allow_attended, totp, profiles };
         rules.validate()?;
@@ -244,16 +296,67 @@ impl Edit {
 mod tests {
     use super::*;
 
+    /// A1: entries naming an account of the server, matched against the account
+    /// the server vouched for (never on the local network, where it is empty).
+    #[test]
+    fn account_entries() {
+        let rules = AccessRules {
+            allow: vec![entry_of("123 456 789", "Office"), entry_of(" Mario.Rossi ", "")],
+            ..Default::default()
+        };
+        assert_eq!(
+            rules.allow[1],
+            Allowed { id: String::new(), account: "Mario.Rossi".into(), name: String::new() }
+        );
+        assert_eq!(rules.validate(), Ok(()));
+        assert!(rules.allows("123456789", "", false));
+        assert!(rules.allows("987654321", "mario.rossi", false), "case ignored");
+        assert!(rules.allows("987654321", " Mario.Rossi ", false));
+        assert!(!rules.allows("987654321", "anna", false));
+        assert!(!rules.allows("987654321", "", false), "no account: only the IDs");
+        // An account's entry never matches an ID, nor an empty ID an empty one.
+        assert!(!rules.allows("", "", false));
+        // Saved as the file has it: the ID written empty, for older agents.
+        let text = serde_json::to_string(&rules).unwrap();
+        assert!(text.contains(r#"{"id":"","account":"Mario.Rossi"}"#), "{text}");
+        // An older agent (0.99.18) reads it: the account's entry is an ID that matches nobody.
+        #[derive(Deserialize)]
+        struct OldAllowed {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct OldRules {
+            allow: Vec<OldAllowed>,
+        }
+        let old: OldRules = serde_json::from_str(&text).unwrap();
+        assert_eq!(old.allow[1].id, "");
+        // From the app: an account's entry is kept as typed (trimmed).
+        let edit = Edit {
+            allow: vec![Allowed { account: " anna ".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let applied = edit.apply(None).unwrap();
+        assert_eq!(applied.allow[0].account, "anna");
+        for bad in [
+            Allowed { id: "123456789".into(), account: "anna".into(), ..Default::default() },
+            Allowed { account: "x".repeat(MAX_ACCOUNT + 1), ..Default::default() },
+            Allowed::default(),
+        ] {
+            let rules = AccessRules { allow: vec![bad.clone()], ..Default::default() };
+            assert!(rules.validate().is_err(), "{bad:?}");
+        }
+    }
+
     #[test]
     fn rules() {
         let dir = std::env::temp_dir().join(format!("nuvira-access-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(AccessRules::load(&dir), Ok(AccessRules::default()));
         let none = AccessRules::default();
-        assert!(none.allows("123", false) && none.allows("", true));
+        assert!(none.allows("123", "", false) && none.allows("", "", true));
 
         let rules = AccessRules {
-            allow: vec![Allowed { id: "123 456 789".into(), name: "Office".into() }],
+            allow: vec![Allowed { id: "123 456 789".into(), name: "Office".into(), ..Default::default() }],
             totp: Some(nuvira_secret::totp_secret()),
             profiles: vec![Profile {
                 name: "View only".into(),
@@ -263,12 +366,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(rules.validate(), Ok(()));
-        assert!(rules.allows("123456789", false));
-        assert!(!rules.allows("987654321", false));
-        assert!(!rules.allows("", false));
+        assert!(rules.allows("123456789", "", false));
+        assert!(!rules.allows("987654321", "", false));
+        assert!(!rules.allows("", "", false));
         // The temporary password: only with allow_attended.
-        assert!(rules.allows("987654321", true));
-        assert!(!AccessRules { allow_attended: true, ..rules.clone() }.allows("987654321", true));
+        assert!(rules.allows("987654321", "", true));
+        assert!(!AccessRules { allow_attended: true, ..rules.clone() }.allows("987654321", "", true));
         assert_eq!(rules.profile("look-only-1").map(|p| p.name.as_str()), Some("View only"));
         assert!(rules.profile("look-only-2").is_none());
 
@@ -281,7 +384,7 @@ mod tests {
         // A change from the app keeps what it does not know.
         rules.save(&dir).unwrap();
         let edit = Edit {
-            allow: vec![Allowed { id: "123 456 789".into(), name: " Office ".into() }],
+            allow: vec![Allowed { id: "123 456 789".into(), name: " Office ".into(), ..Default::default() }],
             profiles: vec![ProfileEdit {
                 name: "View only".into(),
                 off: vec!["input".into()],
@@ -291,7 +394,10 @@ mod tests {
         };
         let saved = edit.save_in(&dir).unwrap();
         assert_eq!(saved.totp, rules.totp);
-        assert_eq!(saved.allow[0], Allowed { id: "123456789".into(), name: "Office".into() });
+        assert_eq!(
+            saved.allow[0],
+            Allowed { id: "123456789".into(), name: "Office".into(), ..Default::default() }
+        );
         assert_eq!(saved.profiles[0].password_hash, rules.profiles[0].password_hash);
         assert_eq!(saved.profiles[0].off, ["input"]);
         let view = View::of(&dir);

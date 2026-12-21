@@ -68,6 +68,10 @@ message ServerMessage {
     Credential credential = 12;
     // Answer to ClientMessage.error_report: the report is kept (or was already).
     ErrorReportStored error_report_stored = 13;
+    // Who may connect to this device by the console's lists (NuviraHub Pro, A1):
+    // sent when they change; the agent keeps it for direct connections on the
+    // local network (the server checks the sessions it routes itself).
+    ConsoleAccess console_access = 14;
   }
 }
 
@@ -195,6 +199,22 @@ message Registered {
   // The device's alias on this server, and why the one in Register is not it.
   string alias = 4;
   string alias_error = 5;
+  // Who may connect to this device by the console's lists (NuviraHub Pro, A1);
+  // absent: no list. Also sent later as ServerMessage.console_access.
+  ConsoleAccess console_access = 6;
+}
+
+// The console's lists of who may connect to a device (NuviraHub Pro, A1), as far
+// as the device can check them itself: the server refuses the sessions it routes
+// before the device hears of them, also by the viewer's account; the agent applies
+// this to direct connections on the local network, where no account is known.
+// It can only narrow the device's own rules (docs/42-access-rules.md).
+message ConsoleAccess {
+  // A list holds for this device: only the viewers below may connect directly.
+  bool on = 1;
+  // The device IDs every list of the device allows (lists of accounts only
+  // allow no device here: an account cannot be checked without the server).
+  repeated string viewer_ids = 2;
 }
 
 // Rules the server's administrator sets for all its devices, sent at registration
@@ -317,6 +337,11 @@ message Incoming {
   // Only agents registered with protocol_version 2 or later apply it: when there
   // are limits, the server refuses the session to older ones.
   Policy limits = 5;
+  // The account of the server whose sign-in the viewer presented
+  // (Connect.account_token, NuviraHub Pro), checked by the server; empty without
+  // one or with one no longer valid. The device's own list of who may connect can
+  // name accounts (docs/42-access-rules.md).
+  string viewer_account = 6;
 }
 
 message Accept {

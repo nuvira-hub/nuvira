@@ -139,6 +139,7 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
             });
             invite::try_send(app);
             crate::error_reports::on_online(app);
+            learn_technician_id(app);
         }
         AgentEvent::Offline { reason } => state.update(app, |ui| {
             ui.status = "offline".into();
@@ -433,4 +434,29 @@ mod tests {
         let stopped = super::credential_text("Tech PC", " ", "Studio admin", false);
         assert!(stopped.starts_with("Tech PC ") && stopped.contains("(Studio admin)"), "{stopped}");
     }
+}
+
+/// Shows this app's technician ID ([`nuvira_viewer::technician_id`]) next to "Your
+/// ID", for the server the app is on now; nothing when it cannot be learnt.
+pub(crate) fn learn_technician_id(app: &AppHandle) {
+    let state = app.state::<NuviraApp>();
+    let server = state.ui.lock().expect("state").server.clone();
+    let key = load_settings().server_key;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let id = match nuvira_viewer::technician_id(&server, key.as_deref()).await {
+            Ok(id) => Some(id),
+            Err(e) => {
+                info!("technician ID not learnt: {e:#}");
+                None
+            }
+        };
+        let state = app.state::<NuviraApp>();
+        // The server changed meanwhile: the next learning shows that one's.
+        state.update(&app, |ui| {
+            if ui.server == server {
+                ui.technician_id = id;
+            }
+        });
+    });
 }

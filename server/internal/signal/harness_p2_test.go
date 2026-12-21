@@ -134,6 +134,8 @@ type testClient struct {
 	r      *bufio.Reader
 	key    ed25519.PrivateKey
 	id     string
+	// The server's Registered answer.
+	regAnswer *pb.Registered
 }
 
 // dial opens a QUIC connection and the signalling stream (nothing sent yet).
@@ -229,6 +231,7 @@ func (c *testClient) register(key ed25519.PrivateKey, name string, apiOnly bool)
 		return err
 	}
 	c.id = msg.GetRegistered().DeviceId
+	c.regAnswer = msg.GetRegistered()
 	return nil
 }
 

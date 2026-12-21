@@ -444,8 +444,45 @@ func (s *Server) register(conn *quic.Conn, stream *quic.Stream, read func() (*pb
 			}
 		}
 	}
+	if !reg.ApiOnly {
+		registered.ConsoleAccess = s.consoleAccess(device.ID)
+	}
 	err = c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_Registered{Registered: registered}})
 	return c, err
+}
+
+// sessionAccess is the viewer's account (from its sign-in, "" without one) and
+// whether every module with lists of who may connect (ext.SessionAccess) lets
+// it connect to target.
+func (s *Server) sessionAccess(viewerID, accountToken, target string) (account string, allowed bool) {
+	var guards []ext.SessionAccess
+	for _, m := range s.modules {
+		if a, ok := m.(ext.SessionAccess); ok {
+			guards = append(guards, a)
+			if account == "" && accountToken != "" {
+				account = a.ViewerAccount(accountToken)
+			}
+		}
+	}
+	for _, a := range guards {
+		if !a.MayConnect(viewerID, account, target) {
+			return account, false
+		}
+	}
+	return account, true
+}
+
+// consoleAccess is what the device can check itself of the modules' lists of who
+// may connect (the first module with one; nil: none).
+func (s *Server) consoleAccess(deviceID string) *pb.ConsoleAccess {
+	for _, m := range s.modules {
+		if a, ok := m.(ext.SessionAccess); ok {
+			if ca := a.ConsoleAccess(deviceID); ca != nil {
+				return ca
+			}
+		}
+	}
+	return nil
 }
 
 // errorReport keeps a device's crash report and answers, also when it was kept
@@ -688,6 +725,20 @@ func (s *Server) connect(viewer *client, typed, accountToken string) {
 		_ = viewer.send(errorMsg("@server.self_connect", ""))
 		return
 	}
+	// Who may connect to this computer by the modules' lists (A1): refused before
+	// the agent hears of it, so before any password.
+	account, allowed := s.sessionAccess(viewer.device.ID, accountToken, target)
+	if !allowed {
+		s.dropSession(p.id)
+		s.log.Info("connection request refused: not among those allowed to connect", "from", viewer.device.ID, "to", target,
+			"signed_in", account != "")
+		_ = viewer.send(errorMsg(ext.NotAllowed, ""))
+		s.event(ext.SessionEvent{ID: p.id, Kind: ext.SessionRequested, ViewerID: viewer.device.ID, ViewerName: viewer.device.Name,
+			AgentID: agent.device.ID, AgentName: agent.device.Name, ViewerToken: accountToken})
+		s.event(ext.SessionEvent{ID: p.id, Kind: ext.SessionRejected, ViewerID: viewer.device.ID, ViewerName: viewer.device.Name,
+			AgentID: agent.device.ID, AgentName: agent.device.Name, Reason: ext.NotAllowed, ViewerToken: accountToken})
+		return
+	}
 	// What this session may not do, from the modules (permissions of the account).
 	var limits *pb.Policy
 	for _, m := range s.modules {
@@ -715,6 +766,7 @@ func (s *Server) connect(viewer *client, typed, accountToken string) {
 		ViewerName:      viewer.device.Name,
 		ViewerPublicKey: viewer.device.PublicKey,
 		Limits:          limits,
+		ViewerAccount:   account,
 	}
 	// The modules hear of the request before the agent does: an agent that
 	// accepts at once (local network, within a millisecond) would otherwise have

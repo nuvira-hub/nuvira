@@ -427,6 +427,12 @@ function render(state) {
   $("device-id").textContent = formatId(state.device_id);
   $("device-alias").textContent = state.alias || "";
   $("device-alias").classList.toggle("hidden", !state.alias);
+  // This app's ID when it connects to others: the one the lists of who may connect name.
+  for (const row of document.querySelectorAll(".technician")) {
+    row.classList.toggle("hidden", !state.technician_id);
+    row.querySelector(".technician-id").textContent = state.technician_id ? formatId(state.technician_id) : "";
+  }
+  document.querySelector(".viewer-only-technician").classList.toggle("hidden", state.controllable || !state.technician_id);
   if (document.activeElement !== $("alias-input")) $("alias-input").value = state.alias || "";
   $("alias-message").classList.toggle("hidden", !state.alias_error);
   $("alias-message").textContent = state.alias_error ? msg(state.alias_error) : "";
@@ -652,6 +658,9 @@ $("end-session").addEventListener("click", () => invoke("end_session"));
 $("strip-chat").addEventListener("click", () => showSection("chat"));
 $("new-password").addEventListener("click", () => invoke("new_password"));
 $("copy-id").addEventListener("click", (e) => current?.device_id && copy(current.device_id, e.currentTarget));
+for (const button of document.querySelectorAll(".copy-technician")) {
+  button.addEventListener("click", (e) => current?.technician_id && copy(current.technician_id, e.currentTarget));
+}
 $("copy-password").addEventListener("click", (e) => current?.password && copy(current.password, e.currentTarget));
 for (const link of document.querySelectorAll("a.terms")) {
   link.addEventListener("click", (e) => {
