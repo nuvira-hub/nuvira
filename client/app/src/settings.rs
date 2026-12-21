@@ -351,7 +351,9 @@ fn set_contact(settings: &mut Settings, name: &str, email: &str) -> bool {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{FileConfig, check_contact, file_config, load_settings_from, save_settings_to, set_contact};
+    use super::{
+        FileConfig, check_contact, file_config, load_settings_from, pick_service_key, save_settings_to, set_contact,
+    };
     use crate::Settings;
 
     const KEY: &str = "eb4a40cdaac1e2d3948c053723f7a42f9aa6bcbcc7520f228cea427a15070fe3";
