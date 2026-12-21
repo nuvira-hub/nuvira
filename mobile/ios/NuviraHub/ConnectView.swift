@@ -253,12 +253,20 @@ struct SessionView: View {
                 .ignoresSafeArea(.keyboard)
                 .opacity(session.phase == .connected ? 1 : 0)
             if session.phase == .connected {
+                // Kept above the keyboard and its key bar (the page itself ignores them).
                 GeometryReader { geo in movable(in: geo.size) }
+                    .padding(.bottom, controls.keyboardInset)
                 help
             } else {
                 waiting
             }
         }
+        // The page is not shrunk above the keyboard: on iPad with a hardware keyboard,
+        // after the key bar (the keyboard's only part on screen) closed, SwiftUI kept
+        // shrinking it by the bar's height, and the session sat above an empty white
+        // strip (B48, iPadOS 26). The picture and the bar follow the keyboard themselves
+        // (RemoteScreenController.keyboardFrame).
+        .ignoresSafeArea(.keyboard)
         .statusBarHidden(session.phase == .connected)
         .persistentSystemOverlays(.hidden)
         .onChange(of: session.phase) { phase in

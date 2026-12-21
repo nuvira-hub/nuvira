@@ -13,6 +13,9 @@ import UIKit
 @MainActor
 final class ScreenControls: ObservableObject {
     @Published var keyboard = false
+    /// How far the keyboard (or only its key bar) reaches into the screen: the session
+    /// bar is kept above it.
+    @Published var keyboardInset: CGFloat = 0
     @Published var pointerMode = UserDefaults.standard.bool(forKey: "pointerMode") {
         didSet { UserDefaults.standard.set(pointerMode, forKey: "pointerMode") }
     }
@@ -170,6 +173,7 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
     @objc private func keyboardFrame(_ note: Notification) {
         guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
         keyboardInset = max(0, scroll.frame.maxY - view.convert(frame, from: nil).minY)
+        if controls.keyboardInset != keyboardInset { controls.keyboardInset = keyboardInset }
         center()
     }
 
@@ -463,13 +467,36 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
             guard let key = press.key, let code = KeyCodes.code(hid: key.keyCode.rawValue) else { continue }
             handled = true
             if down {
-                hardwareDown.insert(code)
+                let repeated = !hardwareDown.insert(code).inserted
+                // The bar's modifiers go with the next key of the hardware keyboard too, as
+                // with the on-screen one (they were left out, B49): pressed before it, let go
+                // after it. Not those the hardware keyboard holds itself (pressed twice), and
+                // a hardware modifier alone keeps them for the key that follows.
+                if !repeated && !held.isEmpty && !KeyCodes.modifiers.contains(code) {
+                    let mods = held.filter { !hardwareHolds($0) }
+                    for m in mods { session.key(m, down: true) }
+                    stickyUntilUp[code] = mods
+                    releaseHeld()
+                }
             } else if hardwareDown.remove(code) == nil {
                 continue
             }
             session.key(code, down: down)
+            if !down, let mods = stickyUntilUp.removeValue(forKey: code) {
+                for m in mods.reversed() { session.key(m, down: false) }
+            }
         }
         return handled
+    }
+
+    /// Hardware keys pressed with the bar's modifiers: the modifiers to let go with them.
+    private var stickyUntilUp: [String: [String]] = [:]
+
+    /// Whether the hardware keyboard holds this modifier, on either side.
+    private func hardwareHolds(_ modifier: String) -> Bool {
+        let side = modifier.hasSuffix("Left") ? "Left" : "Right"
+        let base = String(modifier.dropLast(side.count))
+        return hardwareDown.contains(base + "Left") || hardwareDown.contains(base + "Right")
     }
 }
 
