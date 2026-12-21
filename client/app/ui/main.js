@@ -721,6 +721,8 @@ $("uninstall-button").addEventListener("click", async () => {
     message.classList.remove("ok");
   } finally {
     message.classList.remove("hidden");
+    // Below the remove button, it ended out of sight too (Mint, 2026-12-21).
+    message.scrollIntoView({ block: "nearest" });
     $("uninstall-button").disabled = false;
   }
 });
