@@ -101,6 +101,7 @@ impl App {
                 if let Some(menu) = self.menu.as_mut() {
                     menu.hide();
                 }
+                self.notice_under_menu();
                 if let Some(notice) = &self.notice {
                     notice.layout();
                 }
@@ -193,6 +194,7 @@ impl App {
                 {
                     menu.hide();
                 }
+                self.notice_under_menu();
                 let button = match button {
                     winit::event::MouseButton::Left => Button::Left,
                     winit::event::MouseButton::Right => Button::Right,

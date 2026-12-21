@@ -430,6 +430,8 @@ pub struct Notice {
     window: Arc<Window>,
     /// Asking for the two-factor code (taller).
     code: std::cell::Cell<bool>,
+    /// Hidden while a drop-down menu is open (`set_under_menu`).
+    under_menu: std::cell::Cell<bool>,
     _context: WebContext,
 }
 
@@ -439,7 +441,13 @@ impl Notice {
         let (webview, context) =
             child_webview(&window, proxy, &html, notice_bounds(&window, NOTICE), true)
                 .context("notice WebView")?;
-        let notice = Self { webview, window, code: std::cell::Cell::new(false), _context: context };
+        let notice = Self {
+            webview,
+            window,
+            code: std::cell::Cell::new(false),
+            under_menu: std::cell::Cell::new(false),
+            _context: context,
+        };
         // Linux: GTK gives the view its size inside wry's window only when it
         // handles its events, after the window is mapped. The notice made with the
         // window got it from the window's first resize; one made during the session
@@ -462,6 +470,23 @@ impl Notice {
     pub fn set_text(&self, text: &str) {
         let _ = self.webview.evaluate_script(&format!("window.nuvira && nuvira.set({})", js_string(text)));
         if self.code.replace(false) {
+            self.layout();
+        }
+    }
+
+    /// Hidden while a drop-down menu is open, shown again once it closes. The
+    /// notice is a WebView of its own over the session: made after the menu (the
+    /// connection lost, the remote computer restarting) it stayed above the open
+    /// menu and took the clicks on the items it covered, the last one (real size)
+    /// in a small window; on Windows the child windows keep the order they were
+    /// made in, so a menu opened while the notice was up went under it too.
+    pub fn set_under_menu(&self, open: bool) {
+        if self.under_menu.replace(open) == open {
+            return;
+        }
+        let _ = self.webview.set_visible(!open);
+        if !open {
+            // Linux: WebKitGTK does not lay out a hidden view (a resize meanwhile).
             self.layout();
         }
     }

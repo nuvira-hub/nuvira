@@ -10,6 +10,19 @@ use crate::{App, prefs, toolbar};
 
 impl App {
     pub(super) fn handle_toolbar(&mut self, event_loop: &ActiveEventLoop, action: toolbar::Action) {
+        self.toolbar_action(event_loop, action);
+        self.notice_under_menu();
+    }
+
+    /// The notice in the middle of the window hides while a drop-down menu is open
+    /// (`toolbar::Notice::set_under_menu`).
+    pub(super) fn notice_under_menu(&self) {
+        if let Some(notice) = &self.notice {
+            notice.set_under_menu(self.menu.as_ref().is_some_and(toolbar::Menu::is_open));
+        }
+    }
+
+    fn toolbar_action(&mut self, event_loop: &ActiveEventLoop, action: toolbar::Action) {
         use nuvira_proto::v1::control_message::Msg;
         use toolbar::Action;
         match action {

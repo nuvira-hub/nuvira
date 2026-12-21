@@ -1158,7 +1158,11 @@ impl App {
         match (&self.notice, &self.window) {
             (Some(notice), _) => notice.set_text(&text),
             (None, Some(window)) => match toolbar::Notice::new(window.clone(), self.proxy.clone(), &text) {
-                Ok(notice) => self.notice = Some(notice),
+                Ok(notice) => {
+                    self.notice = Some(notice);
+                    // Made over an open menu: hidden until the menu closes.
+                    self.notice_under_menu();
+                }
                 Err(e) => debug!("notice not available: {e:#}"),
             },
             _ => {}
