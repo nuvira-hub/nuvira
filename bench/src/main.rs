@@ -12,7 +12,7 @@
 //! nuvira-bench fixtures selftest [--fps 60]
 //! nuvira-bench fixtures decode-streams --dir DIR [--tier quick|full]
 //! nuvira-bench machine [--machine ALIAS] [--config-ids A,B]
-//! nuvira-bench netem | agent-host | compare | import-go  ...  (other packages)
+//! nuvira-bench netem | agent-host | compare | import-go | import-stats  ...  (other packages)
 //! ```
 //!
 //! `run` writes `<out>/<side>/r<round>/<suite>.json` (schema `nuvira-bench/1`).
@@ -113,6 +113,7 @@ fn real_main(argv: &[String]) -> Result<i32> {
         "agent-host" => nuvira_bench::dispatch::agent_host(rest),
         "compare" => nuvira_bench::dispatch::compare(rest),
         "import-go" => nuvira_bench::dispatch::import_go(rest),
+        "import-stats" => nuvira_bench::dispatch::import_stats(rest),
         "-h" | "--help" | "help" => {
             print_usage();
             Ok(0)
@@ -127,7 +128,7 @@ fn real_main(argv: &[String]) -> Result<i32> {
 
 fn print_usage() {
     eprintln!(
-        "usage: nuvira-bench <list|run|fixtures gen|fixtures verify|fixtures files|fixtures decode-streams|fixtures selftest|machine|netem|agent-host|compare|import-go> [options]\n\
+        "usage: nuvira-bench <list|run|fixtures gen|fixtures verify|fixtures files|fixtures decode-streams|fixtures selftest|machine|netem|agent-host|compare|import-go|import-stats> [options]\n\
          see the comment at the top of bench/src/main.rs"
     );
 }

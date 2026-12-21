@@ -14,8 +14,9 @@
 //! - `macro_/` (WP3: `mod.rs`, `composed.rs`, `session.rs`; WP4: `connect.rs`,
 //!   `reconnect.rs`, `files.rs`, `input.rs`), `register`;
 //! - `res/` (WP4), `register`;
-//! - `compare/` (WP5) with `pub fn cli_compare(args: &[String]) -> anyhow::Result<i32>`
-//!   and `pub fn cli_import_go(args: &[String]) -> anyhow::Result<i32>`.
+//! - `compare/` (WP5) with `pub fn cli_compare(args: &[String]) -> anyhow::Result<i32>`,
+//!   `pub fn cli_import_go(args: &[String]) -> anyhow::Result<i32>` and
+//!   `pub fn cli_import_stats(args: &[String]) -> anyhow::Result<i32>`.
 //!
 //! Until a package lands its folder is simply absent: `build.rs` sets
 //! `bench_has_<dir>` when `src/<dir>/mod.rs` exists and `bench_has_<dir>_<file>` for
@@ -129,6 +130,16 @@ pub mod dispatch {
         {
             let _ = (dir, tier);
             missing("fixtures decode-streams", "micro")
+        }
+    }
+
+    pub fn import_stats(args: &[String]) -> anyhow::Result<i32> {
+        #[cfg(bench_has_compare)]
+        return crate::compare::cli_import_stats(args);
+        #[cfg(not(bench_has_compare))]
+        {
+            let _ = args;
+            missing("import-stats", "compare")
         }
     }
 

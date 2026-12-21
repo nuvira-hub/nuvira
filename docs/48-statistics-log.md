@@ -168,12 +168,44 @@ people in it: a Pro customer that turns the log on for its technicians should
 treat the files like its other session logs (retention, access) and say so in
 its privacy notice. Deleting the folder removes everything.
 
+## Importing into the benchmark
+
+`nuvira-bench import-stats` (crate `bench/`) reads these files into the
+benchmark's JSON (schema `nuvira-bench/1`), so that `nuvira-bench compare`
+reads real sessions as it reads the benchmark's own runs:
+
+```bash
+nuvira-bench import-stats --side A --round 1 --out OUT/A/r1/stats.json [--case NAME] [--machine ALIAS] FILE|DIR...
+nuvira-bench import-stats --side B --round 1 --out OUT/B/r1/stats.json FILE|DIR...
+nuvira-bench compare --base OUT/A --new OUT/B --markdown compare.md --info-only
+```
+
+- Inputs: agent and viewer files and the web client's (`?stats=1`, os `web`,
+  path `websocket`, decoder `webcodecs`); a folder stands for every `*.jsonl`
+  below it. The parts of a rotated session are joined by side and session id.
+- One result per side and case: ID `B-STATS-AGENT` or `B-STATS-VIEWER`, level
+  `stats`, case `<os>/<path>/<encoder or decoder>` (for example
+  `web/websocket/webcodecs`) or the `--case` name. Each session gives one
+  value to each metric; a round is the median of its sessions (several rounds:
+  one import per round).
+- Metrics: from the summary `fps`, `frames`, `seconds`, `kbps`, `cpu_ms_per_s`,
+  `rss_mb_max` and on the viewer `latency_p50_ms` / `latency_p95_ms` /
+  `latency_max_ms`; from the intervals medians of the percentiles (`capture`,
+  `encode`, `decode`, `render`, `transit`, RTTs; the first interval, which
+  includes the connection, left out when there are others) and sums of the
+  counts (skipped, dropped, freezes, lost packets and shards, keyframes).
+  `fps`, the latency, capture/encode/decode/render p50 and the CPU gate like the
+  macro benchmarks; the rest is `info`.
+- A `null` (what a side or a browser cannot know: `cpu_ms`, `rss_mb`,
+  `threads`, `decode_queue_wait_ms`, `fec` of the web client) leaves the metric
+  out for that session, never a 0. A session cut before its summary has fps,
+  kbps, latency and CPU computed from the intervals, with a note.
+
 ## Not done yet
 
-- **Web client** (Pro): a `?stats=1` page parameter that writes the same lines
-  to the browser console, with a download from the console only. Later.
-- **`nuvira-bench import-stats`**: reading these files into the benchmark's
-  tables (`bench-compare` on real sessions). Later.
+- **Web client** (Pro): the `?stats=1` page parameter (the same lines to the
+  browser's console, a download from the console only) is done on the Pro
+  branch `fix/web-permissions-stats`, not merged yet.
 
 ## Tests of 2026-11-17
 

@@ -1,4 +1,5 @@
-//! `nuvira-bench compare` and `nuvira-bench import-go` (plan sections 8 and 9).
+//! `nuvira-bench compare`, `nuvira-bench import-go` (plan sections 8 and 9) and
+//! `nuvira-bench import-stats` (real sessions, [`stats_import`]).
 //!
 //! `compare` reads the per-run JSON files of side A (`--base DIR`) and, when
 //! given, side B (`--new DIR`): every `*.json` with schema `nuvira-bench/1`
@@ -28,6 +29,7 @@
 
 pub mod go_import;
 pub mod stats;
+pub mod stats_import;
 pub mod table;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1356,6 +1358,68 @@ pub fn cli_import_go(args: &[String]) -> Result<i32> {
     let failed = doc["results"].as_array().is_some_and(|r| r.iter().any(|x| x["status"] == "failed"));
     write_file(&out, &serde_json::to_string_pretty(&doc)?)?;
     Ok(if failed { 2 } else { 0 })
+}
+
+const IMPORT_STATS_USAGE: &str = "usage: nuvira-bench import-stats --side A|B [--round N] --out FILE [--case NAME] [--machine ALIAS] [--set key=value]... FILE|DIR...
+  FILE = statistics log of a session (NUVIRA_STATS of the agent or viewer, ?stats=1 of the web client);
+  DIR = every *.jsonl below it. One result per side and case (default case <os>/<path>/<codec>),
+  one value per session.";
+
+/// `nuvira-bench import-stats ARGS`; returns the exit code (2 on bad input).
+pub fn cli_import_stats(args: &[String]) -> Result<i32> {
+    let mut a = Args { items: args.to_vec(), i: 0 };
+    let (mut side, mut round, mut out, mut case) = (None, None, None, None);
+    let mut inputs = Vec::new();
+    let mut extra = BTreeMap::new();
+    while a.i < a.items.len() {
+        let f = a.items[a.i].clone();
+        match f.as_str() {
+            "--side" => side = Some(a.value(&f)?),
+            "--round" => round = Some(a.value(&f)?.parse::<u32>().context("--round")?),
+            "--out" => out = Some(PathBuf::from(a.value(&f)?)),
+            "--case" => case = Some(a.value(&f)?),
+            "--machine" => {
+                extra.insert("machine_alias".to_string(), a.value(&f)?);
+            }
+            "--set" => {
+                let kv = a.value(&f)?;
+                let (k, v) = kv.split_once('=').context("--set needs key=value")?;
+                extra.insert(k.to_string(), v.to_string());
+            }
+            "-h" | "--help" => {
+                println!("{IMPORT_STATS_USAGE}");
+                return Ok(0);
+            }
+            s if s.starts_with("--") => {
+                eprintln!("unknown option {s}\n{IMPORT_STATS_USAGE}");
+                return Ok(2);
+            }
+            _ => inputs.push(PathBuf::from(&f)),
+        }
+        a.i += 1;
+    }
+    let (Some(side), Some(out)) = (side, out) else {
+        eprintln!("{IMPORT_STATS_USAGE}");
+        return Ok(2);
+    };
+    if inputs.is_empty() {
+        eprintln!("no statistics file given\n{IMPORT_STATS_USAGE}");
+        return Ok(2);
+    }
+    let sessions = stats_import::read_sessions(&inputs)?;
+    if sessions.is_empty() {
+        eprintln!("no statistics session found in the input");
+        return Ok(2);
+    }
+    let doc = stats_import::import(&sessions, &side, round.unwrap_or(1), case.as_deref(), &extra)?;
+    write_file(&out, &serde_json::to_string_pretty(&doc)?)?;
+    eprintln!(
+        "wrote {} ({} sessions, {} results)",
+        out.display(),
+        sessions.len(),
+        doc["results"].as_array().map_or(0, Vec::len)
+    );
+    Ok(0)
 }
 
 #[cfg(test)]
