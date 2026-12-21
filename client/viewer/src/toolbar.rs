@@ -439,7 +439,24 @@ impl Notice {
         let (webview, context) =
             child_webview(&window, proxy, &html, notice_bounds(&window, NOTICE), true)
                 .context("notice WebView")?;
-        Ok(Self { webview, window, code: std::cell::Cell::new(false), _context: context })
+        let notice = Self { webview, window, code: std::cell::Cell::new(false), _context: context };
+        // Linux: GTK gives the view its size inside wry's window only when it
+        // handles its events, after the window is mapped. The notice made with the
+        // window got it from the window's first resize; one made during the session
+        // (the remote computer restarting, the connection lost) got nothing after
+        // and stayed a black box, its view 1x1 (Kubuntu, CPU drawing, 2026-12-21).
+        // Laid out again once GTK has handled the new window, as `Menu::show` does.
+        #[cfg(target_os = "linux")]
+        {
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+            notice.layout();
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+        }
+        Ok(notice)
     }
 
     pub fn set_text(&self, text: &str) {
