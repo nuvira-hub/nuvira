@@ -422,20 +422,6 @@ pub(crate) fn send_permissions(commands: &mpsc::UnboundedSender<AgentCommand>) {
     let _ = commands.send(AgentCommand::GetAccess);
 }
 
-#[cfg(test)]
-mod tests {
-    /// The strip's line for a saved credential: the account (else the viewer's
-    /// name) and the credential's name, typed or stopped.
-    #[test]
-    fn credential_line() {
-        nuvira_i18n::init(Some("en"));
-        let typed = super::credential_text("Tech PC", "Anna", "Studio admin", true);
-        assert_eq!(typed, "Anna typed a saved credential (Studio admin)");
-        let stopped = super::credential_text("Tech PC", " ", "Studio admin", false);
-        assert!(stopped.starts_with("Tech PC ") && stopped.contains("(Studio admin)"), "{stopped}");
-    }
-}
-
 /// Shows this app's technician ID ([`nuvira_viewer::technician_id`]) next to "Your
 /// ID", for the server the app is on now; nothing when it cannot be learnt.
 pub(crate) fn learn_technician_id(app: &AppHandle) {
@@ -459,4 +445,18 @@ pub(crate) fn learn_technician_id(app: &AppHandle) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    /// The strip's line for a saved credential: the account (else the viewer's
+    /// name) and the credential's name, typed or stopped.
+    #[test]
+    fn credential_line() {
+        nuvira_i18n::init(Some("en"));
+        let typed = super::credential_text("Tech PC", "Anna", "Studio admin", true);
+        assert_eq!(typed, "Anna typed a saved credential (Studio admin)");
+        let stopped = super::credential_text("Tech PC", " ", "Studio admin", false);
+        assert!(stopped.starts_with("Tech PC ") && stopped.contains("(Studio admin)"), "{stopped}");
+    }
 }
