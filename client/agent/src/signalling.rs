@@ -872,7 +872,10 @@ async fn relayed_session(
         // never connected again to the sign-in screen's agent.
         let run = std::pin::pin!(async {
             match request.join {
-                true => watched(&conn, shared::guest_session(conn.clone(), streams, &gate)).await,
+                true => match watched(&conn, shared::guest_session(conn.clone(), streams, &gate)).await {
+                    Err(e) => Err(crate::ending::stopped_then_closed(&conn, e).await),
+                    ok => ok,
+                },
                 false => session(conn.clone(), streams, &ctx.config, Some(&gate), None).await,
             }
         });

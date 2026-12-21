@@ -43,6 +43,7 @@ pub fn cases() -> Vec<Case> {
         Case::new("server/auth/wrong-passwords-lock-the-viewer", wrong_password).needs(SRV),
         Case::new("server/auth/confirmation-accept-and-refuse", confirmation).needs(SRV),
         Case::new("server/end/ended-at-the-computer-says-so", end_at_computer).needs(SRV),
+        Case::new("server/end/viewer-stops-streams-then-closes", stop_then_close).needs(SRV),
         Case::new("server/auth/two-factor-replay-and-lockout", two_factor).needs(SRV),
         Case::new("server/security/impostor-viewer-refused", impostor).needs(SRV).timeout_s(240),
         Case::new("server/security/unauthenticated-viewer-does-not-keep-agent-busy", unauth_busy)
@@ -1055,6 +1056,31 @@ fn idle_limit(ctx: &mut Ctx) -> Result<()> {
 /// its QUIC Initials forwarded to the old peer. Fixed in review lot 20
 /// (`Relay.Forget` at the session report, SRV-13 / NET-13 a), with lot 19's
 /// retry from a new socket (NET-13 b): no failure is allowed now.
+/// The real viewer's end as the agent sees it (B42): the video stream is dropped
+/// (STOP_SENDING, code 0) a moment before the connection is closed with code 0.
+/// The agent's video writes in between fail with "sending stopped by peer: error
+/// 0"; the session still ends normally (`SessionEnded` without an error, no
+/// WARN), with gaps shorter and longer than a frame.
+fn stop_then_close(ctx: &mut Ctx) -> Result<()> {
+    let rig = Rig::start(ctx, AgentSpec::default())?;
+    let viewer = rig.viewer(ctx, "viewer")?;
+    rig.vrt.block_on(async {
+        for (i, gap_ms) in [0u64, 50, 300, 800, 300, 50].into_iter().enumerate() {
+            let from = rig.agent.events.len();
+            let (s, path) = open(&rig, &viewer, TransportMode::Udp).await?;
+            rig::frames(&s, 10, Duration::from_secs(20)).await?;
+            s.stop_then_close(Duration::from_millis(gap_ms)).await;
+            let (_, error) =
+                rig.ended(from, Duration::from_secs(15)).await.with_context(|| format!("session {i}"))?;
+            ctx.note(format!("session {i} ({path:?}, gap {gap_ms} ms): SessionEnded error {error:?}"));
+            ensure(error.is_none(), || format!("session {i} (gap {gap_ms} ms): SessionEnded {error:?}"))?;
+        }
+        anyhow::Ok(())
+    })?;
+    rig.stop();
+    Ok(())
+}
+
 fn churn(ctx: &mut Ctx) -> Result<()> {
     let rig = Rig::start(ctx, AgentSpec::default())?;
     let viewer = rig.viewer(ctx, "viewer")?;

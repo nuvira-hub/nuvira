@@ -14,7 +14,7 @@ use tracing::{info, warn};
 
 #[cfg(windows)]
 use crate::clip_user;
-use crate::ending::video_stopped;
+use crate::ending::stopped_then_closed;
 use crate::gate::{Gate, authorize_with_code};
 use crate::handshake::{local_hello, read_auth, read_hello, watched};
 use crate::input::{InputCmd, input_thread, paste_keys};
@@ -39,7 +39,13 @@ pub(crate) async fn session(
     reverse: Option<&Reverse>,
 ) -> Result<()> {
     let recorder = Mutex::new(None);
-    let result = watched(&conn.clone(), run_session(conn, streams, config, gate, reverse, &recorder)).await;
+    let closing = conn.clone();
+    let result = watched(&closing, run_session(conn, streams, config, gate, reverse, &recorder)).await;
+    // A write the viewer stopped just before its close (B42): the close is the end.
+    let result = match result {
+        Err(e) => Err(stopped_then_closed(&closing, e).await),
+        ok => ok,
+    };
     if let Some(r) = recorder.into_inner().ok().flatten() {
         r.finish(nuvira_transport::stats::exit_reason(&result));
     }
@@ -749,9 +755,7 @@ pub(crate) async fn run_session(
                 tracing::trace!(seq = frame.seq, bytes = frame.data.len(), "sending frame");
                 let sent = match &mut video_tx {
                     Some(tx) => {
-                        if let Err(e) = tx.send(&frame).await {
-                            return Err(video_stopped(&conn, e).await);
-                        }
+                        tx.send(&frame).await?;
                         frame.data.len()
                     }
                     None => {
