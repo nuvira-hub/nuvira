@@ -421,7 +421,9 @@
 
   "agent.wrong_password": "wrong password",
   "agent.not_accepted": "connection not accepted on the device",
-  "agent.no_answer": "no answer from the device",
+  "agent.no_answer": "the person at the computer did not answer",
+  "agent.device_no_answer": "the remote computer does not answer",
+  "agent.request_cancelled": "the technician cancelled the request",
   "agent.busy": "the device is busy in another session",
   "agent.ended_at_computer": "the session was ended at the remote computer",
   "agent.rejected": "connection rejected",

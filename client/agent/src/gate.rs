@@ -30,7 +30,10 @@ pub(crate) async fn authorize_with_code(
 ) -> Result<Result<(), String>> {
     // Viewers that know it are told when the person at the PC is being asked.
     let tells_pending = viewer_protocol >= nuvira_proto::v1::ProtocolVersion::ConfirmationPending as u32;
-    let verdict = gate.authorize(&given, tells_pending.then_some(&mut *ctrl_tx)).await;
+    // While the person at the PC is asked, the viewer's end of the connection is
+    // watched: a technician who gives up closes the question at once.
+    let verdict =
+        gate.authorize_watching(&given, tells_pending.then_some(&mut *ctrl_tx), Some(&mut *ctrl_rx)).await;
     if !matches!(&verdict, Err(e) if e == CODE_REQUIRED) {
         return Ok(verdict);
     }
@@ -47,7 +50,7 @@ pub(crate) async fn authorize_with_code(
         _ => return Ok(Err("@agent.no_code".into())),
     };
     given.code = code;
-    Ok(gate.authorize(&given, tells_pending.then_some(ctrl_tx)).await)
+    Ok(gate.authorize_watching(&given, tells_pending.then_some(ctrl_tx), Some(ctrl_rx)).await)
 }
 
 /// Access control of a session arriving from the server: permanent password
@@ -113,6 +116,32 @@ impl Drop for Gate<'_> {
             let mut claims = self.ctx.claims.lock().unwrap_or_else(|e| e.into_inner());
             self.ctx.busy.fetch_sub(1, Ordering::Relaxed);
             *claims = None;
+        }
+    }
+}
+
+/// The viewer left while the person at the PC was asked (`SessionReport.access`
+/// "cancelled"): nobody reads it but the log.
+pub(crate) const CANCELLED: &str = "@agent.request_cancelled";
+
+/// Returns when the viewer's control stream ends or breaks: the technician
+/// cancelled the request, or the connection was lost. Never with `None` (nothing
+/// to watch). A viewer sends nothing while it waits for the answer: anything it
+/// sends then is dropped. `FramedRecv::recv` is cancel-safe: dropping this future
+/// when the person answers first loses no bytes.
+async fn viewer_gone(viewer: Option<&mut FramedRecv>) {
+    let Some(rx) = viewer else {
+        return std::future::pending().await;
+    };
+    loop {
+        match rx.recv::<ControlMessage>().await {
+            Ok(Some(_)) => warn!("message from the viewer while the person at the PC is asked: ignored"),
+            Ok(None) => {
+                return info!("the viewer closed the connection while the person at the PC was asked");
+            }
+            Err(e) => {
+                return info!("the viewer's connection ended while the person at the PC was asked: {e:#}");
+            }
         }
     }
 }
@@ -198,6 +227,19 @@ impl Gate<'_> {
 
     /// `Err` with the reason to show to the viewer.
     async fn authorize(&self, auth: &Auth, pending: Option<&mut FramedSend>) -> Result<(), String> {
+        self.authorize_watching(auth, pending, None).await
+    }
+
+    /// [`Gate::authorize`] that also watches `viewer_rx`, the viewer's control stream,
+    /// while the person at the PC is asked: the viewer gone (the technician
+    /// cancelled, or the connection broke) closes the question at once
+    /// ([`viewer_gone`]).
+    async fn authorize_watching(
+        &self,
+        auth: &Auth,
+        pending: Option<&mut FramedSend>,
+        viewer_rx: Option<&mut FramedRecv>,
+    ) -> Result<(), String> {
         let ctx = self.ctx;
         if ctx.restarting.lock().expect("restarting").is_some_and(|t| t.elapsed() < RESTART_GIVEN_UP) {
             return Err("@agent.restarting".into());
@@ -371,21 +413,36 @@ impl Gate<'_> {
             local: self.local.as_ref().is_some_and(|l| !l.verified),
             no_screen: self.no_screen.load(Ordering::Relaxed),
         });
-        let answer = tokio::time::timeout(CONFIRM_TIMEOUT, rx).await;
+        // `None`: the viewer went away first. Checked first, so that a viewer gone
+        // and an answer arriving together count as gone: a cancelled request never
+        // turns into an accepted one. Once over, the answer's channel is dropped
+        // with the entry: an answer given afterwards reaches nobody.
+        let answer = tokio::select! {
+            biased;
+            () = viewer_gone(viewer_rx) => None,
+            answer = tokio::time::timeout(CONFIRM_TIMEOUT, rx) => Some(answer),
+        };
         ctx.pending.lock().expect("requests").remove(self.session_id);
         let _ = ctx.events.send(AgentEvent::IncomingClosed { session_id: self.session_id.to_string() });
         match answer {
-            Ok(Ok(true)) => {
+            Some(Ok(Ok(true))) => {
                 set("confirmed");
                 self.started()
             }
             // Rejected by the person at the PC, or no app open to ask them.
-            Ok(Ok(false)) => {
+            Some(Ok(Ok(false))) => {
                 info!("connection not accepted on the device");
                 set("not_accepted");
                 Err("@agent.not_accepted".into())
             }
-            _ => {
+            None => {
+                info!(
+                    "request cancelled by the technician (the viewer left) while the person at the PC was asked"
+                );
+                set("cancelled");
+                Err(CANCELLED.into())
+            }
+            Some(_) => {
                 info!("no answer to the connection request: rejected");
                 set("no_answer");
                 Err("@agent.no_answer".into())
@@ -1674,5 +1731,200 @@ pub(crate) mod gate_characterisation {
         let next = rx.recv::<ControlMessage>().await;
         assert!(!matches!(next, Ok(Some(_))), "the agent sent something: {next:?}");
         assert_eq!(f.ctx.busy.load(Ordering::Relaxed), 0, "nothing claimed");
+    }
+
+    /// A loopback connection: the viewer's connection and its control stream, and
+    /// the agent's connection and its end of that stream (seen once the viewer
+    /// wrote its Hello on it).
+    async fn control_stream()
+    -> (quinn::Connection, FramedSend, FramedRecv, quinn::Connection, FramedSend, FramedRecv) {
+        let (endpoint, fingerprint) =
+            nuvira_transport::server_endpoint("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = endpoint.local_addr().unwrap();
+        let accepted = tokio::spawn(async move { endpoint.accept().await.unwrap().await.unwrap() });
+        let viewer = nuvira_transport::connect(addr, Some(fingerprint)).await.unwrap();
+        let agent = accepted.await.unwrap();
+        let (send, recv) = viewer.open_bi().await.unwrap();
+        let (mut v_tx, v_rx) = (FramedSend::new(send), FramedRecv::new(recv));
+        v_tx.send(&control(Msg::Hello(local_hello()))).await.unwrap();
+        let (send, recv) = agent.accept_bi().await.unwrap();
+        let (a_tx, mut a_rx) = (FramedSend::new(send), FramedRecv::new(recv));
+        assert!(matches!(
+            a_rx.recv::<ControlMessage>().await,
+            Ok(Some(ControlMessage { msg: Some(Msg::Hello(_)) }))
+        ));
+        (viewer, v_tx, v_rx, agent, a_tx, a_rx)
+    }
+
+    /// The names of the events `events` holds now.
+    fn names(events: &mut mpsc::UnboundedReceiver<AgentEvent>) -> Vec<String> {
+        let mut out = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            out.push(serde_json::to_value(&event).unwrap()["event"].as_str().unwrap().to_string());
+        }
+        out
+    }
+
+    /// B4: the technician cancels (the viewer closes its connection) while the
+    /// person at the PC is asked: the question closes at once (IncomingClosed, no
+    /// 30 s wait), the request ends as "cancelled", nothing starts, the computer is
+    /// free again. Through the real path (`authorize_with_code`, with the viewer
+    /// told it waits).
+    #[tokio::test]
+    async fn cancel_while_pending_closes_the_question_at_once() {
+        let mut f = fixture("cancel-pending", false, true, None);
+        let req = request(VIEWER, false);
+        let access = std::sync::Mutex::new("");
+        let gate = gate(&f.ctx, &req, &access, "s1");
+        let (viewer, _v_tx, mut v_rx, _agent, mut a_tx, mut a_rx) = control_stream().await;
+        let protocol = nuvira_proto::v1::ProtocolVersion::ConfirmationPending as u32;
+        let start = Instant::now();
+        let technician = async {
+            // The viewer hears that the person at the PC is asked, then gives up.
+            let told = v_rx.recv::<ControlMessage>().await.unwrap();
+            assert!(
+                matches!(told, Some(ControlMessage { msg: Some(Msg::ConfirmationPending(_)) })),
+                "{told:?}"
+            );
+            assert!(f.ctx.pending.lock().unwrap().contains_key("s1"), "the question is open");
+            viewer.close(0u32.into(), b"cancelled");
+        };
+        let (verdict, ()) = tokio::join!(
+            authorize_with_code(&gate, password(TEMPORARY), false, protocol, &mut a_tx, &mut a_rx),
+            technician
+        );
+        assert_eq!(verdict.unwrap(), Err(CANCELLED.into()));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "closed at once, not at the timeout: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(*access.lock().unwrap(), "cancelled");
+        assert_eq!(names(&mut f.events), ["incoming", "incoming_closed"]);
+        assert!(f.ctx.pending.lock().unwrap().is_empty(), "nothing left to answer");
+        drop(gate);
+        assert_eq!(f.ctx.busy.load(Ordering::Relaxed), 0, "the computer is free again");
+        assert_ne!(nuvira_i18n::message(CANCELLED), CANCELLED, "the key exists");
+    }
+
+    /// B4: the person at the PC accepts after the technician cancelled (the
+    /// dialog was still on screen, or the answer was on its way): it starts
+    /// nothing. Whether the answer comes through the app (`AgentCommand::Respond`,
+    /// which finds no request any more) or was already taken from the list.
+    #[tokio::test]
+    async fn accept_after_cancel_starts_nothing() {
+        let mut f = fixture("accept-after-cancel", false, true, None);
+        let req = request(VIEWER, false);
+        let access = std::sync::Mutex::new("");
+        let gate = gate(&f.ctx, &req, &access, "s1");
+        let (viewer, _v_tx, _v_rx, _agent, _a_tx, mut a_rx) = control_stream().await;
+        let auth = password(TEMPORARY);
+        let mut taken = None;
+        let respond = async {
+            // The app shows the question: its answer's channel is held meanwhile.
+            loop {
+                if let Some(AgentEvent::Incoming { session_id, .. }) = f.events.recv().await {
+                    taken = f.ctx.pending.lock().unwrap().remove(&session_id);
+                    break;
+                }
+            }
+            viewer.close(0u32.into(), b"cancelled");
+        };
+        let (verdict, ()) = tokio::join!(gate.authorize_watching(&auth, None, Some(&mut a_rx)), respond);
+        assert_eq!(verdict, Err(CANCELLED.into()));
+        // The leftover dialog accepted: nobody hears it.
+        assert!(taken.expect("answer channel").send(true).is_err());
+        // The app's answer for that request: no request to answer any more.
+        assert!(f.ctx.pending.lock().unwrap().remove("s1").is_none());
+        assert_eq!(*access.lock().unwrap(), "cancelled");
+        assert_eq!(names(&mut f.events), ["incoming_closed"]);
+        drop(gate);
+        assert_eq!(f.ctx.busy.load(Ordering::Relaxed), 0);
+    }
+
+    /// The viewer gone and the person's "yes" there together (both ready when the
+    /// question is looked at again): gone wins, a cancelled request never becomes
+    /// an accepted one. Multi-threaded: the connection's driver takes the viewer's
+    /// end of the stream on another thread while this one is held.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gone_and_accepted_together_counts_as_cancelled() {
+        let mut f = fixture("gone-and-yes", false, true, None);
+        let req = request(VIEWER, false);
+        let access = std::sync::Mutex::new("");
+        let gate = gate(&f.ctx, &req, &access, "s1");
+        let (_viewer, v_tx, _v_rx, _agent, _a_tx, mut a_rx) = control_stream().await;
+        let auth = password(TEMPORARY);
+        let mut v_tx = Some(v_tx);
+        let respond = async {
+            loop {
+                if let Some(AgentEvent::Incoming { session_id, .. }) = f.events.recv().await {
+                    // The question is open and waiting. Without yielding: the viewer
+                    // ends its stream, the end arrives, and the person says yes.
+                    v_tx.take().unwrap().finish().unwrap();
+                    std::thread::sleep(Duration::from_millis(500));
+                    let tx = f.ctx.pending.lock().unwrap().remove(&session_id).unwrap();
+                    tx.send(true).unwrap();
+                    break;
+                }
+            }
+        };
+        let (verdict, ()) = tokio::join!(gate.authorize_watching(&auth, None, Some(&mut a_rx)), respond);
+        assert_eq!(verdict, Err(CANCELLED.into()));
+        assert_eq!(*access.lock().unwrap(), "cancelled");
+        assert_eq!(names(&mut f.events), ["incoming_closed"]);
+    }
+
+    /// With the viewer's stream watched (the connection stays open): accepted,
+    /// refused and not answered end as before; a message the viewer sends while it
+    /// waits is ignored, not taken for leaving.
+    #[tokio::test]
+    async fn watched_question_accept_refuse_and_no_answer() {
+        for (answer, verdict, access_seen) in [
+            (Some(true), Ok(()), "confirmed"),
+            (Some(false), Err("@agent.not_accepted".to_string()), "not_accepted"),
+        ] {
+            let mut f = fixture("watched", false, true, None);
+            let req = request(VIEWER, false);
+            let access = std::sync::Mutex::new("");
+            let gate = gate(&f.ctx, &req, &access, "s1");
+            let (_viewer, mut v_tx, _v_rx, _agent, _a_tx, mut a_rx) = control_stream().await;
+            let auth = password(TEMPORARY);
+            let respond = async {
+                loop {
+                    if let Some(AgentEvent::Incoming { session_id, .. }) = f.events.recv().await {
+                        // Something from the viewer meanwhile: not a cancellation.
+                        v_tx.send(&control(Msg::Hello(local_hello()))).await.unwrap();
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        let tx = f.ctx.pending.lock().unwrap().remove(&session_id).unwrap();
+                        tx.send(answer.unwrap()).unwrap();
+                        break;
+                    }
+                }
+            };
+            let (v, ()) = tokio::join!(gate.authorize_watching(&auth, None, Some(&mut a_rx)), respond);
+            assert_eq!(v, verdict);
+            assert_eq!(*access.lock().unwrap(), access_seen);
+            let seen = names(&mut f.events);
+            assert_eq!(seen[0], "incoming_closed", "{seen:?}");
+        }
+    }
+
+    /// Not answered within CONFIRM_TIMEOUT while the viewer stays connected: "no
+    /// answer", as before (real time: the loopback connection lives on the clock).
+    #[tokio::test]
+    #[ignore = "waits the real 30 s of CONFIRM_TIMEOUT; run with --ignored"]
+    async fn watched_question_not_answered() {
+        let mut f = fixture("watched-timeout", false, true, None);
+        let req = request(VIEWER, false);
+        let access = std::sync::Mutex::new("");
+        let gate = gate(&f.ctx, &req, &access, "s1");
+        let (_viewer, _v_tx, _v_rx, _agent, _a_tx, mut a_rx) = control_stream().await;
+        let auth = password(TEMPORARY);
+        let start = Instant::now();
+        let v = gate.authorize_watching(&auth, None, Some(&mut a_rx)).await;
+        assert_eq!(v, Err("@agent.no_answer".into()));
+        assert_eq!(*access.lock().unwrap(), "no_answer");
+        assert!(start.elapsed() >= CONFIRM_TIMEOUT);
+        assert_eq!(names(&mut f.events), ["incoming", "incoming_closed"]);
     }
 }

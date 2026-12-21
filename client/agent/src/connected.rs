@@ -436,7 +436,7 @@ pub(crate) async fn run_session(
         // The person at the PC was asked: their time is not the agent's.
         if matches!(
             *gate.access.lock().expect("access"),
-            "confirmed" | "support" | "not_accepted" | "no_answer"
+            "confirmed" | "support" | "not_accepted" | "no_answer" | "cancelled"
         ) {
             slow.asked();
         }

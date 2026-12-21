@@ -421,7 +421,9 @@
 
   "agent.wrong_password": "mot de passe incorrect",
   "agent.not_accepted": "connexion non acceptée sur l'appareil",
-  "agent.no_answer": "aucune réponse de l'appareil",
+  "agent.no_answer": "la personne devant l'ordinateur n'a pas répondu",
+  "agent.device_no_answer": "l'ordinateur distant ne répond pas",
+  "agent.request_cancelled": "le technicien a annulé la demande",
   "agent.busy": "l'appareil est occupé dans une autre session",
   "agent.ended_at_computer": "la session a été terminée sur l'ordinateur distant",
   "agent.rejected": "connexion refusée",

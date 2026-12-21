@@ -271,7 +271,7 @@ pub(super) async fn open_connection(
                 let route =
                     match reconnecting {
                         true => tokio::time::timeout(RECONNECT_ROUTE_WAIT, wait_route).await.unwrap_or_else(
-                            |_| Err(anyhow::anyhow!("{}", nuvira_i18n::message("@agent.no_answer"))),
+                            |_| Err(anyhow::anyhow!("{}", nuvira_i18n::message("@agent.device_no_answer"))),
                         )?,
                         false => wait_route.await?,
                     };
