@@ -969,7 +969,8 @@ type SessionReport struct {
 	// also "profile", "support", "handover", "not_allowed", "wrong_code",
 	// "code_locked", and "reconnect" (the same viewer back after a network loss
 	// with its token, docs/55-reconnection.md) or "reconnect_expired" (back too
-	// late: it would have needed a new confirmation).
+	// late: it would have needed a new confirmation), "cancelled" (the viewer
+	// left while the person at the PC was asked).
 	Access string `protobuf:"bytes,4,opt,name=access,proto3" json:"access,omitempty"`
 	// Files received by the agent's PC and sent from it, with their bytes.
 	FilesIn  uint32 `protobuf:"varint,5,opt,name=files_in,json=filesIn,proto3" json:"files_in,omitempty"`

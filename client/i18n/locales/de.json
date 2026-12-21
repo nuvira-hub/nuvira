@@ -424,7 +424,9 @@
 
   "agent.wrong_password": "falsches Passwort",
   "agent.not_accepted": "Verbindung auf dem Gerät nicht akzeptiert",
-  "agent.no_answer": "keine Antwort vom Gerät",
+  "agent.no_answer": "die Person am Computer hat nicht geantwortet",
+  "agent.device_no_answer": "der entfernte Computer antwortet nicht",
+  "agent.request_cancelled": "der Techniker hat die Anfrage abgebrochen",
   "agent.busy": "das Gerät ist in einer anderen Sitzung belegt",
   "agent.ended_at_computer": "die Sitzung wurde am entfernten Computer beendet",
   "agent.rejected": "Verbindung abgelehnt",

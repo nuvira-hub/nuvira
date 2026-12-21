@@ -424,7 +424,9 @@
 
   "agent.wrong_password": "contraseña incorrecta",
   "agent.not_accepted": "conexión no aceptada en el dispositivo",
-  "agent.no_answer": "sin respuesta del dispositivo",
+  "agent.no_answer": "la persona que está delante del equipo no ha respondido",
+  "agent.device_no_answer": "el equipo remoto no responde",
+  "agent.request_cancelled": "el técnico ha cancelado la solicitud",
   "agent.busy": "el dispositivo está ocupado en otra sesión",
   "agent.ended_at_computer": "la sesión se ha cerrado en el equipo remoto",
   "agent.rejected": "conexión rechazada",

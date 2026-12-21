@@ -424,7 +424,9 @@
 
   "agent.wrong_password": "password errata",
   "agent.not_accepted": "collegamento non accettato sul dispositivo",
-  "agent.no_answer": "nessuna risposta dal dispositivo",
+  "agent.no_answer": "la persona al computer non ha risposto",
+  "agent.device_no_answer": "il computer remoto non risponde",
+  "agent.request_cancelled": "il tecnico ha annullato la richiesta",
   "agent.busy": "dispositivo occupato in un'altra sessione",
   "agent.ended_at_computer": "la sessione è stata chiusa dal computer remoto",
   "agent.rejected": "collegamento rifiutato",
