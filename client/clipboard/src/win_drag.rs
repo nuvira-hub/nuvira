@@ -83,6 +83,7 @@ fn probe_here() -> Result<Vec<PathBuf>> {
 }
 
 fn probe_window() -> Result<Vec<PathBuf>> {
+    let began = Instant::now();
     // Real pixels: the window, the pointer and the moves in the same units on
     // every monitor whatever its scaling.
     // SAFETY: for this thread only.
@@ -133,6 +134,7 @@ fn probe_window() -> Result<Vec<PathBuf>> {
                 SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
         let start = Instant::now();
+        let setup_ms = began.elapsed().as_millis() as u64;
         let mut step = 0u32;
         let mut next_move = start;
         while start.elapsed() < PROBE_WAIT {
@@ -151,7 +153,18 @@ fn probe_window() -> Result<Vec<PathBuf>> {
             std::thread::sleep(Duration::from_millis(5));
         }
         move_pointer(at.x, at.y);
-        Ok(seen.lock().expect("seen").take().unwrap_or_default())
+        let seen = seen.lock().expect("seen").take();
+        // One line per probe: how soon the drag came over the window, or the whole
+        // wait without one (a source slow to start vs. no drag of files at all).
+        info!(
+            ms = start.elapsed().as_millis() as u64,
+            setup_ms,
+            moves = step,
+            over = seen.is_some(),
+            files = seen.as_ref().map_or(0, Vec::len),
+            "drag probe done"
+        );
+        Ok(seen.unwrap_or_default())
     })();
     unsafe {
         let _ = RevokeDragDrop(hwnd);

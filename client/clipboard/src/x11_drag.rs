@@ -136,6 +136,16 @@ pub fn probe() -> Result<Vec<PathBuf>> {
         std::thread::sleep(Duration::from_millis(5));
     }
     conn.xtest_fake_input(MOTION_NOTIFY, 0, x11rb::CURRENT_TIME, root, x, y, 0)?;
+    // One line per probe: how soon the drag came over the window, or the whole
+    // wait without one (a source slow to start vs. no drag of files at all).
+    info!(
+        ms = start.elapsed().as_millis() as u64,
+        moves = step,
+        over = source.is_some(),
+        asked,
+        files = files.as_ref().map_or(0, Vec::len),
+        "drag probe done"
+    );
     if let Some(from) = source {
         let bye = ClientMessageEvent::new(32, from, leave, [window, 0, 0, 0, 0]);
         conn.send_event(false, from, EventMask::NO_EVENT, bye)?;
