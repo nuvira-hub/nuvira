@@ -232,6 +232,25 @@ was installed (direct connections reached it with the old agent's passwords, and
 the service agent's announcement collided with it); the field's placeholder was
 cut off.
 
+Windows, the same day (PC-LENOVO-ALE, Windows 11; the installed 0.99.17 service
+replaced by the branch's build for the test and put back afterwards; the
+branch's app started as a test instance next to it; test server on VM .41):
+`nuvira access save` on the service (an account and an ID) is applied: the
+listed ID and the listed account get in, an unlisted ID and another account
+are refused ("not allowed"). The app's field adds "Lucia-tech — account Lucia";
+"Save the rules" from the app (started as administrator, so with no UAC
+question) writes the service's rules, and the service then admits lucia and
+refuses mario. The app shows "Your ID as technician" (954 227 702) under "Your
+ID" with its copy button; an agent whose list holds that ID lets the app in and
+logs that same ID. Refused by the console's list, the Windows viewer says "This
+computer does not accept connections from yours" and does not try the local
+network. On Linux (VM .41) the shown technician ID is the one the agent logs,
+both when kept from earlier sessions and when learnt on a new data folder; an
+ID-only list admits the shown ID and refuses another. Not tried on Windows:
+the app agent's local-network part after installing unattended access from the
+app (needs the UAC question), the real tray app (the person's running app was
+left alone).
+
 ## Known limits
 
 - The ID a viewer is known by is its viewer key's (`viewer.key`), not the "Your
