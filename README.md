@@ -35,7 +35,7 @@
 - **An icon in the tray**, the Mac menu bar or the Linux panel: whether the computer can be reached, who is connected, and End session.
 - **Error reports only if you want them**: off by default, sent to your own server and, with a second consent, to the developers, with paths, names and addresses filtered out.
 - **The person at the computer stays in charge.** They can switch off keyboard and mouse, clipboard, files and the rest for the session; unattended access can be limited to allowed computers, a two-factor code or access profiles; the computer can lock itself when the session ends, and sessions left without activity end.
-- **Apps for Android and iPhone.** Control your computers from the phone, or share the phone's screen with a technician who helps you: on Android the technician can also touch and type, only if you allow it; on iPhone the technician can only watch and chat, because iOS does not allow remote control. Android: APK on the [download page](https://nuvirahub.dev/en/download/#android) now, Google Play later; iPhone: coming soon on the App Store. Code in [mobile/](mobile/).
+- **Apps for Android and iPhone.** Control your computers from the phone, or share the phone's screen with a technician who helps you: on Android the technician can also touch and type, only if you allow it; on iPhone the technician can only watch and chat, because iOS does not allow remote control. Android: APK on the [download page](https://nuvirahub.dev/en/download/#android) now, Google Play later; iPhone: on the [App Store](https://apps.apple.com/app/id6849663799). Code in [mobile/](mobile/).
 - **Five languages**: English, Italian, French, German, Spanish.
 - **Free software** under the AGPL.
 
@@ -48,7 +48,7 @@
 | **Linux**, X11 session (Linux Mint, Xfce) | ✅ | ✅ | ✅ |
 | **macOS** 13 or later | ✅ | ✅ | ✅ |
 | **Android** 8.0 or later (64-bit) | ✅ | ✅ with consent, while the app is sharing | — |
-| **iPhone**, iOS 16 or later (coming soon) | ✅ | view only (iOS does not allow control) | — |
+| **iPhone**, iOS 16 or later | ✅ | view only (iOS does not allow control) | — |
 
 Linux packages are `.deb`, `.rpm` and `.tar.gz`, for 64-bit Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 36 or later. On Wayland the system asks the person at the computer to allow remote control the first time; unattended access on GNOME uses GNOME's own remote desktop API and asks nothing. Tested with GNOME, KDE Plasma and Cinnamon.
 
@@ -73,7 +73,7 @@ From the **[latest release](https://github.com/nuvira-hub/nuvira/releases/latest
   - `nuvira-linux-x64.deb`: `sudo apt install ./nuvira-linux-x64.deb`.
   - `nuvira-linux-x64.rpm`: `sudo dnf install ./nuvira-linux-x64.rpm`.
   - `nuvira-linux-x64.tar.gz`: extract it and run `./install.sh`, which installs for your user only and needs no sudo.
-- **Android**: the APK on the [download page](https://nuvirahub.dev/en/download/#android), signed by Google with the same key as the Google Play app (Google Play later). **iPhone**: coming soon on the App Store.
+- **Android**: the APK on the [download page](https://nuvirahub.dev/en/download/#android), signed by Google with the same key as the Google Play app (Google Play later). **iPhone**: on the [App Store](https://apps.apple.com/app/id6849663799).
 - **Server**: `ghcr.io/nuvira-hub/nuvira-server` (linux/amd64, linux/arm64, also for a Raspberry Pi with a 64-bit system).
 
 With no server set, the app uses the free NuviraHub public server `connect.nuvirahub.dev` ([terms](https://nuvirahub.dev/en/terms/), [privacy](https://nuvirahub.dev/en/privacy/)).
