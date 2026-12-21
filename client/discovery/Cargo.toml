@@ -19,6 +19,9 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_NetworkMana
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util = "0.3"
+libc = "0.2"
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { workspace = true, features = ["net"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

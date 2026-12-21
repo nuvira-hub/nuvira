@@ -3902,6 +3902,7 @@ dependencies = [
  "anyhow",
  "futures-util",
  "libc",
+ "socket2",
  "tokio",
  "tracing",
  "windows",
