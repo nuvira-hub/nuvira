@@ -15,7 +15,13 @@
 //!
 //! Privacy mode: the windows of the black-screen process are left out of the
 //! stream ([`hide_process`]); the filter is changed by the capture itself,
-//! between two frames.
+//! between two frames. They are left out one by one, not as an application:
+//! the black screens are this program started again, and ScreenCaptureKit
+//! leaving out that "application" also left out the NuviraHub app's own window,
+//! so the technician clicked on a window the picture did not show (rented Mac
+//! mini, macOS 26, 2026-12-21). While processes are hidden their windows are
+//! looked at again once a second (new black windows when the screens change;
+//! none once privacy mode is off, and the filter leaves nothing out again).
 //!
 //! Locked screen: ScreenCaptureKit shows the lock screen like any other screen,
 //! as long as the display is on. macOS turns the display off a few seconds after
@@ -59,11 +65,18 @@ static HIDDEN: Mutex<Hidden> = Mutex::new(Hidden { generation: 0, pids: Vec::new
 static HIDDEN_APPLIED: Condvar = Condvar::new();
 /// How long [`hide_process`] waits for the capture.
 const HIDE_WAIT: Duration = Duration::from_millis(1500);
+/// How often the windows of the hidden processes are looked at again.
+const HIDDEN_CHECK: Duration = Duration::from_secs(1);
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
 
 pub fn hide_process(pid: u32) {
     let Ok(mut hidden) = HIDDEN.lock() else { return };
     // Processes that ended are dropped: only the last black screens are alive.
-    hidden.pids.retain(|&p| unsafe { libc::kill(p, 0) } == 0);
+    hidden.pids.retain(|&p| alive(p));
     hidden.pids.push(pid as i32);
     hidden.generation += 1;
     let wanted = hidden.generation;
@@ -75,21 +88,24 @@ pub fn hide_process(pid: u32) {
     }
 }
 
-/// Filter of `display`, without the windows of the hidden processes.
-fn filter_for(content: &SCShareableContent, display: &SCDisplay, pids: &[i32]) -> Result<SCContentFilter> {
-    let apps: Vec<_> =
-        content.applications().into_iter().filter(|a| pids.contains(&a.process_id())).collect();
-    let builder = SCContentFilter::create().with_display(display);
-    let builder = if apps.is_empty() {
-        if !pids.is_empty() {
-            info!(?pids, "hidden processes not among the applications of ScreenCaptureKit");
-        }
-        builder.with_excluding_windows(&[])
-    } else {
-        let apps: Vec<&_> = apps.iter().collect();
-        builder.with_excluding_applications(&apps, &[])
-    };
-    Ok(builder.build()?)
+/// The windows of the processes `pids`, sorted by number.
+fn hidden_windows(content: &SCShareableContent, pids: &[i32]) -> Vec<SCWindow> {
+    if pids.is_empty() {
+        return Vec::new();
+    }
+    let mut windows: Vec<SCWindow> = content
+        .windows()
+        .into_iter()
+        .filter(|w| w.owning_application().is_some_and(|a| pids.contains(&a.process_id())))
+        .collect();
+    windows.sort_by_key(SCWindow::window_id);
+    windows
+}
+
+/// Filter of `display`, without the windows `hidden`.
+fn filter_for(display: &SCDisplay, hidden: &[SCWindow]) -> Result<SCContentFilter> {
+    let hidden: Vec<&SCWindow> = hidden.iter().collect();
+    Ok(SCContentFilter::create().with_display(display).with_excluding_windows(&hidden).build()?)
 }
 
 /// The real pixels of a display: those of its mode. `CGDisplayPixelsWide` gives
@@ -424,6 +440,10 @@ pub struct ScreenCaptureKitCapturer {
     display_id: u32,
     /// Generation of [`HIDDEN`] in the stream's filter.
     hidden_generation: u64,
+    /// Windows the stream leaves out (of the hidden processes), by number.
+    hidden_windows: Vec<u32>,
+    /// When they were last looked at.
+    hidden_checked: Instant,
     /// `None` while there is no stream (display off or not found).
     running: Option<Running>,
     frame: Option<Frame>,
@@ -498,6 +518,8 @@ impl ScreenCaptureKitCapturer {
             index,
             display_id: CGDisplay::main().id,
             hidden_generation: 0,
+            hidden_windows: Vec::new(),
+            hidden_checked: Instant::now(),
             running: None,
             frame: None,
             lock_checked: now,
@@ -546,7 +568,11 @@ impl ScreenCaptureKitCapturer {
         let (sc_display, screen) = list.swap_remove(pick);
         let (hidden_generation, pids) =
             HIDDEN.lock().map(|h| (h.generation, h.pids.clone())).unwrap_or_default();
-        let filter = filter_for(&content, &sc_display, &pids)?;
+        let hidden = hidden_windows(&content, &pids);
+        if hidden.is_empty() && !pids.is_empty() {
+            info!(?pids, "no windows of the hidden processes");
+        }
+        let filter = filter_for(&sc_display, &hidden)?;
         let config = SCStreamConfiguration::new()
             .with_width(screen.width)
             .with_height(screen.height)
@@ -597,6 +623,8 @@ impl ScreenCaptureKitCapturer {
         self.drawn.forget();
         self.display = screen;
         self.hidden_generation = hidden_generation;
+        self.hidden_windows = hidden.iter().map(SCWindow::window_id).collect();
+        self.hidden_checked = Instant::now();
         self.running = Some(Running { stream, images, gpu, stopped });
         Ok(())
     }
@@ -675,34 +703,58 @@ impl ScreenCaptureKitCapturer {
         self.frame.as_ref()
     }
 
-    /// Leaves out the windows of the processes hidden since the last frame.
+    /// Leaves out the windows of the processes hidden since the last frame, and
+    /// once a second while processes are hidden follows their windows (made
+    /// again, or gone with the process).
     fn apply_hidden(&mut self) {
         let Some(running) = &self.running else { return };
         let Some((generation, pids)) = HIDDEN
             .lock()
             .ok()
-            .filter(|h| h.generation != self.hidden_generation)
-            .map(|h| (h.generation, h.pids.clone()))
+            .map(|mut h| {
+                // Ended processes (privacy mode off) are forgotten.
+                h.pids.retain(|&p| alive(p));
+                (h.generation, h.pids.clone())
+            })
         else {
             return;
         };
+        let changed = generation != self.hidden_generation;
+        if !changed
+            && ((pids.is_empty() && self.hidden_windows.is_empty()) || self.hidden_checked.elapsed() < HIDDEN_CHECK)
+        {
+            return;
+        }
+        self.hidden_checked = Instant::now();
         let result = content().and_then(|content| {
+            let hidden = hidden_windows(&content, &pids);
+            let ids: Vec<u32> = hidden.iter().map(SCWindow::window_id).collect();
+            if !changed && ids == self.hidden_windows {
+                return Ok(None);
+            }
             let display = content
                 .displays()
                 .into_iter()
                 .find(|d| d.display_id() == self.display_id)
                 .context("screen not found")?;
-            let filter = filter_for(&content, &display, &pids)?;
-            running.stream.update_content_filter(&filter).map_err(|e| anyhow!("{e:?}"))
+            let filter = filter_for(&display, &hidden)?;
+            running.stream.update_content_filter(&filter).map_err(|e| anyhow!("{e:?}"))?;
+            Ok(Some(ids))
         });
         match result {
-            Ok(()) => info!(?pids, "capture filter updated"),
+            Ok(Some(ids)) => {
+                info!(?pids, windows = ?ids, "capture filter updated");
+                self.hidden_windows = ids;
+            }
+            Ok(None) => {}
             Err(e) => info!("capture filter not updated: {e:#}"),
         }
-        self.hidden_generation = generation;
-        if let Ok(mut hidden) = HIDDEN.lock() {
-            hidden.applied = hidden.applied.max(generation);
-            HIDDEN_APPLIED.notify_all();
+        if changed {
+            self.hidden_generation = generation;
+            if let Ok(mut hidden) = HIDDEN.lock() {
+                hidden.applied = hidden.applied.max(generation);
+                HIDDEN_APPLIED.notify_all();
+            }
         }
     }
 }
