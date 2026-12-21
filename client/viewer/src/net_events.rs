@@ -863,7 +863,7 @@ impl App {
                 // is sent to the agent when it ends (`DragOutEnded`).
                 #[cfg(target_os = "macos")]
                 {
-                    let Some(view) = self.window.as_ref().and_then(crate::drag_out::ns_view) else { return };
+                    let Some(view) = self.window.as_ref().and_then(|w| crate::drag_out::ns_view(w)) else { return };
                     let proxy = self.proxy.clone();
                     let done = move |dropped: nuvira_clipboard::drag::Dropped| {
                         tracing::info!(?dropped, "drag of the remote files ended");
