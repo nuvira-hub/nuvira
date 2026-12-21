@@ -1,5 +1,5 @@
-// The screen as H.264 for the technician: each ReplayKit frame turned upright,
-// scaled down (longest side at most 1280: the extension may use about 50 MB) and
+// The screen as H.264 for the technician: each ReplayKit frame scaled down and
+// then turned upright (longest side at most 1280: the extension may use about 50 MB) and
 // encoded by the hardware encoder, at most 30 frames a second, without B-frames.
 // The last picture is kept, so a keyframe can be sent when the screen stands
 // still (ReplayKit sends frames only when something changes).
@@ -78,12 +78,13 @@ final class ScreenEncoder {
 
     // MARK: - Upright and scaled
 
-    /// The rotation that shows the picture upright (to check on the device: see
-    /// docs, not tried yet).
+    /// The rotation that shows the picture upright. `.left` and `.right` were the
+    /// other way round at first (a guess): on an iPhone 12 in landscape the
+    /// technician saw the picture upside down (B57, 2026-12-21).
     private static func rotationKey(_ orientation: CGImagePropertyOrientation) -> CFString? {
         switch orientation {
-        case .left: return kVTRotation_CCW90
-        case .right: return kVTRotation_CW90
+        case .left: return kVTRotation_CW90
+        case .right: return kVTRotation_CCW90
         case .down: return kVTRotation_180
         default: return nil
         }
@@ -111,47 +112,48 @@ final class ScreenEncoder {
         return out
     }
 
+    /// ReplayKit's frame scaled down first and then turned upright: the turn works
+    /// on the small frame, so no full-size buffers are kept (memory of the extension).
     private func prepare(_ source: CVPixelBuffer, orientation: CGImagePropertyOrientation) -> CVPixelBuffer? {
         let format = CVPixelBufferGetPixelFormatType(source)
-        var width = CVPixelBufferGetWidth(source)
-        var height = CVPixelBufferGetHeight(source)
+        let width = CVPixelBufferGetWidth(source)
+        let height = CVPixelBufferGetHeight(source)
         let turn = Self.rotationKey(orientation)
         let sideways = orientation == .left || orientation == .right
-        if sideways { swap(&width, &height) }
         let scale = min(1.0, Double(Self.maxSide) / Double(max(width, height)))
-        let outW = Self.even(Int(Double(width) * scale))
-        let outH = Self.even(Int(Double(height) * scale))
-        if poolSizes.0 != (width, height) || poolSizes.1 != (outW, outH) {
-            rotatedPool = nil
-            scaledPool = pool(outW, outH, format: format)
-            poolSizes = ((width, height), (outW, outH))
+        // The frame as ReplayKit gives it, scaled; then turned (sides swapped if sideways).
+        let smallW = Self.even(Int(Double(width) * scale))
+        let smallH = Self.even(Int(Double(height) * scale))
+        let (outW, outH) = sideways ? (smallH, smallW) : (smallW, smallH)
+        if poolSizes.0 != (smallW, smallH) || poolSizes.1 != (outW, outH) {
+            scaledPool = pool(smallW, smallH, format: format)
+            rotatedPool = turn == nil ? nil : pool(outW, outH, format: format)
+            poolSizes = ((smallW, smallH), (outW, outH))
         }
-        var upright = source
-        if let turn {
-            if rotation == nil {
-                var session: VTPixelRotationSession?
-                VTPixelRotationSessionCreate(kCFAllocatorDefault, &session)
-                rotation = session
+        if turn != nil && rotatedPool == nil { rotatedPool = pool(outW, outH, format: format) }
+        // Scaled into our own buffer (ReplayKit's must not be kept), unless it is turned
+        // at full size straight into ours.
+        var small = source
+        if turn == nil || (smallW, smallH) != (width, height) {
+            if transfer == nil {
+                var session: VTPixelTransferSession?
+                VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session)
+                transfer = session
             }
-            if rotatedPool == nil { rotatedPool = pool(width, height, format: format) }
-            guard let rotation, let rotated = buffer(from: rotatedPool) else { return nil }
-            VTSessionSetProperty(rotation, key: kVTPixelRotationPropertyKey_Rotation, value: turn)
-            guard VTPixelRotationSessionRotateImage(rotation, source, rotated) == noErr else { return nil }
-            upright = rotated
+            guard let transfer, let scaled = buffer(from: scaledPool) else { return nil }
+            guard VTPixelTransferSessionTransferImage(transfer, from: source, to: scaled) == noErr else { return nil }
+            small = scaled
         }
-        // Turned and already small enough: that copy is ours. Otherwise scaled into
-        // our own buffer (ReplayKit's must not be kept).
-        if turn != nil && (outW, outH) == (CVPixelBufferGetWidth(upright), CVPixelBufferGetHeight(upright)) {
-            return upright
+        guard let turn else { return small }
+        if rotation == nil {
+            var session: VTPixelRotationSession?
+            VTPixelRotationSessionCreate(kCFAllocatorDefault, &session)
+            rotation = session
         }
-        if transfer == nil {
-            var session: VTPixelTransferSession?
-            VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session)
-            transfer = session
-        }
-        guard let transfer, let scaled = buffer(from: scaledPool) else { return nil }
-        guard VTPixelTransferSessionTransferImage(transfer, from: upright, to: scaled) == noErr else { return nil }
-        return scaled
+        guard let rotation, let rotated = buffer(from: rotatedPool) else { return nil }
+        VTSessionSetProperty(rotation, key: kVTPixelRotationPropertyKey_Rotation, value: turn)
+        guard VTPixelRotationSessionRotateImage(rotation, small, rotated) == noErr else { return nil }
+        return rotated
     }
 
     // MARK: - H.264
