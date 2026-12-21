@@ -1048,6 +1048,30 @@ mod direct_tests {
         }
     }
 
+    /// The app's agent stopped from outside (its task aborted: unattended access
+    /// installed, another server): its listener goes with it and the port is free
+    /// for the service's agent (live test of A1 on Linux, 2026-12-21: it outlived
+    /// the agent and answered with the old one's passwords).
+    #[tokio::test]
+    async fn the_listener_goes_with_the_agent_that_stops() {
+        let (ctx, _events) = context("guard", false, false, None);
+        let ctx = Arc::new(ctx);
+        let (agent, next) = (identity("agent-guard"), identity("next-guard"));
+        let endpoint = direct::listener(&agent).unwrap();
+        ctx.lan_listeners.lock().unwrap().push(endpoint.clone());
+        let port = endpoint.local_addr().unwrap().port();
+        let accepting = tokio::spawn(accept(ctx.clone(), endpoint));
+        let guard = crate::LanGuard { ctx: ctx.clone(), task: tokio::spawn(std::future::pending::<()>()) };
+        let task = guard.task.abort_handle();
+        assert!(!free_within(&next, port, Duration::from_millis(100)).await, "held while listening");
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(1), accepting).await.expect("its accept ends").unwrap();
+        assert!(ctx.lan_listeners.lock().unwrap().is_empty());
+        assert!(free_within(&next, port, Duration::from_secs(1)).await, "let go");
+        tokio::task::yield_now().await;
+        assert!(task.is_finished(), "the task is aborted");
+    }
+
     /// The agent that leaves lets its port go at once without a session there,
     /// and right after its session's close went out with one: the next agent
     /// takes it without waiting for the process to exit.

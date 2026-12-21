@@ -256,6 +256,12 @@ pub(super) async fn open_connection(
                             Some(server_message::Msg::Route(r)) if r.role() == Role::Viewer => {
                                 break anyhow::Ok(r);
                             }
+                            // Refused by the server's lists of who may connect (NuviraHub
+                            // Pro): a decision, as the computer's own refusal, said the
+                            // same way and not tried again ([`server_decided`]).
+                            Some(server_message::Msg::Error(e)) if e.message == NOT_ALLOWED => {
+                                return Err(Denied(e.message).into());
+                            }
                             Some(server_message::Msg::Error(e)) => {
                                 bail!("{}", nuvira_i18n::message(&e.message))
                             }
@@ -404,6 +410,10 @@ pub(super) async fn open_connection(
                     // place that does not answer by 5 s more (8.5 s between two
                     // requests at a boot, Lenovo W11 2026-12-18). Only a search
                     // already over is used.
+                    // The server's lists refused this viewer: the computer on the
+                    // local network would refuse it too (it keeps the IDs of those
+                    // lists), only with a vaguer reason.
+                    Some(Err(e)) if server_decided(&e) => Err(e),
                     Some(Err(e)) if memory.rejoining_lately() => {
                         match tokio::time::timeout(LAN_GRACE_WHILE_REJOINING, lan.connect(&identity, None))
                             .await
@@ -1219,6 +1229,18 @@ impl std::error::Error for ForNow {}
 fn leaving(e: &anyhow::Error) -> bool {
     e.downcast_ref::<nuvira_transport::lan::Refused>().is_some()
         || e.downcast_ref::<Denied>().is_some_and(|d| d.0 == "@agent.restarting")
+}
+
+/// The server's answer when its lists of who may connect (NuviraHub Pro) refuse
+/// the viewer, before the computer hears of it (`ext.NotAllowed`).
+const NOT_ALLOWED: &str = "@agent.not_allowed";
+
+/// The server refused the connection by its lists of who may connect: final, the
+/// local network is not tried instead (live test of A1 on Linux, 2026-12-21: the
+/// viewer went on to the computer there and showed the local network's vague
+/// "wrong password, or not the computer it claims to be").
+fn server_decided(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Denied>().is_some_and(|d| d.0 == NOT_ALLOWED)
 }
 
 /// A refusal on the local network that counts (shown if the server does not
@@ -2661,6 +2683,19 @@ secret",
         assert!(place.next(t0).is_some(), "dialed again");
         place.for_now = LAN_FOR_NOW_DIALS;
         assert_eq!(place.next(t0), None, "at most 20 answered");
+    }
+
+    /// The server's lists refused the viewer: final (no local network after it,
+    /// no new attempt), said as the computer's own refusal.
+    #[test]
+    fn a_refusal_by_the_servers_lists_is_final() {
+        assert!(server_decided(&Denied(NOT_ALLOWED.into()).into()));
+        assert!(!server_decided(&Denied("@agent.wrong_password".into()).into()));
+        assert!(!server_decided(&anyhow::anyhow!("nuvira-server closed the connection")));
+        assert_eq!(
+            Denied(NOT_ALLOWED.into()).to_string(),
+            nuvira_i18n::tf("viewer.access_denied", &[("reason", &nuvira_i18n::message(NOT_ALLOWED))])
+        );
     }
 
     /// The refusals the agent answers "not now" are told apart from a wrong

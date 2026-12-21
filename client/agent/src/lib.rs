@@ -970,7 +970,13 @@ pub async fn serve_via_server(
     // local network, also while the server cannot be reached.
     let known = opts.server_key.or_else(|| nuvira_transport::signal::known_server::get(&opts.server_name));
     lan::restore(&ctx, known.as_ref().map(|f| f.as_slice()));
-    tokio::spawn(lan::run(ctx.clone(), identity.clone()));
+    // Goes with this future: the app runs its agent in a task it aborts when it
+    // hands over to the service's agent (unattended access installed) or starts
+    // again with another server. Spawned alone, the local network's part outlived
+    // it: its listener answered direct connections with the old agent's passwords
+    // and its announcement made the service agent's collide (live test of A1 on
+    // Linux, 2026-12-21).
+    let _lan = LanGuard { ctx: ctx.clone(), task: tokio::spawn(lan::run(ctx.clone(), identity.clone())) };
     // The service's agent sends its folder's crash reports to the developers (the
     // app does it for its own folder).
     if opts.unattended {
@@ -1021,6 +1027,34 @@ pub async fn serve_via_server(
             leave(&ctx, key).await;
             LEAVE.done.notify_one();
             Ok(())
+        }
+    }
+}
+
+/// The local network's part of an agent ([`lan::run`]), ended with the future
+/// of [`serve_via_server`] that started it: the task is aborted, the listeners
+/// closed (their accept tasks end with them) and the announcement withdrawn.
+/// After [`leave`] there is nothing left to do but abort the task.
+struct LanGuard {
+    ctx: Arc<SessionContext>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for LanGuard {
+    fn drop(&mut self) {
+        self.task.abort();
+        let listeners = std::mem::take(&mut *self.ctx.lan_listeners.lock().expect("lan listeners"));
+        for endpoint in &listeners {
+            endpoint.close(0u32.into(), b"agent stopped");
+        }
+        let announcer = self.ctx.lan_announcer.lock().expect("lan announcer").take();
+        if !listeners.is_empty() || announcer.is_some() {
+            info!("the agent stops: its part on the local network goes with it");
+        }
+        if let Some(a) = announcer
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(a.withdraw(LAN_WITHDRAW_WAIT));
         }
     }
 }
