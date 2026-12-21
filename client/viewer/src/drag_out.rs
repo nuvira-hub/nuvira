@@ -7,6 +7,30 @@
 //! (`nuvira_clipboard::drag::start` on Windows and macOS, `drag::Source` on
 //! Linux): dropped in a folder they are copied there, their contents asked of
 //! the agent as for a paste. Once per press.
+//!
+//! Linux on a Wayland desktop: the window is X11 through XWayland, and the
+//! compositor carries the drag on to its own windows only if the drag's
+//! selection was taken while the pointer was still over the window. The answer
+//! comes too late for that, so the selection is taken ahead ([`Ahead`]), near
+//! the window's edge with the button held after a move (a drag, not a click),
+//! and let go if the pointer goes back well inside or at the release.
+
+/// Width of the window's edge where the drag's selection is taken ahead, in
+/// logical pixels: room for the pointer's moves while it is taken (a few
+/// milliseconds; a fast move is some pixels per millisecond).
+pub(crate) const EDGE: f64 = 48.0;
+/// How far the pointer moves after the press before the selection is taken
+/// ahead (logical pixels): a click near the edge takes nothing.
+const DRAG_START: f64 = 6.0;
+
+/// For the drag's selection taken ahead (Linux, Wayland).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ahead {
+    /// Take it now.
+    Take,
+    /// Let it go: not needed.
+    LetGo,
+}
 
 /// Where a press of the left button is, for the drag out of the window.
 #[derive(Default)]
@@ -16,18 +40,61 @@ pub(crate) struct DragOut {
     /// The question sent for this press, if any.
     asked: Option<u32>,
     next_id: u32,
+    /// The drag's selection is taken ahead near the edge: the agent is asked
+    /// (it drags out, files allowed) and the window is X11 on Wayland.
+    take_ahead: bool,
+    /// It is taken for this press.
+    armed: bool,
+    /// Where the pointer was last, and at the press (window's physical pixels).
+    at: (f64, f64),
+    pressed_at: (f64, f64),
     /// Linux: the drags of remote files (XDND, on their own thread).
     #[cfg(target_os = "linux")]
     pub(crate) source: nuvira_clipboard::drag::Source,
 }
 
 impl DragOut {
-    /// The left button pressed (or released) on the window.
-    pub(crate) fn button(&mut self, down: bool) {
+    /// The left button pressed (or released) on the window: at the release,
+    /// the selection taken ahead is let go.
+    pub(crate) fn button(&mut self, down: bool) -> Option<Ahead> {
         self.left_down = down;
         if down {
             self.asked = None;
+            self.pressed_at = self.at;
         }
+        (!down && std::mem::take(&mut self.armed)).then_some(Ahead::LetGo)
+    }
+
+    /// Whether the drag's selection is taken ahead (see [`DragOut::ahead`]).
+    pub(crate) fn set_take_ahead(&mut self, on: bool) {
+        self.take_ahead = on;
+    }
+
+    /// The pointer at `(x, y)` in a window of `width` x `height` (physical
+    /// pixels, `scale` per logical one): whether the drag's selection is to be
+    /// taken ahead (the button held after a move, near the edge, not asked yet)
+    /// or let go (the pointer well inside again). Out of the window it stays.
+    pub(crate) fn ahead(&mut self, x: f64, y: f64, width: u32, height: u32, scale: f64) -> Option<Ahead> {
+        self.at = (x, y);
+        if !inside(x, y, width, height) {
+            return None;
+        }
+        let edge = x.min(y).min(width as f64 - x).min(height as f64 - y);
+        let margin = EDGE * scale;
+        if self.armed {
+            if edge > 2.0 * margin {
+                self.armed = false;
+                return Some(Ahead::LetGo);
+            }
+            return None;
+        }
+        let (px, py) = self.pressed_at;
+        let moved = (x - px).hypot(y - py) >= DRAG_START * scale;
+        if self.take_ahead && self.left_down && self.asked.is_none() && moved && edge < margin {
+            self.armed = true;
+            return Some(Ahead::Take);
+        }
+        None
     }
 
     /// The pointer moved, in the window (`inside`) or out of it: the number to
@@ -145,6 +212,52 @@ mod tests {
         d.button(true);
         d.button(false);
         assert!(!d.drag_ended());
+    }
+
+    #[test]
+    fn the_selection_is_taken_ahead_near_the_edge_while_dragging() {
+        let mut d = DragOut::default();
+        d.set_take_ahead(true);
+        let ahead = |d: &mut DragOut, x: f64, y: f64| d.ahead(x, y, 800, 600, 1.0);
+        // No button: nothing.
+        assert_eq!(ahead(&mut d, 790.0, 300.0), None);
+        // A press near the edge, then a move of less than a drag: nothing.
+        assert_eq!(ahead(&mut d, 780.0, 300.0), None);
+        assert_eq!(d.button(true), None);
+        assert_eq!(ahead(&mut d, 783.0, 302.0), None);
+        // A drag: taken, once.
+        assert_eq!(ahead(&mut d, 790.0, 300.0), Some(Ahead::Take));
+        assert_eq!(ahead(&mut d, 795.0, 300.0), None);
+        // Out of the window: kept (the agent is asked there).
+        assert_eq!(ahead(&mut d, 810.0, 300.0), None);
+        let id = d.moved(false).expect("asked");
+        // Back inside but near the edge: kept; well inside: let go.
+        assert_eq!(ahead(&mut d, 760.0, 300.0), None);
+        assert_eq!(ahead(&mut d, 700.0, 300.0), Some(Ahead::LetGo));
+        // Near the edge again in the same press, after the question: not again.
+        assert_eq!(ahead(&mut d, 795.0, 300.0), None);
+        assert!(d.answered(id));
+        // The release: nothing to let go (already).
+        assert_eq!(d.button(false), None);
+
+        // Released while taken: let go at the release.
+        assert_eq!(ahead(&mut d, 400.0, 300.0), None);
+        assert_eq!(d.button(true), None);
+        assert_eq!(ahead(&mut d, 400.0, 10.0), Some(Ahead::Take));
+        assert_eq!(d.button(false), Some(Ahead::LetGo));
+        assert_eq!(d.button(false), None);
+
+        // Scaled: the edge is wider.
+        assert_eq!(d.button(true), None);
+        assert_eq!(d.ahead(90.0, 300.0, 800, 600, 2.0), Some(Ahead::Take));
+        assert_eq!(d.button(false), Some(Ahead::LetGo));
+
+        // Not taken ahead (X11, Windows, an agent that does not drag out).
+        d.set_take_ahead(false);
+        assert_eq!(ahead(&mut d, 400.0, 300.0), None);
+        assert_eq!(d.button(true), None);
+        assert_eq!(ahead(&mut d, 795.0, 300.0), None);
+        assert_eq!(d.button(false), None);
     }
 
     #[test]

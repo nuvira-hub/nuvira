@@ -45,6 +45,9 @@ const PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
 const TABLE: &str = "remote-desktop";
 const NOT_FOUND: &str = "org.freedesktop.portal.Error.NotFound";
 
+/// A stored entry as the permission store writes it: token, permissions, data.
+type RawEntry = (String, HashMap<String, Vec<String>>, OwnedValue);
+
 /// Whether this is a KDE Plasma session (its portal backend handles the remote
 /// desktop): the only desktop where the permission is looked after here.
 pub fn is_kde() -> bool {
@@ -114,8 +117,7 @@ fn encode(token: &str, entry: &Entry) -> Result<Vec<u8>> {
 
 fn decode(bytes: &[u8]) -> Result<(String, Entry)> {
     let data = zvariant::serialized::Data::new(bytes, ctxt());
-    let ((token, permissions, data), _): ((String, HashMap<String, Vec<String>>, OwnedValue), _) =
-        data.deserialize()?;
+    let ((token, permissions, data), _): (RawEntry, _) = data.deserialize()?;
     Ok((token, Entry { permissions, data }))
 }
 

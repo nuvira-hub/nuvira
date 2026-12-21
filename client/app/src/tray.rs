@@ -140,7 +140,7 @@ pub(crate) fn init(app: &AppHandle) {
         let mut tick = 0u32;
         loop {
             #[cfg(target_os = "linux")]
-            if tick % 5 == 0 {
+            if tick.is_multiple_of(5) {
                 let host = sni_host().await;
                 if HOST.swap(host, Ordering::Relaxed) != host || tick == 0 {
                     if host && with_tray(|tray| tray.icon.is_some()) {

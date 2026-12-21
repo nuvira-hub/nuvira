@@ -215,7 +215,7 @@ struct SessionHost: ViewModifier {
                     self.session = nil
                     if !reason.isEmpty {
                         let text = L10n.reason(reason)
-                        pending = session.reached ? text : "\(L10n.t("mobile.connect_failed")): \(text)"
+                        pending = session.reached || reason == "@mobile.connect_failed" ? text : L10n.t("mobile.connect_failed_reason", ["reason": text])
                     }
                 }
             }

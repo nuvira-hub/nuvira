@@ -55,6 +55,9 @@ pub enum NetEvent {
     /// release of the button (the drag session had the mouse).
     #[cfg(target_os = "macos")]
     DragOutEnded,
+    /// Whether a drag out of the picture is asked of the agent now (it does
+    /// them, files go through the clipboard and the session allows it).
+    DragOutOffered(bool),
     Connected {
         agent: String,
         /// Direct path; otherwise through the server's relay.

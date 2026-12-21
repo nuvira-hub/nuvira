@@ -90,7 +90,7 @@ pub fn pressed() {
 /// The files dragged at the pointer right now (none: nothing dragged during
 /// this press, or not files). When there are some, the drag here is cancelled
 /// (Esc), since the viewer takes it over. Blocks for at most [`PROBE_WAIT`].
-pub fn probe() -> Result<Vec<PathBuf>> {
+pub fn probe() -> Result<crate::drag::Probed> {
     let start = Instant::now();
     let at_press = AT_PRESS.load(Ordering::Acquire);
     let mut count = change_count();
@@ -106,7 +106,7 @@ pub fn probe() -> Result<Vec<PathBuf>> {
             known = at_press != NO_PRESS,
             "drag probe done: no drag"
         );
-        return Ok(Vec::new());
+        return Ok(crate::drag::Probed::default());
     }
     let files = dragged_files();
     // Written again meanwhile (another drag): the list may mix both; the next press asks again.
@@ -118,7 +118,7 @@ pub fn probe() -> Result<Vec<PathBuf>> {
         "drag probe done"
     );
     if after != count {
-        return Ok(Vec::new());
+        return Ok(crate::drag::Probed::default());
     }
     if !files.is_empty() {
         // The drag goes on in the viewer: cancelled here, nothing is dropped.
@@ -127,7 +127,8 @@ pub fn probe() -> Result<Vec<PathBuf>> {
     } else {
         debug!("a drag, but not of files");
     }
-    Ok(files)
+    // The button stays held here: the viewer's release ends it after the Esc.
+    Ok(crate::drag::Probed { files, released: false })
 }
 
 /// Whether the drag pasteboard (count `now`) holds a drag begun during the

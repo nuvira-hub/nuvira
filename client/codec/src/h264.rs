@@ -742,8 +742,8 @@ impl PocState {
                     let cycle_cnt = (abs_frame_num - 1) / cycle;
                     let in_cycle = (abs_frame_num - 1) % cycle;
                     expected = cycle_cnt * delta_cycle;
-                    for i in 0..=in_cycle as usize {
-                        expected += sps.offset_for_ref_frame[i];
+                    for offset in &sps.offset_for_ref_frame[..=in_cycle as usize] {
+                        expected += offset;
                     }
                 }
                 if h.nal_ref_idc == 0 {

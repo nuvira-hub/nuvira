@@ -744,6 +744,9 @@ pub(crate) async fn run_session(
     };
     // Answers to the viewer's DragOut, found off the loop.
     let (drag_tx, mut drag_rx) = mpsc::unbounded_channel::<nuvira_proto::v1::DragOut>();
+    // The drag probe let go of the left button here (B44): the injector forgets
+    // it, so the viewer's release of it is left out.
+    let (drag_released_tx, mut drag_released_rx) = mpsc::unbounded_channel::<()>();
 
     // With datagrams there is no video stream (QUIC shows a stream to the other side
     // only once something is written on it: the viewer would wait for it forever).
@@ -1543,8 +1546,9 @@ pub(crate) async fn run_session(
                         ctrl_tx.send(&control(Msg::DragOut(nuvira_proto::v1::DragOut { id, error, ..Default::default() }))).await?;
                     } else {
                         let (sharing, drag_tx) = (sharing.clone(), drag_tx.clone());
+                        let released = drag_released_tx.clone();
                         tokio::spawn(async move {
-                            let _ = drag_tx.send(dragged_here(id, &sharing).await);
+                            let _ = drag_tx.send(dragged_here(id, &sharing, &released).await);
                         });
                     }
                 }
@@ -1867,6 +1871,10 @@ pub(crate) async fn run_session(
                     injector.send(InputCmd::Screen(screen)).map_err(|_| closed())?;
                 },
                 // The text of a Clipboard.paste is in the clipboard: its keys now.
+                // The drag probe let go of the left button (B44).
+                Some(()) = drag_released_rx.recv() => if let Some(injector) = &injector {
+                    injector.send(InputCmd::Forget(nuvira_proto::v1::Button::Left)).map_err(|_| closed())?;
+                },
                 Some(paste) = paste_rx.recv() => if let Some(injector) = &injector {
                     tracing::debug!(?paste, "clipboard written: paste keys");
                     for event in paste_keys(paste) {
@@ -2524,13 +2532,24 @@ mod slow_steps_tests {
 }
 
 /// The answer to the viewer's DragOut `id`: the files dragged on this desktop
-/// (the drag here then cancelled), listed as the user signed in and kept for the
-/// viewer's requests, or none.
-async fn dragged_here(id: u32, sharing: &Arc<nuvira_clipboard::Sharing>) -> nuvira_proto::v1::DragOut {
+/// (the drag here then ended without a drop), listed as the user signed in and
+/// kept for the viewer's requests, or none. When the probe let go of the left
+/// button, `released` is told (before the answer, so before the viewer's
+/// release can come).
+async fn dragged_here(
+    id: u32,
+    sharing: &Arc<nuvira_clipboard::Sharing>,
+    released: &mpsc::UnboundedSender<()>,
+) -> nuvira_proto::v1::DragOut {
     let none = |error: String| nuvira_proto::v1::DragOut { id, files: None, error };
     let found = tokio::task::spawn_blocking(find_dragged).await;
     let paths = match found {
-        Ok(Ok(paths)) => paths,
+        Ok(Ok(probed)) => {
+            if probed.released {
+                let _ = released.send(());
+            }
+            probed.files
+        }
         Ok(Err(e)) => {
             info!("drag out of the picture: {e:#}");
             return none(format!("{e:#}"));
@@ -2553,7 +2572,7 @@ async fn dragged_here(id: u32, sharing: &Arc<nuvira_clipboard::Sharing>) -> nuvi
 /// The files dragged at the pointer (blocking): as SYSTEM, by a helper started
 /// as the person (Explorer cannot drag onto a SYSTEM window). macOS: the agent
 /// runs in the person's session (a LaunchAgent), it reads their drag pasteboard.
-fn find_dragged() -> anyhow::Result<Vec<std::path::PathBuf>> {
+fn find_dragged() -> anyhow::Result<nuvira_clipboard::drag::Probed> {
     #[cfg(windows)]
     {
         if nuvira_clipboard::running_as_system() {
@@ -2568,6 +2587,6 @@ fn find_dragged() -> anyhow::Result<Vec<std::path::PathBuf>> {
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
-        Ok(Vec::new())
+        Ok(nuvira_clipboard::drag::Probed::default())
     }
 }

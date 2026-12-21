@@ -426,14 +426,23 @@ pub(super) async fn open_connection(
                     // the places found are given little time (a live agent answers in
                     // a moment there), the server is asked again after it.
                     Some(Err(e)) => match lan.connect(&identity, Some(LAN_DIAL_AFTER_SERVER)).await {
-                        Some(r) => r.map_err(|l| if lan.resuming { e } else { l }),
+                        Some(r) => r.map_err(|l| shown_after_server_failed(lan.resuming, e, l)),
                         None => Err(e),
                     },
                     // No answer from the server yet: the local network if the computer
                     // is there, otherwise the server is waited for.
                     None => match lan.connect(&identity, None).await {
                         Some(Ok(done)) => Ok(done),
-                        Some(Err(l)) if !lan.resuming => Err(l),
+                        Some(Err(l)) if !lan.resuming && lan_answered(&l) => Err(l),
+                        // Announced there but its place did not answer (a firewall on
+                        // the computer, a record of an agent gone): the server, still
+                        // on its way, is waited for. Ending here closed sessions whose
+                        // relay needed more than 5 s (the WebSocket fallback, Lenovo
+                        // W11 behind ESET, 2026-12-21).
+                        Some(Err(l)) if !lan.resuming => {
+                            info!("not reached on the local network ({l:#}): through the server");
+                            via_server.await.map_err(|e| lan.worse(l, e))
+                        }
                         // With a token the computer does not take on the local network
                         // (a session through the server): the server still decides.
                         Some(Err(_)) | None => via_server.await,
@@ -1291,6 +1300,26 @@ fn server_decided(e: &anyhow::Error) -> bool {
 /// connect either): a wrong password, or nothing matched. Busy, restarting, a
 /// session closing there come from an agent that is leaving as often as not
 /// during a reconnection: tried again.
+/// The error shown when the server failed and the computer, announced on the
+/// local network, did not connect there either: the computer's own answer there
+/// (a refusal, "not now"), otherwise the server's. A place that did not answer
+/// says nothing about why the session failed and hid the server's reason (a
+/// server not reachable showed "the computer did not answer on the local network
+/// in time", LAB 2026-12-21).
+fn shown_after_server_failed(resuming: bool, server: anyhow::Error, lan: anyhow::Error) -> anyhow::Error {
+    match !resuming && lan_answered(&lan) {
+        true => lan,
+        false => server,
+    }
+}
+
+/// The computer on the local network answered (a refusal, "not now"): its word
+/// ends the attempt there. Otherwise it was not reached (no answer, no
+/// connection), and the server may still connect.
+fn lan_answered(e: &anyhow::Error) -> bool {
+    decisive(e) || answered(e)
+}
+
 fn decisive(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Denied>()
         .is_some_and(|d| matches!(d.0.as_str(), "@agent.wrong_password" | "@viewer.lan_refused"))
@@ -2783,6 +2812,19 @@ secret",
         assert!(leaving(&Denied("@agent.restarting".into()).into()));
         assert!(!answered(&Denied("@agent.wrong_password".into()).into()));
         assert!(!answered(&anyhow::anyhow!("the computer did not answer on the local network")));
+        let server = || anyhow::anyhow!("WebSocket connection to ws://127.0.0.1:21970/nuvira: refused");
+        let silent = || anyhow::anyhow!("the computer did not answer on the local network in time");
+        assert!(shown_after_server_failed(false, server(), silent()).to_string().starts_with("WebSocket"));
+        assert!(shown_after_server_failed(true, server(), silent()).to_string().starts_with("WebSocket"));
+        let refused = || anyhow::Error::from(Denied("@agent.wrong_password".into()));
+        assert!(shown_after_server_failed(false, server(), refused()).downcast_ref::<Denied>().is_some());
+        assert!(shown_after_server_failed(true, server(), refused()).to_string().starts_with("WebSocket"));
+        assert!(lan_answered(&Denied("@agent.wrong_password".into()).into()));
+        assert!(lan_answered(&Denied("@agent.busy".into()).into()));
+        assert!(!lan_answered(&anyhow::anyhow!("the computer did not answer on the local network")));
+        assert!(!lan_answered(&anyhow::anyhow!(
+            "the computer did not answer on the local network within 5 s"
+        )));
         assert_eq!(ForNow("text".into()).to_string(), "text", "the text as before");
     }
 

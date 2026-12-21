@@ -171,14 +171,7 @@ impl XTestInjector {
     }
 
     fn button(&mut self, button: Button, down: bool) {
-        let code = match button {
-            Button::Left => 1,
-            Button::Middle => 2,
-            Button::Right => 3,
-            Button::Back => 8,
-            Button::Forward => 9,
-            Button::Unspecified => return,
-        };
+        let Some(code) = button_code(button) else { return };
         if down {
             self.buttons.insert(code);
         } else if !self.buttons.remove(&code) {
@@ -235,6 +228,12 @@ impl InputInjector for XTestInjector {
         }
     }
 
+    fn forget_button(&mut self, button: Button) {
+        if let Some(code) = button_code(button) {
+            self.buttons.remove(&code);
+        }
+    }
+
     fn release_all(&mut self) {
         for keycode in std::mem::take(&mut self.keys) {
             self.fake(KEY_RELEASE_EVENT, keycode, 0, 0);
@@ -251,5 +250,32 @@ impl Drop for XTestInjector {
     fn drop(&mut self) {
         debug!("X11 input closed");
         self.release_all();
+    }
+}
+
+/// The X11 button number of `button` (none for an unspecified one).
+fn button_code(button: Button) -> Option<u8> {
+    match button {
+        Button::Left => Some(1),
+        Button::Middle => Some(2),
+        Button::Right => Some(3),
+        Button::Back => Some(8),
+        Button::Forward => Some(9),
+        Button::Unspecified => None,
+    }
+}
+
+#[cfg(test)]
+mod button_tests {
+    use super::*;
+
+    #[test]
+    fn x11_button_numbers() {
+        assert_eq!(button_code(Button::Left), Some(1));
+        assert_eq!(button_code(Button::Middle), Some(2));
+        assert_eq!(button_code(Button::Right), Some(3));
+        assert_eq!(button_code(Button::Back), Some(8));
+        assert_eq!(button_code(Button::Forward), Some(9));
+        assert_eq!(button_code(Button::Unspecified), None);
     }
 }

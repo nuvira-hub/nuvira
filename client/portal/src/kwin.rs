@@ -343,13 +343,12 @@ pub(crate) fn run(
                 }
                 guard = wayland.readable() => {
                     let Ok(mut guard) = guard else { break };
-                    if let Some(read) = queue.prepare_read() {
-                        if let Err(e) = read.read() {
-                            if !matches!(&e, wayland_client::backend::WaylandError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock) {
-                                warn!("KWin connection: {e}");
-                                break;
-                            }
-                        }
+                    if let Some(read) = queue.prepare_read()
+                        && let Err(e) = read.read()
+                        && !matches!(&e, wayland_client::backend::WaylandError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
+                    {
+                        warn!("KWin connection: {e}");
+                        break;
                     }
                     guard.clear_ready();
                     if let Err(e) = queue.dispatch_pending(&mut state) {

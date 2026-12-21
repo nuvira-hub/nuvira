@@ -1222,6 +1222,7 @@
   "mobile.update_close": "Cerrar",
   "mobile.session_ended": "Sesión terminada",
   "mobile.connect_failed": "No se pudo conectar",
+  "mobile.connect_failed_reason": "No se pudo conectar: {reason}",
   "mobile.connection_lost": "se perdió la conexión",
   "mobile.direct": "directa",
   "mobile.relayed": "a través del servidor",

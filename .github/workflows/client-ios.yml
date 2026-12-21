@@ -41,7 +41,7 @@ jobs:
     env:
       DEV: ${{ inputs.devbuild || contains(github.event.head_commit.message, '[devbuild]') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Development certificates before the run
         # The revoke step at the end takes away only those made during this run:
@@ -215,7 +215,7 @@ jobs:
           rm -f "$key"
           ls -l "$RUNNER_TEMP/dev"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: env.DEV == 'true'
         with:
           name: NuviraHub-dev

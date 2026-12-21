@@ -58,6 +58,20 @@ pub mod drag {
     #[cfg(target_os = "macos")]
     pub use crate::mac_drag_source::{Dropped, dragging, start};
 
+    /// What the drag probe found at the pointer (the agent's side).
+    #[derive(Debug, Default, Clone, PartialEq, Eq)]
+    pub struct Probed {
+        /// The files dragged there (none: nothing dragged, or not files).
+        pub files: Vec<PathBuf>,
+        /// With files, the probe let go of the left button over its own window,
+        /// which refuses the drop: the drag there ended without a drop, whatever
+        /// window has the keyboard (an Esc went to that one, and the drag went
+        /// on: dropped back over the session window, the files reached the
+        /// remote window under the pointer, B44). The agent's injector then
+        /// forgets the button, so the viewer's release of it is left out.
+        pub released: bool,
+    }
+
     /// This agent can find files dragged on its desktop: Windows, Linux on X11,
     /// macOS in a person's session (`NSPasteboard(name: .drag)`).
     pub fn can_probe() -> bool {

@@ -347,7 +347,7 @@ fn x_auth_of(args: &[&[u8]], display: &str) -> Option<PathBuf> {
     if !matches!(name, "Xorg" | "X" | "Xorg.bin") {
         return None;
     }
-    if !args.iter().any(|a| *a == display.as_bytes()) {
+    if !args.contains(&display.as_bytes()) {
         return None;
     }
     let i = args.iter().position(|a| *a == b"-auth")?;
@@ -406,11 +406,22 @@ pub(crate) fn user_name(uid: u32) -> Option<String> {
     }
 }
 
-/// Stops the user service of `user`, if their systemd is running.
-pub(crate) fn stop_user_service(user: &str) {
-    let Some(uid) = uid_of(user) else { return };
-    if as_user(uid, "systemctl", &["--user", "stop", "nuvira-agent.service"]).is_ok() {
-        info!(user, "the user's agent stopped while the sign-in screen is shown");
+/// Stops the user service of `user`, if their systemd is running: their uid when
+/// it was stopped.
+pub(crate) fn stop_user_service(user: &str) -> Option<u32> {
+    let uid = uid_of(user)?;
+    as_user(uid, "systemctl", &["--user", "stop", "nuvira-agent.service"]).ok()?;
+    info!(user, "the user's agent stopped while the sign-in screen is shown");
+    Some(uid)
+}
+
+/// The person's own agent, stopped for the sign-in screen, started again when
+/// their session is the active one again without a new sign-in (switch user and
+/// back: the autostart entry that starts it at sign-in does not run then).
+fn start_user_service_again(uid: u32) {
+    match as_user(uid, "systemctl", &["--user", "start", "nuvira-agent.service"]) {
+        Ok(()) => info!(uid, "back to the person's session: their agent started again"),
+        Err(e) => warn!(uid, "the person's agent not started again: {e:#}"),
     }
 }
 
@@ -783,6 +794,8 @@ pub fn run() -> Result<()> {
     // The KDE service cache of KWin's sign-in screen, while its agent runs.
     let mut kde_cache: Option<KdeCacheWatch> = None;
     let mut next_start = Instant::now();
+    // The person whose own agent was stopped for the sign-in screen (not managed).
+    let mut user_stopped: Option<u32> = None;
     loop {
         let active = active_session();
         if let Some(handover) = &mut handover {
@@ -797,7 +810,7 @@ pub fn run() -> Result<()> {
                 return Ok(());
             }
         }
-        let greeter = active.filter(|s| s.class == "greeter");
+        let greeter = active.clone().filter(|s| s.class == "greeter");
         match (&greeter, &mut agent) {
             (None, Some(_)) => {
                 info!("the sign-in screen is gone: its agent ends");
@@ -816,6 +829,13 @@ pub fn run() -> Result<()> {
             }
             _ => {}
         }
+        if agent.is_none()
+            && let Some(uid) = user_stopped
+            && active.as_ref().is_some_and(|s| s.class == "user" && s.uid == uid)
+        {
+            user_stopped = None;
+            start_user_service_again(uid);
+        }
         if agent.is_none() {
             kde_cache = None;
         } else if let Some(watch) = &mut kde_cache {
@@ -826,8 +846,11 @@ pub fn run() -> Result<()> {
             && Instant::now() >= next_start
             && greeter_compositor_ready(session)
         {
-            if let Some(user) = &settings.user {
-                stop_user_service(user);
+            if let Some(user) = &settings.user
+                && let Some(uid) = stop_user_service(user)
+                && !settings.managed
+            {
+                user_stopped = Some(uid);
             }
             match start_agent(&exe, &settings, &hash, session) {
                 Ok(child) => {
