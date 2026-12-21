@@ -35,7 +35,10 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use objc2_app_kit::{NSFilenamesPboardType, NSPasteboard, NSPasteboardNameDrag, NSPasteboardTypeFileURL};
+// The old list type: deprecated, still the fallback (module doc).
+#[allow(deprecated)]
+use objc2_app_kit::NSFilenamesPboardType;
+use objc2_app_kit::{NSPasteboard, NSPasteboardNameDrag, NSPasteboardTypeFileURL};
 use objc2_foundation::{NSArray, NSString, NSURL};
 use tracing::{debug, info};
 
