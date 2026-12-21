@@ -427,13 +427,17 @@ fn work_area(window: &Window) -> Option<Area> {
 /// The window manager's work area (`_NET_WORKAREA` of the current desktop) in
 /// the X screen's pixels, when the window manager gives it in other units:
 /// `_NET_DESKTOP_GEOMETRY` should be the X screen's size and is not. KWin
-/// (Plasma 6.6 on Wayland, X11 applications scaling themselves) gives both in
-/// its own units: at 200 % on a 1920x1200 screen 960x600 and 960x546, at 150 %
+/// (Plasma 6.6 on Wayland, X11 applications scaling themselves), after the
+/// display scale is changed during the session, gives both in other units: on a
+/// 1920x1200 screen, 100 % → 200 % gave 960x600 and 960x546, 200 % → 150 %
 /// 2560x1600 and 2560x1492. GDK takes them for pixels, so at 200 % the work area
 /// was a quarter of the screen and a 1024x640 remote screen "did not fit": the
 /// window opened maximised with the picture enlarged instead of at real size
-/// (Kubuntu VM, 2026-12-21). `None` when the units agree (GDK's answer is then
-/// right) or the properties are missing.
+/// (Kubuntu VM, 2026-12-21). After a new login at 200 % the work area is in
+/// pixels again (1920x1092) while the desktop stays 960x600: a work area that
+/// does not lie inside the desktop is not in its units and is left to GDK.
+/// `None` when the units agree (GDK's answer is then right) or the properties
+/// are missing.
 #[cfg(not(any(windows, target_os = "macos")))]
 fn wm_work_area_rescaled() -> Option<Area> {
     use gtk::gdk;
@@ -470,6 +474,10 @@ fn wm_work_area_rescaled() -> Option<Area> {
 #[cfg(any(test, not(any(windows, target_os = "macos"))))]
 fn rescale_wm_area(work: [i64; 4], desktop: (i64, i64), root: (i64, i64)) -> Option<Area> {
     if desktop == root || desktop.0 <= 0 || desktop.1 <= 0 || root.0 <= 0 || root.1 <= 0 {
+        return None;
+    }
+    // Not in the desktop's units (KWin after a new login: pixels).
+    if work[0] < 0 || work[1] < 0 || work[0] + work[2] > desktop.0 || work[1] + work[3] > desktop.1 {
         return None;
     }
     let (fx, fy) = (root.0 as f64 / desktop.0 as f64, root.1 as f64 / desktop.1 as f64);
@@ -725,6 +733,8 @@ mod tests {
         // Unusable values.
         assert_eq!(rescale_wm_area([0, 0, 960, 546], (0, 600), (1920, 1200)), None);
         assert_eq!(rescale_wm_area([0, 0, 0, 546], (960, 600), (1920, 1200)), None);
+        // KWin after a new login at 200 %: the work area in pixels, the desktop not.
+        assert_eq!(rescale_wm_area([0, 0, 1920, 1092], (960, 600), (1920, 1200)), None);
     }
 
     #[test]
