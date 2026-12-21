@@ -300,9 +300,40 @@ fn load_book_key(path: &std::path::Path) -> Result<[u8; 32], String> {
     match keystore::read(path) {
         Ok(Some((bytes, protection))) => {
             let bytes: [u8; 32] = bytes.try_into().map_err(|_| t("err.unexpected"))?;
+            // Asked only for these two (on Linux it asks the session bus).
+            let preferred = match protection {
+                Protection::SecretService | Protection::File => keystore::preferred(),
+                other => other,
+            };
             // The computer now signs in by itself: the keyring would stay locked.
-            if protection == Protection::SecretService && keystore::preferred() == Protection::File {
-                let _ = write(&bytes);
+            // Said as the device key's move (`nuvira_transport::identity`). The
+            // keyring's item stays, as after that move: it is one wrapping key
+            // for every key file of this account (the device keys, this one, in
+            // any data folder), and one still using it would no longer open.
+            if protection == Protection::SecretService && preferred == Protection::File {
+                match write(&bytes) {
+                    Ok(_) => tracing::info!(
+                        "address book key {}: back to the file (automatic sign-in)",
+                        path.display()
+                    ),
+                    Err(e) => {
+                        tracing::warn!("address book key {}: left in the Secret Service: {e}", path.display())
+                    }
+                }
+            }
+            // And the other way, as the device key: written while the system could
+            // not protect it (automatic sign-in, keyring locked at its creation),
+            // protected once it can.
+            if protection == Protection::File && preferred.by_the_system() {
+                match write(&bytes) {
+                    Ok(p) if p.by_the_system() => tracing::info!(
+                        "address book key {}: now protected by the system ({})",
+                        path.display(),
+                        p.name()
+                    ),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("address book key {}: left as it is: {e}", path.display()),
+                }
             }
             Ok(bytes)
         }
@@ -355,7 +386,6 @@ pub(crate) fn unprotect(stored: &str) -> String {
         Err(_) => String::new(),
     }
 }
-
 
 #[cfg(test)]
 mod tests {

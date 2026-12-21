@@ -40,7 +40,9 @@ fn file_config(file_name: &str) -> FileConfig {
             Some(("host", v)) if !v.is_empty() => host = Some(v.to_string()),
             Some(("port", v)) if v.parse::<u16>().is_ok() => port = Some(v.to_string()),
             Some(("key", v)) if nuvira_transport::parse_fingerprint(v).is_ok() => key = Some(v.to_string()),
-            Some(("invite", v)) if invite::valid_code(&invite::normalize(v)) => invite = Some(invite::normalize(v)),
+            Some(("invite", v)) if invite::valid_code(&invite::normalize(v)) => {
+                invite = Some(invite::normalize(v))
+            }
             _ => {}
         }
     }
@@ -191,7 +193,7 @@ fn load_settings_from(path: &std::path::Path) -> Settings {
             Ok(mut settings) => {
                 settings.token =
                     settings.token_protected.as_deref().map(local_book::unprotect).filter(|t| !t.is_empty());
-                if settings.token_protected.is_some() && settings.token.is_none() {
+                if unreadable_token_is_new(settings.token_protected.as_deref(), settings.token.is_some()) {
                     // Another user's or computer's, or the key store locked:
                     // signed out, as after a sign-out.
                     warn!("the saved address book sign-in cannot be read here: sign in again");
@@ -230,6 +232,34 @@ fn load_settings_from(path: &std::path::Path) -> Settings {
         ),
     }
     settings
+}
+
+/// Whether a saved sign-in that cannot be read is to be said in the log: once
+/// for each saved sign-in, not at every load of the settings (several a
+/// second at the start, then every 20 s). It stays in `app.json`, not
+/// dropped: a locked keyring (Linux, macOS) or a profile not loaded yet
+/// (Windows) opens later, and then the person is signed in again with no new
+/// sign-in; the next sign-in or a sign-out replaces it. Read again, the next
+/// failure is said again.
+fn unreadable_token_is_new(protected: Option<&str>, readable: bool) -> bool {
+    static SAID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    unreadable_token_is_new_in(&mut SAID.lock().unwrap_or_else(|e| e.into_inner()), protected, readable)
+}
+
+fn unreadable_token_is_new_in(said: &mut Option<String>, protected: Option<&str>, readable: bool) -> bool {
+    match protected {
+        Some(protected) if !readable => {
+            if said.as_deref() == Some(protected) {
+                return false;
+            }
+            *said = Some(protected.to_string());
+            true
+        }
+        _ => {
+            *said = None;
+            false
+        }
+    }
 }
 
 /// Written aside and renamed: a crash halfway leaves the previous file whole.
@@ -445,6 +475,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// B16: a saved sign-in that cannot be read is said once, not at every load.
+    #[test]
+    fn unreadable_token_said_once() {
+        let mut said = None;
+        let mut new =
+            |protected: Option<&str>, readable| unreadable_token_is_new_in(&mut said, protected, readable);
+        assert!(new(Some("key:aa"), false));
+        assert!(!new(Some("key:aa"), false));
+        assert!(!new(Some("key:aa"), false));
+        // Another saved sign-in that cannot be read either: said.
+        assert!(new(Some("key:bb"), false));
+        assert!(!new(Some("key:bb"), false));
+        // Readable again (keyring unlocked), then locked again: said again.
+        assert!(!new(Some("key:bb"), true));
+        assert!(new(Some("key:bb"), false));
+        // Signed out: nothing to say, and a later failure is said.
+        assert!(!new(None, false));
+        assert!(new(Some("key:bb"), false));
+    }
+
     #[test]
     fn the_service_gets_the_pinned_key() {
         let other = "1".repeat(64);
@@ -477,8 +527,13 @@ mod tests {
         // Without host nothing applies.
         assert_eq!(file_config(&format!("nuvira-key={KEY}.exe")), FileConfig::default());
         // The program of an invitation's page.
-        let c = file_config(&format!("NuviraHub-host=nuvira.example.com,port=21216,key={KEY},invite=abcdefghjk (1).exe"));
-        assert_eq!((c.server.as_deref(), c.invite.as_deref()), (Some("nuvira.example.com:21216"), Some("abcdefghjk")));
+        let c = file_config(&format!(
+            "NuviraHub-host=nuvira.example.com,port=21216,key={KEY},invite=abcdefghjk (1).exe"
+        ));
+        assert_eq!(
+            (c.server.as_deref(), c.invite.as_deref()),
+            (Some("nuvira.example.com:21216"), Some("abcdefghjk"))
+        );
         assert_eq!(file_config("NuviraHub-host=a.example,invite=short.exe").invite, None);
     }
 
