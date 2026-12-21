@@ -152,6 +152,19 @@ impl App {
                         window.request_redraw();
                     }
                 }
+                // Out of the window with the button held: what is dragged there?
+                if let Some(window) = &self.window
+                    && !self.view_only
+                {
+                    let size = window.inner_size();
+                    let inside = crate::drag_out::inside(position.x, position.y, size.width, size.height);
+                    if let Some(id) = self.drag_out.moved(inside) {
+                        tracing::debug!(id, "pointer out of the window with the button held: asking what is dragged");
+                        self.send_control(nuvira_proto::v1::control_message::Msg::DragOut(
+                            nuvira_proto::v1::DragOut { id, ..Default::default() },
+                        ));
+                    }
+                }
                 let Some(r) = &self.renderer else { return };
                 if let Some((x, y)) = r.viewport().normalize(position.x, position.y) {
                     self.send(Event::MouseMove(MouseMove { x, y }));
@@ -182,6 +195,9 @@ impl App {
                     winit::event::MouseButton::Forward => Button::Forward,
                     winit::event::MouseButton::Other(_) => return,
                 };
+                if button == Button::Left {
+                    self.drag_out.button(state == ElementState::Pressed);
+                }
                 self.send(Event::MouseButton(MouseButton {
                     button: button as i32,
                     down: state == ElementState::Pressed,

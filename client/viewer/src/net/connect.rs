@@ -1441,7 +1441,7 @@ pub(super) async fn handshake(
     (terminal_only, no_screen): (bool, bool),
     audio: &super::audio::Opening,
     reopen: bool,
-) -> Result<(FramedSend, FramedRecv, Option<FramedSend>, Option<FramedRecv>, bool, bool)> {
+) -> Result<(FramedSend, FramedRecv, Option<FramedSend>, Option<FramedRecv>, bool, (bool, bool))> {
     let t0 = std::time::Instant::now();
     let (send, recv) = conn.open_bi().await?;
     let mut ctrl_tx = FramedSend::new(send);
@@ -1503,6 +1503,8 @@ pub(super) async fn handshake(
             // Reopening by itself a session whose end did not arrive
             // ([`crate::REOPEN`]): refused if it ended at the computer.
             reopen,
+            // Files dragged out of the picture are dragged on, here (A15 b).
+            drag_out: !terminal_only && nuvira_clipboard::drag::can_start(),
             ..Default::default()
         })))
         .await?;
@@ -1589,7 +1591,7 @@ pub(super) async fn handshake(
             camera: false,
             credentials: false,
         });
-        return Ok((ctrl_tx, ctrl_rx, None, None, false, false));
+        return Ok((ctrl_tx, ctrl_rx, None, None, false, (false, false)));
     }
     let Some(ControlMessage { msg: Some(Msg::VideoFormat(format)) }) = ctrl_rx.recv().await? else {
         bail!("missing video format");
@@ -1646,7 +1648,7 @@ pub(super) async fn handshake(
         false => Some(FramedRecv::new(conn.accept_uni().await?)),
     };
     tracing::debug!("video channel accepted");
-    Ok((ctrl_tx, ctrl_rx, Some(input_tx), video_rx, agent.audio, agent.clipboard_files))
+    Ok((ctrl_tx, ctrl_rx, Some(input_tx), video_rx, agent.audio, (agent.clipboard_files, agent.drag_out)))
 }
 
 #[cfg(test)]

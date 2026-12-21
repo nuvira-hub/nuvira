@@ -21,6 +21,7 @@ mod camera;
 mod cli;
 mod cpu;
 mod credentials;
+mod drag_out;
 mod drawing;
 mod events;
 mod filemanager;
@@ -641,6 +642,8 @@ struct App {
     /// The agent shows drawings (A8), and the pen's state.
     annotations_offered: bool,
     drawing: drawing::Drawing,
+    /// A press of the left button, for files dragged out of the window (A15 b).
+    drag_out: drag_out::DragOut,
     /// Locking the remote computer at the end of the session.
     lock: LockOnEnd,
     /// `--hide-wallpaper`: asked again at every connection.

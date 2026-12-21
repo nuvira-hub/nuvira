@@ -83,6 +83,9 @@ impl PartialEq for RemoteFiles {
 pub struct Sharing {
     /// What was copied here last, with its number.
     own: Mutex<Option<(u32, Vec<Listed>)>>,
+    /// What was dragged out of the picture last (A15 b), apart from what was
+    /// copied: a drag does not take the copied files off the other clipboard.
+    dragged: Mutex<Option<(u32, Vec<Listed>)>>,
     next_list: AtomicU32,
     /// Pastes here waiting for the other side's data, by request id.
     pending: Mutex<HashMap<u32, mpsc::Sender<Chunk>>>,
@@ -96,6 +99,7 @@ impl Sharing {
         let (requests, rx) = mpsc::unbounded_channel();
         let sharing = Self {
             own: Mutex::new(None),
+            dragged: Mutex::new(None),
             next_list: AtomicU32::new(1),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU32::new(1),
@@ -114,6 +118,19 @@ impl Sharing {
             .collect();
         info!(list, entries = listed.len(), "files copied: offered to the other side");
         *self.own.lock().expect("own") = Some((list, listed));
+        ClipboardFiles { list, files }
+    }
+
+    /// Files dragged here out of the other side's window (A15 b): kept to answer
+    /// its requests, as copied files, until the next drag; returns the list.
+    pub fn announce_drag(&self, listed: Vec<Listed>) -> ClipboardFiles {
+        let list = self.next_list.fetch_add(1, Ordering::Relaxed);
+        let files = listed
+            .iter()
+            .map(|l| ClipboardFile { path: l.path.clone(), size: l.size, dir: l.dir, modified: l.modified })
+            .collect();
+        info!(list, entries = listed.len(), "files dragged out: offered to the other side");
+        *self.dragged.lock().expect("dragged") = Some((list, listed));
         ClipboardFiles { list, files }
     }
 
@@ -153,10 +170,13 @@ impl Sharing {
     /// current list.
     pub fn requested(&self, req: &ClipboardFileRequest) -> Result<PathBuf> {
         let own = self.own.lock().expect("own");
-        let Some((list, files)) = own.as_ref() else { bail!("nothing copied any more") };
-        if *list != req.list {
-            bail!("something else was copied in the meantime");
-        }
+        let dragged = self.dragged.lock().expect("dragged");
+        let files = match (own.as_ref(), dragged.as_ref()) {
+            (Some((list, files)), _) if *list == req.list => files,
+            (_, Some((list, files))) if *list == req.list => files,
+            (None, None) => bail!("nothing copied any more"),
+            _ => bail!("something else was copied in the meantime"),
+        };
         let Some(file) = files.get(req.index as usize) else { bail!("no such file") };
         if file.dir {
             bail!("a folder has no contents");
@@ -281,5 +301,41 @@ pub fn recv_timeout(rx: &mut mpsc::Receiver<Chunk>, idle: std::time::Duration) -
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(name: &str) -> Listed {
+        Listed { source: PathBuf::from(format!("/src/{name}")), path: name.into(), size: 1, dir: false, modified: 0 }
+    }
+
+    fn request(list: u32) -> ClipboardFileRequest {
+        ClipboardFileRequest { id: 1, list, index: 0, offset: 0 }
+    }
+
+    /// A drag keeps the copied files readable, and the other way round; each
+    /// new copy or drag replaces only its own kind.
+    #[test]
+    fn dragged_and_copied_files_side_by_side() {
+        let (sharing, _rx) = Sharing::new();
+        assert!(sharing.requested(&request(1)).is_err());
+        let copied = sharing.announce(vec![listed("copied.txt")]);
+        let dragged = sharing.announce_drag(vec![listed("dragged.txt")]);
+        assert_ne!(copied.list, dragged.list);
+        assert_eq!(sharing.requested(&request(copied.list)).unwrap(), PathBuf::from("/src/copied.txt"));
+        assert_eq!(sharing.requested(&request(dragged.list)).unwrap(), PathBuf::from("/src/dragged.txt"));
+        // Something else copied: the drag stays.
+        sharing.forget();
+        assert!(sharing.requested(&request(copied.list)).is_err());
+        assert_eq!(sharing.requested(&request(dragged.list)).unwrap(), PathBuf::from("/src/dragged.txt"));
+        // A new drag replaces the older one only.
+        let copied = sharing.announce(vec![listed("again.txt")]);
+        let newer = sharing.announce_drag(vec![listed("newer.txt")]);
+        assert!(sharing.requested(&request(dragged.list)).is_err());
+        assert_eq!(sharing.requested(&request(newer.list)).unwrap(), PathBuf::from("/src/newer.txt"));
+        assert_eq!(sharing.requested(&request(copied.list)).unwrap(), PathBuf::from("/src/again.txt"));
     }
 }

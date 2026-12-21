@@ -77,7 +77,27 @@ message ControlMessage {
     // Agent → viewer (viewers with Hello.auto_reconnect): the token for
     // reconnecting by itself after a network loss.
     ResumeToken resume_token = 50;
+    // Both directions (both sides with Hello.drag_out): files dragged out of
+    // the remote picture (A15 b).
+    DragOut drag_out = 51;
   }
+}
+
+// Files dragged from the remote desktop out of the viewer's window (A15 b).
+// From the viewer: the pointer left its window with the left button held, after
+// pressing it on the picture; the agent looks at what is dragged at its pointer
+// (Windows: a drop target under it, then Esc to cancel the drag there) and
+// answers with the same `id`: the files listed as ClipboardFiles (their contents
+// asked for with ClipboardFileRequest, as for a paste, while clipboard and files
+// are allowed), or none (nothing dragged, not files, not allowed: `error`). The
+// viewer then starts a drag of those files on its own desktop; dropped
+// somewhere, they are copied there. Agents without Hello.drag_out never get it.
+message DragOut {
+  uint32 id = 1;
+  // From the agent: what is dragged there (no `files`: nothing).
+  ClipboardFiles files = 2;
+  // From the agent: why nothing ("@key"), for the logs.
+  string error = 3;
 }
 
 // From the viewer (agents with Hello.annotations): a drawing on the remote screen,
@@ -734,6 +754,11 @@ message Hello {
   // session ends with the loss, as before); older agents ignore it (no token:
   // the viewer closes at the loss as before).
   bool auto_reconnect = 41;
+  // Files dragged out of the remote picture (DragOut, A15 b). From the agent: it
+  // can find the files dragged on its desktop (Windows; Linux X11). From the
+  // viewer: it can start a drag of the remote files on its own desktop
+  // (Windows). Used only when both set it; older sides leave it false.
+  bool drag_out = 42;
 }
 
 // From the agent, after AuthResult and whenever it changes: what the viewer may do

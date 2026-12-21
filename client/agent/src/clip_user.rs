@@ -4,6 +4,10 @@
 //! nor, from programs such as Word, the text. This program is then started for
 //! a moment as the signed-in person (`--clipboard-files`), reads the clipboard
 //! as they would and prints it on one line, as JSON.
+//!
+//! The same for the files dragged out of the picture (A15 b, `--drag-probe`):
+//! Explorer cannot drag onto a window of a SYSTEM process, so the drop target
+//! that finds them is put under the pointer by this program started as the person.
 
 use std::io::Read;
 use std::os::windows::io::FromRawHandle;
@@ -23,6 +27,42 @@ use windows::core::{HSTRING, PWSTR};
 
 /// The line the helper prints, before its JSON.
 const MARK: &str = "NUVIRA-CLIPBOARD ";
+/// The line the drag helper prints, before its JSON.
+const DRAG_MARK: &str = "NUVIRA-DRAGGED ";
+
+/// What the drag helper found.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Dragged {
+    files: Vec<PathBuf>,
+    error: Option<String>,
+}
+
+/// `--drag-probe`: prints the files dragged at the pointer (as the person who
+/// started it; the drag there is cancelled when there are some) and exits.
+pub fn print_dragged() {
+    let dragged = match nuvira_clipboard::drag::probe() {
+        Ok(files) => Dragged { files, error: None },
+        Err(e) => Dragged { files: Vec::new(), error: Some(format!("{e:#}")) },
+    };
+    println!("{DRAG_MARK}{}", serde_json::to_string(&dragged).unwrap_or_default());
+}
+
+/// The files dragged at the pointer, found by this program started as the
+/// person signed in (the service's agent, as SYSTEM).
+pub fn drag_probe_as_user() -> anyhow::Result<Vec<PathBuf>> {
+    use anyhow::Context;
+    let token = crate::files::session_user_token()?.context("nobody signed in")?;
+    let dragged: Option<Dragged> = run_helper(token, "--drag-probe", DRAG_MARK);
+    // SAFETY: the token from WTSQueryUserToken, closed once.
+    unsafe {
+        let _ = CloseHandle(token);
+    }
+    let dragged = dragged.context("the drag helper gave no answer")?;
+    match dragged.error {
+        Some(e) => anyhow::bail!("{e}"),
+        None => Ok(dragged.files),
+    }
+}
 
 /// What the person's clipboard has, as read by the helper.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -43,7 +83,7 @@ pub fn print() {
 /// them; `None` when it has neither files nor text, or it cannot be read.
 pub fn read_as_user() -> Option<nuvira_clipboard::Content> {
     let token = crate::files::session_user_token().ok()??;
-    let seen = run_helper(token);
+    let seen: Option<Seen> = run_helper(token, "--clipboard-files", MARK);
     // SAFETY: the token from WTSQueryUserToken, closed once.
     unsafe {
         let _ = CloseHandle(token);
@@ -55,12 +95,14 @@ pub fn read_as_user() -> Option<nuvira_clipboard::Content> {
     seen.text.filter(|t| !t.is_empty()).map(nuvira_clipboard::Content::Text)
 }
 
-fn run_helper(token: HANDLE) -> Option<Seen> {
+/// Runs this program as the person with `option`, and reads the JSON it prints
+/// after `mark`.
+fn run_helper<T: serde::de::DeserializeOwned>(token: HANDLE, option: &str, mark: &str) -> Option<T> {
     let exe = std::env::current_exe().ok()?;
     // The command-line agent takes the option directly; the app as "agent ...".
     let args = match exe.file_stem().and_then(|s| s.to_str()) {
-        Some("nuvira-agent") => "--clipboard-files",
-        _ => "agent --clipboard-files",
+        Some("nuvira-agent") => option.to_string(),
+        _ => format!("agent {option}"),
     };
     let mut command: Vec<u16> = format!("\"{}\" {args}", exe.display()).encode_utf16().chain(Some(0)).collect();
     let mut desktop: Vec<u16> = "winsta0\\default".encode_utf16().chain(Some(0)).collect();
@@ -119,7 +161,7 @@ fn run_helper(token: HANDLE) -> Option<Seen> {
         let _ = CloseHandle(info.hProcess);
         let _ = CloseHandle(info.hThread);
         let out = reader.join().ok()?;
-        let line = out.lines().find_map(|l| l.strip_prefix(MARK))?;
+        let line = out.lines().find_map(|l| l.strip_prefix(mark))?;
         serde_json::from_str(line).ok()
     }
 }
