@@ -29,6 +29,8 @@ mod fuse_files;
 #[cfg(target_os = "linux")]
 mod x11_drag;
 #[cfg(target_os = "linux")]
+mod x11_drag_source;
+#[cfg(target_os = "linux")]
 mod x11_files;
 #[cfg(target_os = "macos")]
 mod mac_files;
@@ -45,6 +47,8 @@ pub mod drag {
     pub use crate::win_drag::{Dropped, probe, start};
     #[cfg(target_os = "linux")]
     pub use crate::x11_drag::probe;
+    #[cfg(target_os = "linux")]
+    pub use crate::x11_drag_source::{Dropped, Source};
 
     /// This agent can find files dragged on its desktop: Windows, Linux on X11
     /// (macOS designed, not built: `NSPasteboard(name: .drag)`).
@@ -55,10 +59,15 @@ pub mod drag {
         return cfg!(windows);
     }
 
-    /// This viewer can drag the remote files on its desktop: Windows (macOS
-    /// `NSFilePromiseProvider` and X11 XDND/XDS designed, not built).
+    /// This viewer can drag the remote files on its desktop: Windows, Linux
+    /// with an X11 display (the viewer's window is X11 also on Wayland
+    /// desktops, through XWayland) (macOS `NSFilePromiseProvider` designed,
+    /// not built).
     pub fn can_start() -> bool {
-        cfg!(windows)
+        #[cfg(target_os = "linux")]
+        return std::env::var_os("DISPLAY").is_some();
+        #[cfg(not(target_os = "linux"))]
+        return cfg!(windows);
     }
 
     /// The files of a `text/uri-list` (`file://` URIs, one a line; comments and

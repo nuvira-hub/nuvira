@@ -180,6 +180,12 @@ impl Drop for Mounted {
 /// Where this process mounts the pasted files, after undoing the mounts that
 /// processes no longer running left (and removing their folders).
 pub(crate) fn mount_point() -> PathBuf {
+    mount_point_for("paste")
+}
+
+/// Where this process mounts files of `kind` (`paste`: the clipboard's,
+/// `drag`: those dragged out of the remote picture), as [`mount_point`].
+pub(crate) fn mount_point_for(kind: &str) -> PathBuf {
     use std::os::unix::fs::DirBuilderExt;
     // SAFETY: getuid has no arguments and cannot fail.
     let uid = unsafe { libc::getuid() };
@@ -187,7 +193,7 @@ pub(crate) fn mount_point() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join(format!("nuvira-{uid}")))
         .join("nuvira")
-        .join("paste");
+        .join(kind);
     let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&base);
     if let Ok(entries) = std::fs::read_dir(&base) {
         for entry in entries.flatten() {

@@ -159,7 +159,7 @@ pub fn probe() -> Result<Vec<PathBuf>> {
 }
 
 /// The keycode of `keysym` in the keyboard map, if any.
-fn keycode(conn: &impl Connection, keysym: u32) -> Result<Option<u8>> {
+pub(crate) fn keycode(conn: &impl Connection, keysym: u32) -> Result<Option<u8>> {
     let setup = conn.setup();
     let (min, max) = (setup.min_keycode, setup.max_keycode);
     let map = conn.get_keyboard_mapping(min, max - min + 1)?.reply()?;
