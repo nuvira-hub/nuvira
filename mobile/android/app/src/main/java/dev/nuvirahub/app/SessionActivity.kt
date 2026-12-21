@@ -146,7 +146,7 @@ class SessionActivity : ComponentActivity() {
         }
         if (reason.isNotEmpty()) {
             val text = L10n.reason(reason)
-            SessionOutcome.message = if (session.reached) text else "${L10n.t("mobile.connect_failed")}: $text"
+            SessionOutcome.message = if (session.reached || reason == "@mobile.connect_failed") text else L10n.t("mobile.connect_failed_reason", "reason" to text)
         }
         finish()
     }
