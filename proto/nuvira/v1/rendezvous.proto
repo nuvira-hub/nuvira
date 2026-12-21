@@ -164,7 +164,8 @@ message Register {
   string device_name = 2;
   string os = 3;
   string app_version = 4;
-  // 1; 2: as an agent it applies Incoming.limits.
+  // 1; 2: as an agent it applies Incoming.limits; 3: as a viewer it knows the
+  // message key "@agent.device_no_answer" (request expired, the agent never answered).
   uint32 protocol_version = 5;
   // The device is not reachable: it receives no connection requests (viewer,
   // app using the address book). Several connections with the same key can

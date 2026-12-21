@@ -95,7 +95,7 @@ func TestStalledViewerDoesNotBlockAgent(t *testing.T) {
 	}
 }
 
-// The expiry loop sends "@agent.no_answer" to every viewer whose request
+// The expiry loop sends "@agent.no_answer" (protocol 2 viewers) to every viewer whose request
 // expired; a viewer that does not read used to stop it for good (no more
 // expiries for anybody). Now it costs at most one sendTimeout.
 func TestStalledViewerDoesNotBlockExpiry(t *testing.T) {
@@ -132,5 +132,39 @@ func TestStalledViewerDoesNotBlockExpiry(t *testing.T) {
 	}
 	if !closedWithin(bad, 5*time.Second) {
 		t.Fatal("the viewer that does not read is still connected")
+	}
+}
+
+// A request the agent never answers expires with "@agent.device_no_answer" for
+// viewers that know the key (protocol 3), "@agent.no_answer" for older ones
+// (they would show the raw new key).
+func TestExpiryMessageFollowsViewerProtocol(t *testing.T) {
+	ts := startServer(t)
+	agent := ts.device(t, "agent")
+	ts.waitOnline(t, agent.id, true)
+	cases := []struct {
+		protocol uint32
+		want     string
+	}{
+		{1, "@agent.no_answer"},
+		{2, "@agent.no_answer"},
+		{3, "@agent.device_no_answer"},
+		{4, "@agent.device_no_answer"},
+	}
+	viewers := make([]*testClient, len(cases))
+	for i, c := range cases {
+		v := ts.dial(t)
+		if err := v.registerProtocol(nil, "viewer", true, c.protocol); err != nil {
+			t.Fatal(err)
+		}
+		connectMany(t, v, agent, 1)
+		viewers[i] = v
+	}
+	ts.srv.expire(time.Now().Add(pendingTimeout + time.Second))
+	for i, c := range cases {
+		m, err := viewers[i].readUntil(5*time.Second, func(m *pb.ServerMessage) bool { return m.GetError() != nil })
+		if err != nil || m.GetError().Message != c.want {
+			t.Errorf("protocol %d: %v %v, want %s", c.protocol, m, err, c.want)
+		}
 	}
 }
