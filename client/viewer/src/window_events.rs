@@ -210,6 +210,10 @@ impl App {
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 let code = w3c_code(code, self.remote_mac);
+                // Esc cancels a drag of remote files out of the window (Linux).
+                if code == "Escape" && self.drag_out.takes_escape() {
+                    return;
+                }
                 if self.remote_phone && self.typed_as_text(&code, &event) {
                     return;
                 }

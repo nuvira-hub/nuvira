@@ -132,12 +132,17 @@ impl Drop for X11Offer {
 /// tmpfs, and so is /tmp on some systems), only for this user, one folder per
 /// process; folders left by processes no longer running are removed.
 fn paste_root() -> PathBuf {
+    cache_root("paste")
+}
+
+/// As [`paste_root`], for files of `kind` (`paste`, `drag`).
+pub(crate) fn cache_root(kind: &str) -> PathBuf {
     use std::os::unix::fs::DirBuilderExt;
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
-    let base = cache.join("nuvira").join("paste");
+    let base = cache.join("nuvira").join(kind);
     let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&base);
     if let Ok(entries) = std::fs::read_dir(&base) {
         for entry in entries.flatten() {
@@ -356,7 +361,7 @@ pub(crate) fn fetch_all(files: &RemoteFiles, dir: &Path) -> Result<Vec<PathBuf>>
 }
 
 /// Where the top-level items of `files` go in `dir`.
-fn top_level(files: &RemoteFiles, dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn top_level(files: &RemoteFiles, dir: &Path) -> Vec<PathBuf> {
     files
         .files
         .iter()

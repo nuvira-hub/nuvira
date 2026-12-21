@@ -4,8 +4,9 @@
 //! with it held: the agent is asked what is dragged there (`DragOut`). It
 //! answers with the files (and cancels the drag on its side), or with none; with
 //! files, and the button still held, the window starts a drag of them here
-//! (`nuvira_clipboard::drag::start`): dropped in a folder they are copied there,
-//! their contents asked of the agent as for a paste. Once per press.
+//! (`nuvira_clipboard::drag::start` on Windows, `drag::Source` on Linux): dropped
+//! in a folder they are copied there, their contents asked of the agent as for a
+//! paste. Once per press.
 
 /// Where a press of the left button is, for the drag out of the window.
 #[derive(Default)]
@@ -15,6 +16,9 @@ pub(crate) struct DragOut {
     /// The question sent for this press, if any.
     asked: Option<u32>,
     next_id: u32,
+    /// Linux: the drags of remote files (XDND, on their own thread).
+    #[cfg(target_os = "linux")]
+    pub(crate) source: nuvira_clipboard::drag::Source,
 }
 
 impl DragOut {
@@ -40,6 +44,16 @@ impl DragOut {
     /// The agent's answer `id` arrived: whether it is for the press still held.
     pub(crate) fn answered(&mut self, id: u32) -> bool {
         self.left_down && self.asked == Some(id)
+    }
+
+    /// A drag of remote files is running here: Esc is the drag's (it cancels
+    /// it), not a key for the remote computer. Windows: the drag's loop takes
+    /// the keyboard itself.
+    pub(crate) fn takes_escape(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.source.dragging();
+        #[cfg(not(target_os = "linux"))]
+        return false;
     }
 }
 

@@ -843,7 +843,22 @@ impl App {
                         crate::drag_out::post_release(window);
                     }
                 }
-                #[cfg(not(windows))]
+                // Linux: the drag runs on a thread of its own, following the
+                // pointer; the release comes to the window as usual (it keeps
+                // the pointer while the button is held).
+                #[cfg(target_os = "linux")]
+                {
+                    let own = self.window.as_ref().and_then(|w| crate::msgbox::parent_of(w));
+                    let own = own.map(|w| w as u32);
+                    let done = |result: anyhow::Result<nuvira_clipboard::drag::Dropped>| match result {
+                        Ok(dropped) => tracing::info!(?dropped, "drag of the remote files ended"),
+                        Err(e) => tracing::info!("drag of the remote files: {e:#}"),
+                    };
+                    if let Err(e) = self.drag_out.source.start(files, own, done) {
+                        tracing::info!("drag of the remote files not started: {e:#}");
+                    }
+                }
+                #[cfg(not(any(windows, target_os = "linux")))]
                 drop(files);
             }
             NetEvent::ScreenSize { width, height } => {
