@@ -24,7 +24,9 @@ pub fn parent_of(window: &winit::window::Window) -> Parent {
     {
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         match window.window_handle().ok()?.as_raw() {
-            RawWindowHandle::Xlib(h) => Some(u64::from(h.window)),
+            // A c_ulong: u64 on 64-bit Linux, u32 elsewhere.
+            #[allow(clippy::unnecessary_cast)]
+            RawWindowHandle::Xlib(h) => Some(h.window as u64),
             RawWindowHandle::Xcb(h) => Some(u64::from(h.window.get())),
             _ => None,
         }
