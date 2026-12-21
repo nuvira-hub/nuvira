@@ -339,7 +339,12 @@ pub fn start(files: RemoteFiles) -> Result<Dropped> {
         Ok(Marshaled(stream))
     })??;
     // SAFETY: the stream from the host thread, used here once.
-    let object: IDataObject = unsafe { CoGetInterfaceAndReleaseStream(&marshaled.0) }?;
+    let object = unsafe { CoGetInterfaceAndReleaseStream::<_, IDataObject>(&marshaled.0) };
+    // CoGetInterfaceAndReleaseStream released the stream: dropping it again would
+    // free it twice (the viewer crashed a moment later, executing freed memory,
+    // LAB → Lenovo 2026-12-21).
+    std::mem::forget(marshaled);
+    let object = object?;
     let source: IDropSource = Source.into();
     let mut effect = DROPEFFECT_NONE;
     info!(entries, "remote files dragged here");
@@ -503,7 +508,9 @@ mod tests {
             // The whole wrapper moves here (a closure would otherwise take only its field).
             let marshaled = marshaled;
             OleInitialize(None).unwrap();
-            let object: IDataObject = CoGetInterfaceAndReleaseStream(&marshaled.0).unwrap();
+            let object = CoGetInterfaceAndReleaseStream::<_, IDataObject>(&marshaled.0);
+            std::mem::forget(marshaled);
+            let object = object.unwrap();
             let format = FORMATETC {
                 cfFormat: windows::Win32::System::DataExchange::RegisterClipboardFormatW(w!(
                     "FileGroupDescriptorW"
