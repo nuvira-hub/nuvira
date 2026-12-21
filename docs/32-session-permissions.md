@@ -59,7 +59,7 @@ A session gets the server's rules, the account's limits and those of the books t
 - Switching off in the strip needs the app at the controlled computer: with the service and nobody signed in, nobody can switch anything off (the server's limits still hold).
 - The permissions protect the controlled computer from what NuviraHub does; they are not a sandbox. With keyboard and mouse a technician can open a command prompt or copy files with the tools of the computer itself.
 - Privacy mode, restart and recordings are not switches of the strip: the black screen covers it, the restart ends the session, the recordings have their own setting in the app.
-- The web client of NuviraHub Pro applies the agent's refusals but does not show the `Permissions` notices yet.
+- The web client of NuviraHub Pro shows the `Permissions` notices as the desktop viewer (Pro branch `fix/web-permissions-stats`, not merged yet): what is switched off stays on screen, "Allowed again" goes after 5 s; Paste, Files and Terminal are hidden when not allowed and no input is sent without keyboard and mouse.
 
 ## Tests
 

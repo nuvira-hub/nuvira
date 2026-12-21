@@ -58,6 +58,14 @@ machine has no noise file; `--no-noise` compares on the thresholds alone. Exit c
 regression, 1 regression or exact mismatch, 2 invalid run. Other machines: `bench-remote.sh`
 (PC-LABORATORIO), `bench-ssh.sh` (Linux VMs, Mac), `lan-ab.sh` (B-MACRO-09); see `bench-run.md`.
 
+## Real sessions (statistics log)
+
+`nuvira-bench import-stats --side A|B [--round N] --out FILE [--case NAME] [--machine ALIAS] FILE|DIR...`
+turns the statistics log of real sessions (`NUVIRA_STATS` of the agent and viewer, `?stats=1` of the
+web client; `docs/48-statistics-log.md`) into a `nuvira-bench/1` file that `compare` reads: IDs
+`B-STATS-AGENT` / `B-STATS-VIEWER`, level `stats`, one value per session, `null`s left out.
+Sample files: `fixtures/stats/`.
+
 ## Notes on some cases (lot 26)
 
 - B-RES-01 sums the session up in fixed memory (`ViewerOptions { keep_frames: false }`,

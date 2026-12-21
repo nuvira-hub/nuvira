@@ -25,7 +25,7 @@ const PLANNED: &[(&str, &[&str])] = &[
     ("net", &["netem", "headless", "server_mode"]),
     ("macro_", &["composed", "session", "connect", "reconnect", "files", "input"]),
     ("res", &["long_session", "churn"]),
-    ("compare", &["stats", "table", "go_import"]),
+    ("compare", &["stats", "table", "go_import", "stats_import"]),
 ];
 
 fn main() {
