@@ -281,7 +281,7 @@ impl X11Capturer {
                 for x in 0..w {
                     let argb = c.cursor_image[(y * u32::from(c.width) + x) as usize];
                     let a = argb >> 24;
-                    let straight = |shift: u32| if a == 0 { 0 } else { (((argb >> shift) & 0xFF) * 255 / a).min(255) as u8 };
+                    let straight = |shift: u32| (((argb >> shift) & 0xFF) * 255).checked_div(a).map_or(0, |v| v.min(255) as u8);
                     bgra.extend_from_slice(&[straight(0), straight(8), straight(16), a as u8]);
                 }
             }

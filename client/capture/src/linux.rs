@@ -593,7 +593,7 @@ fn stream_loop(
                 // Our own copy of the descriptor: the buffer goes back to the
                 // compositor when this callback returns.
                 // SAFETY: fcntl on the buffer's descriptor, valid during the callback.
-                let fd = unsafe { libc::fcntl(data.fd() as i32, libc::F_DUPFD_CLOEXEC, 0) };
+                let fd = unsafe { libc::fcntl(data.fd(), libc::F_DUPFD_CLOEXEC, 0) };
                 if fd < 0 {
                     return;
                 }
@@ -809,7 +809,7 @@ fn read_cursor(buffer: &pw::buffer::Buffer, state: &mut State) {
                 let format = bitmap.format;
                 let mut bgra = Vec::with_capacity((w * h * 4) as usize);
                 for y in 0..h as usize {
-                    for px in pixels[y * stride..][..w as usize * 4].chunks_exact(4) {
+                    for px in pixels[y * stride..][..w as usize * 4].as_chunks::<4>().0 {
                         let [b, g, r, a] = if format == VideoFormat::RGBA.as_raw() {
                             [px[2], px[1], px[0], px[3]]
                         } else if format == VideoFormat::BGRA.as_raw() {

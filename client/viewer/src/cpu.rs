@@ -368,6 +368,8 @@ mod tests {
     use super::*;
 
     #[test]
+    // The struct update fills the macOS and Windows fields.
+    #[cfg_attr(target_os = "linux", allow(clippy::needless_update))]
     fn colors_and_scaling() {
         // 4x2: left half white, right half pure red (limited BT.601 values).
         let frame = YuvFrame {

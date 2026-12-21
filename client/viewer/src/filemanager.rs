@@ -580,6 +580,8 @@ fn gtk_row_drag(webview: &WebView) {
     let press: Rc<Cell<Option<(f64, f64, bool)>>> = Rc::new(Cell::new(None));
     let tell = |view: &webkit2gtk::WebView, kind: &str, x: f64, y: f64| {
         let script = format!("window.fm && fm.gtkDrag({kind:?}, {x}, {y})");
+        // run_javascript, not evaluate_javascript: the latter needs WebKitGTK 2.40 (wry uses it too).
+        #[allow(deprecated)]
         view.run_javascript(&script, None::<&gtk::gio::Cancellable>, |_| {});
     };
     {
