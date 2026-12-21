@@ -90,8 +90,8 @@ echo "build ID $packed_id in the library and in its symbols"
 if [ "$mode" = signed ]; then
   "$apksigner" verify --verbose --print-certs "$apk" > "$tmp/apksigner.txt" || { cat "$tmp/apksigner.txt"; fail "apksigner"; }
   grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' "$tmp/apksigner.txt" || fail "APK without v2 signature"
-  # "Signer #1 certificate ..." or, with newer build-tools and SDK ranges, "Signer (minSdkVersion=...) certificate ...".
-  apk_cert=$(sed -n 's/^Signer.* certificate SHA-256 digest: //p' "$tmp/apksigner.txt" | sort -u)
+  # "Signer #1 certificate ...", or "V2 Signer: certificate ..." with newer build-tools.
+  apk_cert=$(sed -n 's/^.*Signer.*certificate SHA-256 digest: //p' "$tmp/apksigner.txt" | sort -u)
   [ "$(printf '%s\n' "$apk_cert" | grep -c .)" -le 1 ] || { cat "$tmp/apksigner.txt"; fail "the APK carries more than one certificate"; }
   [ -n "$apk_cert" ] || { cat "$tmp/apksigner.txt"; fail "no certificate digest in apksigner's output"; }
   "$jarsigner" -verify "$aab" > "$tmp/jarsigner.txt" 2>&1 || { cat "$tmp/jarsigner.txt"; fail "jarsigner"; }
