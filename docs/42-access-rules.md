@@ -192,8 +192,53 @@ to let `nuvira` bypass the private window picker (Allow).
 
 Not tried yet: the polkit prompt itself on GNOME and KDE.
 
+## Tests of 2026-12-21 (accounts and the server's lists)
+
+NUC, headless (local Pro server, synthetic agent, headless viewer): every case of
+the server's refusal (with and without an account, permanent and temporary
+password: the agent never heard of them), a listed account, member and ID let
+in, the list sent live and taken away live, kept in its file and read back at a
+start without the server, the computer's own entry "Lucia". Web console in
+headless Chromium and Firefox in the 5 languages.
+
+Linux, Ubuntu 26.04 VM: the branch's app in two sessions of their own on virtual
+X displays (own home, D-Bus and runtime folder; a stand-in for `systemctl
+--user` ran the unit's agent inside that session, so the person's systemd was
+not touched), clicked with xdotool; Pro server built for Linux on the VM:
+
+- the app's field: "Lucia" added as an account entry, shown "Lucia-tech —
+  account Lucia", saved to `access.json`; removed with Remove and saved again;
+- mario signed in to the app: refused by the computer ("This computer does not
+  accept connections from yours"); lucia let in (case ignored); mario with the
+  temporary password and the confirmation let in; with "Also with the temporary
+  password" refused at once, no question at the computer;
+- the console's list (mario only): mario let in, lucia refused by the server;
+  the list's IDs arrived live on the computer; server stopped: the viewer's ID
+  listed is let in on the local network, not listed refused there with the same
+  text;
+- web client (headless Chromium and Firefox through an SSH tunnel, so on
+  localhost): not signed in, refused with the same text ("Questo computer non
+  accetta connessioni dal tuo" in Italian); signed in as mario, session;
+- Kubuntu 26.04 VM: `nuvira access save --dir` with an account entry and `nuvira
+  access show`, the branch's agent (synthetic picture) on the same server:
+  lucia from the Ubuntu VM refused, mario let in;
+- session log: refusals by the lists and by the computer's own list are
+  "denied, not allowed".
+
+Found and fixed: the viewer went on to the local network after the server's
+refusal and showed the local network's vague text; the app's own agent left its
+listener and announcement on the local network running after unattended access
+was installed (direct connections reached it with the old agent's passwords, and
+the service agent's announcement collided with it); the field's placeholder was
+cut off.
+
 ## Known limits
 
+- The ID a viewer is known by is its viewer key's (`viewer.key`), not the "Your
+  ID" the app shows (the device key's): the computer's list and the console's
+  computers' IDs need the viewer's, which a person learns from the connection
+  request at the computer or from the session log. Accounts do not have this
+  problem.
 - An account in the computer's own list is matched by name: renaming the account
   on the server leaves the old name in the list (the console's lists keep the
   account itself).

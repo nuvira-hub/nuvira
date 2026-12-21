@@ -803,7 +803,7 @@
   "access.allow_title": "Ordinateurs et comptes autorisés",
   "access.allow_hint": "Seuls ces ordinateurs, ou qui est connecté dans l'app avec ces comptes de ton serveur NuviraHub Pro, peuvent se connecter avec les mots de passe permanents. Si la liste est vide, tous le peuvent.",
   "access.allow_empty": "Pas de liste : tous les ordinateurs peuvent se connecter.",
-  "access.allow_id": "ID NuviraHub de l'ordinateur, ou compte",
+  "access.allow_id": "ID de l'ordinateur ou compte",
   "access.account_entry": "compte {name}",
   "access.allow_name": "Nom (facultatif)",
   "access.add": "Ajouter",

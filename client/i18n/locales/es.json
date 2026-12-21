@@ -803,7 +803,7 @@
   "access.allow_title": "Equipos y cuentas permitidos",
   "access.allow_hint": "Solo estos equipos, o quien haya iniciado sesión en la app con estas cuentas de tu servidor NuviraHub Pro, pueden conectarse con las contraseñas permanentes. Si la lista está vacía, pueden todos.",
   "access.allow_empty": "Sin lista: todos los equipos pueden conectarse.",
-  "access.allow_id": "ID de NuviraHub del equipo, o cuenta",
+  "access.allow_id": "ID del equipo o cuenta",
   "access.account_entry": "cuenta {name}",
   "access.allow_name": "Nombre (opcional)",
   "access.add": "Añadir",

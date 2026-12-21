@@ -803,7 +803,7 @@
   "access.allow_title": "Computers and accounts allowed",
   "access.allow_hint": "Only these computers, or whoever is signed in to the app with these accounts of your NuviraHub Pro server, can connect with the permanent passwords. With none listed, every computer can.",
   "access.allow_empty": "No list: every computer can connect.",
-  "access.allow_id": "NuviraHub ID of the computer, or account",
+  "access.allow_id": "Computer ID or account",
   "access.account_entry": "account {name}",
   "access.allow_name": "Name (optional)",
   "access.add": "Add",
