@@ -246,10 +246,17 @@ logs that same ID. Refused by the console's list, the Windows viewer says "This
 computer does not accept connections from yours" and does not try the local
 network. On Linux (VM .41) the shown technician ID is the one the agent logs,
 both when kept from earlier sessions and when learnt on a new data folder; an
-ID-only list admits the shown ID and refuses another. Not tried on Windows:
-the app agent's local-network part after installing unattended access from the
-app (needs the UAC question), the real tray app (the person's running app was
-left alone).
+ID-only list admits the shown ID and refuses another. On Windows 11 (2026-12-21,
+the app run as administrator from Program Files, so no UAC question): before the
+install the app's own agent was reached directly on the LAN; "Install on this
+computer" started the service's agent, and 0.3 s after it announced itself the
+app's agent stopped with its local-network part (its port closed, its ID gone
+from mDNS, nothing to connect to with its old password), while a direct LAN
+session to the service's agent worked. The person's real app on this build shows
+"Your ID as technician" under "Your ID" (matching its `viewer.lan-id`) and the
+"Allowed to connect" field. Not tried: the UAC prompt itself (secure desktop),
+and the app's agent on the LAN when the program runs outside Program Files
+(no firewall rule for that path).
 
 ## Known limits
 
