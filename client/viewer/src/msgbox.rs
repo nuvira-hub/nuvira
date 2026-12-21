@@ -6,20 +6,50 @@
 //! and the question counted as not answered. Without zenity KDE's own `kdialog`
 //! shows them. When no box can be shown at all the answer is `Cancel`: nothing is
 //! confirmed (no restart, no hand-over) and a warning goes to the log.
+//!
+//! kdialog's box is attached to the session window (its transient), so a click
+//! on the window does not hide it behind (Kubuntu 2026-12-21). `rfd` gives
+//! zenity no parent: its boxes are not attached.
 
 use rfd::{MessageButtons, MessageDialogResult, MessageLevel};
 
+/// The session window a box belongs to: its X11 window ID (on Linux the
+/// window is always X11's, through XWayland on a Wayland desktop), `None`
+/// elsewhere.
+pub type Parent = Option<u64>;
+
+/// The [`Parent`] of boxes over `window`.
+pub fn parent_of(window: &winit::window::Window) -> Parent {
+    #[cfg(target_os = "linux")]
+    {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Xlib(h) => Some(u64::from(h.window)),
+            RawWindowHandle::Xcb(h) => Some(u64::from(h.window.get())),
+            _ => None,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 /// Shows the box and waits for the answer; `Cancel` when it could not be shown.
 pub fn show(
+    parent: Parent,
     level: MessageLevel,
     title: String,
     text: String,
     buttons: MessageButtons,
 ) -> MessageDialogResult {
+    #[cfg(not(target_os = "linux"))]
+    let _ = parent;
     #[cfg(target_os = "linux")]
     if !on_path("zenity") {
         if on_path("kdialog") {
-            return kdialog(&level, &title, &text, &buttons);
+            return kdialog(parent, &level, &title, &text, &buttons);
         }
         tracing::warn!(
             "no zenity nor kdialog to show a message box: \"{title}\" not shown, nothing confirmed"
@@ -42,14 +72,57 @@ fn on_path(program: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn kdialog(level: &MessageLevel, title: &str, text: &str, buttons: &MessageButtons) -> MessageDialogResult {
-    match std::process::Command::new("kdialog").args(kdialog_args(level, title, text, buttons)).status() {
+fn kdialog(
+    parent: Parent,
+    level: &MessageLevel,
+    title: &str,
+    text: &str,
+    buttons: &MessageButtons,
+) -> MessageDialogResult {
+    let args = kdialog_args(level, title, text, buttons);
+    // Attached to the session window. That window is X11's, and a kdialog running
+    // natively on Wayland ignores an X11 window's ID (Plasma 6.6: the box went
+    // behind the window at a click and had a taskbar entry of its own), so it runs
+    // on X11 too. If it cannot (no X11 plugin of Qt) it is shown again unattached.
+    if let Some(parent) = parent
+        && std::env::var_os("DISPLAY").is_some()
+    {
+        let status = std::process::Command::new("kdialog")
+            .env("QT_QPA_PLATFORM", "xcb")
+            .args(attach_args(parent))
+            .args(&args)
+            .status();
+        match status {
+            Ok(status) if is_answer(status.code()) => return kdialog_answer(status.code(), buttons),
+            Ok(status) => {
+                tracing::warn!("kdialog attached to the window failed ({status}): shown unattached")
+            }
+            Err(e) => {
+                tracing::warn!("message box not shown with kdialog: {e}");
+                return MessageDialogResult::Cancel;
+            }
+        }
+    }
+    match std::process::Command::new("kdialog").args(args).status() {
         Ok(status) => kdialog_answer(status.code(), buttons),
         Err(e) => {
             tracing::warn!("message box not shown with kdialog: {e}");
             MessageDialogResult::Cancel
         }
     }
+}
+
+/// kdialog's options that make its box the transient of X11 window `parent`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn attach_args(parent: u64) -> [String; 2] {
+    ["--attach".to_string(), parent.to_string()]
+}
+
+/// Whether kdialog's exit code is a button's (0, 1, 2), not a failure: killed
+/// (no code), or Qt that could not start.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_answer(code: Option<i32>) -> bool {
+    matches!(code, Some(0..=2))
 }
 
 /// The arguments of `kdialog` for the box.
@@ -190,5 +263,13 @@ mod tests {
                 "{code:?}"
             );
         }
+    }
+
+    #[test]
+    fn kdialog_attached_to_the_window() {
+        assert_eq!(attach_args(0x1200002), ["--attach".to_string(), "18874370".to_string()]);
+        // A button: an answer. Killed, or Qt that could not start (aborted): shown again.
+        assert!([Some(0), Some(1), Some(2)].into_iter().all(is_answer));
+        assert!(![None, Some(3), Some(134), Some(-1)].into_iter().any(is_answer));
     }
 }
