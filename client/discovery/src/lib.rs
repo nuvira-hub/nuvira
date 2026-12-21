@@ -11,7 +11,10 @@
 //! (`DnsServiceRegister` / `DnsServiceBrowse`, Windows 10 1903 or later), Avahi
 //! over D-Bus on Linux, mDNSResponder (Bonjour) on macOS. Where the service is
 //! missing (Avahi not running) announcing and searching fail and the callers
-//! carry on without the list.
+//! carry on without the list. One exception: on Linux a scan also asks the
+//! network itself whether the instances Avahi lists still answer (Avahi answers
+//! from its cache for two minutes), on port 5353 shared with avahi-daemon, which
+//! needs no firewall rule either (see `mdns_probe`).
 
 use std::time::Duration;
 
@@ -21,6 +24,8 @@ use anyhow::Result;
 mod avahi;
 #[cfg(target_os = "macos")]
 mod bonjour;
+#[cfg(target_os = "linux")]
+mod mdns_probe;
 #[cfg(windows)]
 mod windows_dns;
 

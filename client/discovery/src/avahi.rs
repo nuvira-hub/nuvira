@@ -16,6 +16,10 @@ use crate::{Announcement, Found, SERVICE_TYPE};
 const AVAHI: &str = "org.freedesktop.Avahi";
 const IF_UNSPEC: i32 = -1;
 const PROTO_UNSPEC: i32 = -1;
+/// AVAHI_PROTO_INET: an announcement seen over IPv4.
+const PROTO_INET: i32 = 0;
+/// How long an instance is given to answer, as on Windows.
+const RESOLVE_WAIT: Duration = Duration::from_secs(2);
 /// AVAHI_LOOKUP_NO_ADDRESS: resolving gives the TXT record without waiting for
 /// the host's address, which is not needed.
 const LOOKUP_NO_ADDRESS: u32 = 8;
@@ -62,8 +66,8 @@ pub(crate) async fn browse(wait: Duration) -> Result<Vec<Found>> {
         .await
         .context("Avahi is not running")?;
 
-    // Instance name → (interface, protocol) of one of its announcements.
-    let mut items: HashMap<String, (i32, i32)> = HashMap::new();
+    // Instance name → (interface, protocol) of each of its announcements.
+    let mut items: HashMap<String, Vec<(i32, i32)>> = HashMap::new();
     let deadline = tokio::time::Instant::now() + wait;
     loop {
         let msg = match tokio::time::timeout_at(deadline, signals.next()).await {
@@ -85,28 +89,69 @@ pub(crate) async fn browse(wait: Duration) -> Result<Vec<Found>> {
             continue;
         };
         if member == "ItemNew" {
-            items.insert(name, (iface, proto));
-        } else {
-            items.remove(&name);
+            let seen = items.entry(name).or_default();
+            if !seen.contains(&(iface, proto)) {
+                seen.push((iface, proto));
+            }
+        } else if let Some(seen) = items.get_mut(&name) {
+            seen.retain(|&s| s != (iface, proto));
+            if seen.is_empty() {
+                items.remove(&name);
+            }
         }
     }
     let browser_proxy = Proxy::new(&conn, AVAHI, browser, "org.freedesktop.Avahi.ServiceBrowser").await?;
     let _: Result<(), _> = browser_proxy.call("Free", &()).await;
 
-    let mut found = Vec::new();
-    for (name, (iface, proto)) in items {
-        type Resolved = (i32, i32, String, String, String, String, i32, String, u16, Vec<Vec<u8>>, u32);
-        let args = (iface, proto, name.as_str(), SERVICE_TYPE, "local", PROTO_UNSPEC, LOOKUP_NO_ADDRESS);
-        let call = server.call::<_, _, Resolved>("ResolveService", &args);
-        match tokio::time::timeout(Duration::from_secs(2), call).await {
-            Ok(Ok(r)) => {
-                let txt: Vec<String> =
-                    r.9.into_iter().map(|b| String::from_utf8_lossy(&b).into_owned()).collect();
-                found.extend(Announcement::from_txt(&txt));
+    // Avahi resolves from its cache until the SRV record expires (about 2 min
+    // after an agent vanished without a goodbye): the network is asked directly
+    // at the same time, over IPv4 on the interfaces Avahi saw each instance on.
+    let names: Vec<String> = items.keys().cloned().collect();
+    let mut ifaces: Vec<i32> = items
+        .values()
+        .flatten()
+        .filter(|&&(_, proto)| proto == PROTO_INET)
+        .map(|&(iface, _)| iface)
+        .collect();
+    ifaces.sort_unstable();
+    ifaces.dedup();
+    let probe = crate::mdns_probe::ask(&names, &ifaces, RESOLVE_WAIT);
+    let resolves = async {
+        let mut resolved = Vec::new();
+        for (name, places) in &items {
+            let (iface, proto) = places[0];
+            type Resolved = (i32, i32, String, String, String, String, i32, String, u16, Vec<Vec<u8>>, u32);
+            let args = (iface, proto, name.as_str(), SERVICE_TYPE, "local", PROTO_UNSPEC, LOOKUP_NO_ADDRESS);
+            let call = server.call::<_, _, Resolved>("ResolveService", &args);
+            match tokio::time::timeout(RESOLVE_WAIT, call).await {
+                Ok(Ok(r)) => {
+                    let txt: Vec<String> =
+                        r.9.into_iter().map(|b| String::from_utf8_lossy(&b).into_owned()).collect();
+                    if let Some(a) = Announcement::from_txt(&txt) {
+                        resolved.push((name.clone(), a));
+                    }
+                }
+                Ok(Err(e)) => debug!("Avahi could not resolve {name}: {e}"),
+                Err(_) => debug!("Avahi did not resolve {name} in time"),
             }
-            Ok(Err(e)) => debug!("Avahi could not resolve {name}: {e}"),
-            Err(_) => debug!("Avahi did not resolve {name} in time"),
         }
-    }
-    Ok(found)
+        resolved
+    };
+    let (probe, resolved) = tokio::join!(probe, resolves);
+    Ok(resolved
+        .into_iter()
+        .filter(|(name, _)| match &probe {
+            Some((asked, heard)) => {
+                let probed =
+                    items[name].iter().any(|&(iface, proto)| proto == PROTO_INET && asked.contains(&iface));
+                let keep = !probed || heard.contains(&name.to_lowercase());
+                if !keep {
+                    debug!("{name} did not answer on the network: left out (Avahi still has it cached)");
+                }
+                keep
+            }
+            None => true,
+        })
+        .map(|(_, a)| a)
+        .collect())
 }
