@@ -423,8 +423,10 @@ fn answer_json(answer: &SystemAnswer) -> Value {
                     })
                 })
                 .collect();
-            out["processes"] =
-                json!({ "processes": processes, "cpus": list.cpus, "memory_total": list.memory_total });
+            out["processes"] = json!({
+                "processes": processes, "cpus": list.cpus,
+                "memory_total": list.memory_total, "memory_used": list.memory_used,
+            });
         }
         Some(Answer::Services(list)) => {
             let services: Vec<Value> = list
@@ -553,6 +555,7 @@ mod tests {
                 }],
                 cpus: 8,
                 memory_total: 16,
+                memory_used: 9,
             })),
         };
         let v = answer_json(&processes);
@@ -560,6 +563,10 @@ mod tests {
         assert_eq!(v["processes"]["processes"][0]["cpu"], 0.0);
         assert_eq!(v["processes"]["processes"][0]["memory"], 5_000_000_000u64);
         assert_eq!(v["processes"]["cpus"], 8);
+        assert_eq!(
+            (v["processes"]["memory_total"].as_u64(), v["processes"]["memory_used"].as_u64()),
+            (Some(16), Some(9))
+        );
 
         let services = SystemAnswer {
             id: 4,

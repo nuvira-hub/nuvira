@@ -339,7 +339,7 @@ mod tests {
                 can_end: true,
                 ..Default::default()
             };
-            ProcessList { processes: vec![process], cpus: 4, memory_total: 1 << 30 }
+            ProcessList { processes: vec![process], cpus: 4, memory_total: 1 << 30, memory_used: 1 << 29 }
         }
 
         fn end_process(&mut self, req: &ProcessEnd) -> Result<String, String> {
