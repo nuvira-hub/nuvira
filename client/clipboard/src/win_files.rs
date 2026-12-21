@@ -171,8 +171,13 @@ fn formats() -> Formats {
 /// window) only from data objects that say they can (`IDataObjectAsyncCapability`);
 /// it also writes its own formats into the object (`SetData`: drop description,
 /// performed effect) and gives up the paste when that fails.
-#[implement(IDataObject, IDataObjectAsyncCapability)]
-struct DataObject {
+///
+/// Not agile (no free-threaded marshaler): other programs' calls, and so the
+/// blocking `Read`s of its files, always come to the thread that made it (the
+/// clipboard's, or the drag's host thread of `win_drag`), never to the thread
+/// that handed it on (the viewer's window thread, for a drag).
+#[implement(IDataObject, IDataObjectAsyncCapability, Agile = false)]
+pub(crate) struct DataObject {
     files: RemoteFiles,
     formats: Formats,
     /// What Explorer wrote, by format.
@@ -182,7 +187,7 @@ struct DataObject {
 }
 
 impl DataObject {
-    fn new(files: RemoteFiles) -> Self {
+    pub(crate) fn new(files: RemoteFiles) -> Self {
         Self {
             files,
             formats: formats(),
@@ -395,8 +400,9 @@ struct State {
     used: usize,
 }
 
-/// One pasted file, read from the other side as Explorer asks for it.
-#[implement(IStream)]
+/// One pasted file, read from the other side as Explorer asks for it. Not
+/// agile, as [`DataObject`].
+#[implement(IStream, Agile = false)]
 struct Stream {
     files: RemoteFiles,
     index: u32,

@@ -21,15 +21,101 @@ use std::path::PathBuf;
 pub mod list;
 pub mod share;
 #[cfg(windows)]
+mod win_drag;
+#[cfg(windows)]
 mod win_files;
 #[cfg(target_os = "linux")]
 mod fuse_files;
+#[cfg(target_os = "linux")]
+mod x11_drag;
 #[cfg(target_os = "linux")]
 mod x11_files;
 #[cfg(target_os = "macos")]
 mod mac_files;
 
 pub use share::{RemoteFiles, Sharing};
+
+/// Files dragged out of the remote picture (A15 b): the agent finds what is
+/// dragged at its pointer ([`drag::probe`]), the viewer drags it on its own
+/// desktop ([`drag::start`]).
+pub mod drag {
+    use std::path::PathBuf;
+
+    #[cfg(windows)]
+    pub use crate::win_drag::{Dropped, probe, start};
+    #[cfg(target_os = "linux")]
+    pub use crate::x11_drag::probe;
+
+    /// This agent can find files dragged on its desktop: Windows, Linux on X11
+    /// (macOS designed, not built: `NSPasteboard(name: .drag)`).
+    pub fn can_probe() -> bool {
+        #[cfg(target_os = "linux")]
+        return crate::x11_drag::available();
+        #[cfg(not(target_os = "linux"))]
+        return cfg!(windows);
+    }
+
+    /// This viewer can drag the remote files on its desktop: Windows (macOS
+    /// `NSFilePromiseProvider` and X11 XDND/XDS designed, not built).
+    pub fn can_start() -> bool {
+        cfg!(windows)
+    }
+
+    /// The files of a `text/uri-list` (`file://` URIs, one a line; comments and
+    /// other schemes left out).
+    pub fn parse_uri_list(list: &str) -> Vec<PathBuf> {
+        list.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|l| l.strip_prefix("file://"))
+            // file:///path or file://localhost/path; another host is not here.
+            .filter_map(|rest| match rest.find('/') {
+                Some(0) => Some(rest),
+                Some(i) if &rest[..i] == "localhost" => Some(&rest[i..]),
+                _ => None,
+            })
+            .filter_map(percent_decode)
+            .map(PathBuf::from)
+            .collect()
+    }
+
+    fn percent_decode(s: &str) -> Option<String> {
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let hex = s.get(i + 1..i + 3)?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).ok()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn uri_lists() {
+            let list = "# from Nautilus\r\nfile:///home/a/My%20Photos/x.jpg\r\nfile://localhost/tmp/b.txt\r\n\
+                        https://example.com/c\r\nfile://otherhost/d\r\nfile:///bad%zz\r\nfile:///%C3%A8.txt\n";
+            assert_eq!(
+                parse_uri_list(list),
+                vec![
+                    PathBuf::from("/home/a/My Photos/x.jpg"),
+                    PathBuf::from("/tmp/b.txt"),
+                    PathBuf::from("/è.txt"),
+                ]
+            );
+            assert!(parse_uri_list("").is_empty());
+        }
+    }
+}
 #[cfg(windows)]
 pub use win_files::{allow_session_user_calls, running_as_system};
 

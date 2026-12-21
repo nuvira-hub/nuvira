@@ -824,6 +824,28 @@ impl App {
                     self.notice(&tf("viewer.resolution_now", &[("size", &format!("{width}x{height}"))]), false);
                 }
             }
+            NetEvent::DragOut { id, files } => {
+                let Some(files) = files else { return };
+                if !self.drag_out.answered(id) {
+                    tracing::debug!(id, "files dragged there, but the button was released here meanwhile");
+                    return;
+                }
+                #[cfg(windows)]
+                {
+                    match nuvira_clipboard::drag::start(files) {
+                        Ok(dropped) => tracing::info!(?dropped, "drag of the remote files ended"),
+                        Err(e) => tracing::info!("drag of the remote files not started: {e:#}"),
+                    }
+                    // The drag had the mouse: the release comes to the window now
+                    // (and goes to the agent as usual).
+                    self.drag_out.button(false);
+                    if let Some(window) = &self.window {
+                        crate::drag_out::post_release(window);
+                    }
+                }
+                #[cfg(not(windows))]
+                drop(files);
+            }
             NetEvent::ScreenSize { width, height } => {
                 self.pointer.screen = (width, height);
                 self.update_pointer();

@@ -47,6 +47,9 @@ pub enum NetEvent {
     CursorPosition { x: i32, y: i32, visible: bool, serial: u32 },
     /// The remote screen's size changed (another screen, another resolution).
     ScreenSize { width: u32, height: u32 },
+    /// The answer to a drag out of the picture (A15 b): the files dragged there,
+    /// to drag on here, or none.
+    DragOut { id: u32, files: Option<nuvira_clipboard::RemoteFiles> },
     Connected {
         agent: String,
         /// Direct path; otherwise through the server's relay.

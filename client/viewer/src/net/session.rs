@@ -59,7 +59,7 @@ async fn run_session(
     // The remote computer's sound, played here (none without an output device):
     // its player opens while the handshake goes on (`audio::Opening`).
     let opening = Opening::start(terminal_only);
-    let (mut ctrl_tx, mut ctrl_rx, mut input_tx, video_rx, agent_audio, agent_files) = tokio::select! {
+    let (mut ctrl_tx, mut ctrl_rx, mut input_tx, video_rx, agent_audio, (agent_files, agent_drag)) = tokio::select! {
         r = handshake(&conn, direct, password, &proxy, (terminal_only, no_screen), &opening, reopen) => match r {
             Ok(channels) => channels,
             Err(e) => {
@@ -334,6 +334,8 @@ async fn run_session(
     let pasting: Arc<std::sync::Mutex<std::collections::HashMap<u32, String>>> = Arc::default();
     // The agent's last list of copied files: its number and the files' names.
     let mut remote_list: Option<(u32, Vec<String>)> = None;
+    // The same for the files last dragged out of the picture (A15 b).
+    let mut dragged_list: Option<(u32, Vec<String>)> = None;
 
     // After the video one, the agent's unidirectional streams carry images copied to
     // its clipboard, the files downloaded with the file manager and printed documents.
@@ -446,6 +448,14 @@ async fn run_session(
                     }
                 }
                 Some(mut msg) = control_rx.recv() => {
+                    // A drag out of the picture: asked only of agents that do it,
+                    // while files go through the clipboard.
+                    if let Msg::DragOut(d) = &msg
+                        && !(agent_drag && files_by_clipboard && clipboard_allowed && files_allowed)
+                    {
+                        debug!(id = d.id, agent_drag, files_by_clipboard, "drag out of the picture not asked");
+                        continue;
+                    }
                     // Switch sides: served here, not a message for the agent.
                     if let Msg::SwitchSides(s) = &msg {
                         if s.on {
@@ -543,8 +553,8 @@ async fn run_session(
                 // Files of the agent pasted here: their contents asked for.
                 Some(request) = paste_rx_files.recv() => {
                     if files_by_clipboard && clipboard_allowed && files_allowed {
-                        if let Some((list, names)) = &remote_list
-                            && *list == request.list
+                        if let Some((_, names)) =
+                            [&remote_list, &dragged_list].into_iter().flatten().find(|(list, _)| *list == request.list)
                             && let Some(name) = names.get(request.index as usize)
                         {
                             pasting.lock().expect("pasting").insert(request.id, name.clone());
@@ -683,6 +693,22 @@ async fn run_session(
                             remote_list = Some((list.list, list.files.iter().map(|f| f.path.clone()).collect()));
                             let _ = clipboard.send(nuvira_clipboard::Content::RemoteFiles(sharing.remote(list)).into());
                         }
+                    }
+                    // The files dragged there when the pointer left the window: dragged
+                    // on here by the window (A15 b).
+                    Some(ControlMessage { msg: Some(Msg::DragOut(answer)) }) => {
+                        let files = match answer.files {
+                            Some(list) if files_by_clipboard && clipboard_allowed && files_allowed && !list.files.is_empty() => {
+                                info!(entries = list.files.len(), "files dragged out of the picture");
+                                dragged_list = Some((list.list, list.files.iter().map(|f| f.path.clone()).collect()));
+                                Some(sharing.remote(list))
+                            }
+                            _ => {
+                                debug!(id = answer.id, error = answer.error, "nothing dragged out of the picture");
+                                None
+                            }
+                        };
+                        let _ = proxy.send_event(NetEvent::DragOut { id: answer.id, files });
                     }
                     // Files copied here, pasted there.
                     Some(ControlMessage { msg: Some(Msg::ClipboardFileRequest(request)) }) => {

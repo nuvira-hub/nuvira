@@ -346,6 +346,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         timed_actions: args.actions.map(|a| a.0).unwrap_or_default(),
         annotations_offered: false,
         drawing: Default::default(),
+        drag_out: Default::default(),
         lock: LockOnEnd { wanted: args.lock_on_end, ..LockOnEnd::default() },
         idle_warned: false,
         #[cfg(target_os = "linux")]

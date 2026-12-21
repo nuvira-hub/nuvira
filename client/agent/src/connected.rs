@@ -312,6 +312,8 @@ pub(crate) async fn run_session(
     let cursor_cache = hello.cursor_cache;
     // The viewer offers files copied here on its clipboard, and serves its own.
     let viewer_files = hello.clipboard_files;
+    // The viewer takes over drags of files out of the picture (A15 b).
+    let viewer_drag_out = hello.drag_out;
     let cursor_offered = hello.cursor
         && !terminal_only
         && !recording_required
@@ -386,6 +388,15 @@ pub(crate) async fn run_session(
             && !policy.no_clipboard
             && !policy.no_files
             && !crate::at_signin_screen(),
+        // Files dragged out of the picture: as files through the clipboard, where
+        // this system can find what is dragged.
+        drag_out: !terminal_only
+            && !config.view_only
+            && config.synthetic.is_none()
+            && !policy.no_clipboard
+            && !policy.no_files
+            && !crate::at_signin_screen()
+            && nuvira_clipboard::drag::can_probe(),
         ..local_hello()
     };
     // A session without the screen with the tools: terminal, tunnels, files,
@@ -416,6 +427,7 @@ pub(crate) async fn run_session(
     }
     switches.set_offered(offered);
     let clipboard_files_offered = hello.clipboard_files;
+    let drag_out_offered = hello.drag_out && viewer_drag_out;
     // Switch sides: what the window reports goes to the viewer on the control channel.
     let switch_offered = hello.switch_sides;
     let (switch_tx, mut switch_rx) = mpsc::unbounded_channel::<nuvira_proto::v1::SwitchSides>();
@@ -724,6 +736,8 @@ pub(crate) async fn run_session(
         let off = off.clone();
         move || files_by_clipboard && off.is_on(switches::CLIPBOARD) && off.is_on(switches::FILES)
     };
+    // Answers to the viewer's DragOut, found off the loop.
+    let (drag_tx, mut drag_rx) = mpsc::unbounded_channel::<nuvira_proto::v1::DragOut>();
 
     // With datagrams there is no video stream (QUIC shows a stream to the other side
     // only once something is written on it: the viewer would wait for it forever).
@@ -1173,6 +1187,10 @@ pub(crate) async fn run_session(
                     ctrl_tx.send(&control(Msg::ClipboardFiles(list))).await?;
                     continue;
                 }
+                Some(answer) = drag_rx.recv() => {
+                    ctrl_tx.send(&control(Msg::DragOut(answer))).await?;
+                    continue;
+                }
                 // Files of the viewer pasted here: their contents asked for.
                 Some(request) = paste_rx_files.recv() => {
                     if files_allowed() {
@@ -1510,6 +1528,20 @@ pub(crate) async fn run_session(
                             });
                         });
                         let _ = clipboard.send(nuvira_clipboard::Content::RemoteFiles(remote).into());
+                    }
+                }
+                // The viewer's pointer left its window with the button held: the
+                // files dragged here, if any, go on being dragged there (A15 b).
+                Some(Msg::DragOut(ask)) => {
+                    let id = ask.id;
+                    if !(drag_out_offered && files_allowed()) {
+                        let error = "@agent.files_switched_off".to_string();
+                        ctrl_tx.send(&control(Msg::DragOut(nuvira_proto::v1::DragOut { id, error, ..Default::default() }))).await?;
+                    } else {
+                        let (sharing, drag_tx) = (sharing.clone(), drag_tx.clone());
+                        tokio::spawn(async move {
+                            let _ = drag_tx.send(dragged_here(id, &sharing).await);
+                        });
                     }
                 }
                 // Files copied here, pasted at the viewer: read as the user signed in.
@@ -2484,5 +2516,53 @@ mod slow_steps_tests {
         assert!(!asked.report());
         let mut quick = SlowSteps::new();
         assert!(!quick.report());
+    }
+}
+
+/// The answer to the viewer's DragOut `id`: the files dragged on this desktop
+/// (the drag here then cancelled), listed as the user signed in and kept for the
+/// viewer's requests, or none.
+async fn dragged_here(id: u32, sharing: &Arc<nuvira_clipboard::Sharing>) -> nuvira_proto::v1::DragOut {
+    let none = |error: String| nuvira_proto::v1::DragOut { id, files: None, error };
+    let found = tokio::task::spawn_blocking(find_dragged).await;
+    let paths = match found {
+        Ok(Ok(paths)) => paths,
+        Ok(Err(e)) => {
+            info!("drag out of the picture: {e:#}");
+            return none(format!("{e:#}"));
+        }
+        Err(e) => return none(e.to_string()),
+    };
+    if paths.is_empty() {
+        tracing::debug!(id, "drag out of the picture: no files dragged here");
+        return none(String::new());
+    }
+    match fsops::as_user(move || nuvira_clipboard::list::expand(&paths)).await {
+        Ok(listed) => nuvira_proto::v1::DragOut { id, files: Some(sharing.announce_drag(listed)), error: String::new() },
+        Err(e) => {
+            info!("dragged files not offered: {e:#}");
+            none(format!("{e:#}"))
+        }
+    }
+}
+
+/// The files dragged at the pointer (blocking): as SYSTEM, by a helper started
+/// as the person (Explorer cannot drag onto a SYSTEM window).
+fn find_dragged() -> anyhow::Result<Vec<std::path::PathBuf>> {
+    #[cfg(windows)]
+    {
+        if nuvira_clipboard::running_as_system() {
+            clip_user::drag_probe_as_user()
+        } else {
+            nuvira_clipboard::drag::probe()
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        nuvira_clipboard::drag::probe()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        Ok(Vec::new())
     }
 }

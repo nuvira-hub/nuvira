@@ -37,6 +37,12 @@ struct Args {
     #[arg(long, hide = true)]
     clipboard_files: bool,
 
+    /// Prints the files dragged at the pointer (and cancels that drag) and
+    /// exits (Windows: started by the service's agent as the signed-in person,
+    /// see `clip_user::drag_probe`).
+    #[arg(long, hide = true)]
+    drag_probe: bool,
+
     /// Opens a camera as asked on standard input and writes its pictures on
     /// standard output (Windows: started by the service's agent as the
     /// signed-in person for the remote camera, see `camera_user`).
@@ -200,7 +206,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
     let filter =
         || tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,zbus=error".into());
     #[cfg(windows)]
-    let helper = args.camera_helper || args.clipboard_files;
+    let helper = args.camera_helper || args.clipboard_files || args.drag_probe;
     #[cfg(not(windows))]
     let helper = args.camera_helper;
     if helper {
@@ -244,6 +250,11 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
     #[cfg(windows)]
     if args.clipboard_files {
         crate::clip_user::print();
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if args.drag_probe {
+        crate::clip_user::print_dragged();
         return Ok(());
     }
     if args.camera_helper {
