@@ -123,8 +123,8 @@ impl DragOut {
 
     /// A drag of remote files is running here: Esc is the drag's (it cancels
     /// it), not a key for the remote computer. Windows: the drag's loop takes
-    /// the keyboard itself. macOS: the drag session takes it too; its key-up
-    /// may still come to the window just after.
+    /// the keyboard itself. macOS: the session does not, the window gets it and
+    /// tells the drag (`drag::cancel`); its key-up may come just after the end.
     pub(crate) fn takes_escape(&self) -> bool {
         #[cfg(target_os = "linux")]
         return self.source.dragging();

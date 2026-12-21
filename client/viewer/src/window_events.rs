@@ -218,8 +218,14 @@ impl App {
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 let code = w3c_code(code, self.remote_mac);
-                // Esc cancels a drag of remote files out of the window (Linux).
+                // Esc cancels a drag of remote files out of the window (Linux:
+                // the drag's own loop; macOS: told to the drag, which does not
+                // take Esc itself).
                 if code == "Escape" && self.drag_out.takes_escape() {
+                    #[cfg(target_os = "macos")]
+                    if event.state == ElementState::Pressed {
+                        nuvira_clipboard::drag::cancel();
+                    }
                     return;
                 }
                 if self.remote_phone && self.typed_as_text(&code, &event) {

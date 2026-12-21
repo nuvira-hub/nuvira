@@ -300,7 +300,7 @@ fn in_app_container(path: &Path) -> bool {
 /// `name` in Unicode normalization form C. Names come from the other side as
 /// they are there (form C from Windows and Linux), while a path from the file
 /// system or Finder can be decomposed ("e" + U+0301 for "é").
-fn nfc(name: &str) -> String {
+pub(crate) fn nfc(name: &str) -> String {
     if name.is_ascii() {
         return name.to_owned();
     }

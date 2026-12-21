@@ -8,8 +8,8 @@
 //! asks for them only at the drop, naming the folder: each promise is then
 //! written there through the same requests as a paste (`ClipboardFileRequest` /
 //! `FileChunk`, `mac_files::fill`), a folder with all it holds and the other
-//! side's times. A drag cancelled (Esc, which the drag session takes itself) or
-//! released where nothing takes files asks for nothing and fetches nothing.
+//! side's times. A drag cancelled (Esc) or released where nothing takes files
+//! asks for nothing and fetches nothing.
 //!
 //! - The writes run on an operation queue of ours
 //!   (`operationQueueForFilePromiseProvider:`), never on the main thread: the
@@ -25,24 +25,37 @@
 //!   which sends the release to the agent itself.
 //! - Dropped back on the viewer's own window: refused (`NSDragOperationNone`
 //!   inside the application), nothing happens.
+//! - Esc: AppKit's drag session does not take it (Finder cancels its own drags
+//!   itself), so the viewer's window passes it to [`cancel`], and a global
+//!   monitor catches it while another app has the keyboard (a drag started in
+//!   the window without making the viewer active). The drag then allows no
+//!   operation (asked again when the pointer moves: the icons slide back at the
+//!   release), and a promise asked for anyway (released without moving: AppKit
+//!   does not ask again) is refused with `NSUserCancelledError`, about which
+//!   Finder says nothing: nothing is written. Posting a release to end the
+//!   session at once was tried: the session does not take it.
+//! - The names: Finder's destination URL holds the promised name decomposed
+//!   (form D); the file is written under the other side's name as it is (form C
+//!   from Windows, Linux and Finder), the same entry for the file system.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{
     AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
 };
 use objc2_app_kit::{
     NSApplication, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource,
-    NSEvent, NSEventModifierFlags, NSEventType, NSFilePromiseProvider, NSFilePromiseProviderDelegate,
-    NSImage, NSView, NSWorkspace,
+    NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFilePromiseProvider,
+    NSFilePromiseProviderDelegate, NSImage, NSView, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSCocoaErrorDomain, NSError, NSObject, NSObjectProtocol, NSOperationQueue, NSPoint,
@@ -60,6 +73,10 @@ const ICON: f64 = 32.0;
 const KEEP_UNWRITTEN: Duration = Duration::from_secs(3600);
 /// `NSFileWriteUnknownError`.
 const WRITE_ERROR: isize = 512;
+/// `NSUserCancelledError`: Finder says nothing about it.
+const CANCELLED_ERROR: isize = 3072;
+/// The virtual key code of Esc.
+const ESC_KEY: u16 = 53;
 
 /// How a drag of the remote files here ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +89,8 @@ pub enum Dropped {
 
 static DRAGGING: AtomicBool = AtomicBool::new(false);
 static ENDED: Mutex<Option<Instant>> = Mutex::new(None);
+/// The running drag's "cancelled" flag, shared with its source and promises.
+static CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
 /// A drag of the remote files is running, or ended a moment ago: Esc is the
 /// drag's, not the remote computer's.
@@ -79,11 +98,25 @@ pub fn dragging() -> bool {
     DRAGGING.load(Ordering::Acquire) || ENDED.lock().expect("ended").is_some_and(|t| t.elapsed() < ESC_AFTER)
 }
 
+/// Esc during a drag of the remote files (main thread): the drag allows no
+/// operation from now on and nothing is fetched, whatever the drop. Whether a
+/// drag was running.
+pub fn cancel() -> bool {
+    let Some(flag) = CANCEL.lock().expect("cancel").clone() else { return false };
+    if flag.swap(true, Ordering::AcqRel) {
+        return true;
+    }
+    info!("drag of the remote files cancelled (Esc)");
+    true
+}
+
 /// What is kept alive for the drags (main thread only).
 #[derive(Default)]
 struct Kept {
     /// The running drag's source.
     source: Option<Retained<Source>>,
+    /// The global monitor of Esc while the running drag lasts.
+    monitor: Option<Retained<AnyObject>>,
     /// Promises of the running drag, and of dropped drags not written yet.
     promises: Vec<(Retained<Promise>, Keep)>,
 }
@@ -148,11 +181,12 @@ fn begin(
     }
     let at = view.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
     let queue = write_queue();
+    let cancelled = Arc::new(AtomicBool::new(false));
     let workspace = NSWorkspace::sharedWorkspace();
     let mut items = Vec::new();
     let mut promises = Vec::new();
     for (n, &(index, ref name, dir)) in entries.iter().enumerate() {
-        let promise = Promise::new(files.clone(), index, name.clone(), queue.clone());
+        let promise = Promise::new(files.clone(), index, name.clone(), queue.clone(), cancelled.clone());
         let kind = NSString::from_str(if dir { "public.folder" } else { "public.data" });
         let provider = NSFilePromiseProvider::initWithFileType_delegate(
             NSFilePromiseProvider::alloc(),
@@ -176,20 +210,36 @@ fn begin(
         promises.push(promise);
     }
     let event = drag_event(mtm, &window)?;
-    let source = Source::new(mtm, done);
+    let source = Source::new(mtm, done, cancelled.clone());
     let items = NSArray::from_retained_slice(&items);
+    let monitor = esc_monitor();
     KEPT.with_borrow_mut(|kept| {
         let now = Instant::now();
         // Promises of earlier drags already written, or never asked for, go.
         kept.promises.retain(|(p, keep)| keep.needed(p.ivars().state.load(Ordering::Acquire), now));
         kept.promises.extend(promises.into_iter().map(|p| (p, Keep::Running)));
         kept.source = Some(source.clone());
+        kept.monitor = monitor;
     });
+    *CANCEL.lock().expect("cancel") = Some(cancelled);
     let session: Retained<NSDraggingSession> =
         view.beginDraggingSessionWithItems_event_source(&items, &event, ProtocolObject::from_ref(&*source));
     session.setAnimatesToStartingPositionsOnCancelOrFail(true);
     info!(entries = entries.len(), "remote files dragged here");
     Ok(())
+}
+
+/// Esc while another app has the keyboard: a global monitor (it sees the keys
+/// only when the app may watch them, Accessibility; else nothing comes).
+fn esc_monitor() -> Option<Retained<AnyObject>> {
+    let block = block2::RcBlock::new(|event: NonNull<NSEvent>| {
+        // SAFETY: AppKit's event, alive during the call.
+        if unsafe { event.as_ref() }.keyCode() == ESC_KEY {
+            cancel();
+        }
+    });
+    // The block is copied by AppKit; called on the main thread.
+    NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block)
 }
 
 /// The top-level entries of `files`: index, name and whether a folder.
@@ -269,6 +319,7 @@ type DoneFn = Box<dyn FnOnce(Dropped)>;
 
 struct SourceIvars {
     done: RefCell<Option<DoneFn>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 // The drag's source: copy out of the app only, the end told to `done`.
@@ -288,14 +339,19 @@ define_class!(
             _session: &NSDraggingSession,
             context: NSDraggingContext,
         ) -> NSDragOperation {
+            if self.ivars().cancelled.load(Ordering::Acquire) {
+                return NSDragOperation::None;
+            }
             operations(context)
         }
 
         #[unsafe(method(draggingSession:endedAtPoint:operation:))]
         fn ended(&self, _session: &NSDraggingSession, _at: NSPoint, operation: NSDragOperation) {
-            let dropped = if operation.is_empty() { Dropped::Nothing } else { Dropped::Copied };
-            info!(?dropped, operation = operation.0, "drag of the remote files over");
+            let cancelled = self.ivars().cancelled.load(Ordering::Acquire);
+            let dropped = if operation.is_empty() || cancelled { Dropped::Nothing } else { Dropped::Copied };
+            info!(?dropped, operation = operation.0, cancelled, "drag of the remote files over");
             *ENDED.lock().expect("ended") = Some(Instant::now());
+            *CANCEL.lock().expect("cancel") = None;
             DRAGGING.store(false, Ordering::Release);
             KEPT.with_borrow_mut(|kept| {
                 let now = Instant::now();
@@ -305,6 +361,10 @@ define_class!(
                     }
                 }
                 kept.source = None;
+                if let Some(monitor) = kept.monitor.take() {
+                    // SAFETY: a monitor returned by addGlobalMonitor..., removed once.
+                    unsafe { NSEvent::removeMonitor(&monitor) };
+                }
             });
             if let Some(done) = self.ivars().done.borrow_mut().take() {
                 done(dropped);
@@ -314,8 +374,8 @@ define_class!(
 );
 
 impl Source {
-    fn new(mtm: MainThreadMarker, done: DoneFn) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(SourceIvars { done: RefCell::new(Some(done)) });
+    fn new(mtm: MainThreadMarker, done: DoneFn, cancelled: Arc<AtomicBool>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(SourceIvars { done: RefCell::new(Some(done)), cancelled });
         // SAFETY: NSObject's init.
         unsafe { msg_send![super(this), init] }
     }
@@ -341,6 +401,8 @@ struct PromiseIvars {
     name: String,
     queue: Retained<NSOperationQueue>,
     state: AtomicU8,
+    /// Its drag was cancelled (Esc): nothing is written.
+    cancelled: Arc<AtomicBool>,
 }
 
 // One promised file or folder: its name, and its contents written where it is
@@ -369,10 +431,20 @@ define_class!(
             // Kept alive while written, whatever happens to the drag meanwhile.
             let _this = self.retain();
             let ivars = self.ivars();
+            if ivars.cancelled.load(Ordering::Acquire) {
+                info!(name = %ivars.name, "dragged files not written: the drag was cancelled");
+                ivars.state.store(DONE, Ordering::Release);
+                // SAFETY: an error of the Cocoa domain, without user info.
+                let error = unsafe {
+                    NSError::errorWithDomain_code_userInfo(NSCocoaErrorDomain, CANCELLED_ERROR, None)
+                };
+                completion.call((Retained::as_ptr(&error).cast_mut(),));
+                return;
+            }
             ivars.state.store(WRITING, Ordering::Release);
             let result = url
                 .path()
-                .map(|p| PathBuf::from(p.to_string()))
+                .map(|p| as_named(Path::new(&p.to_string()), &ivars.name))
                 .context("not a file URL")
                 .and_then(|path| write(&ivars.files, ivars.index, &path));
             ivars.state.store(DONE, Ordering::Release);
@@ -405,6 +477,7 @@ impl Promise {
         index: usize,
         name: String,
         queue: Retained<NSOperationQueue>,
+        cancelled: Arc<AtomicBool>,
     ) -> Retained<Self> {
         let this = Self::alloc().set_ivars(PromiseIvars {
             files,
@@ -412,9 +485,21 @@ impl Promise {
             name,
             queue,
             state: AtomicU8::new(WAITING),
+            cancelled,
         });
         // SAFETY: NSObject's init.
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// `path` (Finder's destination for the promise `name`) with `name` as the other
+/// side has it when the two differ only in Unicode form (Finder decomposes it).
+fn as_named(path: &Path, name: &str) -> PathBuf {
+    match path.file_name().and_then(|n| n.to_str()) {
+        Some(asked) if asked != name && crate::mac_files::nfc(asked) == crate::mac_files::nfc(name) => {
+            path.with_file_name(name)
+        }
+        _ => path.to_path_buf(),
     }
 }
 
@@ -457,6 +542,16 @@ fn numbered(name: &str, n: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_promised_name_keeps_the_other_sides_form() {
+        let dir = Path::new("/tmp/drop");
+        // Finder asks for "perché" decomposed: written as the other side has it.
+        assert_eq!(as_named(&dir.join("perche\u{301}.txt"), "perch\u{e9}.txt"), dir.join("perch\u{e9}.txt"));
+        assert_eq!(as_named(&dir.join("perch\u{e9}.txt"), "perch\u{e9}.txt"), dir.join("perch\u{e9}.txt"));
+        // Another name (Finder's own "name 2", a rename): Finder's is kept.
+        assert_eq!(as_named(&dir.join("a 2.txt"), "a.txt"), dir.join("a 2.txt"));
+    }
     use nuvira_proto::v1::ClipboardFile;
 
     #[test]

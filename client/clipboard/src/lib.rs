@@ -56,7 +56,7 @@ pub mod drag {
     #[cfg(target_os = "macos")]
     pub use crate::mac_drag::{pressed, probe};
     #[cfg(target_os = "macos")]
-    pub use crate::mac_drag_source::{Dropped, dragging, start};
+    pub use crate::mac_drag_source::{Dropped, cancel, dragging, start};
 
     /// What the drag probe found at the pointer (the agent's side).
     #[derive(Debug, Default, Clone, PartialEq, Eq)]
