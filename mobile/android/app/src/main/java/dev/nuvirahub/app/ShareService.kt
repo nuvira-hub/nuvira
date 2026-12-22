@@ -31,6 +31,7 @@ import android.util.Log
 import android.view.Display
 import android.view.Surface
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -48,6 +49,8 @@ object ShareState {
     var viewer by mutableStateOf("")
     /** This phone's ID on the server, once known. */
     var id by mutableStateOf<String?>(null)
+    /** Counts the changes of server in the settings: the ID is asked again at each. */
+    var serverChanges by mutableIntStateOf(0)
     /** The accessibility service is on: the technician may control the phone. */
     var control by mutableStateOf(false)
     /** Why the last share stopped by itself (the phone locked...), shown once. */
@@ -222,6 +225,8 @@ class ShareService : Service(), ShareListener {
         when (event.optString("type")) {
             "online" -> {
                 ShareState.id = event.optString("id").ifEmpty { null }
+                // The server cannot change while sharing: the share's is the one set.
+                if (ShareState.id != null) Nuvira.idServer = Nuvira.server
                 if (ShareState.phase != ShareState.Phase.CONNECTED) ShareState.phase = ShareState.Phase.WAITING
             }
             "offline" -> if (ShareState.phase != ShareState.Phase.CONNECTED) ShareState.phase = ShareState.Phase.OFFLINE

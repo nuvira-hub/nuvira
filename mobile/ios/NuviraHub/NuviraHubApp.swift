@@ -76,7 +76,7 @@ final class AppModel: ObservableObject {
             do {
                 id = try await Nuvira.register()
             } catch {
-                registerError = error.localizedDescription
+                registerError = L10n.reason((error as? NuviraError)?.message ?? error.localizedDescription)
             }
             registering = false
         }
@@ -143,6 +143,7 @@ struct ContentView: View {
             .navigationTitle("NuviraHub")
             .toolbar {
                 Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    .accessibilityIdentifier("settings")
                     .accessibilityLabel(L10n.t("mobile.settings"))
             }
             .sheet(isPresented: $showSettings) {
@@ -328,6 +329,34 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var server = Nuvira.server
     @AppStorage(TestBuild.forceRelayKey) private var forceRelay = false
+    /// The new server is being checked (Done waits for it).
+    @State private var checking = false
+    /// Why the new server did not answer the check (a message key), until changed.
+    @State private var unanswered: String?
+
+    /// The server's address checked as typed (as RustDesk does with its server fields);
+    /// whether it answers only at Done, and saving anyway is the person's choice.
+    private var invalid: Bool { !sharing && !Nuvira.serverValid(server) }
+    private var changed: Bool { !sharing && server.trimmingCharacters(in: .whitespaces) != Nuvira.server }
+
+    private func save() {
+        Nuvira.server = server
+        serverChanged()
+        dismiss()
+    }
+
+    private func done() {
+        guard changed else { return dismiss() }
+        guard !invalid, !checking else { return }
+        let typed = server.trimmingCharacters(in: .whitespaces)
+        if typed.isEmpty { return save() }
+        checking = true
+        Task {
+            let reason = await Nuvira.checkServer(typed)
+            checking = false
+            if let reason { unanswered = reason } else { save() }
+        }
+    }
 
     /// "0.1.1 (52)": CFBundleShortVersionString and CFBundleVersion.
     static var version: String {
@@ -345,7 +374,35 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                        .disabled(sharing)
+                        .submitLabel(.done)
+                        .onSubmit(done)
+                        .onChange(of: server) { _ in unanswered = nil }
+                        .disabled(sharing || checking)
+                        .accessibilityIdentifier("serverField")
+                    if invalid {
+                        Text(L10n.t("mobile.server_invalid")).font(.footnote).foregroundStyle(.red)
+                    }
+                    if checking {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text(L10n.t("mobile.server_checking")).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let unanswered {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(L10n.reason(unanswered) + "\n" + L10n.t("mobile.server_check_failed"))
+                                .font(.footnote).foregroundStyle(.red)
+                            HStack {
+                                Button(L10n.t("mobile.server_edit")) { self.unanswered = nil }
+                                    .buttonStyle(.bordered)
+                                    .accessibilityIdentifier("serverEdit")
+                                Spacer()
+                                Button(L10n.t("mobile.server_save_anyway")) { save() }
+                                    .buttonStyle(.borderedProminent)
+                                    .accessibilityIdentifier("serverSaveAnyway")
+                            }
+                        }
+                    }
                 } header: {
                     Text(L10n.t("mobile.server"))
                 } footer: {
@@ -374,14 +431,12 @@ struct SettingsView: View {
             }
             .navigationTitle(L10n.t("mobile.settings"))
             .toolbar {
-                Button(L10n.t("mobile.done")) {
-                    if server.trimmingCharacters(in: .whitespaces) != Nuvira.server {
-                        Nuvira.server = server
-                        serverChanged()
-                    }
-                    dismiss()
-                }
+                Button(L10n.t("mobile.done"), action: done)
+                    .disabled(checking || (changed && invalid) || unanswered != nil)
+                    .accessibilityIdentifier("settingsDone")
             }
+            // Swiped down: closed without the server when it is not saved (the old one stays).
+            .interactiveDismissDisabled(checking)
         }
     }
 }

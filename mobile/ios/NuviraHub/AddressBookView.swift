@@ -395,6 +395,7 @@ struct AddressBookView: View {
                             } label: { Image(systemName: "person.crop.circle") }
                         }
                         Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                            .accessibilityIdentifier("settings")
                             .accessibilityLabel(L10n.t("mobile.settings"))
                     }
                 }

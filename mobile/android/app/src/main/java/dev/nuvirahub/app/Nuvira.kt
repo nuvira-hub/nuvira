@@ -48,6 +48,11 @@ object Nuvira {
         get() = prefs.getString("server", "") ?: ""
         set(value) = prefs.edit().putString("server", value.trim()).apply()
 
+    /** The server this phone's last ID came from (the core keeps only the ID). */
+    var idServer: String?
+        get() = prefs.getString("idServer", null)
+        set(value) = prefs.edit().putString("idServer", value).apply()
+
     /** The phone's name as the person set it, else its model. */
     val deviceName: String
         get() = Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME)

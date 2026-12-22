@@ -86,13 +86,20 @@ fun ShareTab(ids: IdState) {
         if (ShareState.sharing || ids.registering || (!force && ShareState.id != null)) return
         ids.registering = true
         ids.error = null
+        val server = Nuvira.server
         scope.launch {
             try {
-                ShareState.id = withContext(Dispatchers.IO) { Native.register(Nuvira.server, Nuvira.deviceName) }
+                val id = withContext(Dispatchers.IO) { Native.register(server, Nuvira.deviceName) }
+                // The answer of a server changed meanwhile in the settings is not this one's.
+                if (server == Nuvira.server) {
+                    ShareState.id = id
+                    Nuvira.idServer = server
+                }
             } catch (e: NuviraException) {
-                ids.error = L10n.reason(e.message ?: "")
+                if (server == Nuvira.server) ids.error = L10n.reason(e.message ?: "")
             } finally {
                 ids.registering = false
+                if (server != Nuvira.server && ShareState.id == null) register(force = true)
             }
         }
     }
@@ -128,11 +135,14 @@ fun ShareTab(ids: IdState) {
     }
 
     LaunchedEffect(Unit) {
-        if (ShareState.id == null) ShareState.id = Native.cachedId()
+        // Only the ID of this server (not the one before a change in the settings).
+        if (ShareState.id == null && Nuvira.idServer == Nuvira.server) ShareState.id = Native.cachedId()
+        // Back on this tab without an ID (another server meanwhile, or none known): try again.
+        register()
     }
     // Another server (settings): its ID.
-    LaunchedEffect(ShareState.id) {
-        if (ShareState.id == null) register()
+    LaunchedEffect(ShareState.id, ShareState.serverChanges) {
+        if (ShareState.id == null) register(force = true)
     }
     LifecycleResumeEffect(Unit) {
         password = ShareState.password

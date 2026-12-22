@@ -84,6 +84,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 
 private val Teal = Color(0xFF136E8C)
 
@@ -370,30 +376,88 @@ private fun SettingsDialog(onDone: () -> Unit) {
     var relay by remember { mutableStateOf(Nuvira.forceRelay) }
     // While sharing the server cannot change: the share in progress is on the old one.
     val sharing = ShareState.sharing
-    val done = {
-        if (!sharing && server.trim() != Nuvira.server) {
-            Nuvira.server = server
-            // This phone's ID is the new server's.
-            ShareState.id = null
-        }
+    val scope = rememberCoroutineScope()
+    // The server's address checked as typed (as RustDesk does with its server fields);
+    // whether it answers only at Done, and saving anyway is the person's choice.
+    val invalid = !sharing && !Native.serverValid(server)
+    var checking by remember { mutableStateOf(false) }
+    // Why the new server did not answer the check (a message key), until changed.
+    var unanswered by remember { mutableStateOf<String?>(null) }
+    val save = {
+        Nuvira.server = server
+        // This phone's ID is the new server's.
+        ShareState.id = null
+        ShareState.serverChanges++
+    }
+    val finish = {
         Nuvira.forceRelay = relay
         onDone()
     }
+    val done: () -> Unit = done@{
+        val changed = !sharing && server.trim() != Nuvira.server
+        if (!changed || checking) {
+            if (!checking) finish()
+            return@done
+        }
+        if (invalid) return@done
+        if (server.isBlank()) {
+            save()
+            finish()
+            return@done
+        }
+        checking = true
+        scope.launch {
+            val reason = withContext(Dispatchers.IO) { Native.checkServer(server.trim()) }
+            checking = false
+            if (reason == null) {
+                save()
+                finish()
+            } else {
+                unanswered = reason
+            }
+        }
+    }
+    // Outside the dialog: closed without the server when it is not a valid one
+    // (the old one stays), as Done otherwise.
+    val dismiss = {
+        when {
+            checking -> {}
+            invalid || unanswered != null -> finish()
+            else -> done()
+        }
+    }
     AlertDialog(
-        onDismissRequest = done,
+        onDismissRequest = dismiss,
         title = { Text(L10n.t("mobile.settings")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
-                    value = server, onValueChange = { server = it },
+                    value = server, onValueChange = { server = it; unanswered = null },
                     label = { Text(L10n.t("mobile.server")) },
                     placeholder = { Text("connect.nuvirahub.dev") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                    enabled = !sharing,
+                    isError = invalid,
+                    supportingText = if (invalid) { { Text(L10n.t("mobile.server_invalid")) } } else null,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { done() }),
+                    enabled = !sharing && !checking,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(L10n.t(if (sharing) "mobile.server_locked" else "mobile.server_hint"), style = MaterialTheme.typography.bodySmall)
+                if (checking) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(L10n.t("mobile.server_checking"), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                unanswered?.let {
+                    Text(
+                        L10n.reason(it) + "\n" + L10n.t("mobile.server_check_failed"),
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
                 if (BuildConfig.DEBUG) {
                     Row(
                         Modifier.toggleable(value = relay, role = Role.Switch) { relay = it },
@@ -408,6 +472,15 @@ private fun SettingsDialog(onDone: () -> Unit) {
                 Credits(version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             }
         },
-        confirmButton = { TextButton(onClick = done) { Text(L10n.t("mobile.done")) } },
+        confirmButton = {
+            if (unanswered != null) {
+                TextButton(onClick = { save(); finish() }) { Text(L10n.t("mobile.server_save_anyway")) }
+            } else {
+                TextButton(onClick = done, enabled = !checking) { Text(L10n.t("mobile.done")) }
+            }
+        },
+        dismissButton = if (unanswered != null) {
+            { TextButton(onClick = { unanswered = null }) { Text(L10n.t("mobile.server_edit")) } }
+        } else null,
     )
 }
