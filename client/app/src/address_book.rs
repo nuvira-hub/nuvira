@@ -382,6 +382,11 @@ async fn presence(app: &AppHandle, book: &mut BookUi) -> Result<(), String> {
 
 /// The address book name of a device ("" in no book): the first entry with a name
 /// for that ID (or alias), in the order the books are shown.
+/// Whether any address book shown (the local one included) has this ID.
+fn in_a_book(books: &[BookUi], device_id: &str) -> bool {
+    books.iter().flat_map(|b| &b.entries).any(|e| e.device_id == device_id)
+}
+
 pub fn book_name_of(books: &[BookUi], device_id: &str) -> String {
     books
         .iter()
@@ -410,6 +415,13 @@ pub fn remember_computer(app: &AppHandle, device_id: &str, name: &str) {
 /// to the personal one on the server when signed in, otherwise to the local one.
 pub fn auto_add(app: &AppHandle, device_id: String, name: String, password: String) {
     let app = app.clone();
+    // Already in a book, the one on this computer too: no second entry. Signed in, the
+    // server's check sees only its own books, and an ID kept in the local book got a
+    // personal entry named after the computer, which then hid the local entry's name
+    // in the session note (seen on a Mac 2026-12-22).
+    if in_a_book(&app.state::<NuviraApp>().ui.lock().expect("state").books, &device_id) {
+        return;
+    }
     if app.state::<NuviraApp>().ui.lock().expect("state").account.is_none() {
         match local_book::auto_add(&device_id, &name, &password) {
             Ok(true) => {
@@ -1010,6 +1022,29 @@ pub async fn address_book_delete_book(app: AppHandle, id: i64) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The automatic add skips an ID that a book already has, the local one too.
+    #[test]
+    fn in_a_book_sees_the_local_book() {
+        let book = |local: bool, ids: &[&str]| BookUi {
+            id: if local { local_book::BOOK_ID } else { 7 },
+            name: String::new(),
+            personal: !local,
+            local,
+            access: String::new(),
+            member_ids: vec![],
+            members: vec![],
+            entries: ids
+                .iter()
+                .map(|id| EntryUi { device_id: id.to_string(), name: "Ufficio Mario".into(), ..Default::default() })
+                .collect(),
+        };
+        let books = vec![book(false, &["111222333"]), book(true, &["511448898"])];
+        assert!(in_a_book(&books, "511448898"), "kept in the local book");
+        assert!(in_a_book(&books, "111222333"), "kept in a server book");
+        assert!(!in_a_book(&books, "999888777"));
+        assert_eq!(book_name_of(&books, "511448898"), "Ufficio Mario");
+    }
 
     #[test]
     fn base64url_without_padding() {
