@@ -623,7 +623,11 @@ private fun ClipboardDialog(session: ViewerSession, dismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(L10n.t("mobile.clipboard_hint"))
-                OutlinedTextField(value = text, onValueChange = { text = it }, maxLines = 6, modifier = Modifier.fillMaxWidth())
+                // A box for several lines from the start, as on the iPhone (owner, 2026-12-22).
+                OutlinedTextField(
+                    value = text, onValueChange = { text = it }, minLines = 5, maxLines = 10,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         },
         confirmButton = {
