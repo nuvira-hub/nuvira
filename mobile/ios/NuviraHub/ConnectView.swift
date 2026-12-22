@@ -231,7 +231,10 @@ struct SessionView: View {
     @StateObject private var controls = ScreenControls()
     @State private var code = ""
     @State private var showStats = false
-    @State private var showHelp = true
+    /// The gestures, at the start of each session until "Don't show again"; the
+    /// menu opens them again.
+    @AppStorage("gesturesHidden") private var gesturesHidden = false
+    @State private var showHelp = !UserDefaults.standard.bool(forKey: "gesturesHidden")
     @Environment(\.scenePhase) private var scenePhase
     // Where the bar is (0...1 of the room left around it) and whether it is folded
     // into one button: the person moves it off what they need to see (it sat over
@@ -391,6 +394,7 @@ struct SessionView: View {
                             Button(L10n.t("mobile.ctrl_alt_del")) { session.ctrlAltDel() }
                         }
                         Button { session.chatOpen = true } label: { Label(L10n.t("mobile.chat"), systemImage: "bubble.left") }
+                        Button { showHelp = true } label: { Label(L10n.t("mobile.gestures_title"), systemImage: "hand.tap") }
                         Toggle(L10n.t("mobile.stats"), isOn: $showStats)
                     } label: {
                         icon("ellipsis.circle")
@@ -415,21 +419,83 @@ struct SessionView: View {
         }
     }
 
-    /// How the gestures work, for the first seconds: top centre, whatever the bar does.
+    /// The gestures over the picture. A tap outside the card closes it and goes
+    /// no further (the dimmed layer takes it, not the computer's screen).
     @ViewBuilder private var help: some View {
         if showHelp {
-            Text(L10n.t(controls.pointerMode ? "mobile.gestures_pointer" : "mobile.gestures"))
-                .font(.caption).foregroundStyle(.white).multilineTextAlignment(.center)
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.7)))
-                .padding(.horizontal, 24)
-                .padding(.top, 64)
-                .onTapGesture { showHelp = false }
-                .task {
-                    try? await Task.sleep(nanoseconds: 6_000_000_000)
-                    showHelp = false
-                }
+            ZStack {
+                Color.black.opacity(0.45).ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { showHelp = false }
+                GesturesPanel(pointerMode: controls.pointerMode, hidden: $gesturesHidden) { showHelp = false }
+                    .padding(24)
+            }
         }
+    }
+}
+
+/// The gestures, short, as other remote control apps show them when a session
+/// opens: one line each for the mode in use. Same lines as the Android app
+/// (SessionActivity.kt, gestureLines).
+struct GesturesPanel: View {
+    let pointerMode: Bool
+    @Binding var hidden: Bool
+    let close: () -> Void
+
+    private var lines: [(gesture: String, action: String)] {
+        var all: [(gesture: String, action: String)] = []
+        if pointerMode { all.append(("mobile.gesture_move", "mobile.gesture_move_pointer")) }
+        all.append(("mobile.gesture_tap", pointerMode ? "mobile.gesture_click_pointer" : "mobile.gesture_click"))
+        all.append(("mobile.gesture_hold", "mobile.gesture_right_click"))
+        all.append(("mobile.gesture_two_tap", "mobile.gesture_right_click"))
+        all.append(("mobile.gesture_hold_move", "mobile.gesture_drag"))
+        all.append(("mobile.gesture_two_move", "mobile.gesture_scroll"))
+        all.append(("mobile.gesture_pinch", "mobile.gesture_zoom"))
+        if !pointerMode { all.append(("mobile.gesture_move", "mobile.gesture_move_picture")) }
+        return all
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(lines.indices, id: \.self) { i in
+                let line = lines[i]
+                HStack(alignment: .top, spacing: 12) {
+                    Text(L10n.t(line.gesture)).fontWeight(.semibold)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(L10n.t(line.action))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            Text(L10n.t("mobile.gesture_bar")).font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(L10n.t("mobile.gestures_title")).font(.headline)
+            // Landscape on a phone: the lines scroll when they do not fit.
+            ViewThatFits(in: .vertical) {
+                list
+                ScrollView { list }
+            }
+            Button { hidden.toggle() } label: {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: hidden ? "checkmark.square.fill" : "square").font(.title3)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.t("mobile.gestures_dont_show"))
+                        Text(L10n.t("mobile.gestures_reopen")).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            HStack {
+                Spacer()
+                Button(L10n.t("mobile.ok"), action: close).buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: 460)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Color(.systemBackground)))
     }
 }
 
