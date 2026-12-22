@@ -1307,7 +1307,7 @@
   "mobile.server_save_anyway": "Save anyway",
   "mobile.server_edit": "Change",
   "mobile.session_channel": "Session in progress",
-  "mobile.session_background": "Connected to {agent}. Tap to return",
-  "mobile.session_background_hint": "The session ends by itself after 5 minutes in the background.",
+  "mobile.session_background": "Connected to {agent}",
+  "mobile.session_background_hint": "Tap to return. The session ends by itself after 5 minutes in the background.",
   "mobile.background_ended": "The session ended because the app stayed in the background too long."
 }

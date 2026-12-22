@@ -70,7 +70,7 @@ run() { # test, extra args...
 # Each test, then what the computer saw: the sessions it ended, and for the network
 # test the reopen with the token (no new confirmation).
 for t in b01_homeAndBack b02_backFromNotification b03_endFromNotification b04_rotateWhileAway \
-    b05_pageRecreated b06_networkLostWhileAway b07_longAway; do
+    b05_pageRecreated b06_networkLostWhileAway b07_longAway b08_filePicker; do
     wanted "$t" || continue
     extra=()
     if [ "$t" = b07_longAway ]; then

@@ -204,7 +204,8 @@ final class ViewerSession: ObservableObject, Identifiable {
         guard handle != nil, awaySince == nil else { return }
         awaySince = Date()
         renderer.hidden = true
-        command(["cmd": "away", "on": true])
+        // Not reopened by the core past the limit (it may run a moment on return).
+        command(["cmd": "away", "on": true, "limit_s": Int(Self.awayLimit)])
         endBackgroundTask()
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "NuviraHub session") { [weak self] in
             // The time is up: the app is suspended as it is (no end: that would

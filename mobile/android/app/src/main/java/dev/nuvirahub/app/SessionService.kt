@@ -201,6 +201,7 @@ class SessionService : Service() {
             .setSmallIcon(R.drawable.ic_share_notification)
             .setContentTitle(L10n.t("mobile.session_background", "agent" to agent))
             .setContentText(L10n.t("mobile.session_background_hint"))
+            .setStyle(Notification.BigTextStyle().bigText(L10n.t("mobile.session_background_hint")))
             .setContentIntent(back)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_SERVICE)

@@ -84,6 +84,13 @@ const RATE_LIMITED_RETRY: Duration = Duration::from_secs(7);
 /// The agent still holds the lost session (it notices the loss after 10 s without
 /// packets): asked again (`Hello.waits_while_closing`; older agents say busy).
 const PREVIOUS_CLOSING: &str = "@agent.previous_closing";
+/// While the session in progress there is closing (its viewer vanished, also this
+/// phone a moment ago): asked again every second for up to 20 s (the agent ends
+/// it within 10 s of its last packet), as the web page's CLOSING_MS.
+const CLOSING_WAIT: Duration = Duration::from_secs(20);
+const CLOSING_RETRY: Duration = Duration::from_secs(1);
+/// The app was away for longer than it allows: a lost session is not reopened.
+const BACKGROUND_ENDED: &str = "@mobile.background_ended";
 const BUSY: &str = "@agent.busy";
 
 /// What the viewer tells the app.
@@ -188,8 +195,13 @@ pub enum Command {
     /// The file `path` here into the computer's Downloads folder as `name`.
     Upload { id: u32, path: String, name: String },
     /// The app went to the background (`true`) or came back to the front: a lost
-    /// session is reopened without a time limit while away, and at once on return.
-    Away { on: bool },
+    /// session is reopened while away, for at most `limit_s` seconds from leaving
+    /// (0: no limit here), and at once on return.
+    Away {
+        on: bool,
+        #[serde(default)]
+        limit_s: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -252,6 +264,8 @@ pub struct View {
     away: watch::Sender<bool>,
     /// When the app last came back to the front.
     back: Mutex<Option<Instant>>,
+    /// Away since then for longer than the app allows: a lost session is not reopened.
+    away_until: Mutex<Option<Instant>>,
     /// The agent's token for reopening the session after a network loss
     /// (`ResumeToken`); never logged.
     resume_token: Mutex<Option<String>>,
@@ -280,6 +294,7 @@ impl View {
             restarting: AtomicBool::new(false),
             away: watch::channel(false).0,
             back: Mutex::new(None),
+            away_until: Mutex::new(None),
             resume_token: Mutex::new(None),
             stop: watch::channel(false).0,
         };
@@ -289,7 +304,7 @@ impl View {
     /// A command of the session menu (JSON, [`Command`]); unknown ones are logged.
     pub fn command(&self, json: &str) {
         match serde_json::from_str::<Command>(json) {
-            Ok(Command::Away { on }) => self.set_away(on),
+            Ok(Command::Away { on, limit_s }) => self.set_away(on, limit_s),
             Ok(command) => {
                 let _ = self.commands.send(command);
             }
@@ -298,12 +313,19 @@ impl View {
     }
 
     /// The app went to the background or came back ([`Command::Away`]).
-    pub fn set_away(&self, on: bool) {
-        info!(away = on, "app");
+    pub fn set_away(&self, on: bool, limit_s: u32) {
+        info!(away = on, limit_s, "app");
         if !on {
             *self.back.lock().expect("back") = Some(Instant::now());
         }
+        *self.away_until.lock().expect("away") =
+            (on && limit_s > 0).then(|| Instant::now() + Duration::from_secs(limit_s.into()));
         self.away.send_replace(on);
+    }
+
+    /// Away for longer than the app allows ([`Command::Away`] `limit_s`).
+    fn away_too_long(&self) -> bool {
+        *self.away.borrow() && self.away_until.lock().expect("away").is_some_and(|until| Instant::now() >= until)
     }
 
     /// Where the computer's sound goes (none: nowhere).
@@ -384,6 +406,8 @@ async fn session(
     // when the loss, and the token (the same one for every attempt: the agent
     // spends it only once the reopened session has its picture).
     let mut lost: Option<(Instant, String)> = None;
+    // The agent said the session in progress there is closing: since when.
+    let mut closing: Option<Instant> = None;
     loop {
         let opened = tokio::select! {
             r = open(&request) => r,
@@ -411,7 +435,14 @@ async fn session(
                 }
                 continue;
             }
-            (Err(e), None, None) => return Err(e),
+            (Err(e), None, None) => {
+                if crate::server::reason(&e, SESSION_ERROR) == PREVIOUS_CLOSING
+                    && wait_closing(&mut closing, &mut stop).await
+                {
+                    continue;
+                }
+                return Err(e);
+            }
         };
         let began = Instant::now();
         let reached = AtomicBool::new(false);
@@ -466,6 +497,9 @@ async fn session(
                 }
                 continue;
             }
+            if lost.is_none() && reason == PREVIOUS_CLOSING && wait_closing(&mut closing, &mut stop).await {
+                continue;
+            }
             // Refused (password, code, too late for the token): the computer's reason.
             return ended.map(|()| String::new());
         }
@@ -491,6 +525,13 @@ async fn session(
                 }
             }
         };
+        if reason == PREVIOUS_CLOSING && lost.is_none() {
+            drop(conn);
+            if wait_closing(&mut closing, &mut stop).await {
+                continue;
+            }
+            return Ok(reason);
+        }
         if reason != CONNECTION_LOST {
             if let Some((since, _)) = &lost
                 && reopen_retryable_answer(&reason)
@@ -508,6 +549,10 @@ async fn session(
         // Lost: reopened with the agent's token, the person at the PC not asked
         // again (an agent without tokens: the session ends, as before).
         let first = lost.is_none();
+        if view.away_too_long() {
+            info!("connection lost after the time allowed away: not reopened");
+            return Ok(BACKGROUND_ENDED.into());
+        }
         if first {
             // A new loss (not an attempt that failed): the token of the session.
             let Some(token) = view.resume_token.lock().expect("token").take() else { return Ok(reason) };
@@ -524,6 +569,21 @@ async fn session(
         } else if !wait_lost(view, since, &reason, &mut stop).await? {
             return Ok(String::new());
         }
+    }
+}
+
+/// The session in progress there is closing: true after the pause when it is worth
+/// asking again ([`CLOSING_WAIT`] from the first answer), false when stopped or too late.
+async fn wait_closing(closing: &mut Option<Instant>, stop: &mut watch::Receiver<bool>) -> bool {
+    let since = *closing.get_or_insert_with(Instant::now);
+    if since.elapsed() >= CLOSING_WAIT {
+        warn!("the session in progress on the computer did not close in time");
+        return false;
+    }
+    info!("the session in progress on the computer is closing: asking again");
+    tokio::select! {
+        () = tokio::time::sleep(CLOSING_RETRY) => true,
+        () = stopped(stop) => false,
     }
 }
 
@@ -544,6 +604,10 @@ fn reopen_retryable_answer(reason: &str) -> bool {
 /// (false: stopped meanwhile), or the end when the time ran out ([`LOST_WAIT`]).
 /// Back to the front, the app wakes it at once.
 async fn wait_lost(view: &View, since: Instant, reason: &str, stop: &mut watch::Receiver<bool>) -> Result<bool> {
+    if view.away_too_long() {
+        info!("away for longer than the app allows: the lost session is not reopened");
+        return Err(Denied(BACKGROUND_ENDED.into()).into());
+    }
     let mut away = view.away.subscribe();
     let back = *view.back.lock().expect("back");
     let from = back.map_or(since, |b| b.max(since));
@@ -1160,6 +1224,7 @@ mod tests {
         assert!(!*view.away.borrow());
         view.command(r#"{"cmd":"away","on":true}"#);
         assert!(*view.away.borrow());
+        assert!(!view.away_too_long());
         assert!(view.back.lock().unwrap().is_none());
         view.command(r#"{"cmd":"away","on":false}"#);
         assert!(!*view.away.borrow());
@@ -1173,11 +1238,17 @@ mod tests {
         let (view, _channels) = View::new(Sink::none());
         let mut stop = view.stop.subscribe();
         let since = Instant::now() - LOST_WAIT;
-        // Away: no limit here (the app keeps its own 5 minutes).
-        view.set_away(true);
+        // Away without a limit given: none here (the app keeps its own 5 minutes).
+        view.set_away(true, 0);
         assert!(wait_lost(&view, since, CONNECTION_LOST, &mut stop).await.unwrap());
+        // Away with a limit: not past it, then past it (ended with the reason).
+        view.set_away(true, 300);
+        assert!(wait_lost(&view, since, CONNECTION_LOST, &mut stop).await.unwrap());
+        *view.away_until.lock().unwrap() = Some(Instant::now() - Duration::from_secs(1));
+        let e = wait_lost(&view, since, CONNECTION_LOST, &mut stop).await.unwrap_err();
+        assert_eq!(e.downcast_ref::<Denied>().map(|d| d.0.as_str()), Some(BACKGROUND_ENDED));
         // Back in front: 2 minutes again from the return.
-        view.set_away(false);
+        view.set_away(false, 0);
         assert!(wait_lost(&view, since, CONNECTION_LOST, &mut stop).await.unwrap());
         *view.back.lock().unwrap() = Some(Instant::now() - LOST_WAIT);
         assert!(wait_lost(&view, since, CONNECTION_LOST, &mut stop).await.is_err());

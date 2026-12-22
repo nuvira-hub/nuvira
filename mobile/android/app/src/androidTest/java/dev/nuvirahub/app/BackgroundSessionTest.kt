@@ -209,6 +209,32 @@ class BackgroundSessionTest {
         log("ended after ${SessionService.BACKGROUND_LIMIT_MS / 1000} s away")
     }
 
+    /**
+     * The system's file picker over the page (as "Send files" opens it, with `picking`): the
+     * session goes on as before, without the background service (this computer offers no files
+     * menu: the picker is opened the same way here).
+     */
+    @Test
+    fun b08_filePicker() {
+        onMain {
+            activity.picking = true
+            activity.startActivity(
+                Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),
+            )
+        }
+        waitFor(15_000, "the file picker") { device.currentPackageName.takeIf { "documentsui" in it } }
+        Thread.sleep(2000)
+        assertEquals(Phase.Connected, onMain { session.phase })
+        assertEquals(false, onMain { SessionHolder.background })
+        device.pressBack()
+        val back = waitFor(10_000, "back in the session") { resumed() }
+        onMain { back.picking = false }
+        assertSame(session, onMain { back.session })
+        assertEquals(Phase.Connected, onMain { session.phase })
+        val before = session.decoder.shown
+        waitFor(10_000, "new pictures") { (session.decoder.shown > before + 3).takeIf { it } }
+    }
+
     // ---- helpers
 
     private fun titlePrefix(): String {

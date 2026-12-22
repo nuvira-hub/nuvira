@@ -203,10 +203,13 @@ class ViewerSession(val target: String) : ViewListener {
 
     /**
      * The app went to the background (`true`) or came back: a lost connection is
-     * reopened without a time limit while away (the page ends the session after its
-     * 5 minutes), at once on return.
+     * reopened while away for at most [SessionService.BACKGROUND_LIMIT_MS] from
+     * leaving (the service ends the session then), at once on return.
      */
-    fun away(on: Boolean) = command(JSONObject().put("cmd", "away").put("on", on))
+    fun away(on: Boolean) = command(
+        JSONObject().put("cmd", "away").put("on", on)
+            .put("limit_s", if (on) SessionService.BACKGROUND_LIMIT_MS / 1000 else 0),
+    )
 
     fun turnPrivacy(on: Boolean) = command(JSONObject().put("cmd", "privacy").put("on", on))
 

@@ -1307,7 +1307,7 @@
   "mobile.server_save_anyway": "Trotzdem speichern",
   "mobile.server_edit": "Ändern",
   "mobile.session_channel": "Laufende Sitzung",
-  "mobile.session_background": "Mit {agent} verbunden. Tippe, um zurückzukehren",
-  "mobile.session_background_hint": "Die Sitzung endet nach 5 Minuten im Hintergrund von selbst.",
+  "mobile.session_background": "Mit {agent} verbunden",
+  "mobile.session_background_hint": "Tippe, um zurückzukehren. Die Sitzung endet nach 5 Minuten im Hintergrund von selbst.",
   "mobile.background_ended": "Die Sitzung wurde beendet, weil die App zu lange im Hintergrund war."
 }
