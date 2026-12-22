@@ -235,8 +235,9 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
     /**
      * The hold is felt, as on the iPhone (a heavy tap). performHapticFeedback(LONG_PRESS)
      * alone was not felt on the owner's realme (Android 16, touch vibration on,
-     * 2026-12-22): some makers map it to nothing for apps. A predefined heavy click
-     * from the vibrator is felt everywhere it exists; the view's feedback is the fallback.
+     * 2026-12-22), nor the predefined heavy click: its motor has no effects, so that
+     * became a ~40 ms pulse (seen in dumpsys vibrator_manager). The heavy click where the
+     * phone has it, else a 75 ms pulse; the view's feedback with no vibrator service.
      */
     private fun felt() {
         val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= 31) {
@@ -245,10 +246,16 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
             @Suppress("DEPRECATION")
             context.getSystemService(Vibrator::class.java)
         }
-        if (Build.VERSION.SDK_INT >= 29 && vibrator?.hasVibrator() == true) {
+        if (vibrator == null || !vibrator.hasVibrator()) {
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        } else if (Build.VERSION.SDK_INT >= 30 &&
+            vibrator.areAllEffectsSupported(VibrationEffect.EFFECT_HEAVY_CLICK) == Vibrator.VIBRATION_EFFECT_SUPPORT_YES
+        ) {
             vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
         } else {
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            // A plain motor (the realme: no effects, no amplitude control): the heavy click
+            // falls back to a ~40 ms pulse the owner did not feel, so a 75 ms one.
+            vibrator.vibrate(VibrationEffect.createOneShot(HOLD_BUZZ_MS, VibrationEffect.DEFAULT_AMPLITUDE))
         }
     }
 
@@ -273,6 +280,9 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
     private companion object {
         /** Touch and hold: how long before it fires. */
         const val HOLD_MS = 500L
+
+        /** The hold's buzz on a phone without predefined effects. */
+        const val HOLD_BUZZ_MS = 75L
         /** Two-finger tap: the second finger within this of the first... */
         const val SECOND_FINGER_MS = 400L
         /** ...and lifted within this of touching down. */
