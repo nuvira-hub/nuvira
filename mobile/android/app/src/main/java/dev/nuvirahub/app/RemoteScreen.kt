@@ -150,12 +150,37 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
         if (force || w != fitW || h != fitH) {
             fitW = w
             fitH = h
-            scale = 1f
-            ox = (width - w) / 2
-            oy = (height - h) / 2
+            scale = if (oneToOne) videoW / w else 1f
+            ox = (width - w * scale) / 2
+            oy = (height - h * scale) / 2
         }
         apply()
     }
+
+    // view: fitted or original pixels (session menu)
+
+    /** The picture in its original pixels (1:1), panned with a finger; a pinch leaves it. */
+    var oneToOne = false
+        private set
+    /** Told when [oneToOne] changes (the menu's tick). */
+    var onOneToOne: ((Boolean) -> Unit)? = null
+
+    fun showOneToOne(on: Boolean) {
+        if (videoW == 0 || fitW <= 0f) return
+        // The point at the centre of the view stays there.
+        val cx = normX(width / 2f)
+        val cy = normY(height / 2f)
+        oneToOne = on
+        scale = if (on) videoW / fitW else 1f
+        ox = width / 2f - cx * fitW * scale
+        oy = height / 2f - cy * fitH * scale
+        apply()
+        onOneToOne?.invoke(on)
+    }
+
+    /** The picture as it is now, in the computer's pixels (null before the first frame). */
+    fun snapshot(): android.graphics.Bitmap? =
+        if (videoW == 0 || videoH == 0 || !texture.isAvailable) null else texture.getBitmap(videoW, videoH)
 
     /** Keeps the picture on the view (centred when smaller) and shows it so. */
     private fun apply() {
@@ -163,6 +188,10 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
         val pw = fitW * scale
         val ph = fitH * scale
         val visibleH = (height - bottomInset).toFloat()
+        if (oneToOne && kotlin.math.abs(scale - videoW / fitW) > 0.001f) {
+            oneToOne = false
+            onOneToOne?.invoke(false)
+        }
         ox = if (pw <= width) (width - pw) / 2 else ox.coerceIn(width - pw, 0f)
         oy = if (ph <= visibleH) (visibleH - ph) / 2 else oy.coerceIn(visibleH - ph, 0f)
         // The texture fills the view: scaled down to the picture's place.

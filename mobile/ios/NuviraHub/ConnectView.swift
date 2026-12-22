@@ -3,6 +3,8 @@
 
 import Security
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 /// A computer connected to lately (on this server).
 struct RecentComputer: Codable, Identifiable, Equatable {
@@ -84,6 +86,7 @@ struct ConnectView: View {
             Form {
                 Section {
                     TextField(L10n.t("mobile.remote_id"), text: $computerID)
+                        .accessibilityIdentifier("computerID")
                         .keyboardType(.numberPad)
                         .font(.system(.title3, design: .monospaced))
                         .focused($focus, equals: .id)
@@ -91,6 +94,7 @@ struct ConnectView: View {
                             if let saved = Passwords.get(id: cleanID, server: Nuvira.server) { password = saved }
                         }
                     SecureField(L10n.t("mobile.password"), text: $password)
+                        .accessibilityIdentifier("password")
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focus, equals: .password)
@@ -100,6 +104,7 @@ struct ConnectView: View {
                     Button(action: connect) {
                         Text(L10n.t("mobile.connect")).font(.headline).frame(maxWidth: .infinity)
                     }
+                    .accessibilityIdentifier("connect")
                     .disabled(cleanID.isEmpty)
                 } footer: {
                     Text(L10n.t("mobile.connect_hint"))
@@ -248,6 +253,8 @@ struct SessionView: View {
     @State private var dragEnded = Date.distantPast
     @State private var dragging = false
     @State private var barSize: CGSize = .zero
+    @State private var textDialog = false
+    @State private var picking = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -259,6 +266,14 @@ struct SessionView: View {
                 // Kept above the keyboard and its key bar (the page itself ignores them).
                 GeometryReader { geo in movable(in: geo.size) }
                     .padding(.bottom, controls.keyboardInset)
+                if !session.filesOpen {
+                    VStack {
+                        Spacer()
+                        SessionNotices(session: session)
+                    }
+                    .padding(.bottom, controls.keyboardInset + 16)
+                    .padding(.horizontal, 24)
+                }
                 help
             } else {
                 waiting
@@ -302,13 +317,64 @@ struct SessionView: View {
             ViewerChat(session: session)
                 .presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $session.filesOpen) {
+            FilesSheet(session: session)
+        }
+        .sheet(isPresented: $textDialog) {
+            ClipboardSheet(session: session) { textDialog = false }
+                .presentationDetents([.medium, .large])
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { SessionFiles.send(urls, session: session) }
+        }
+        .alert(L10n.t("viewer.restart_title"), isPresented: Binding(
+            get: { session.restartOthers != nil }, set: { if !$0 { session.restartOthers = nil } })
+        ) {
+            Button(L10n.t("mobile.cancel"), role: .cancel) { session.restartOthers = nil }
+            Button(L10n.t("mobile.restart_now"), role: .destructive) {
+                session.restartOthers = nil
+                session.restart()
+            }
+        } message: {
+            Text(restartText)
+        }
+        // Adapted to this phone: again when the screen turns.
+        .onChange(of: controls.areaPixels) { area in
+            if session.adapted && area.width > 0 {
+                session.setResolution(width: Int(area.width), height: Int(area.height))
+            }
+        }
+    }
+
+    private var restartText: String {
+        var text = L10n.t("viewer.restart_confirm", ["agent": session.agent])
+        if let others = session.restartOthers, !others.isEmpty {
+            text += "\n\n" + L10n.t("viewer.restart_others", ["users": others.joined(separator: ", ")])
+        }
+        return text
+    }
+
+    private func screenshot() {
+        session.screenshot { image in
+            session.notice = SessionFiles.saveScreenshot(image, agent: session.agent)
+        }
+    }
+
+    private func adapt(_ on: Bool) {
+        let area = controls.areaPixels
+        if on && area.width > 0 {
+            session.setResolution(width: Int(area.width), height: Int(area.height))
+        } else {
+            session.setResolution(width: 0, height: 0)
+        }
     }
 
     private var waiting: some View {
         VStack(spacing: 18) {
             Spacer()
             ProgressView().tint(.white).scaleEffect(1.4)
-            Text(session.phase == .pending ? L10n.t("mobile.pending") : L10n.t("mobile.connecting"))
+            Text(session.phase == .restarting ? L10n.t("mobile.restart_waiting", ["agent": session.agent])
+                : session.phase == .pending ? L10n.t("mobile.pending") : L10n.t("mobile.connecting"))
                 .foregroundStyle(.white).multilineTextAlignment(.center)
             Text(session.target).font(.system(.body, design: .monospaced)).foregroundStyle(.gray)
             Button(L10n.t("mobile.cancel")) { session.stop() }
@@ -374,6 +440,10 @@ struct SessionView: View {
                             Label(L10n.t("mobile.touch_mode"), systemImage: "hand.point.up.left").tag(false)
                             Label(L10n.t("mobile.pointer_mode"), systemImage: "cursorarrow.motionlines").tag(true)
                         } label: { EmptyView() }
+                        Picker(selection: $controls.oneToOne) {
+                            Label(L10n.t("mobile.view_fit"), systemImage: "arrow.down.right.and.arrow.up.left").tag(false)
+                            Label(L10n.t("mobile.view_actual"), systemImage: "1.magnifyingglass").tag(true)
+                        } label: { EmptyView() }
                         if session.displays.count > 1 {
                             Menu(L10n.t("mobile.screens")) {
                                 ForEach(Array(session.displays.enumerated()), id: \.element.id) { n, display in
@@ -392,6 +462,57 @@ struct SessionView: View {
                         }
                         if session.secureAttention {
                             Button(L10n.t("mobile.ctrl_alt_del")) { session.ctrlAltDel() }
+                        }
+                        Section {
+                            if session.allowed.clipboard {
+                                Button { textDialog = true } label: {
+                                    Label(L10n.t("mobile.clipboard_send"), systemImage: "doc.on.clipboard")
+                                }
+                            }
+                            if session.offers.files && session.allowed.files {
+                                Button { picking = true } label: {
+                                    Label(L10n.t("mobile.send_files"), systemImage: "square.and.arrow.up")
+                                }
+                                Button {
+                                    if session.folder == nil { session.list("") }
+                                    session.filesOpen = true
+                                } label: {
+                                    Label(L10n.t("mobile.get_files"), systemImage: "folder")
+                                }
+                            }
+                            Button(action: screenshot) { Label(L10n.t("mobile.screenshot"), systemImage: "camera") }
+                            Menu {
+                                Picker(selection: Binding(get: { session.quality }, set: { session.choose(quality: $0) })) {
+                                    Text(L10n.t("tb.quality_sharp")).tag("sharp")
+                                    Text(L10n.t("tb.quality_balanced")).tag("balanced")
+                                    Text(L10n.t("tb.quality_fast")).tag("fast")
+                                } label: { Text(L10n.t("mobile.quality")) }
+                                    .pickerStyle(.inline)
+                                if session.offers.resolution && session.allowed.resolution {
+                                    Picker(selection: Binding(get: { session.adapted }, set: { adapt($0) })) {
+                                        Text(L10n.t("mobile.resolution_pc")).tag(false)
+                                        Text(L10n.t("mobile.resolution_phone")).tag(true)
+                                    } label: { Text(L10n.t("mobile.resolution")) }
+                                        .pickerStyle(.inline)
+                                }
+                            } label: {
+                                Label(L10n.t("mobile.picture"), systemImage: "slider.horizontal.3")
+                            }
+                            if session.offers.privacy && session.allowed.input {
+                                Toggle(isOn: Binding(get: { session.privacy }, set: { session.turn(privacy: $0) })) {
+                                    Label(L10n.t("mobile.privacy"), systemImage: "eye.slash")
+                                }
+                            }
+                            if session.offers.audio && session.allowed.audio {
+                                Toggle(isOn: Binding(get: { session.sound }, set: { session.turn(sound: $0) })) {
+                                    Label(L10n.t("mobile.sound"), systemImage: "speaker.wave.2")
+                                }
+                            }
+                            if session.offers.restart && session.allowed.input {
+                                Button { session.askRestart() } label: {
+                                    Label(L10n.t("mobile.restart"), systemImage: "arrow.clockwise")
+                                }
+                            }
                         }
                         Button { session.chatOpen = true } label: { Label(L10n.t("mobile.chat"), systemImage: "bubble.left") }
                         Button { showHelp = true } label: { Label(L10n.t("mobile.gestures_title"), systemImage: "hand.tap") }
@@ -579,5 +700,235 @@ struct ViewerChat: View {
     private func send() {
         session.send(chat: draft)
         draft = ""
+    }
+}
+
+/// The results of the menu and the transfers going on, apart from each other.
+struct SessionNotices: View {
+    @ObservedObject var session: ViewerSession
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(session.transfers) { t in TransferLine(transfer: t) }
+            if let notice = session.notice {
+                NoticeLine(text: notice) { session.notice = nil }
+                    .task(id: notice) {
+                        try? await Task.sleep(nanoseconds: 5_000_000_000)
+                        if session.notice == notice { session.notice = nil }
+                    }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct TransferLine: View {
+    @ObservedObject var transfer: Transfer
+
+    var body: some View {
+        let percent = transfer.total > 0 ? "\(transfer.done * 100 / transfer.total)" : "0"
+        NoticeLine(text: transfer.upload
+            ? L10n.t("viewer.file_sending", ["name": transfer.name, "percent": percent])
+            : L10n.t("mobile.file_receiving", ["name": transfer.name, "percent": percent])) {}
+    }
+}
+
+private struct NoticeLine: View {
+    let text: String
+    let tap: () -> Void
+
+    var body: some View {
+        Text(text)
+            .font(.footnote).foregroundStyle(.white).multilineTextAlignment(.center)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.75)))
+            .onTapGesture(perform: tap)
+            .accessibilityIdentifier("notice")
+    }
+}
+
+/// Text for the computer, sent and pasted there (or only copied). The phone's
+/// clipboard comes in with the paste button (no question from iOS that way).
+private struct ClipboardSheet: View {
+    @ObservedObject var session: ViewerSession
+    let close: () -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(L10n.t("mobile.clipboard_hint")).font(.callout).foregroundStyle(.secondary)
+                TextEditor(text: $text)
+                    .focused($focused)
+                    .frame(minHeight: 100)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(.separator)))
+                    .accessibilityIdentifier("clipboardText")
+                PasteButton(payloadType: String.self) { strings in
+                    if let first = strings.first { DispatchQueue.main.async { text = first } }
+                }
+                .labelStyle(.titleAndIcon)
+                HStack(spacing: 12) {
+                    Button(L10n.t("mobile.copy_on_pc")) { send(paste: false) }
+                        .buttonStyle(.bordered)
+                    Button(L10n.t("mobile.paste_on_pc")) { send(paste: true) }
+                        .buttonStyle(.borderedProminent)
+                }
+                .disabled(text.isEmpty)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                Spacer(minLength: 0)
+            }
+            .padding()
+            .navigationTitle(L10n.t("mobile.clipboard_send"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("mobile.cancel")) { focused = false; close() }
+                }
+            }
+        }
+    }
+
+    private func send(paste: Bool) {
+        focused = false
+        session.sendClipboard(text, paste: paste)
+        close()
+    }
+}
+
+/// The computer's files: folders to open, files to save on this phone (the
+/// NuviraHub folder of the Files app).
+private struct FilesSheet: View {
+    @ObservedObject var session: ViewerSession
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(session.folder.map { $0.path.isEmpty ? L10n.t("mobile.files_places") : $0.path } ?? L10n.t("mobile.connecting"))
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .padding(.horizontal).padding(.vertical, 6)
+                if let folder = session.folder, !folder.error.isEmpty {
+                    Text(L10n.reason(folder.error)).foregroundStyle(.red).padding(.horizontal)
+                }
+                List {
+                    if let folder = session.folder, !folder.path.isEmpty {
+                        Button { session.list(SessionFiles.parent(of: folder.path)) } label: {
+                            Label(L10n.t("mobile.files_up"), systemImage: "arrow.up")
+                        }
+                    }
+                    ForEach(session.folder?.entries ?? []) { e in
+                        Button {
+                            if e.dir {
+                                session.list(e.path)
+                            } else {
+                                session.download(e, to: SessionFiles.downloadTarget(e.name))
+                            }
+                        } label: {
+                            HStack {
+                                Label(e.name, systemImage: e.dir ? "folder" : "doc").lineLimit(1)
+                                Spacer()
+                                if !e.dir {
+                                    Text(ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    if let folder = session.folder, folder.error.isEmpty, folder.entries.isEmpty {
+                        Text(L10n.t("mobile.files_empty")).foregroundStyle(.secondary)
+                    }
+                }
+                .listStyle(.plain)
+                Text(L10n.t("mobile.files_hint")).font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal).padding(.top, 8)
+                // Under the sheet they could not be seen: shown in it.
+                SessionNotices(session: session).padding()
+            }
+            .navigationTitle(L10n.t("mobile.files_title", ["agent": session.agent]))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                Button(L10n.t("mobile.done")) { session.filesOpen = false }
+            }
+        }
+    }
+}
+
+/// Files of the session on this phone: what was received (the app's Documents,
+/// shown by the Files app), and the copies of the files sent.
+@MainActor
+enum SessionFiles {
+    static var documents: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+
+    /// A free name in Documents for a file received.
+    static func downloadTarget(_ name: String) -> URL {
+        free(safe(name), in: documents)
+    }
+
+    /// Picked files copied here first (the picker's access ends), then sent.
+    static func send(_ urls: [URL], session: ViewerSession) {
+        let outbox = FileManager.default.temporaryDirectory.appendingPathComponent("out", isDirectory: true)
+        for url in urls {
+            let name = url.lastPathComponent
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let dir = outbox.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let copy = dir.appendingPathComponent(safe(name))
+                try FileManager.default.copyItem(at: url, to: copy)
+                let size = (try? FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? NSNumber)?.int64Value ?? 0
+                session.upload(path: copy.path, name: name, size: size)
+            } catch {
+                NSLog("%@", "NuviraHub viewer: file not read: \(error)")
+                session.notice = L10n.t("viewer.file_failed", ["name": name, "reason": error.localizedDescription])
+            }
+        }
+    }
+
+    /// A screenshot as PNG in Documents: the message for the person.
+    static func saveScreenshot(_ image: CGImage?, agent: String) -> String {
+        guard let image, let data = UIImage(cgImage: image).pngData() else {
+            return L10n.t("mobile.screenshot_failed", ["reason": "-"])
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let name = safe("nuvira-\(agent.isEmpty ? "screen" : agent) \(formatter.string(from: Date())).png")
+        do {
+            let url = free(name, in: documents)
+            try data.write(to: url)
+            NSLog("%@", "NuviraHub viewer: screenshot \(image.width)x\(image.height) saved as \(url.lastPathComponent)")
+            return L10n.t("mobile.screenshot_saved", ["folder": L10n.t("mobile.files_app_folder")])
+        } catch {
+            return L10n.t("mobile.screenshot_failed", ["reason": error.localizedDescription])
+        }
+    }
+
+    /// The folder above `path` ("" above a drive or the root: the places).
+    static func parent(of path: String) -> String {
+        var trimmed = path
+        while let last = trimmed.last, last == "/" || last == "\\" { trimmed.removeLast() }
+        guard let cut = trimmed.lastIndex(where: { $0 == "/" || $0 == "\\" }) else { return "" }
+        if cut == trimmed.startIndex { return path == "/" ? "" : "/" }
+        if trimmed.count == 2 && trimmed.hasSuffix(":") { return "" }
+        var up = String(trimmed[..<cut])
+        if up.count == 2 && up.hasSuffix(":") { up += "\\" }
+        return up == path ? "" : up
+    }
+
+    private static func free(_ name: String, in dir: URL) -> URL {
+        var url = dir.appendingPathComponent(name)
+        let base = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = dir.appendingPathComponent(ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)")
+            n += 1
+        }
+        return url
+    }
+
+    private static func safe(_ name: String) -> String {
+        let cleaned = name.components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|\u{0}")).joined(separator: "_")
+        return cleaned.trimmingCharacters(in: .whitespaces).isEmpty ? "file" : cleaned
     }
 }

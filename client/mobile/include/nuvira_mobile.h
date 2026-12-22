@@ -125,6 +125,17 @@ void nuvira_view_request_keyframe(const NuviraView *view);
 // The two-factor code after "code_required"; empty or NULL: given up.
 void nuvira_view_code(const NuviraView *view, const char *code);
 
+// A command of the session menu as JSON (view.rs Command): {"cmd":"clipboard","text":...,
+// "paste":true}, "quality", "resolution", "privacy", "audio", "restart_check", "restart",
+// "list", "download", "upload". Answers come as events.
+void nuvira_view_command(const NuviraView *view, const char *json);
+
+// The computer's sound: 48 kHz interleaved stereo 16-bit samples (count values in all;
+// the buffer lives only during the call), from any thread, until nuvira_view_stop
+// returns. NULL callback: not played.
+typedef void (*nuvira_audio_callback)(void *context, const int16_t *samples, size_t count);
+void nuvira_view_set_audio(const NuviraView *view, nuvira_audio_callback callback, void *context);
+
 // Ends the session and frees view; no callback runs after it returns.
 void nuvira_view_stop(NuviraView *view);
 

@@ -38,16 +38,20 @@ struct Bridge {
     on_event: jni::objects::JMethodID,
     /// The viewer's only.
     on_frame: Option<jni::objects::JMethodID>,
+    /// The viewer's only: the computer's sound (`onAudio(short[])`).
+    on_audio: Option<jni::objects::JMethodID>,
 }
 
 impl Bridge {
     fn new(env: &mut JNIEnv, listener: &JObject, frames: bool) -> jni::errors::Result<Bridge> {
         let class = env.get_object_class(listener)?;
         let on_frame = if frames { Some(env.get_method_id(&class, "onFrame", "([B[B[BZ)V")?) } else { None };
+        let on_audio = if frames { Some(env.get_method_id(&class, "onAudio", "([S)V")?) } else { None };
         Ok(Bridge {
             vm: env.get_java_vm()?,
             on_event: env.get_method_id(&class, "onEvent", "(Ljava/lang/String;)V")?,
             on_frame,
+            on_audio,
             listener: env.new_global_ref(listener)?,
         })
     }
@@ -155,6 +159,34 @@ extern "C" fn frame(
     clear(&mut env);
 }
 
+/// The computer's sound to `onAudio(short[])`: 48 kHz interleaved stereo.
+extern "C" fn audio(context: *mut c_void, samples: *const i16, count: usize) {
+    // SAFETY: as in `event`.
+    let bridge = unsafe { &*(context as *const Bridge) };
+    let Some(on_audio) = bridge.on_audio else { return };
+    if samples.is_null() || count == 0 {
+        return;
+    }
+    // SAFETY: a buffer of the core, alive during the call.
+    let samples = unsafe { std::slice::from_raw_parts(samples, count) };
+    let Ok(mut env) = bridge.vm.attach_current_thread_permanently() else { return };
+    let _ = env.with_local_frame(4, |env| -> jni::errors::Result<()> {
+        let array = env.new_short_array(samples.len() as i32)?;
+        env.set_short_array_region(&array, 0, samples)?;
+        // SAFETY: onAudio(short[]) -> void.
+        unsafe {
+            env.call_method_unchecked(
+                &bridge.listener,
+                on_audio,
+                ReturnType::Primitive(Primitive::Void),
+                &[JValue::Object(&array).as_jni()],
+            )
+        }?;
+        Ok(())
+    });
+    clear(&mut env);
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_nuvirahub_app_Native_init(
     mut env: JNIEnv,
@@ -227,6 +259,8 @@ pub extern "system" fn Java_dev_nuvirahub_app_Native_viewStart(
         drop(unsafe { Box::from_raw(bridge) });
         return 0;
     }
+    // SAFETY: the view made above; the bridge outlives it (viewStop).
+    unsafe { crate::nuvira_view_set_audio(view, Some(audio), bridge.cast()) };
     Box::into_raw(Box::new(AndroidView { view, bridge })) as jlong
 }
 
@@ -350,6 +384,19 @@ pub extern "system" fn Java_dev_nuvirahub_app_Native_viewCode(
     let code = string(&mut env, &code);
     // SAFETY: see `view`; a string made above.
     unsafe { crate::nuvira_view_code(view(handle), code.as_ptr()) }
+}
+
+/// A command of the session menu as JSON (`nuvira_view_command`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_nuvirahub_app_Native_viewCommand(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    json: JString,
+) {
+    let json = string(&mut env, &json);
+    // SAFETY: see `view`; a string made above.
+    unsafe { crate::nuvira_view_command(view(handle), json.as_ptr()) }
 }
 
 /// Ends the session and frees it: no callback runs after this returns.

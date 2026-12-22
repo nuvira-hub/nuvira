@@ -10,6 +10,11 @@ import SwiftUI
 @main
 struct NuviraHubApp: App {
     init() {
+        #if DEBUG
+        // The UI tests (NuviraHubUITests) bring their own server.
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "-uiTestServer"), i + 1 < args.count { Nuvira.server = args[i + 1] }
+        #endif
         Nuvira.start(logName: "app.log")
     }
 
