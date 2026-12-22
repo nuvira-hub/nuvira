@@ -54,6 +54,9 @@ const RESTART_QUICK: Duration = Duration::from_secs(60);
 const RESTART_QUICK_RETRY: Duration = Duration::from_secs(2);
 const RESTART_RETRY: Duration = Duration::from_secs(6);
 const RESTART_WAIT: Duration = Duration::from_secs(10 * 60);
+/// After the restart, a session that ends sooner than this is the restart still going
+/// on (the desktop not up yet): connected again.
+const RESTART_SETTLED: Duration = Duration::from_secs(30);
 
 /// The computer did not come back after a restart: the message key for the app.
 pub const RESTART_NOT_BACK: &str = "@mobile.restart_not_back";
@@ -342,6 +345,7 @@ async fn session(
             }
             (Err(e), None) => return Err(e),
         };
+        let began = Instant::now();
         let ended = tokio::select! {
             r = connected(view, &conn, direct, &request, &mut channels, frames) => r,
             () = stopped(&mut stop) => {
@@ -360,17 +364,27 @@ async fn session(
                 () = stopped(&mut stop) => return Ok(String::new()),
             }
         }
+        // Right after the restart the agent may take the session before the desktop is
+        // up and end it (seen on KDE: "$DISPLAY not set", 2026-12-22), or refuse it: in
+        // its first seconds that is the restart still going on, tried again.
+        if let Some(since) = restart
+            && began.elapsed() < RESTART_SETTLED
+        {
+            close(&conn).await;
+            let error = match &ended {
+                Err(e) => anyhow::anyhow!("{e:#}"),
+                Ok(()) => anyhow::anyhow!("the session ended at once"),
+            };
+            view.sink.send(ViewEvent::Restarting { seconds: RESTART_WAIT.saturating_sub(since.elapsed()).as_secs() as u32 });
+            if !wait_restart(since, &error, &mut stop).await? {
+                return Ok(String::new());
+            }
+            continue;
+        }
         if let Err(e) = &ended
             && e.downcast_ref::<Denied>().is_some()
         {
             close(&conn).await;
-            // Refused right after the restart (the agent not ready yet): again.
-            if let Some(since) = restart {
-                if !wait_restart(since, e, &mut stop).await? {
-                    return Ok(String::new());
-                }
-                continue;
-            }
             // Refused (password, code): the computer's reason.
             return ended.map(|()| String::new());
         }

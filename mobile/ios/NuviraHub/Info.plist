@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The keys Xcode cannot generate (project.yml has the others): files received in a
+	     session and screenshots, in the app's Documents, shown by the Files app. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+</dict>
+</plist>

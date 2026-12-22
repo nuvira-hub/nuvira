@@ -157,7 +157,7 @@ if wanted t11_sound; then
     since=$(pc date +%s)
     run t11_sound; s=$?
     log=$(pc_log "$since" | grep -i "sound" | tail -3 | tr '\n' ' ')
-    pc "pkill -f nuvira-tone.wav; rm -f /tmp/nuvira-tone.wav /tmp/nuvira-tone.raw"
+    pc "pkill -x pw-play; rm -f /tmp/nuvira-tone.wav"
     check t11_sound $s "(agent: $log)"
 fi
 

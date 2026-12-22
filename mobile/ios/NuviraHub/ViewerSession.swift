@@ -7,6 +7,7 @@ import CoreMedia
 import Foundation
 import NuviraMobile
 import UIKit
+import VideoToolbox
 
 struct RemoteDisplay: Identifiable, Equatable {
     let index: UInt32
@@ -20,6 +21,56 @@ struct RemoteDisplay: Identifiable, Equatable {
 /// The computer streams all its screens at once (Displays.current).
 let allDisplays: UInt32 = 65535
 
+/// What the computer can do for the session menu (its Hello).
+struct Offers: Equatable {
+    var restart = false
+    var privacy = false
+    var audio = false
+    var resolution = false
+    var files = false
+    var paste = false
+}
+
+/// What the person there allows in this session.
+struct Allowed: Equatable {
+    var input = true
+    var clipboard = true
+    var files = true
+    var resolution = true
+    var audio = true
+}
+
+struct RemoteEntry: Identifiable, Equatable {
+    let name: String
+    let path: String
+    let dir: Bool
+    let size: Int64
+    var id: String { path }
+}
+
+struct RemoteFolder: Equatable {
+    let path: String
+    let entries: [RemoteEntry]
+    let error: String
+}
+
+/// A file going to or coming from the computer.
+@MainActor
+final class Transfer: ObservableObject, Identifiable {
+    let id: Int
+    let name: String
+    let upload: Bool
+    @Published var done: Int64 = 0
+    @Published var total: Int64 = 0
+
+    init(id: Int, name: String, upload: Bool, total: Int64) {
+        self.id = id
+        self.name = name
+        self.upload = upload
+        self.total = total
+    }
+}
+
 @MainActor
 final class ViewerSession: ObservableObject, Identifiable {
     enum Phase: Equatable {
@@ -27,6 +78,8 @@ final class ViewerSession: ObservableObject, Identifiable {
         case pending
         case code
         case connected
+        /// The computer is restarting: the session comes back by itself.
+        case restarting
         /// The reason ('@' message key or text); empty when the phone ended it.
         case ended(String)
     }
@@ -51,6 +104,27 @@ final class ViewerSession: ObservableObject, Identifiable {
     let stats = StatsLine()
     /// The session reached the computer (for the recent list).
     @Published private(set) var reached = false
+    @Published private(set) var offers = Offers()
+    @Published private(set) var allowed = Allowed()
+    @Published private(set) var privacy = false
+    /// The computer's sound played here (kept for the next sessions).
+    @Published private(set) var sound = UserDefaults.standard.object(forKey: "sessionSound") as? Bool ?? true
+    /// "sharp", "balanced" or "fast" (kept for the next sessions).
+    @Published private(set) var quality = UserDefaults.standard.string(forKey: "sessionQuality") ?? "balanced"
+    /// The computer's resolution adapted to this phone.
+    @Published private(set) var adapted = false
+    /// A short message over the screen (results of the menu), or nil.
+    @Published var notice: String?
+    /// Asked to confirm a restart: the others signed in there (nil: not asked).
+    @Published var restartOthers: [String]?
+    /// The folder of the computer shown in the files sheet (nil: none yet).
+    @Published private(set) var folder: RemoteFolder?
+    @Published var filesOpen = false
+    @Published private(set) var transfers: [Transfer] = []
+    private var nextId = 1
+    private var listId = 0
+    /// Where each download is written (the app's Documents: the Files app shows them).
+    private var downloads: [Int: URL] = [:]
 
     private var handle: OpaquePointer?
     private var bridge: Unmanaged<Bridge>?
@@ -85,7 +159,9 @@ final class ViewerSession: ObservableObject, Identifiable {
             bridge.release()
             self.bridge = nil
             phase = .ended("@mobile.connect_failed")
+            return
         }
+        nuvira_view_set_audio(handle, viewAudio, bridge.toOpaque())
     }
 
     /// Ends the session (the computer is told) without holding up the screen.
@@ -97,8 +173,77 @@ final class ViewerSession: ObservableObject, Identifiable {
         if case .ended = phase {} else { phase = .ended("") }
         DispatchQueue.global(qos: .userInitiated).async {
             nuvira_view_stop(handle)
+            bridge?.takeUnretainedValue().sound.stop()
             bridge?.release()
         }
+    }
+
+    // MARK: session menu (view.rs Command)
+
+    private func command(_ fields: [String: Any]) {
+        guard let handle, let data = try? JSONSerialization.data(withJSONObject: fields),
+              let json = String(data: data, encoding: .utf8) else { return }
+        nuvira_view_command(handle, json)
+    }
+
+    /// Text to the computer's clipboard; `paste`: pasted where its cursor is.
+    func sendClipboard(_ text: String, paste: Bool) {
+        guard !text.isEmpty else { return }
+        command(["cmd": "clipboard", "text": text, "paste": paste])
+    }
+
+    func choose(quality: String) {
+        self.quality = quality
+        UserDefaults.standard.set(quality, forKey: "sessionQuality")
+        command(["cmd": "quality", "quality": quality])
+    }
+
+    /// The computer's screen at this size (pixels); 0 x 0: its own.
+    func setResolution(width: Int, height: Int) {
+        command(["cmd": "resolution", "width": width, "height": height])
+    }
+
+    func turn(privacy on: Bool) { command(["cmd": "privacy", "on": on]) }
+
+    func turn(sound on: Bool) {
+        sound = on
+        UserDefaults.standard.set(on, forKey: "sessionSound")
+        bridge?.takeUnretainedValue().sound.muted = !on
+        command(["cmd": "audio", "on": on])
+    }
+
+    /// First who else is signed in there (restartOthers), then restart().
+    func askRestart() { command(["cmd": "restart_check"]) }
+
+    func restart() { command(["cmd": "restart"]) }
+
+    func list(_ path: String) {
+        listId = nextId
+        nextId += 1
+        command(["cmd": "list", "id": listId, "path": path])
+    }
+
+    /// A file of the computer into `to` here.
+    func download(_ entry: RemoteEntry, to: URL) {
+        let t = Transfer(id: nextId, name: entry.name, upload: false, total: entry.size)
+        nextId += 1
+        transfers.append(t)
+        downloads[t.id] = to
+        command(["cmd": "download", "id": t.id, "path": entry.path, "to": to.path])
+    }
+
+    /// The file `path` here to the computer's Downloads folder as `name`.
+    func upload(path: String, name: String, size: Int64) {
+        let t = Transfer(id: nextId, name: name, upload: true, total: size)
+        nextId += 1
+        transfers.append(t)
+        command(["cmd": "upload", "id": t.id, "path": path, "name": name])
+    }
+
+    /// The picture as it is now (the next keyframe, decoded on its own).
+    func screenshot(_ done: @escaping (CGImage?) -> Void) {
+        renderer.capture { image in DispatchQueue.main.async { done(image) } }
+        requestKeyframe()
     }
 
     // MARK: input
@@ -185,6 +330,7 @@ final class ViewerSession: ObservableObject, Identifiable {
         guard let event = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
               let type = event["type"] as? String else { return }
         let int = { (key: String) in (event[key] as? NSNumber)?.intValue ?? 0 }
+        let flag = { (key: String) in event[key] as? Bool ?? false }
         switch type {
         case "connecting":
             if phase != .code { phase = .connecting }
@@ -199,9 +345,93 @@ final class ViewerSession: ObservableObject, Identifiable {
             takesText = event["text"] as? Bool ?? false
             secureAttention = event["secure_attention"] as? Bool ?? false
             size = CGSize(width: max(1, int("width")), height: max(1, int("height")))
+            offers = Offers(
+                restart: flag("restart"), privacy: flag("privacy"), audio: flag("audio"),
+                resolution: flag("resolution"), files: flag("files"), paste: flag("paste"))
+            let back = phase == .restarting
             reached = true
             phase = .connected
-            NSLog("%@", "NuviraHub viewer: connected to \(agent) (\(remoteOS)), \(int("width"))x\(int("height")), \(direct ? "direct" : "relayed")")
+            privacy = false
+            adapted = false
+            NSLog("%@", "NuviraHub viewer: connected to \(agent) (\(remoteOS)), \(int("width"))x\(int("height")), \(direct ? "direct" : "relayed"), \(offers)")
+            // The choices kept from the last sessions.
+            if quality != "balanced" { command(["cmd": "quality", "quality": quality]) }
+            bridge?.takeUnretainedValue().sound.muted = !sound
+            if offers.audio && !sound { command(["cmd": "audio", "on": false]) }
+            if back { notice = L10n.t("viewer.restart_back") }
+        case "permissions":
+            allowed = Allowed(
+                input: flag("input"), clipboard: flag("clipboard"), files: flag("files"),
+                resolution: flag("resolution"), audio: flag("audio"))
+        case "clipboard":
+            // Text copied on the computer: on this phone's clipboard (the app is in front).
+            UIPasteboard.general.string = event["text"] as? String ?? ""
+            notice = L10n.t("mobile.clipboard_received")
+        case "restart_users":
+            restartOthers = event["others"] as? [String] ?? []
+        case "restart":
+            let error = event["error"] as? String ?? ""
+            if !flag("ok") {
+                notice = L10n.t("viewer.restart_failed", ["reason": L10n.reason(error)])
+            } else if !flag("reconnect") {
+                notice = L10n.t("viewer.restarted", ["agent": agent])
+            } else {
+                notice = L10n.t("viewer.restarting")
+            }
+        case "restarting":
+            NSLog("%@", "NuviraHub viewer: restarting, waiting for the computer")
+            phase = .restarting
+            bridge?.takeUnretainedValue().sound.stop()
+        case "resolution":
+            adapted = flag("adapted")
+            let error = event["error"] as? String ?? ""
+            NSLog("%@", "NuviraHub viewer: resolution \(int("width"))x\(int("height")) adapted=\(adapted) error=\(error)")
+            if !error.isEmpty { notice = L10n.reason(error) }
+        case "privacy":
+            privacy = flag("on")
+            let error = event["error"] as? String ?? ""
+            let warning = event["warning"] as? String ?? ""
+            NSLog("%@", "NuviraHub viewer: privacy mode on=\(privacy) error=\(error) warning=\(warning)")
+            if !error.isEmpty {
+                notice = L10n.t("viewer.privacy_failed", ["reason": L10n.reason(error)])
+            } else if privacy && !warning.isEmpty {
+                notice = L10n.t("viewer.privacy_on_limited", ["reason": L10n.reason(warning)])
+            } else {
+                notice = L10n.t(privacy ? "viewer.privacy_on" : "viewer.privacy_off")
+            }
+        case "folder":
+            guard int("id") == listId else { return }
+            let list = event["entries"] as? [[String: Any]] ?? []
+            folder = RemoteFolder(
+                path: event["path"] as? String ?? "",
+                entries: list.map { e in
+                    RemoteEntry(
+                        name: e["name"] as? String ?? "", path: e["path"] as? String ?? "",
+                        dir: e["dir"] as? Bool ?? false, size: (e["size"] as? NSNumber)?.int64Value ?? 0)
+                },
+                error: event["error"] as? String ?? "")
+        case "transfer":
+            if let t = transfers.first(where: { $0.id == int("id") }) {
+                t.done = (event["done"] as? NSNumber)?.int64Value ?? 0
+                t.total = (event["total"] as? NSNumber)?.int64Value ?? 0
+            }
+        case "transfer_done":
+            guard let t = transfers.first(where: { $0.id == int("id") }) else { return }
+            transfers.removeAll { $0.id == t.id }
+            let message = event["message"] as? String ?? ""
+            let to = downloads.removeValue(forKey: t.id)
+            NSLog("%@", "NuviraHub viewer: transfer \(t.id) \(t.upload ? "to" : "from") the computer: \(t.name) ok=\(flag("ok")) \(message)")
+            if !flag("ok") {
+                notice = L10n.t("viewer.file_failed", ["name": t.name, "reason": L10n.reason(message)])
+            } else if t.upload {
+                notice = L10n.t("viewer.file_arrived", [
+                    "name": t.name, "folder": message.hasPrefix("@") ? L10n.t(message) : message,
+                ])
+            } else {
+                notice = L10n.t("mobile.file_saved", [
+                    "name": to?.lastPathComponent ?? t.name, "folder": L10n.t("mobile.files_app_folder"),
+                ])
+            }
         case "format":
             size = CGSize(width: max(1, int("width")), height: max(1, int("height")))
         case "displays":
@@ -248,6 +478,7 @@ final class StatsLine: ObservableObject {
 private final class Bridge {
     let deliver: (Data) -> Void
     let renderer: VideoRenderer
+    let sound = SoundPlayer()
 
     init(deliver: @escaping (Data) -> Void, renderer: VideoRenderer) {
         self.deliver = deliver
@@ -260,6 +491,11 @@ private let viewEvent: nuvira_event_callback = { context, json in
     let bridge = Unmanaged<Bridge>.fromOpaque(context).takeUnretainedValue()
     let data = Data(bytes: json, count: strlen(json))
     DispatchQueue.main.async { bridge.deliver(data) }
+}
+
+private let viewAudio: nuvira_audio_callback = { context, samples, count in
+    guard let context, let samples, count > 0 else { return }
+    Unmanaged<Bridge>.fromOpaque(context).takeUnretainedValue().sound.play(samples, count: count)
 }
 
 private let viewFrame: nuvira_frame_callback = { context, data, len, sps, spsLen, pps, ppsLen, keyframe in
@@ -288,6 +524,17 @@ final class VideoRenderer {
     private var sets: (Data, Data)?
     private let queue = DispatchQueue(label: "dev.nuvirahub.video")
 
+    /// A screenshot asked for: the next keyframe decoded apart (the display layer
+    /// gives no picture back).
+    private var capturing: ((CGImage?) -> Void)?
+    private let captureLock = NSLock()
+
+    func capture(_ done: @escaping (CGImage?) -> Void) {
+        captureLock.lock()
+        capturing = done
+        captureLock.unlock()
+    }
+
     func frame(data: UnsafePointer<UInt8>, len: Int, sps: Data?, pps: Data?, keyframe: Bool) {
         if let sps, let pps, !sps.isEmpty, !pps.isEmpty, sets.map({ $0.0 != sps || $0.1 != pps }) ?? true {
             format = Self.format(sps: sps, pps: pps)
@@ -295,6 +542,13 @@ final class VideoRenderer {
         }
         // Nothing to decode with before the first keyframe's parameter sets.
         guard let format, let sample = Self.sample(data: data, len: len, format: format) else { return }
+        if keyframe {
+            captureLock.lock()
+            let done = capturing
+            capturing = nil
+            captureLock.unlock()
+            if let done { done(Self.decode(sample, format: format)) }
+        }
         shown += 1
         queue.async { [layer, weak self] in
             if #available(iOS 17.0, *) {
@@ -314,6 +568,26 @@ final class VideoRenderer {
                 layer.enqueue(sample)
             }
         }
+    }
+
+    /// One keyframe to a picture, with a decoder of its own.
+    private static func decode(_ sample: CMSampleBuffer, format: CMVideoFormatDescription) -> CGImage? {
+        var session: VTDecompressionSession?
+        let attributes = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA] as CFDictionary
+        guard VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault, formatDescription: format, decoderSpecification: nil,
+            imageBufferAttributes: attributes, outputCallback: nil, decompressionSessionOut: &session) == noErr,
+            let session else { return nil }
+        defer { VTDecompressionSessionInvalidate(session) }
+        var image: CGImage?
+        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) {
+            status, _, buffer, _, _ in
+            guard status == noErr, let buffer else { return }
+            VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image)
+        }
+        VTDecompressionSessionWaitForAsynchronousFrames(session)
+        if status != noErr { NSLog("%@", "NuviraHub viewer: screenshot not decoded (\(status))") }
+        return image
     }
 
     private static func format(sps: Data, pps: Data) -> CMVideoFormatDescription? {
@@ -356,5 +630,86 @@ final class VideoRenderer {
                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
         return sample
+    }
+}
+
+/// The computer's sound: 48 kHz stereo 16-bit samples, as they come, into an
+/// AVAudioPlayerNode. At most about 200 ms waiting: more is dropped rather than
+/// letting a delay build up.
+final class SoundPlayer {
+    var muted = false
+    private let lock = NSLock()
+    private var engine: AVAudioEngine?
+    private var node: AVAudioPlayerNode?
+    private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false)!
+    private var queued = 0
+    private var packets = 0
+    private var peak: Int16 = 0
+    private var since = Date()
+
+    func play(_ samples: UnsafePointer<Int16>, count: Int) {
+        if muted { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let node = node ?? start(), queued < 10 else { return }
+        let frames = count / 2
+        guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+              let channels = buffer.floatChannelData else { return }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        for i in 0..<frames {
+            channels[0][i] = Float(samples[2 * i]) / 32768
+            channels[1][i] = Float(samples[2 * i + 1]) / 32768
+            peak = max(peak, Self.magnitude(samples[2 * i]), Self.magnitude(samples[2 * i + 1]))
+        }
+        queued += 1
+        node.scheduleBuffer(buffer) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.queued -= 1
+            self.lock.unlock()
+        }
+        // For the log (and the tests): how much and how loud, every 5 s.
+        packets += 1
+        if Date().timeIntervalSince(since) > 5 {
+            NSLog("%@", "NuviraHub viewer: sound of the computer: \(packets) packets, peak \(peak)")
+            packets = 0
+            peak = 0
+            since = Date()
+        }
+    }
+
+    private static func magnitude(_ v: Int16) -> Int16 { v == Int16.min ? Int16.max : abs(v) }
+
+    func stop() {
+        lock.lock()
+        defer { lock.unlock() }
+        node?.stop()
+        engine?.stop()
+        node = nil
+        engine = nil
+        queued = 0
+    }
+
+    /// Called with the lock held.
+    private func start() -> AVAudioPlayerNode? {
+        do {
+            // Played with the phone's other sounds, also in silent mode (as a video call).
+            try AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
+            try AVAudioSession.sharedInstance().setActive(true)
+            let engine = AVAudioEngine()
+            let node = AVAudioPlayerNode()
+            engine.attach(node)
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+            try engine.start()
+            node.play()
+            self.engine = engine
+            self.node = node
+            NSLog("%@", "NuviraHub viewer: sound of the computer: started")
+            return node
+        } catch {
+            NSLog("%@", "NuviraHub viewer: no sound: \(error)")
+            muted = true
+            return nil
+        }
     }
 }

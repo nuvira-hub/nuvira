@@ -1286,5 +1286,6 @@
   "mobile.restart": "Reiniciar el PC",
   "mobile.restart_now": "Reiniciar",
   "mobile.restart_waiting": "{agent} se está reiniciando: la sesión se volverá a conectar sola…",
-  "mobile.restart_not_back": "el PC no volvió en los 10 minutos siguientes al reinicio"
+  "mobile.restart_not_back": "el PC no volvió en los 10 minutos siguientes al reinicio",
+  "mobile.files_app_folder": "NuviraHub (app Archivos)"
 }

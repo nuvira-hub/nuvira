@@ -1286,5 +1286,6 @@
   "mobile.restart": "Riavvia il PC",
   "mobile.restart_now": "Riavvia",
   "mobile.restart_waiting": "{agent} si sta riavviando: la sessione si ricollegherà da sola…",
-  "mobile.restart_not_back": "il PC non è tornato entro 10 minuti dal riavvio"
+  "mobile.restart_not_back": "il PC non è tornato entro 10 minuti dal riavvio",
+  "mobile.files_app_folder": "NuviraHub (app File)"
 }

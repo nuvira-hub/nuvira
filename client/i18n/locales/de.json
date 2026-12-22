@@ -1286,5 +1286,6 @@
   "mobile.restart": "PC neu starten",
   "mobile.restart_now": "Neu starten",
   "mobile.restart_waiting": "{agent} startet neu: die Sitzung verbindet sich von selbst wieder…",
-  "mobile.restart_not_back": "der PC ist innerhalb von 10 Minuten nach dem Neustart nicht zurückgekommen"
+  "mobile.restart_not_back": "der PC ist innerhalb von 10 Minuten nach dem Neustart nicht zurückgekommen",
+  "mobile.files_app_folder": "NuviraHub (App Dateien)"
 }

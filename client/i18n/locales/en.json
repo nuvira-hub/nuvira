@@ -1286,5 +1286,6 @@
   "mobile.restart": "Restart the PC",
   "mobile.restart_now": "Restart",
   "mobile.restart_waiting": "{agent} is restarting: the session will connect again by itself…",
-  "mobile.restart_not_back": "the PC did not come back within 10 minutes of the restart"
+  "mobile.restart_not_back": "the PC did not come back within 10 minutes of the restart",
+  "mobile.files_app_folder": "NuviraHub (Files app)"
 }

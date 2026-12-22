@@ -29,6 +29,11 @@ final class ScreenControls: ObservableObject {
     @Published var pointerMode = UserDefaults.standard.bool(forKey: "pointerMode") {
         didSet { UserDefaults.standard.set(pointerMode, forKey: "pointerMode") }
     }
+    /// The picture at its own pixels (1:1), moved with a finger; off: the whole
+    /// screen fitted. A pinch turns it off.
+    @Published var oneToOne = false
+    /// The screen's area in pixels, for a resolution adapted to it.
+    @Published var areaPixels: CGSize = .zero
 }
 
 struct RemoteScreen: UIViewControllerRepresentable {
@@ -106,6 +111,11 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         scroll.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         view.addSubview(scroll)
         picture.layer.addSublayer(session.renderer.layer)
+        // Its size on screen tells the UI tests the zoom (1:1 or fitted).
+        #if DEBUG
+        picture.isAccessibilityElement = true
+        picture.accessibilityIdentifier = "remoteScreen"
+        #endif
         scroll.addSubview(picture)
         view.addSubview(keyInput)
 
@@ -177,11 +187,65 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         if force || session.size != lastSize || fit != fittedSize {
             lastSize = session.size
             fittedSize = fit
+            scroll.minimumZoomScale = 1
             scroll.zoomScale = 1
             picture.frame = CGRect(origin: .zero, size: fit)
             scroll.contentSize = fit
+            shownOneToOne = false
         }
+        let pixels = CGSize(width: bounds.width * pixelScale, height: bounds.height * pixelScale)
+        if controls.areaPixels != pixels { DispatchQueue.main.async { [controls] in controls.areaPixels = pixels } }
+        if controls.oneToOne != shownOneToOne { showOneToOne(controls.oneToOne) }
         center()
+    }
+
+    /// Pixels per point of this screen (a plain view's contentScaleFactor is 1).
+    private var pixelScale: CGFloat {
+        let scale = traitCollection.displayScale
+        return scale > 0 ? scale : UIScreen.main.scale
+    }
+
+    /// Whether the picture is shown 1:1 now (controls.oneToOne is what the menu asked).
+    private var shownOneToOne = false
+
+    /// 1:1: one pixel of the computer on one pixel of this screen, around the middle
+    /// of what is shown; off: fitted again.
+    private func showOneToOne(_ on: Bool) {
+        shownOneToOne = on
+        guard fittedSize.width > 0 else { return }
+        if !on {
+            scroll.minimumZoomScale = 1
+            scroll.setZoomScale(1, animated: false)
+            center()
+            return
+        }
+        let scale = session.size.width / (fittedSize.width * pixelScale)
+        let bounds = scroll.bounds.size
+        // The point in the middle of the screen stays there.
+        let middle = CGPoint(
+            x: (scroll.contentOffset.x + bounds.width / 2) / scroll.zoomScale,
+            y: (scroll.contentOffset.y + bounds.height / 2) / scroll.zoomScale)
+        scroll.minimumZoomScale = min(1, scale)
+        scroll.maximumZoomScale = max(6, scale)
+        settingOneToOne = true
+        scroll.setZoomScale(scale, animated: false)
+        settingOneToOne = false
+        center()
+        let content = scroll.contentSize
+        scroll.contentOffset = CGPoint(
+            x: min(max(middle.x * scale - bounds.width / 2, -scroll.contentInset.left), max(content.width - bounds.width, 0)),
+            y: min(max(middle.y * scale - bounds.height / 2, -scroll.contentInset.top), max(content.height - bounds.height, 0)))
+    }
+
+    private var settingOneToOne = false
+
+    /// A pinch: no longer 1:1.
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        if !settingOneToOne && controls.oneToOne {
+            shownOneToOne = false
+            controls.oneToOne = false
+            scroll.minimumZoomScale = 1
+        }
     }
 
     private func fitted(_ size: CGSize, in bounds: CGSize) -> CGSize {
@@ -215,6 +279,7 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
     /// Changes from the SwiftUI page.
     func update() {
         if session.size != lastSize { layoutPicture(force: true) }
+        if controls.oneToOne != shownOneToOne { showOneToOne(controls.oneToOne) }
         moveGesture?.isEnabled = controls.pointerMode
         scroll.panGestureRecognizer.isEnabled = !controls.pointerMode
         keyInput.update(os: session.remoteOS, secureAttention: session.secureAttention)
