@@ -239,7 +239,7 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
      * became a ~40 ms pulse (seen in dumpsys vibrator_manager). The heavy click where the
      * The feel adapts to the phone's motor, best first: click primitive (high-end),
      * predefined heavy click, a short full-strength pulse where the strength can be set,
-     * else a 250 ms pulse; the view's feedback with no vibrator service.
+     * else a 150 ms pulse; the view's feedback with no vibrator service.
      */
     private fun felt() {
         val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= 31) {
@@ -267,8 +267,8 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
             vibrator.hasAmplitudeControl() ->
                 vibrator.vibrate(VibrationEffect.createOneShot(HOLD_STRONG_MS, 255))
             // A plain motor (the realme: no effects, no amplitude control): the heavy click
-            // falls back to a ~40 ms pulse the owner did not feel; 250 ms felt closest to the
-            // iPhone's heavy tap (owner, 2026-12-22, 120/250/500 ms played on the realme).
+            // falls back to a ~40 ms pulse the owner did not feel; 150 ms chosen by the owner
+            // (2026-12-22, after 120/250/500 ms played on the realme: 250 felt too long).
             else -> vibrator.vibrate(VibrationEffect.createOneShot(HOLD_BUZZ_MS, VibrationEffect.DEFAULT_AMPLITUDE))
         }
     }
@@ -297,7 +297,7 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
         const val HOLD_MS = 500L
 
         /** The hold's buzz on a phone without predefined effects. */
-        const val HOLD_BUZZ_MS = 250L
+        const val HOLD_BUZZ_MS = 150L
 
         /** The hold's buzz where the strength can be set (full strength). */
         const val HOLD_STRONG_MS = 60L
