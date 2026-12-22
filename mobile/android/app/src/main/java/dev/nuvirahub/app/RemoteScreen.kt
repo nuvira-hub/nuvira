@@ -301,7 +301,6 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
             else -> vibrator.vibrate(VibrationEffect.createOneShot(HOLD_BUZZ_MS, VibrationEffect.DEFAULT_AMPLITUDE))
         }
     }
-    }
 
     /** Touch and hold, then move: the left button goes down where the finger touched. */
     private fun startDrag() {
@@ -330,6 +329,7 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
 
         /** The hold's buzz where the strength can be set (full strength). */
         const val HOLD_STRONG_MS = 60L
+
         /** Two-finger tap: the second finger within this of the first... */
         const val SECOND_FINGER_MS = 400L
         /** ...and lifted within this of touching down. */
