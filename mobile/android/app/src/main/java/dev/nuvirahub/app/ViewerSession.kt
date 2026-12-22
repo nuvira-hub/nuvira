@@ -182,7 +182,7 @@ class ViewerSession(val target: String) : ViewListener {
         command(JSONObject().put("cmd", "clipboard").put("text", text).put("paste", paste))
     }
 
-    fun setQuality(q: String) {
+    fun chooseQuality(q: String) {
         quality = q
         Nuvira.prefs.edit().putString("session_quality", q).apply()
         command(JSONObject().put("cmd", "quality").put("quality", q))
@@ -191,9 +191,9 @@ class ViewerSession(val target: String) : ViewListener {
     /** The computer's screen at this size (pixels); 0 x 0: its own. */
     fun setResolution(w: Int, h: Int) = command(JSONObject().put("cmd", "resolution").put("width", w).put("height", h))
 
-    fun setPrivacy(on: Boolean) = command(JSONObject().put("cmd", "privacy").put("on", on))
+    fun turnPrivacy(on: Boolean) = command(JSONObject().put("cmd", "privacy").put("on", on))
 
-    fun setSound(on: Boolean) {
+    fun turnSound(on: Boolean) {
         sound = on
         Nuvira.prefs.edit().putBoolean("session_sound", on).apply()
         audio.muted = !on
@@ -611,11 +611,24 @@ class SoundPlayer {
     @Volatile var muted = false
     private val lock = Any()
 
+    private var packets = 0
+    private var peak = 0
+    private var since = System.nanoTime()
+
     fun play(samples: ShortArray) {
         if (muted) return
         synchronized(lock) {
             val t = track ?: create().also { track = it } ?: return
             t.write(samples, 0, samples.size, AudioTrack.WRITE_NON_BLOCKING)
+            // For the log (and the tests): how much and how loud, every 5 s.
+            packets++
+            for (v in samples) peak = maxOf(peak, kotlin.math.abs(v.toInt()))
+            if (System.nanoTime() - since > 5_000_000_000L) {
+                Log.i(TAG, "sound of the computer: $packets packets, peak $peak")
+                packets = 0
+                peak = 0
+                since = System.nanoTime()
+            }
         }
     }
 

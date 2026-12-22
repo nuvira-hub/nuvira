@@ -94,6 +94,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.delay
 
 /** How the last session ended, for the page that started it. */
 object SessionOutcome {
@@ -414,10 +415,10 @@ private fun Toolbar(session: ViewerSession, controls: ScreenControls, actions: M
                                 Item(L10n.t("mobile.screenshot")) { menu = false; actions.screenshot() }
                                 Item(L10n.t("mobile.picture")) { menu = false; picture = true }
                                 if (session.offers.privacy && session.allowed.input) {
-                                    Choice(L10n.t("mobile.privacy"), session.privacy) { menu = false; session.setPrivacy(!session.privacy) }
+                                    Choice(L10n.t("mobile.privacy"), session.privacy) { menu = false; session.turnPrivacy(!session.privacy) }
                                 }
                                 if (session.offers.audio && session.allowed.audio) {
-                                    Choice(L10n.t("mobile.sound"), session.sound) { menu = false; session.setSound(!session.sound) }
+                                    Choice(L10n.t("mobile.sound"), session.sound) { menu = false; session.turnSound(!session.sound) }
                                 }
                                 if (session.offers.restart && session.allowed.input) {
                                     Item(L10n.t("mobile.restart")) { menu = false; session.askRestart() }
@@ -430,7 +431,7 @@ private fun Toolbar(session: ViewerSession, controls: ScreenControls, actions: M
                             DropdownMenu(expanded = picture, onDismissRequest = { picture = false }) {
                                 Header(L10n.t("mobile.quality"))
                                 for ((key, title) in listOf("sharp" to "tb.quality_sharp", "balanced" to "tb.quality_balanced", "fast" to "tb.quality_fast")) {
-                                    Choice(L10n.t(title), session.quality == key) { picture = false; session.setQuality(key) }
+                                    Choice(L10n.t(title), session.quality == key) { picture = false; session.chooseQuality(key) }
                                 }
                                 if (session.offers.resolution && session.allowed.resolution) {
                                     HorizontalDivider()
