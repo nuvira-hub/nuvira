@@ -45,6 +45,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -80,6 +82,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -88,7 +91,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import kotlinx.coroutines.delay
 
 /** How the last session ended, for the page that started it. */
 object SessionOutcome {
@@ -270,12 +272,9 @@ private fun Toolbar(session: ViewerSession, controls: ScreenControls) {
     var menu by remember { mutableStateOf(false) }
     var screens by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
-    var showHelp by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        delay(6000)
-        showHelp = false
-    }
     val prefs = Nuvira.prefs
+    // The gestures, at the start of each session until "Don't show again"; the menu opens them again.
+    var showHelp by remember { mutableStateOf(!prefs.getBoolean(GESTURES_HIDDEN, false)) }
     // 0..1 of the room left around the bar.
     var barX by remember { mutableFloatStateOf(prefs.getFloat("session_bar_x", 0.5f)) }
     var barY by remember { mutableFloatStateOf(prefs.getFloat("session_bar_y", 0f)) }
@@ -338,6 +337,7 @@ private fun Toolbar(session: ViewerSession, controls: ScreenControls) {
                                     Item(L10n.t("mobile.ctrl_alt_del")) { menu = false; session.ctrlAltDel() }
                                 }
                                 Item(L10n.t("mobile.chat")) { menu = false; session.chatOpen = true }
+                                Item(L10n.t("mobile.gestures_title")) { menu = false; showHelp = true }
                                 Choice(L10n.t("mobile.stats"), showStats) { showStats = !showStats; menu = false }
                             }
                             DropdownMenu(expanded = screens, onDismissRequest = { screens = false }) {
@@ -371,17 +371,61 @@ private fun Toolbar(session: ViewerSession, controls: ScreenControls) {
                 }
             }
         }
-        if (showHelp) {
-            Text(
-                L10n.t(if (controls.pointerMode) "mobile.gestures_pointer" else "mobile.gestures"),
-                color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center,
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp, start = 24.dp, end = 24.dp)
-                    .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
-                    .clickable { showHelp = false }
-                    .padding(10.dp),
-            )
-        }
     }
+    if (showHelp) GesturesPanel(controls.pointerMode) { showHelp = false }
+}
+
+internal const val GESTURES_HIDDEN = "gestures_hidden"
+
+/** Gesture and what it does on the computer, for the mode in use. */
+private fun gestureLines(pointerMode: Boolean): List<Pair<String, String>> = buildList {
+    if (pointerMode) add("mobile.gesture_move" to "mobile.gesture_move_pointer")
+    add("mobile.gesture_tap" to if (pointerMode) "mobile.gesture_click_pointer" else "mobile.gesture_click")
+    add("mobile.gesture_hold" to "mobile.gesture_right_click")
+    add("mobile.gesture_two_tap" to "mobile.gesture_right_click")
+    add("mobile.gesture_hold_move" to "mobile.gesture_drag")
+    add("mobile.gesture_two_move" to "mobile.gesture_scroll")
+    add("mobile.gesture_pinch" to "mobile.gesture_zoom")
+    if (!pointerMode) add("mobile.gesture_move" to "mobile.gesture_move_picture")
+}
+
+/**
+ * The gestures, short, as other remote control apps show them when a session opens. A dialog: a tap
+ * outside closes it and reaches nothing on the computer. Same lines as the iPhone app.
+ */
+@Composable
+internal fun GesturesPanel(pointerMode: Boolean, close: () -> Unit) {
+    var hide by remember { mutableStateOf(Nuvira.prefs.getBoolean(GESTURES_HIDDEN, false)) }
+    val done = {
+        Nuvira.prefs.edit().putBoolean(GESTURES_HIDDEN, hide).apply()
+        close()
+    }
+    AlertDialog(
+        onDismissRequest = done,
+        title = { Text(L10n.t("mobile.gestures_title")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                gestureLines(pointerMode).forEach { (gesture, action) ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(L10n.t(gesture), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1.2f))
+                        Text(L10n.t(action), modifier = Modifier.weight(1f))
+                    }
+                }
+                Text(L10n.t("mobile.gesture_bar"), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    Modifier.fillMaxWidth().clickable { hide = !hide },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = hide, onCheckedChange = { hide = it })
+                    Column {
+                        Text(L10n.t("mobile.gestures_dont_show"))
+                        Text(L10n.t("mobile.gestures_reopen"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = done) { Text(L10n.t("mobile.ok")) } },
+    )
 }
 
 /** A menu line, in line with those that can have a tick. */

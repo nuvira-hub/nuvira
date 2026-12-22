@@ -5,9 +5,19 @@
 // Touch mode: the finger is the pointer (tap = click where it is). Pointer mode
 // (trackpad): one finger moves the pointer, a tap clicks where the pointer is;
 // finer on a small screen.
+// Both: touch and hold (0.5 s, felt) then lift without moving = right click;
+// touch and hold then move = drag with the left button; two-finger tap = right
+// click; two fingers together = the wheel; pinch = zoom. A second finger that is
+// no tap (after 0.4 s, or held over 0.3 s) is ignored: the first finger's hold goes
+// on (lift without moving = right click there), unless the two fingers pinch or
+// scroll, which ends it (no click, no drag; the wheel still scrolls). As in Splashtop,
+// Microsoft Remote Desktop, Citrix, AnyDesk and TeamViewer (hold = right click) and
+// RealVNC, Chrome Remote Desktop (two-finger tap), nuvira-pro docs/internal/63.
+// Same numbers as the Android app (RemoteScreen.kt).
 
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 /// What the SwiftUI page asks of the screen.
 @MainActor
@@ -50,6 +60,22 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
     private(set) var held: [String] = []
     private var wheelRest = CGPoint.zero
     private var dragStart: (finger: CGPoint, pointer: CGPoint)?
+    /// Touch and hold: where the finger was when the hold fired, and whether it
+    /// has moved since (a drag) or not yet (a right click when it lifts).
+    private var holdAt = CGPoint.zero
+    private var dragging = false
+    /// The hold was made with an iPad's mouse or trackpad: a drag at once, as before.
+    private var holdByMouse = false
+    private weak var holdGesture: UILongPressGestureRecognizer?
+    private weak var wheelGesture: UIPanGestureRecognizer?
+
+    /// Two fingers pinch or scroll: the first finger's hold is over, no right click.
+    private func cancelHold() {
+        guard !dragging, let hold = holdGesture, hold.state == .began || hold.state == .changed
+            || hold.state == .possible else { return }
+        hold.isEnabled = false
+        hold.isEnabled = true
+    }
     private var hardwareDown: Set<String> = []
     /// The tap felt when a drag starts: kept and prepared (one made on the spot
     /// was not felt, build 17).
@@ -84,15 +110,15 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         view.addSubview(keyInput)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-        let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(twoFingerTapped(_:)))
-        twoFingerTap.numberOfTouchesRequired = 2
+        let twoFingerTap = TwoFingerTap(target: self, action: #selector(twoFingerTapped(_:)))
+        twoFingerTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         let secondaryClick = UITapGestureRecognizer(target: self, action: #selector(twoFingerTapped(_:)))
         secondaryClick.buttonMaskRequired = .secondary
         // Only a mouse or trackpad: for a finger iOS ignores the button mask, and
         // every tap was a right click too (build 17, 2026-12-20).
         secondaryClick.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
-        hold.minimumPressDuration = 0.35
+        hold.minimumPressDuration = 0.5
         hold.allowableMovement = 12
         let wheel = UIPanGestureRecognizer(target: self, action: #selector(wheeled(_:)))
         wheel.minimumNumberOfTouches = 2
@@ -111,7 +137,12 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         }
         move.require(toFail: hold)
         tap.require(toFail: twoFingerTap)
+        // A two-finger tap is no hold: the hold waits for it to fail (at most 0.4 s
+        // with one finger, 0.3 s after a second one; TwoFingerTap fails by itself).
+        hold.require(toFail: twoFingerTap)
         self.moveGesture = move
+        self.holdGesture = hold
+        self.wheelGesture = wheel
         picture.addInteraction(UIPointerInteraction(delegate: self))
         NotificationCenter.default.addObserver(
             self, selector: #selector(keyboardHidden), name: UIResponder.keyboardDidHideNotification, object: nil)
@@ -127,6 +158,16 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         // The hardware keyboard's keys come here when the on-screen one is closed.
         becomeFirstResponder()
         haptic.prepare()
+        #if DEBUG
+        // UI tests only: real multi-finger touches with set timings (GestureProbe.swift).
+        GestureProbe.shared.window = view.window
+        GestureProbe.shared.place = { [weak self] f in
+            guard let self else { return .zero }
+            let p = CGPoint(x: f.x * self.picture.bounds.width, y: f.y * self.picture.bounds.height)
+            return self.picture.convert(p, to: nil)
+        }
+        GestureProbe.shared.start()
+        #endif
     }
 
     override var canBecomeFirstResponder: Bool { true }
@@ -180,6 +221,9 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) { center() }
+
+    /// A pinch: the first finger's hold is over (no right click, no drag).
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { cancelHold() }
 
     /// Changes from the SwiftUI page.
     func update() {
@@ -249,31 +293,52 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         withModifiers { session.click(1) }
     }
 
-    @objc private func twoFingerTapped(_ g: UITapGestureRecognizer) {
-        let point = g.buttonMaskRequired == .secondary ? normalized(g.location(in: picture)) : target(g)
+    @objc private func twoFingerTapped(_ g: UIGestureRecognizer) {
+        let point: CGPoint
+        if let two = g as? TwoFingerTap {
+            // Where the first finger touched (touch mode), the pointer (pointer mode).
+            point = controls.pointerMode ? pointer : normalized(two.firstPoint)
+            pointer = point
+        } else {
+            // A mouse's or trackpad's secondary click.
+            point = normalized(g.location(in: picture))
+        }
         session.move(point)
         withModifiers { session.click(2) }
     }
 
-    /// Touch and hold, then move: a drag with the left button.
+    /// Touch and hold (0.5 s), then lift without moving: a right click. Touch and
+    /// hold, then move: a drag with the left button, from where the finger was.
     @objc private func held(_ g: UILongPressGestureRecognizer) {
         let finger = normalized(g.location(in: picture))
         switch g.state {
         case .began:
-            haptic.impactOccurred()
-            haptic.prepare()
+            // Two fingers already scrolling (the wheel runs with the hold, see
+            // shouldRecognizeSimultaneouslyWith): no hold.
+            if let wheel = wheelGesture, !holdByMouse, wheel.state == .began || wheel.state == .changed {
+                cancelHold()
+                return
+            }
             // The finger drags on the computer, not the picture (it moved both,
             // build 19): the scroll view's pan is cancelled until the end.
             scroll.panGestureRecognizer.isEnabled = false
-            if controls.pointerMode {
-                dragStart = (finger, pointer)
+            holdAt = g.location(in: picture)
+            dragging = false
+            if holdByMouse {
+                startDrag(at: finger)
             } else {
-                pointer = finger
+                haptic.impactOccurred()
+                haptic.prepare()
             }
-            session.move(pointer)
-            for m in held { session.key(m, down: true) }
-            session.button(1, down: true)
         case .changed:
+            if !dragging {
+                // Two fingers down: a pinch or the wheel may come, not a drag.
+                if (wheelGesture?.numberOfTouches ?? 0) >= 2 { return }
+                let now = g.location(in: picture)
+                // The same slop as before the hold fired (allowableMovement).
+                guard hypot(now.x - holdAt.x, now.y - holdAt.y) > g.allowableMovement else { return }
+                startDrag(at: normalized(holdAt))
+            }
             if let start = dragStart {
                 pointer = clamp(CGPoint(
                     x: start.pointer.x + (finger.x - start.finger.x) * pointerSpeed,
@@ -283,12 +348,35 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
             }
             session.move(pointer)
         default:
-            session.button(1, down: false)
-            for m in held.reversed() { session.key(m, down: false) }
-            releaseHeld()
+            if dragging {
+                session.button(1, down: false)
+                for m in held.reversed() { session.key(m, down: false) }
+                releaseHeld()
+            } else if g.state == .ended {
+                // Held and lifted without moving: a right click where the finger
+                // touched (touch mode), at the pointer (pointer mode).
+                if !controls.pointerMode { pointer = normalized(holdAt) }
+                session.move(pointer)
+                withModifiers { session.click(2) }
+            }
+            dragging = false
             dragStart = nil
             scroll.panGestureRecognizer.isEnabled = !controls.pointerMode
         }
+    }
+
+    /// The hold moved: the left button goes down at `finger` (touch mode) or at the
+    /// pointer (pointer mode), which then follows the finger.
+    private func startDrag(at finger: CGPoint) {
+        dragging = true
+        if controls.pointerMode {
+            dragStart = (finger, pointer)
+        } else {
+            pointer = finger
+        }
+        session.move(pointer)
+        for m in held { session.key(m, down: true) }
+        session.button(1, down: true)
     }
 
     /// Pointer mode: how far the pointer goes for the finger's way across the
@@ -332,7 +420,10 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
             fingersApart = g.numberOfTouches == 2 ? distance(g) : 0
             if isMouse(g) || !controls.pointerMode { session.move(normalized(g.location(in: picture))) }
         case .changed:
-            if wheelMode == nil { wheelMode = decideTwoFingers(g) }
+            if wheelMode == nil {
+                wheelMode = decideTwoFingers(g)
+                if wheelMode != nil && !isMouse(g) { cancelHold() }
+            }
             guard wheelMode == true else { return }
             let delta = g.translation(in: view)
             g.setTranslation(.zero, in: view)
@@ -407,11 +498,29 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         .hidden()
     }
 
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if g is UILongPressGestureRecognizer {
+            // Only the first finger: a second one does not stop the hold (it is
+            // ignored, unless the two fingers pinch or scroll: wheeled).
+            if g.numberOfTouches > 0 { return false }
+            holdByMouse = touch.type == .indirectPointer
+        }
+        return true
+    }
+
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)
         -> Bool
     {
         // The wheel and the pinch both use two fingers; the zoom wins (wheeled).
-        other == scroll.pinchGestureRecognizer || other == scroll.panGestureRecognizer
+        if other == scroll.pinchGestureRecognizer || other == scroll.panGestureRecognizer { return true }
+        // The hold and the wheel: a second finger after the hold may still scroll or
+        // pinch, which ends the hold. Without this the hold's start failed the wheel,
+        // and two fingers scrolling or pinching after it dragged with the left button
+        // (seen in the simulator 2026-12-22 with GestureProbe).
+        let pair: Set<ObjectIdentifier> = [ObjectIdentifier(g), ObjectIdentifier(other)]
+        if let hold = holdGesture, let wheel = wheelGesture,
+           pair == [ObjectIdentifier(hold), ObjectIdentifier(wheel)] { return true }
+        return false
     }
 
     // MARK: keys
@@ -652,4 +761,85 @@ final class KeyBar: UIInputView {
 
 extension KeyBar: UIInputViewAudioFeedback {
     var enableInputClicksWhenVisible: Bool { true }
+}
+
+/// Two fingers tapped (a right click), with the same numbers as the Android app:
+/// the second finger touches down within 0.4 s of the first, before either moved
+/// beyond the slop, and lifts within 0.3 s of touching down. `firstPoint` is where
+/// the first finger touched: the click goes there in touch mode, not between the
+/// two fingers. Recognized when the first of the two lifts. UIKit's tap with two
+/// touches has neither the timings nor the first finger. It fails by itself as soon
+/// as it can no longer be a tap (no second finger within 0.4 s, or the second one
+/// held over 0.3 s), so the hold, which waits for it, is not delayed further.
+final class TwoFingerTap: UIGestureRecognizer {
+    static let secondWithin: TimeInterval = 0.4
+    static let liftWithin: TimeInterval = 0.3
+    static let slop: CGFloat = 10
+
+    /// Where the first finger touched down, in the view.
+    private(set) var firstPoint = CGPoint.zero
+    private var starts: [ObjectIdentifier: CGPoint] = [:]
+    private var firstTime: TimeInterval = 0
+    private var secondTime: TimeInterval?
+    private var generation = 0
+
+    /// Fails after `delay` unless recognized, failed or reset before.
+    private func failAfter(_ delay: TimeInterval) {
+        generation += 1
+        let mine = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.generation == mine, self.state == .possible else { return }
+            self.state = .failed
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        for t in touches.sorted(by: { $0.timestamp < $1.timestamp }) {
+            let at = t.location(in: view)
+            if starts.isEmpty {
+                starts[ObjectIdentifier(t)] = at
+                firstPoint = at
+                firstTime = t.timestamp
+                failAfter(Self.secondWithin)
+            } else if starts.count == 1 && t.timestamp - firstTime <= Self.secondWithin {
+                starts[ObjectIdentifier(t)] = at
+                secondTime = t.timestamp
+                failAfter(Self.liftWithin)
+            } else {
+                state = .failed
+                return
+            }
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        for t in touches {
+            guard let at = starts[ObjectIdentifier(t)] else { continue }
+            let now = t.location(in: view)
+            if hypot(now.x - at.x, now.y - at.y) > Self.slop {
+                state = .failed
+                return
+            }
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let second = secondTime else {
+            state = .failed
+            return
+        }
+        let lifted = touches.map(\.timestamp).min() ?? second
+        state = lifted - second <= Self.liftWithin ? .ended : .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        state = .failed
+    }
+
+    override func reset() {
+        super.reset()
+        starts = [:]
+        secondTime = nil
+        generation += 1
+    }
 }

@@ -26,7 +26,10 @@ targets:
   NuviraHub:
     type: application
     platform: iOS
-    scheme: {}
+    scheme:
+      # The gesture tests (UITests): only with `xcodebuild test`, never in an archive.
+      testTargets:
+        - NuviraHubUITests
     sources:
       - NuviraHub
       - Shared
@@ -91,3 +94,16 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         OTHER_LDFLAGS: -lnuvira_mobile
         APPLICATION_EXTENSION_API_ONLY: YES
+  NuviraHubUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - UITests
+    dependencies:
+      - target: NuviraHub
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nuvirahub.app.uitests
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: NuviraHub

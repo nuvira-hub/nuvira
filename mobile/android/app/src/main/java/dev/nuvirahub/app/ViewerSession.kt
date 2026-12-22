@@ -103,10 +103,19 @@ class ViewerSession(val target: String) : ViewListener {
 
     // input
 
-    fun move(x: Float, y: Float) = withHandle { Native.viewMouseMove(it, x, y) }
+    /** Tests (androidTest GesturesTest): each mouse and key event as text, sent or not. */
+    var inputProbe: ((String) -> Unit)? = null
+
+    fun move(x: Float, y: Float) {
+        inputProbe?.invoke("move %.3f %.3f".format(java.util.Locale.ROOT, x, y))
+        withHandle { Native.viewMouseMove(it, x, y) }
+    }
 
     /** 1 left, 2 right, 3 middle. */
-    fun button(button: Int, down: Boolean) = withHandle { Native.viewMouseButton(it, button, down) }
+    fun button(button: Int, down: Boolean) {
+        inputProbe?.invoke("button $button ${if (down) "down" else "up"}")
+        withHandle { Native.viewMouseButton(it, button, down) }
+    }
 
     fun click(button: Int = 1) {
         button(button, true)
@@ -114,10 +123,16 @@ class ViewerSession(val target: String) : ViewListener {
     }
 
     fun wheel(dx: Int, dy: Int) {
-        if (dx != 0 || dy != 0) withHandle { Native.viewWheel(it, dx, dy) }
+        if (dx != 0 || dy != 0) {
+            inputProbe?.invoke("wheel $dx $dy")
+            withHandle { Native.viewWheel(it, dx, dy) }
+        }
     }
 
-    fun key(code: String, down: Boolean) = withHandle { Native.viewKey(it, code, down) }
+    fun key(code: String, down: Boolean) {
+        inputProbe?.invoke("key $code ${if (down) "down" else "up"}")
+        withHandle { Native.viewKey(it, code, down) }
+    }
 
     fun press(code: String) {
         key(code, true)

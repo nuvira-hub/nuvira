@@ -4,8 +4,18 @@
 // Touch mode: the finger is the pointer (tap = click where it is; one finger moves
 // the zoomed picture). Pointer mode (trackpad): one finger moves the pointer, a tap
 // clicks where the pointer is; finer on a small screen.
-// Both: two-finger tap = right click, two fingers together = the wheel, pinch =
-// zoom, touch and hold then move = drag with the left button.
+// Both: touch and hold (0.5 s, felt) then lift without moving = right click;
+// touch and hold then move = drag with the left button; two-finger tap = right
+// click; two fingers together = the wheel; pinch = zoom. As in Splashtop,
+// Microsoft Remote Desktop, Citrix, AnyDesk and TeamViewer (hold = right click) and
+// RealVNC, Chrome Remote Desktop (two-finger tap), nuvira-pro docs/internal/63.
+//
+// Two-finger tap: the second finger touches down within 0.4 s of the first, before
+// the first moved beyond the slop, and lifts within 0.3 s; it clicks where the FIRST
+// finger is (touch mode), at the pointer (pointer mode). A second finger that is no
+// tap (after 0.4 s, or held over 0.3 s) is ignored: the first finger's hold goes on
+// (lift without moving = right click at the first finger), unless the two fingers
+// pinch or scroll.
 
 package dev.nuvirahub.app
 
@@ -13,7 +23,11 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.os.Build
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.text.InputType
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -184,14 +198,18 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
     /** Pointer mode: how far the pointer goes for the finger's way across the picture. */
     private val pointerSpeed = 1.6f
 
-    private enum class Mode { None, One, Pan, Drag, Two, Pinch, Wheel, Done }
+    private enum class Mode { None, One, Pan, Held, Drag, Two, Pinch, Wheel, Done }
 
     private var mode = Mode.None
     private var downX = 0f
     private var downY = 0f
     private var lastX = 0f
     private var lastY = 0f
+    private var downTime = 0L
+    private var firstId = 0
     private var twoStart = 0L
+    /** The second finger came soon enough for a two-finger tap. */
+    private var twoTap = false
     private var dist0 = 0f
     private var cx0 = 0f
     private var cy0 = 0f
@@ -205,10 +223,59 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
     private var dragFinger: Pair<Float, Float>? = null
     private var dragPointer = 0f to 0f
 
+    /** The hold fired: right click if the finger lifts without moving, a drag if it moves. */
     private val longPress = Runnable {
-        if (mode != Mode.One) return@Runnable
+        // Also with a second finger down that is not (or no longer) a two-finger tap: it
+        // does not stop the first finger's hold (cancelled only by a pinch or the wheel).
+        if (mode != Mode.One && mode != Mode.Two) return@Runnable
+        mode = Mode.Held
+        felt()
+    }
+
+    /**
+     * The hold is felt, as on the iPhone (a heavy tap). performHapticFeedback(LONG_PRESS)
+     * alone was not felt on the owner's realme (Android 16, touch vibration on,
+     * 2026-12-22), nor the predefined heavy click: its motor has no effects, so that
+     * became a ~40 ms pulse (seen in dumpsys vibrator_manager). The heavy click where the
+     * The feel adapts to the phone's motor, best first: click primitive (high-end),
+     * predefined heavy click, a short full-strength pulse where the strength can be set,
+     * else a 150 ms pulse; the view's feedback with no vibrator service.
+     */
+    private fun felt() {
+        val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= 31) {
+            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Vibrator::class.java)
+        }
+        when {
+            vibrator == null || !vibrator.hasVibrator() ->
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            // High-end motors (Pixel, Galaxy S...): a strong, short click, as on the iPhone.
+            Build.VERSION.SDK_INT >= 30 &&
+                vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK) ->
+                vibrator.vibrate(
+                    VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1f)
+                        .compose(),
+                )
+            Build.VERSION.SDK_INT >= 30 &&
+                vibrator.areAllEffectsSupported(VibrationEffect.EFFECT_HEAVY_CLICK) ==
+                Vibrator.VIBRATION_EFFECT_SUPPORT_YES ->
+                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
+            // Mid-range: no effects, but the strength can be set: short at full strength.
+            vibrator.hasAmplitudeControl() ->
+                vibrator.vibrate(VibrationEffect.createOneShot(HOLD_STRONG_MS, 255))
+            // A plain motor (the realme: no effects, no amplitude control): the heavy click
+            // falls back to a ~40 ms pulse the owner did not feel; 150 ms chosen by the owner
+            // (2026-12-22, after 120/250/500 ms played on the realme: 250 felt too long).
+            else -> vibrator.vibrate(VibrationEffect.createOneShot(HOLD_BUZZ_MS, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+    }
+
+    /** Touch and hold, then move: the left button goes down where the finger touched. */
+    private fun startDrag() {
         mode = Mode.Drag
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         val fx = normX(downX)
         val fy = normY(downY)
         if (controls.pointerMode) {
@@ -224,6 +291,31 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
         session.button(1, true)
     }
 
+    private companion object {
+        /** Touch and hold: how long before it fires. */
+        const val HOLD_MS = 500L
+
+        /** The hold's buzz on a phone without predefined effects. */
+        const val HOLD_BUZZ_MS = 150L
+
+        /** The hold's buzz where the strength can be set (full strength). */
+        const val HOLD_STRONG_MS = 60L
+
+        /** Two-finger tap: the second finger within this of the first... */
+        const val SECOND_FINGER_MS = 400L
+        /** ...and lifted within this of touching down. */
+        const val TWO_TAP_LIFT_MS = 300L
+    }
+
+    /** Two fingers down: where they are now, to tell a pinch from the wheel ([decideTwo]). */
+    private fun twoBaseline(e: MotionEvent) {
+        dist0 = spread(e)
+        cx0 = (e.getX(0) + e.getX(1)) / 2
+        cy0 = (e.getY(0) + e.getY(1)) / 2
+        lastCx = cx0
+        lastCy = cy0
+    }
+
     private fun spread(e: MotionEvent) = hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
 
     @SuppressLint("ClickableViewAccessibility")
@@ -235,31 +327,47 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
                 downY = e.y
                 lastX = e.x
                 lastY = e.y
-                postDelayed(longPress, 350)
+                downTime = SystemClock.uptimeMillis()
+                firstId = e.getPointerId(0)
+                postDelayed(longPress, HOLD_MS)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (e.pointerCount == 2 && (mode == Mode.One || mode == Mode.Pan)) {
-                    removeCallbacks(longPress)
-                    mode = Mode.Two
+                    // The hold keeps running (Mode.One): the second finger may be a tap, a
+                    // pinch, the wheel, or nothing.
                     twoStart = SystemClock.uptimeMillis()
-                    dist0 = spread(e)
-                    cx0 = (e.getX(0) + e.getX(1)) / 2
-                    cy0 = (e.getY(0) + e.getY(1)) / 2
-                    lastCx = cx0
-                    lastCy = cy0
+                    twoTap = mode == Mode.One && twoStart - downTime <= SECOND_FINGER_MS
+                    mode = Mode.Two
+                    twoBaseline(e)
+                } else if (e.pointerCount == 2 && mode == Mode.Held) {
+                    // After the hold: ignored, unless the two fingers then pinch or scroll.
+                    twoBaseline(e)
                 } else if (mode == Mode.Two || mode == Mode.Pinch || mode == Mode.Wheel) {
+                    removeCallbacks(longPress)
                     mode = Mode.Done
                 }
             }
             MotionEvent.ACTION_MOVE -> moved(e)
             MotionEvent.ACTION_POINTER_UP -> {
-                if (mode == Mode.Two && SystemClock.uptimeMillis() - twoStart < 300) {
-                    // Two fingers tapped: a right click.
-                    val (x, y) = target(cx0, cy0)
-                    session.move(x, y)
-                    withModifiers { session.click(2) }
+                val firstLifted = e.getPointerId(e.actionIndex) == firstId
+                when {
+                    mode == Mode.Two && twoTap && SystemClock.uptimeMillis() - twoStart <= TWO_TAP_LIFT_MS -> {
+                        // Two fingers tapped: a right click where the first one touched.
+                        removeCallbacks(longPress)
+                        val (x, y) = target(downX, downY)
+                        session.move(x, y)
+                        withModifiers { session.click(2) }
+                        mode = Mode.Done
+                    }
+                    // Too late or too long for a tap: the first finger goes on as if alone
+                    // (its hold still counts).
+                    mode == Mode.Two && !firstLifted -> mode = Mode.One
+                    mode == Mode.Drag || mode == Mode.Held -> {}
+                    else -> {
+                        removeCallbacks(longPress)
+                        mode = Mode.Done
+                    }
                 }
-                if (mode != Mode.Drag) mode = Mode.Done
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longPress)
@@ -268,6 +376,12 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
                         val (x, y) = target(e.x, e.y)
                         session.move(x, y)
                         withModifiers { session.click(1) }
+                    }
+                    Mode.Held -> {
+                        // Held and lifted without moving: a right click.
+                        val (x, y) = target(downX, downY)
+                        session.move(x, y)
+                        withModifiers { session.click(2) }
                     }
                     Mode.Drag -> endDrag()
                     else -> {}
@@ -314,9 +428,22 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
                     apply()
                 }
             }
+            Mode.Held -> if (e.pointerCount >= 2) {
+                // Two fingers after the hold: a pinch or the wheel (no right click then).
+                decideTwo(e)
+            } else {
+                val i = e.findPointerIndex(firstId)
+                if (i >= 0 && hypot(e.getX(i) - downX, e.getY(i) - downY) > slop) {
+                    startDrag()
+                    moved(e)
+                }
+            }
             Mode.Drag -> {
-                val fx = normX(e.x)
-                val fy = normY(e.y)
+                // The first finger: a second one put down while holding does not move it.
+                val i = e.findPointerIndex(firstId)
+                if (i < 0) return
+                val fx = normX(e.getX(i))
+                val fy = normY(e.getY(i))
                 val start = dragFinger
                 if (start != null) {
                     pointerX = (dragPointer.first + (fx - start.first) * pointerSpeed).coerceIn(0f, 1f)
@@ -369,6 +496,7 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
         val spread = abs(spread(e) - dist0) / density
         val together = hypot(cx - cx0, cy - cy0) / density
         if (spread > 8 && spread > together * 0.5f) {
+            removeCallbacks(longPress)
             mode = Mode.Pinch
             scale0 = scale
             ox0 = ox
@@ -377,6 +505,7 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
             cx0 = cx
             cy0 = cy
         } else if (together > 20 && spread < together * 0.35f) {
+            removeCallbacks(longPress)
             mode = Mode.Wheel
             wheelX = 0f
             wheelY = 0f
