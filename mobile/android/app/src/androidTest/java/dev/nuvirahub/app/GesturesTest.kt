@@ -326,12 +326,14 @@ class GesturesTest {
         val y = loc[1] + view.height * 0.95f
         val now = SystemClock.uptimeMillis()
         for ((action, t) in listOf(MotionEvent.ACTION_DOWN to now, MotionEvent.ACTION_UP to now + 60)) {
-            val e = MotionEvent.obtain(now, t, action, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+            val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER })
+            val coords = arrayOf(MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = 1f; size = 1f })
+            val e = MotionEvent.obtain(now, t, action, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
             inst.uiAutomation.injectInputEvent(e, true)
             e.recycle()
         }
         compose.waitForIdle()
-        assertFalse(showPanel)
+        assertFalse("panel still open after a tap at $x,$y", showPanel)
         assertTrue(take().isEmpty())
     }
 }
