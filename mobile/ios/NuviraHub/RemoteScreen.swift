@@ -10,7 +10,7 @@
 // click; two fingers together = the wheel; pinch = zoom. A second finger that is
 // no tap (after 0.4 s, or held over 0.3 s) is ignored: the first finger's hold goes
 // on (lift without moving = right click there), unless the two fingers pinch or
-// scroll. As in Splashtop,
+// scroll, which ends it (no click, no drag; the wheel still scrolls). As in Splashtop,
 // Microsoft Remote Desktop, Citrix, AnyDesk and TeamViewer (hold = right click) and
 // RealVNC, Chrome Remote Desktop (two-finger tap), nuvira-pro docs/internal/63.
 // Same numbers as the Android app (RemoteScreen.kt).
@@ -168,6 +168,16 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         // The hardware keyboard's keys come here when the on-screen one is closed.
         becomeFirstResponder()
         haptic.prepare()
+        #if DEBUG
+        // UI tests only: real multi-finger touches with set timings (GestureProbe.swift).
+        GestureProbe.shared.window = view.window
+        GestureProbe.shared.place = { [weak self] f in
+            guard let self else { return .zero }
+            let p = CGPoint(x: f.x * self.picture.bounds.width, y: f.y * self.picture.bounds.height)
+            return self.picture.convert(p, to: nil)
+        }
+        GestureProbe.shared.start()
+        #endif
     }
 
     override var canBecomeFirstResponder: Bool { true }
@@ -276,6 +286,9 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) { center() }
 
+    /// A pinch: the first finger's hold is over (no right click, no drag).
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { cancelHold() }
+
     /// Changes from the SwiftUI page.
     func update() {
         if session.size != lastSize { layoutPicture(force: true) }
@@ -365,6 +378,12 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         let finger = normalized(g.location(in: picture))
         switch g.state {
         case .began:
+            // Two fingers already scrolling (the wheel runs with the hold, see
+            // shouldRecognizeSimultaneouslyWith): no hold.
+            if let wheel = wheelGesture, !holdByMouse, wheel.state == .began || wheel.state == .changed {
+                cancelHold()
+                return
+            }
             // The finger drags on the computer, not the picture (it moved both,
             // build 19): the scroll view's pan is cancelled until the end.
             scroll.panGestureRecognizer.isEnabled = false
@@ -558,7 +577,15 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         -> Bool
     {
         // The wheel and the pinch both use two fingers; the zoom wins (wheeled).
-        other == scroll.pinchGestureRecognizer || other == scroll.panGestureRecognizer
+        if other == scroll.pinchGestureRecognizer || other == scroll.panGestureRecognizer { return true }
+        // The hold and the wheel: a second finger after the hold may still scroll or
+        // pinch, which ends the hold. Without this the hold's start failed the wheel,
+        // and two fingers scrolling or pinching after it dragged with the left button
+        // (seen in the simulator 2026-12-22 with GestureProbe).
+        let pair: Set<ObjectIdentifier> = [ObjectIdentifier(g), ObjectIdentifier(other)]
+        if let hold = holdGesture, let wheel = wheelGesture,
+           pair == [ObjectIdentifier(hold), ObjectIdentifier(wheel)] { return true }
+        return false
     }
 
     // MARK: keys
