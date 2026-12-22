@@ -15,6 +15,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.system.Os
 import android.util.Log
 import android.view.Surface
@@ -512,6 +513,8 @@ class VideoDecoder(private val onBroken: () -> Unit) {
     private var sets: Pair<ByteArray, ByteArray>? = null
     /** A frame was lost: nothing is decoded until the next keyframe. */
     private var waitKeyframe = true
+    /** When a keyframe was last asked for: the computer takes one request a second. */
+    @Volatile private var askedAt = 0L
     @Volatile var shown = 0
         private set
     @Volatile var name = ""
@@ -535,10 +538,20 @@ class VideoDecoder(private val onBroken: () -> Unit) {
         height = h
     }
 
+    private fun ask() {
+        askedAt = SystemClock.elapsedRealtime()
+        onBroken()
+    }
+
+    /** Still waiting for a keyframe: ask again, as the first request may have been dropped. */
+    private fun askAgain() {
+        if (surface != null && SystemClock.elapsedRealtime() - askedAt >= KEYFRAME_ASK_AGAIN_MS) ask()
+    }
+
     fun setSurface(s: Surface?) {
         surface = s
         surfaceChanged = true
-        if (s != null) onBroken()
+        if (s != null) ask()
     }
 
     /**
@@ -552,7 +565,7 @@ class VideoDecoder(private val onBroken: () -> Unit) {
             queue.clear()
         } else {
             resync = true
-            onBroken()
+            ask()
         }
     }
 
@@ -561,7 +574,7 @@ class VideoDecoder(private val onBroken: () -> Unit) {
         // Far behind (the surface was away): start again from a keyframe.
         if (!queue.offer(Frame(data, sps, pps, keyframe))) {
             queue.clear()
-            onBroken()
+            ask()
         }
     }
 
@@ -583,7 +596,7 @@ class VideoDecoder(private val onBroken: () -> Unit) {
             } catch (e: Exception) {
                 Log.w(TAG, "decoder: $e")
                 release()
-                onBroken()
+                ask()
             }
         }
         release()
@@ -598,20 +611,20 @@ class VideoDecoder(private val onBroken: () -> Unit) {
             }
         }
         if (codec == null) {
-            if (!frame.keyframe) return
+            if (!frame.keyframe) return askAgain()
             val (sps, pps) = sets ?: return
             val target = surface ?: return
             codec = create(sps, pps, target)
             waitKeyframe = false
         }
-        if (waitKeyframe && !frame.keyframe) return
+        if (waitKeyframe && !frame.keyframe) return askAgain()
         waitKeyframe = false
         val c = codec ?: return
         val index = c.dequeueInputBuffer(100_000)
         if (index < 0) {
             // The decoder holds on to everything: this frame is lost.
             waitKeyframe = true
-            onBroken()
+            ask()
             return
         }
         val buffer = c.getInputBuffer(index) ?: return
@@ -658,6 +671,8 @@ class VideoDecoder(private val onBroken: () -> Unit) {
         waitKeyframe = true
     }
 }
+
+private const val KEYFRAME_ASK_AGAIN_MS = 1500L
 
 /**
  * The computer's sound: 48 kHz stereo 16-bit samples, as they come, into an

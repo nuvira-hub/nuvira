@@ -598,10 +598,14 @@ final class VideoRenderer {
                 if #available(iOS 17.0, *) { layer.sampleBufferRenderer.flush() } else { layer.flush() }
             }
             waitKeyframe = true
+            askedAt = Date()
         }
     }
     /// Back from `hidden`: nothing is shown before the next keyframe.
     private var waitKeyframe = false
+    /// When a keyframe was last asked for while waiting: the computer takes one
+    /// request a second, so a dropped one is asked again.
+    private var askedAt = Date.distantPast
     private(set) var shown = 0
     private var format: CMVideoFormatDescription?
     private var sets: (Data, Data)?
@@ -621,7 +625,13 @@ final class VideoRenderer {
     func frame(data: UnsafePointer<UInt8>, len: Int, sps: Data?, pps: Data?, keyframe: Bool) {
         if hidden { return }
         if waitKeyframe {
-            if !keyframe { return }
+            if !keyframe {
+                if Date().timeIntervalSince(askedAt) >= 1.5 {
+                    askedAt = Date()
+                    onBroken?()
+                }
+                return
+            }
             waitKeyframe = false
         }
         if let sps, let pps, !sps.isEmpty, !pps.isEmpty, sets.map({ $0.0 != sps || $0.1 != pps }) ?? true {
