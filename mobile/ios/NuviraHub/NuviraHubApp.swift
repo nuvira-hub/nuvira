@@ -322,6 +322,14 @@ struct SettingsView: View {
     @State private var server = Nuvira.server
     @AppStorage(TestBuild.forceRelayKey) private var forceRelay = false
 
+    /// "0.1.1 (52)": CFBundleShortVersionString and CFBundleVersion.
+    static var version: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let name = info["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info["CFBundleVersion"] as? String ?? "?"
+        return "\(name) (\(build))"
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -342,6 +350,11 @@ struct SettingsView: View {
                     } footer: {
                         Text(L10n.t("mobile.force_relay_hint"))
                     }
+                }
+                // Version and build, as other remote-control apps show in their settings.
+                Section {
+                    Text(L10n.t("mobile.version", ["v": Self.version]))
+                        .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle(L10n.t("mobile.settings"))

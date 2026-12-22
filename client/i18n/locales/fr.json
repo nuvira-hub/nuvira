@@ -1222,6 +1222,7 @@
   "mobile.fold_bar": "Réduire la barre",
   "mobile.unfold_bar": "Afficher les boutons",
   "mobile.update_available": "La version {v} est disponible",
+  "mobile.version": "Version {v}",
   "mobile.update_get": "Télécharger",
   "mobile.update_close": "Fermer",
   "mobile.session_ended": "Session terminée",

@@ -1222,6 +1222,7 @@
   "mobile.fold_bar": "Leiste einklappen",
   "mobile.unfold_bar": "Knöpfe anzeigen",
   "mobile.update_available": "Version {v} ist verfügbar",
+  "mobile.version": "Version {v}",
   "mobile.update_get": "Herunterladen",
   "mobile.update_close": "Schließen",
   "mobile.session_ended": "Sitzung beendet",
