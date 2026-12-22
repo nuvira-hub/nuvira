@@ -456,6 +456,8 @@
   "agent.previous_closing": "the previous session on the computer is still closing",
   "agent.reconnect_expired": "too much time has passed since the connection was lost: the person at the computer must confirm the session again",
   "agent.restart_unavailable": "this computer cannot be restarted from here",
+  "agent.restart_blocked": "a task of the system or of another user is keeping this computer from restarting (an update being installed, for example): try again later",
+  "agent.restart_answer_on_screen": "the remote computer shows its restart window, which lists the apps with unsaved work: it restarts by itself within a minute, or at once with Restart there (Cancel stops it)",
   "agent.privacy_not_allowed": "the person at the remote PC does not allow privacy mode",
   "agent.terminal_unavailable": "the remote computer is in view-only mode",
   "agent.terminal_disabled": "the rules of the server do not allow the remote terminal",

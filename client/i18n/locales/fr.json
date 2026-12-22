@@ -456,6 +456,8 @@
   "agent.previous_closing": "la session précédente sur l'ordinateur est encore en train de se fermer",
   "agent.reconnect_expired": "trop de temps s'est écoulé depuis la perte de la connexion : la personne devant l'ordinateur doit confirmer de nouveau la session",
   "agent.restart_unavailable": "cet ordinateur ne peut pas être redémarré d'ici",
+  "agent.restart_blocked": "une tâche du système ou d'un autre utilisateur empêche de redémarrer cet ordinateur (une mise à jour en cours, par exemple) : réessaie plus tard",
+  "agent.restart_answer_on_screen": "l'ordinateur distant affiche sa fenêtre de redémarrage, avec les applications qui ont du travail non enregistré : il redémarre tout seul dans la minute, ou tout de suite avec Redémarrer (Annuler l'arrête)",
   "agent.privacy_not_allowed": "la personne devant le PC distant n'autorise pas le mode confidentialité",
   "agent.terminal_unavailable": "l'ordinateur distant est en affichage seul",
   "agent.terminal_disabled": "les règles du serveur n'autorisent pas le terminal à distance",

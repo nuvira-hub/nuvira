@@ -1,0 +1,21 @@
+// NuviraHub: the technician's "Restart" in a session (installed by the .deb and
+// .rpm packages, and by `nuvira service system` when installed otherwise).
+//
+// As on Windows (`shutdown /r /f`) and KDE, the restart closes the person's apps
+// without waiting for unsaved work. GNOME's session manager, as soon as an app
+// has unsaved work, holds a logind block inhibitor ("user session inhibited"),
+// and logind then asks for `reboot-ignore-inhibit`, which needs an
+// administrator's password by default even for the person at the computer: the
+// agent, running as that person, was refused ("Access denied").
+//
+// This grants it to the person at the computer only (local, active session).
+// NuviraHub's agent passes over only that person's own inhibitors: those of the
+// system or of other users (an update being installed, for example) make it
+// refuse the restart. A restart with other people signed in still needs an
+// administrator (`reboot-multiple-sessions` is not granted here).
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.login1.reboot-ignore-inhibit" &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

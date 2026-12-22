@@ -456,6 +456,8 @@
   "agent.previous_closing": "la sesión anterior en el equipo todavía se está cerrando",
   "agent.reconnect_expired": "ha pasado demasiado tiempo desde que se perdió la conexión: la persona que está delante del equipo debe confirmar de nuevo la sesión",
   "agent.restart_unavailable": "este equipo no se puede reiniciar desde aquí",
+  "agent.restart_blocked": "una tarea del sistema o de otro usuario impide reiniciar este equipo (por ejemplo, una actualización en curso): vuelve a intentarlo más tarde",
+  "agent.restart_answer_on_screen": "el equipo remoto muestra su ventana de reinicio, con las aplicaciones que tienen trabajo sin guardar: se reinicia solo en un minuto, o enseguida con Reiniciar allí (Cancelar lo detiene)",
   "agent.privacy_not_allowed": "la persona en el PC remoto no permite el modo privacidad",
   "agent.terminal_unavailable": "el equipo remoto está en modo solo ver",
   "agent.terminal_disabled": "las reglas del servidor no permiten el terminal remoto",

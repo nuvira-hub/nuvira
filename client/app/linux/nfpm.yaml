@@ -30,6 +30,10 @@ contents:
   # The text of the administrator prompt (pkexec) for unattended access.
   - src: io.github.nuvira-hub.nuvira.policy
     dst: /usr/share/polkit-1/actions/io.github.nuvira-hub.nuvira.policy
+  # The technician's restart closes the person's apps with unsaved work too, as
+  # on Windows: GNOME blocks it otherwise (polkit rule, see the file).
+  - src: nuvira-restart.rules
+    dst: /usr/share/polkit-1/rules.d/50-io.github.nuvira-hub.nuvira-restart.rules
   - src: icons/app-32.png
     dst: /usr/share/icons/hicolor/32x32/apps/io.github.nuvira-hub.nuvira.png
   - src: icons/app-128.png

@@ -4,8 +4,10 @@
 //! - Windows: the service starts the agent again after the boot. `shutdown /r /f`
 //!   closes the open programs without asking (unsaved work is lost: the viewer
 //!   warns before asking), a few seconds after the answer has left;
-//! - Linux: `systemctl reboot` through logind, as the signed-in user; the computer
-//!   comes back only with automatic login (see the service's notes);
+//! - Linux: `systemctl reboot` through logind, as the signed-in user, passing over
+//!   the session's own inhibitors (apps with unsaved work on GNOME), not those of
+//!   the system; the computer comes back only with automatic login (see the
+//!   service's notes);
 //! - macOS: the "restart" Apple event to loginwindow (`kAERestart`, what the
 //!   Apple menu does without its dialog), which needs no administrator. The open
 //!   apps are asked to quit: one with unsaved work can stop the restart. The Mac
@@ -151,10 +153,149 @@ pub fn restart() -> Result<()> {
     check(output)
 }
 
+/// Forced, as on Windows (`shutdown /r /f`): the person's own block inhibitors
+/// are passed over (`systemctl reboot -i`). GNOME's gnome-session takes one
+/// ("user session inhibited") as soon as an app has unsaved work, and logind then
+/// refuses the restart (`CanReboot` = "challenge") unless polkit grants
+/// `org.freedesktop.login1.reboot-ignore-inhibit`, `auth_admin_keep` by default:
+/// the packages' rule (`client/app/linux/nuvira-restart.rules`) grants it to the
+/// person at the computer. Inhibitors of the system or of other people (an update
+/// being installed, for example) are never passed over: the restart is refused.
+/// Without the rule (installed without the packages), GNOME is asked to restart
+/// instead: its dialog shows the apps with unsaved work and restarts by itself
+/// after 60 s (GNOME 48), or at once with its Restart button. The technician,
+/// told so, sees it in the session, which stays open (the agent then ends as at
+/// any restart, and the viewer connects again).
 #[cfg(target_os = "linux")]
 pub fn restart() -> Result<()> {
-    let output = std::process::Command::new("systemctl").args(["reboot", "--no-ask-password"]).output()?;
-    check(output)
+    // SAFETY: getuid has no failure mode.
+    let own = unsafe { libc::getuid() };
+    // Root (the sign-in screen's agent): as before, logind decides.
+    let blockers = if own == 0 { None } else { shutdown_blockers() };
+    if let Some(list) = &blockers {
+        let foreign: Vec<&Blocker> = list.iter().filter(|b| b.uid != own).collect();
+        for b in &foreign {
+            tracing::warn!(
+                who = %b.who,
+                why = %b.why,
+                uid = b.uid,
+                "restart blocked by an inhibitor of the system or of another user"
+            );
+        }
+        if !foreign.is_empty() {
+            anyhow::bail!("@agent.restart_blocked");
+        }
+    }
+    let own_blockers = blockers.as_ref().is_some_and(|l| !l.is_empty());
+    if own_blockers {
+        for b in blockers.iter().flatten() {
+            tracing::info!(
+                who = %b.who,
+                why = %b.why,
+                "restart: passing over the session's own inhibitor (unsaved work is lost)"
+            );
+        }
+    }
+    let mut args = vec!["reboot", "--no-ask-password"];
+    if own_blockers {
+        args.push("-i");
+    }
+    let output = std::process::Command::new("systemctl").args(&args).output()?;
+    match check(output) {
+        Ok(()) => Ok(()),
+        // The session stays open: the technician sees GNOME's dialog and answers it.
+        Err(e) if own_blockers && gnome_session_reboot() => {
+            tracing::warn!(
+                "systemctl reboot -i refused ({e:#}): GNOME asked to restart, its dialog waits for an answer"
+            );
+            anyhow::bail!("@agent.restart_answer_on_screen")
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// A logind block inhibitor of shutdown (`ListInhibitors`).
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq)]
+struct Blocker {
+    who: String,
+    why: String,
+    uid: u32,
+}
+
+/// The block inhibitors of shutdown, `None` when they cannot be read.
+#[cfg(target_os = "linux")]
+fn shutdown_blockers() -> Option<Vec<Blocker>> {
+    let out = std::process::Command::new("busctl")
+        .args([
+            "--json=short",
+            "call",
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "ListInhibitors",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        tracing::debug!("busctl ListInhibitors: {}", String::from_utf8_lossy(&out.stderr).trim());
+        return None;
+    }
+    parse_blockers(&out.stdout)
+}
+
+/// `busctl --json=short` of `ListInhibitors` (`a(ssssuu)`: what, who, why, mode,
+/// uid, pid): those blocking shutdown, strong or weak.
+#[cfg(target_os = "linux")]
+fn parse_blockers(json: &[u8]) -> Option<Vec<Blocker>> {
+    let value: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let rows = value.get("data")?.get(0)?.as_array()?;
+    let mut list = Vec::new();
+    for row in rows {
+        let field = |i: usize| row.get(i).and_then(|v| v.as_str()).unwrap_or("");
+        let blocks = matches!(field(3), "block" | "block-weak");
+        if blocks && field(0).split(':').any(|w| w == "shutdown") {
+            let uid = row.get(4).and_then(|v| v.as_u64()).and_then(|u| u32::try_from(u).ok())?;
+            list.push(Blocker { who: field(1).to_string(), why: field(2).to_string(), uid });
+        }
+    }
+    Some(list)
+}
+
+/// Asks GNOME's session manager to restart (`org.gnome.SessionManager.Reboot`),
+/// without waiting: the call returns only when the session ends. `false` without
+/// gnome-session.
+#[cfg(target_os = "linux")]
+fn gnome_session_reboot() -> bool {
+    let call = |method: &str| {
+        let mut cmd = std::process::Command::new("busctl");
+        cmd.args([
+            "--user",
+            "call",
+            "--timeout=1h",
+            "org.gnome.SessionManager",
+            "/org/gnome/SessionManager",
+            "org.gnome.SessionManager",
+            method,
+        ]);
+        cmd
+    };
+    let present = call("CanShutdown").output().is_ok_and(|o| o.status.success());
+    if !present {
+        return false;
+    }
+    match call("Reboot").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            true
+        }
+        Err(e) => {
+            tracing::warn!("busctl not started: {e}");
+            false
+        }
+    }
 }
 
 /// The event starts closing the apps at once, this agent among them: it is sent
@@ -193,4 +334,29 @@ fn check(output: std::process::Output) -> Result<()> {
     let text = String::from_utf8_lossy(&output.stderr);
     let text = if text.trim().is_empty() { String::from_utf8_lossy(&output.stdout) } else { text };
     anyhow::bail!("{} ({})", text.trim(), output.status)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blockers_from_busctl() {
+        let json = br#"{"type":"a(ssssuu)","data":[[
+            ["sleep","UPower","Pause device polling","delay",0,1100],
+            ["shutdown","alessandro","user session inhibited","block",1000,997],
+            ["handle-power-key:handle-suspend-key","alessandro","GNOME handling keypresses","block",1000,1129],
+            ["shutdown:sleep","PackageKit","Installing updates","block-weak",0,42],
+            ["shutdown","x","y","delay",0,1]]]}"#;
+        let list = parse_blockers(json).unwrap();
+        assert_eq!(
+            list,
+            [
+                Blocker { who: "alessandro".into(), why: "user session inhibited".into(), uid: 1000 },
+                Blocker { who: "PackageKit".into(), why: "Installing updates".into(), uid: 0 },
+            ]
+        );
+        assert_eq!(parse_blockers(br#"{"type":"a(ssssuu)","data":[[]]}"#).unwrap(), []);
+        assert!(parse_blockers(b"nonsense").is_none());
+    }
 }
