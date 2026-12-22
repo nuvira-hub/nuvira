@@ -53,6 +53,34 @@ const COPIED: [&str; 4] = ["device.key", "servers.txt", "service.env", "access.j
 const KWIN_PROGRAM: &str = "/usr/local/lib/nuvira/nuvira-greeter";
 const KWIN_DESKTOP: &str = "/usr/local/share/applications/nuvira-greeter.desktop";
 
+/// The polkit rule of the technician's restart (`client/app/linux/nuvira-restart.rules`):
+/// the packages install it in [`RESTART_RULE_PACKAGED`]; installed otherwise, the
+/// service puts a copy in [`RESTART_RULE`] and removes it with itself.
+const RESTART_RULE_TEXT: &str = include_str!("../../app/linux/nuvira-restart.rules");
+const RESTART_RULE_PACKAGED: &str =
+    "/usr/share/polkit-1/rules.d/50-io.github.nuvira-hub.nuvira-restart.rules";
+const RESTART_RULE: &str = "/etc/polkit-1/rules.d/50-io.github.nuvira-hub.nuvira-restart.rules";
+
+/// Copies the restart rule into `/etc` when the packages did not install it
+/// (polkit reads new rules by itself). Not fatal: the restart then works only
+/// without apps holding unsaved work on GNOME.
+fn install_restart_rule() {
+    if Path::new(RESTART_RULE_PACKAGED).exists() {
+        let _ = std::fs::remove_file(RESTART_RULE);
+        return;
+    }
+    let dir = Path::new(RESTART_RULE).parent().unwrap_or(Path::new("/"));
+    if !dir.is_dir() {
+        return; // no polkit (or a polkit without JavaScript rules)
+    }
+    match std::fs::write(RESTART_RULE, RESTART_RULE_TEXT)
+        .and_then(|()| std::fs::set_permissions(RESTART_RULE, std::fs::Permissions::from_mode(0o644)))
+    {
+        Ok(()) => info!(rule = RESTART_RULE, "polkit rule of the remote restart installed"),
+        Err(e) => warn!("cannot write {RESTART_RULE}: {e}"),
+    }
+}
+
 fn unit_path() -> PathBuf {
     Path::new("/etc/systemd/system").join(UNIT)
 }
@@ -215,6 +243,7 @@ pub(crate) fn install_service(program: &Path, settings: &Settings) -> Result<()>
         program.display()
     );
     std::fs::write(unit_path(), unit)?;
+    install_restart_rule();
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", UNIT])?;
     systemctl(&["restart", UNIT])?;
@@ -260,6 +289,7 @@ pub(crate) fn remove(keep_identity: bool) -> Result<()> {
         }
     }
     let _ = std::fs::remove_file(KWIN_DESKTOP);
+    let _ = std::fs::remove_file(RESTART_RULE);
     info!("sign-in screen agent removed");
     Ok(())
 }

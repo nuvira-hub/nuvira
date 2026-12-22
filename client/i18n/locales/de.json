@@ -456,6 +456,7 @@
   "agent.previous_closing": "die vorherige Sitzung auf dem Computer wird noch beendet",
   "agent.reconnect_expired": "seit dem Verbindungsverlust ist zu viel Zeit vergangen: die Person am Computer muss die Sitzung erneut bestätigen",
   "agent.restart_unavailable": "dieser Computer kann von hier aus nicht neu gestartet werden",
+  "agent.restart_blocked": "eine Aufgabe des Systems oder eines anderen Benutzers verhindert den Neustart dieses Computers (zum Beispiel ein laufendes Update): versuch es später noch einmal",
   "agent.privacy_not_allowed": "die Person am entfernten PC erlaubt den Datenschutzmodus nicht",
   "agent.terminal_unavailable": "der entfernte Computer ist im Nur-Ansehen-Modus",
   "agent.terminal_disabled": "die Regeln des Servers erlauben kein Fernterminal",
