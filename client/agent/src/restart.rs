@@ -163,7 +163,8 @@ pub fn restart() -> Result<()> {
 /// being installed, for example) are never passed over: the restart is refused.
 /// Without the rule (installed without the packages), GNOME is asked to restart
 /// instead: its dialog then shows the apps with unsaved work, with "Restart
-/// Anyway", and the technician answers it in the session.
+/// Anyway", and the technician, told so, answers it in the session, which stays
+/// open (the agent then ends as at any restart, and the viewer connects again).
 #[cfg(target_os = "linux")]
 pub fn restart() -> Result<()> {
     // SAFETY: getuid has no failure mode.
@@ -201,11 +202,12 @@ pub fn restart() -> Result<()> {
     let output = std::process::Command::new("systemctl").args(&args).output()?;
     match check(output) {
         Ok(()) => Ok(()),
+        // The session stays open: the technician sees GNOME's dialog and answers it.
         Err(e) if own_blockers && gnome_session_reboot() => {
             tracing::warn!(
                 "systemctl reboot -i refused ({e:#}): GNOME asked to restart, its dialog waits for an answer"
             );
-            Ok(())
+            anyhow::bail!("@agent.restart_answer_on_screen")
         }
         Err(e) => Err(e),
     }

@@ -457,6 +457,7 @@
   "agent.reconnect_expired": "è passato troppo tempo dalla perdita della connessione: chi è al computer deve confermare di nuovo la sessione",
   "agent.restart_unavailable": "questo computer non si può riavviare da qui",
   "agent.restart_blocked": "un'attività del sistema o di un altro utente impedisce di riavviare questo computer (per esempio un aggiornamento in corso): riprova più tardi",
+  "agent.restart_answer_on_screen": "il computer remoto chiede in una finestra se chiudere le app con lavoro non salvato: rispondi lì per riavviarlo",
   "agent.privacy_not_allowed": "la persona al PC remoto non consente la modalità privacy",
   "agent.terminal_unavailable": "il computer remoto è in sola visualizzazione",
   "agent.terminal_disabled": "le regole del server non consentono il terminale remoto",
