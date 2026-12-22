@@ -1305,5 +1305,9 @@
   "mobile.server_checking": "Checking the server…",
   "mobile.server_check_failed": "The server did not answer the check. You can save it anyway or change it.",
   "mobile.server_save_anyway": "Save anyway",
-  "mobile.server_edit": "Change"
+  "mobile.server_edit": "Change",
+  "mobile.session_channel": "Session in progress",
+  "mobile.session_background": "Connected to {agent}. Tap to return",
+  "mobile.session_background_hint": "The session ends by itself after 5 minutes in the background.",
+  "mobile.background_ended": "The session ended because the app stayed in the background too long."
 }

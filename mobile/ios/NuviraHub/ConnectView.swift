@@ -293,6 +293,11 @@ struct SessionView: View {
             if phase == .connected { UIApplication.shared.isIdleTimerDisabled = true }
         }
         .onAppear {
+            // Reopened after a loss: fitted to this phone again if it was.
+            session.adaptAgain = { [weak session = session, controls] in
+                let area = controls.areaPixels
+                if area.width > 0 { session?.setResolution(width: Int(area.width), height: Int(area.height)) }
+            }
             // Ended before the page was up (it could not start).
             if case .ended(let reason) = session.phase { close(reason) }
         }
@@ -300,10 +305,17 @@ struct SessionView: View {
             UIApplication.shared.isIdleTimerDisabled = false
             session.stop()
         }
-        // In the background iOS stops the app: the session ends now, the computer
-        // is told (it would otherwise wait for it).
+        // In the background iOS suspends the app after about 30 s: the session is
+        // kept meanwhile, and reopened on return within 5 minutes (as on Android);
+        // past them it ends on return, with the reason.
         .onChange(of: scenePhase) { phase in
-            if phase == .background { session.stop() }
+            switch phase {
+            case .background: session.enterBackground()
+            case .active:
+                // Ended while away: the page closes with the reason (phase's onChange).
+                session.enterForeground()
+            default: break
+            }
         }
         .alert(L10n.t("mobile.code_title"), isPresented: Binding(
             get: { session.phase == .code }, set: { _ in })
@@ -375,6 +387,8 @@ struct SessionView: View {
             Spacer()
             ProgressView().tint(.white).scaleEffect(1.4)
             Text(session.phase == .restarting ? L10n.t("mobile.restart_waiting", ["agent": session.agent])
+                : session.phase == .reconnecting
+                ? L10n.t("viewer.waiting_lost", ["agent": session.agent.isEmpty ? session.target : session.agent])
                 : session.phase == .pending ? L10n.t("mobile.pending") : L10n.t("mobile.connecting"))
                 .foregroundStyle(.white).multilineTextAlignment(.center)
             Text(session.target).font(.system(.body, design: .monospaced)).foregroundStyle(.gray)

@@ -76,6 +76,9 @@ sealed interface Phase {
     /** The computer restarts: the session connects again by itself. */
     data object Restarting : Phase
 
+    /** The connection was lost: the session is reopened with the computer's token. */
+    data object Reconnecting : Phase
+
     /** The reason ('@' message key or text); empty when the phone ended it. */
     data class Ended(val reason: String) : Phase
 }
@@ -137,6 +140,10 @@ class ViewerSession(val target: String) : ViewListener {
     val transfers = mutableStateListOf<Transfer>()
     /** Downloads done: the file here (in the app's cache), for the page to save. */
     var downloaded by mutableStateOf<Pair<Transfer, String>?>(null)
+    /** Adapted to this phone when the connection was lost: asked again once back. */
+    private var resolutionWanted = false
+    /** The page's way to fit the computer's resolution to the screen again. */
+    var adaptAgain: (() -> Unit)? = null
     private var nextId = 1
     private var listId = 0
     private val audio = SoundPlayer()
@@ -159,12 +166,15 @@ class ViewerSession(val target: String) : ViewListener {
         }
     }
 
-    /** Ends the session (the computer is told) without holding up the screen. */
-    fun stop() {
+    /**
+     * Ends the session (the computer is told) without holding up the screen; `reason`
+     * ('@' key) when the phone ended it by itself (too long in the background).
+     */
+    fun stop(reason: String = "") {
         val h = handle
         if (h == 0L) return
         handle = 0L
-        if (phase !is Phase.Ended) phase = Phase.Ended("")
+        if (phase !is Phase.Ended) phase = Phase.Ended(reason)
         thread(name = "nuvira-stop") {
             Native.viewStop(h)
             decoder.stop()
@@ -190,6 +200,13 @@ class ViewerSession(val target: String) : ViewListener {
 
     /** The computer's screen at this size (pixels); 0 x 0: its own. */
     fun setResolution(w: Int, h: Int) = command(JSONObject().put("cmd", "resolution").put("width", w).put("height", h))
+
+    /**
+     * The app went to the background (`true`) or came back: a lost connection is
+     * reopened without a time limit while away (the page ends the session after its
+     * 5 minutes), at once on return.
+     */
+    fun away(on: Boolean) = command(JSONObject().put("cmd", "away").put("on", on))
 
     fun turnPrivacy(on: Boolean) = command(JSONObject().put("cmd", "privacy").put("on", on))
 
@@ -338,6 +355,7 @@ class ViewerSession(val target: String) : ViewListener {
                     files = event.optBoolean("files"), paste = event.optBoolean("paste"),
                 )
                 val back = phase == Phase.Restarting
+                val reopened = phase == Phase.Reconnecting
                 reached = true
                 phase = Phase.Connected
                 privacy = false
@@ -348,6 +366,11 @@ class ViewerSession(val target: String) : ViewListener {
                 audio.muted = !sound
                 if (offers.audio && !sound) command(JSONObject().put("cmd", "audio").put("on", false))
                 if (back) notice = L10n.t("viewer.restart_back")
+                if (reopened) {
+                    notice = L10n.t("viewer.lost_back", "agent" to agent)
+                    // Its settings as they were: the picture fitted to this phone again.
+                    if (resolutionWanted) adaptAgain?.invoke()
+                }
             }
             "permissions" -> allowed = Allowed(
                 input = event.optBoolean("input"), clipboard = event.optBoolean("clipboard"),
@@ -367,6 +390,11 @@ class ViewerSession(val target: String) : ViewListener {
                     !event.optBoolean("reconnect") -> notice = L10n.t("viewer.restarted", "agent" to agent)
                     else -> notice = L10n.t("viewer.restarting")
                 }
+            }
+            "reconnecting" -> {
+                Log.i(TAG, "connection lost: reconnecting")
+                resolutionWanted = adapted
+                phase = Phase.Reconnecting
             }
             "restarting" -> {
                 Log.i(TAG, "restarting: waiting for the computer")
@@ -470,6 +498,10 @@ class VideoDecoder(private val onBroken: () -> Unit) {
     @Volatile private var running = false
     @Volatile private var surface: Surface? = null
     @Volatile private var surfaceChanged = false
+    /** The page is away (another app in front): frames are dropped, none decoded. */
+    @Volatile private var hidden = false
+    /** Back from [hidden]: the next picture must be a keyframe. */
+    @Volatile private var resync = false
     @Volatile private var width = 1920
     @Volatile private var height = 1080
     private var worker: Thread? = null
@@ -506,8 +538,23 @@ class VideoDecoder(private val onBroken: () -> Unit) {
         if (s != null) onBroken()
     }
 
+    /**
+     * The page went away (`true`) or came back: away, nothing is decoded (the frames
+     * still come from the computer); back, a keyframe is asked for at once.
+     */
+    fun hide(on: Boolean) {
+        if (hidden == on) return
+        hidden = on
+        if (on) {
+            queue.clear()
+        } else {
+            resync = true
+            onBroken()
+        }
+    }
+
     fun frame(data: ByteArray, sps: ByteArray?, pps: ByteArray?, keyframe: Boolean) {
-        if (!running) return
+        if (!running || hidden) return
         // Far behind (the surface was away): start again from a keyframe.
         if (!queue.offer(Frame(data, sps, pps, keyframe))) {
             queue.clear()
@@ -523,6 +570,10 @@ class VideoDecoder(private val onBroken: () -> Unit) {
                 if (surfaceChanged) {
                     surfaceChanged = false
                     release()
+                }
+                if (resync) {
+                    resync = false
+                    waitKeyframe = true
                 }
                 if (frame != null) decode(frame)
                 drain(info)

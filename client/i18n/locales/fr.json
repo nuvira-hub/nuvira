@@ -1305,5 +1305,9 @@
   "mobile.server_checking": "Vérification du serveur…",
   "mobile.server_check_failed": "Le serveur n'a pas répondu à la vérification. Tu peux l'enregistrer quand même ou le modifier.",
   "mobile.server_save_anyway": "Enregistrer quand même",
-  "mobile.server_edit": "Modifier"
+  "mobile.server_edit": "Modifier",
+  "mobile.session_channel": "Session en cours",
+  "mobile.session_background": "Connecté à {agent}. Touche pour revenir",
+  "mobile.session_background_hint": "La session se termine d'elle-même après 5 minutes en arrière-plan.",
+  "mobile.background_ended": "La session s'est terminée car l'app est restée trop longtemps en arrière-plan."
 }

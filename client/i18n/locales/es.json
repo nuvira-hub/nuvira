@@ -1305,5 +1305,9 @@
   "mobile.server_checking": "Comprobando el servidor…",
   "mobile.server_check_failed": "El servidor no respondió a la comprobación. Puedes guardarlo de todos modos o cambiarlo.",
   "mobile.server_save_anyway": "Guardar de todos modos",
-  "mobile.server_edit": "Cambiar"
+  "mobile.server_edit": "Cambiar",
+  "mobile.session_channel": "Sesión en curso",
+  "mobile.session_background": "Conectado a {agent}. Toca para volver",
+  "mobile.session_background_hint": "La sesión termina sola tras 5 minutos en segundo plano.",
+  "mobile.background_ended": "La sesión terminó porque la app estuvo demasiado tiempo en segundo plano."
 }

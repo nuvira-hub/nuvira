@@ -9,8 +9,11 @@
 //! `Hello.cursor`). The session menu's commands come as JSON ([`Command`]): the
 //! clipboard's text, quality, resolution, privacy mode, the computer's sound
 //! (Opus datagrams decoded here, [`crate::sound`]), restart with the reconnection
-//! afterwards, files both ways ([`crate::transfer`]). Not here yet: reconnection
-//! after a network loss, the local network without the server.
+//! afterwards, files both ways ([`crate::transfer`]). After a network loss the
+//! session is reopened with the agent's token (`ResumeToken`, `Auth.resume`, as
+//! the desktop viewer and the web page: docs/55-reconnection.md), also while the
+//! app is away ([`Command::Away`]). Not here yet: the local network without the
+//! server.
 
 use std::ffi::c_void;
 use std::collections::HashMap;
@@ -62,6 +65,26 @@ const RESTART_SETTLED: Duration = Duration::from_secs(30);
 
 /// The computer did not come back after a restart: the message key for the app.
 pub const RESTART_NOT_BACK: &str = "@mobile.restart_not_back";
+
+/// After a network loss (as the desktop viewer's `Rejoin::Lost` and the web page's
+/// LOST_MS): attempts to reopen the session with the agent's token for 2 minutes
+/// (the agent keeps it as long from when it saw the loss), counted from the loss
+/// or from the app's return to the front, whichever is later; while the app is
+/// away there is no limit here (the app ends the session after its own 5 minutes).
+/// A pause of 1 s before the first attempt, 2 s between attempts for the first
+/// 20 s, then 6 s (a server lets an address ask 10 times a minute), 7 s after a
+/// refusal for too many requests.
+const LOST_WAIT: Duration = Duration::from_secs(120);
+const LOST_FIRST_TRY: Duration = Duration::from_secs(1);
+const LOST_FAST: Duration = Duration::from_secs(20);
+const LOST_RETRY: Duration = Duration::from_secs(2);
+const LOST_SLOW_RETRY: Duration = Duration::from_secs(6);
+const RATE_LIMITED_RETRY: Duration = Duration::from_secs(7);
+
+/// The agent still holds the lost session (it notices the loss after 10 s without
+/// packets): asked again (`Hello.waits_while_closing`; older agents say busy).
+const PREVIOUS_CLOSING: &str = "@agent.previous_closing";
+const BUSY: &str = "@agent.busy";
 
 /// What the viewer tells the app.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -125,6 +148,9 @@ pub enum ViewEvent {
     /// Frames per second, kilobits per second, round trip and capture-to-arrival
     /// time of the last seconds.
     Stats { fps: f32, kbps: u32, rtt_ms: u32, latency_ms: u32 },
+    /// The connection was lost: the session is being reopened with the agent's
+    /// token (a `Connected` follows when it is back, an `Ended` otherwise).
+    Reconnecting,
     /// The session ended (`reason`: a message key starting with '@', a text, or
     /// empty when the phone ended it).
     Ended { reason: String },
@@ -161,6 +187,9 @@ pub enum Command {
     Download { id: u32, path: String, to: String },
     /// The file `path` here into the computer's Downloads folder as `name`.
     Upload { id: u32, path: String, name: String },
+    /// The app went to the background (`true`) or came back to the front: a lost
+    /// session is reopened without a time limit while away, and at once on return.
+    Away { on: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -219,6 +248,13 @@ pub struct View {
     /// The computer is restarting and comes back by itself: the end of the
     /// connection is not the end of the session.
     restarting: AtomicBool,
+    /// The app is in the background ([`Command::Away`]).
+    away: watch::Sender<bool>,
+    /// When the app last came back to the front.
+    back: Mutex<Option<Instant>>,
+    /// The agent's token for reopening the session after a network loss
+    /// (`ResumeToken`); never logged.
+    resume_token: Mutex<Option<String>>,
     pub stop: watch::Sender<bool>,
 }
 
@@ -242,6 +278,9 @@ impl View {
             code: Mutex::new(None),
             audio: Mutex::new(None),
             restarting: AtomicBool::new(false),
+            away: watch::channel(false).0,
+            back: Mutex::new(None),
+            resume_token: Mutex::new(None),
             stop: watch::channel(false).0,
         };
         (Arc::new(view), Channels { input: input_rx, control: control_rx, commands: commands_rx })
@@ -250,11 +289,21 @@ impl View {
     /// A command of the session menu (JSON, [`Command`]); unknown ones are logged.
     pub fn command(&self, json: &str) {
         match serde_json::from_str::<Command>(json) {
+            Ok(Command::Away { on }) => self.set_away(on),
             Ok(command) => {
                 let _ = self.commands.send(command);
             }
             Err(e) => warn!("command not understood ({e}): {json}"),
         }
+    }
+
+    /// The app went to the background or came back ([`Command::Away`]).
+    pub fn set_away(&self, on: bool) {
+        info!(away = on, "app");
+        if !on {
+            *self.back.lock().expect("back") = Some(Instant::now());
+        }
+        self.away.send_replace(on);
     }
 
     /// Where the computer's sound goes (none: nowhere).
@@ -331,25 +380,44 @@ async fn session(
     view.sink.send(ViewEvent::Connecting);
     // Waiting for the computer to come back after a restart: since when.
     let mut restart: Option<Instant> = None;
+    // Reopening the session lost with the network, with the agent's token: since
+    // when the loss, and the token (the same one for every attempt: the agent
+    // spends it only once the reopened session has its picture).
+    let mut lost: Option<(Instant, String)> = None;
     loop {
         let opened = tokio::select! {
             r = open(&request) => r,
             () = stopped(&mut stop) => return Ok(String::new()),
         };
-        let (conn, direct) = match (opened, restart) {
-            (Ok(opened), _) => opened,
+        let (conn, direct) = match (opened, restart, &lost) {
+            (Ok(opened), _, _) => opened,
             // Not back yet (offline, starting): tried again until the end of the wait.
-            (Err(e), Some(since)) => {
+            (Err(e), Some(since), _) => {
                 if !wait_restart(since, &e, &mut stop).await? {
                     return Ok(String::new());
                 }
                 continue;
             }
-            (Err(e), None) => return Err(e),
+            // Reopening: the server or this phone's network not back yet, the agent
+            // still holding the lost session; every failure but a refusal.
+            (Err(e), None, Some((since, _))) => {
+                let reason = crate::server::reason(&e, CONNECTION_LOST);
+                if !reopen_retryable(&reason) {
+                    info!(reason, "not reopened");
+                    return Err(e);
+                }
+                if !wait_lost(view, *since, &reason, &mut stop).await? {
+                    return Ok(String::new());
+                }
+                continue;
+            }
+            (Err(e), None, None) => return Err(e),
         };
         let began = Instant::now();
+        let reached = AtomicBool::new(false);
+        let reopen = lost.as_ref().map(|(_, token)| token.as_str());
         let ended = tokio::select! {
-            r = connected(view, &conn, direct, &request, &mut channels, frames) => r,
+            r = connected(view, &conn, direct, &request, &mut channels, frames, Attempt { reopen, reached: &reached }) => r,
             () = stopped(&mut stop) => {
                 close(&conn).await;
                 return Ok(String::new());
@@ -383,32 +451,118 @@ async fn session(
             }
             continue;
         }
+        if reached.load(Ordering::Relaxed) && lost.take().is_some() {
+            info!("the lost session is back");
+        }
         if let Err(e) = &ended
-            && e.downcast_ref::<Denied>().is_some()
+            && let Some(Denied(reason)) = e.downcast_ref::<Denied>()
         {
             close(&conn).await;
-            // Refused (password, code): the computer's reason.
+            if let Some((since, _)) = &lost
+                && reopen_retryable_answer(reason)
+            {
+                if !wait_lost(view, *since, reason, &mut stop).await? {
+                    return Ok(String::new());
+                }
+                continue;
+            }
+            // Refused (password, code, too late for the token): the computer's reason.
             return ended.map(|()| String::new());
         }
         // A channel ended: the computer closed the connection (its reason may come a
         // moment after the channels ended), or the network was lost.
         let closed = tokio::time::timeout(Duration::from_millis(500), conn.closed()).await;
-        return Ok(match closed {
+        let reason = match closed {
             Ok(closed) => close_reason(&closed),
             Err(_) => {
-                close(&conn).await;
-                match ended {
-                    // Lost while it ran: the network, not the server's address.
+                match &ended {
+                    // Lost while it ran: the network, not the server's address. Not
+                    // closed from here: the agent must see a loss, not an end, to
+                    // keep the session for its token.
                     Err(e) => {
                         info!("session: {e:#}");
-                        let reason = crate::server::reason(&e, CONNECTION_LOST);
+                        let reason = crate::server::reason(e, CONNECTION_LOST);
                         if reason.starts_with("@net.") { CONNECTION_LOST.to_string() } else { reason }
                     }
-                    Ok(()) => String::new(),
+                    Ok(()) => {
+                        close(&conn).await;
+                        String::new()
+                    }
                 }
             }
-        });
+        };
+        if reason != CONNECTION_LOST {
+            if let Some((since, _)) = &lost
+                && reopen_retryable_answer(&reason)
+            {
+                drop(conn);
+                if !wait_lost(view, *since, &reason, &mut stop).await? {
+                    return Ok(String::new());
+                }
+                continue;
+            }
+            close(&conn).await;
+            return Ok(reason);
+        }
+        drop(conn);
+        // Lost: reopened with the agent's token, the person at the PC not asked
+        // again (an agent without tokens: the session ends, as before).
+        let first = lost.is_none();
+        if first {
+            // A new loss (not an attempt that failed): the token of the session.
+            let Some(token) = view.resume_token.lock().expect("token").take() else { return Ok(reason) };
+            info!("connection lost: reopening the session with the agent's token");
+            view.sink.send(ViewEvent::Reconnecting);
+            lost = Some((Instant::now(), token));
+        }
+        let since = lost.as_ref().map_or_else(Instant::now, |(since, _)| *since);
+        if first {
+            tokio::select! {
+                () = tokio::time::sleep(LOST_FIRST_TRY) => {}
+                () = stopped(&mut stop) => return Ok(String::new()),
+            }
+        } else if !wait_lost(view, since, &reason, &mut stop).await? {
+            return Ok(String::new());
+        }
     }
+}
+
+/// While reopening a lost session: whether a failure to reach the computer is
+/// worth another attempt (as the web page's `resumeRetryable`): the server or the
+/// phone's network not back, the computer not on the server for a moment, the
+/// agent still holding the lost session; not the agent's refusals.
+fn reopen_retryable(reason: &str) -> bool {
+    !reason.starts_with("@agent.") || reopen_retryable_answer(reason)
+}
+
+/// The agent's answers to a reopen that another attempt can mend.
+fn reopen_retryable_answer(reason: &str) -> bool {
+    reason == PREVIOUS_CLOSING || reason == BUSY || reason == CONNECTION_LOST
+}
+
+/// After a failed attempt to reopen a lost session: the pause before the next one
+/// (false: stopped meanwhile), or the end when the time ran out ([`LOST_WAIT`]).
+/// Back to the front, the app wakes it at once.
+async fn wait_lost(view: &View, since: Instant, reason: &str, stop: &mut watch::Receiver<bool>) -> Result<bool> {
+    let mut away = view.away.subscribe();
+    let back = *view.back.lock().expect("back");
+    let from = back.map_or(since, |b| b.max(since));
+    if !*away.borrow() && from.elapsed() >= LOST_WAIT {
+        warn!(reason, "the lost session was not reopened in time");
+        return Err(Denied(CONNECTION_LOST.into()).into());
+    }
+    let mut pause = if since.elapsed() < LOST_FAST { LOST_RETRY } else { LOST_SLOW_RETRY };
+    if reason.contains("rate_limited") || reason.to_ascii_lowercase().contains("too many requests") {
+        pause = pause.max(RATE_LIMITED_RETRY);
+    }
+    info!(reason, seconds = since.elapsed().as_secs(), "lost session not reopened yet");
+    let was_away = *away.borrow_and_update();
+    Ok(tokio::select! {
+        () = tokio::time::sleep(pause) => true,
+        // Back in front: tried at once.
+        _ = away.wait_for(|a| was_away && !*a) => true,
+        () = stopped(stop) => false,
+    })
 }
 
 /// After a failed attempt while the computer restarts: the pause before the next
@@ -528,6 +682,13 @@ struct Numbers {
     window: Mutex<(Vec<u32>, Vec<u32>)>,
 }
 
+/// One connection of the session: `reopen`, the agent's token when it reopens a
+/// session lost with the network; `reached` set once the picture's format came.
+struct Attempt<'a> {
+    reopen: Option<&'a str>,
+    reached: &'a AtomicBool,
+}
+
 /// From the connection to its end: introductions, password, then the screen, the
 /// input and the control channel until one of them ends.
 async fn connected(
@@ -537,7 +698,9 @@ async fn connected(
     request: &Request,
     channels: &mut Channels,
     frames: FrameSink,
+    attempt: Attempt<'_>,
 ) -> Result<()> {
+    let Attempt { reopen, reached } = attempt;
     let Channels { input: input_rx, control: control_rx, commands: commands_rx } = channels;
     let (send, recv) = conn.open_bi().await?;
     let (mut ctrl_tx, mut ctrl_rx) = (FramedSend::new(send), FramedRecv::new(recv));
@@ -554,6 +717,14 @@ async fn connected(
             end_reason: true,
             // The computer's sound as datagrams, played by the app.
             audio: conn.max_datagram_size().is_some(),
+            // A token for reopening the session after a network loss (ResumeToken).
+            auto_reconnect: true,
+            // The agent still holding a session of this phone lost a moment ago says
+            // so ("@agent.previous_closing") instead of joining it as a guest.
+            waits_while_closing: true,
+            // A reopen after a loss: refused when the person at the PC ended that
+            // session meanwhile ("@agent.ended_at_computer").
+            reopen: reopen.is_some(),
             ..Default::default()
         })))
         .await?;
@@ -565,7 +736,7 @@ async fn connected(
         if password.is_empty() {
             return Err(Denied("@viewer.password_required".into()).into());
         }
-        let auth = Auth { password, ..Default::default() };
+        let auth = Auth { password, resume: reopen.unwrap_or_default().to_string(), ..Default::default() };
         ctrl_tx.send(&control(Msg::Auth(auth.clone()))).await?;
         let mut answer = ctrl_rx.recv().await?;
         if let Some(ControlMessage { msg: Some(Msg::CodeRequired(_)) }) = answer {
@@ -591,9 +762,14 @@ async fn connected(
             _ => bail!("no answer to the password"),
         }
     }
-    let Some(ControlMessage { msg: Some(Msg::VideoFormat(format)) }) = ctrl_rx.recv().await? else {
-        bail!("missing video format");
+    let format = loop {
+        match ctrl_rx.recv().await? {
+            Some(ControlMessage { msg: Some(Msg::VideoFormat(format)) }) => break format,
+            Some(ControlMessage { msg: Some(Msg::ResumeToken(r)) }) => keep_token(view, r),
+            _ => bail!("missing video format"),
+        }
     };
+    reached.store(true, Ordering::Relaxed);
     info!(
         agent = agent.device_name,
         os = agent.os,
@@ -710,6 +886,7 @@ async fn connected(
                     None => return anyhow::Ok(()),
                 },
                 msg = ctrl_rx.recv::<ControlMessage>() => match msg? {
+                    Some(ControlMessage { msg: Some(Msg::ResumeToken(r)) }) => keep_token(view, r),
                     Some(ControlMessage { msg: Some(msg) }) => agent_message(view, &numbers, &downloads, &mut uploads, msg),
                     Some(_) => {}
                     None => bail!("the control channel ended"),
@@ -735,6 +912,15 @@ async fn connected(
         "session numbers"
     );
     result
+}
+
+/// The agent's token for reopening this session after a loss (never logged).
+fn keep_token(view: &View, token: nuvira_proto::v1::ResumeToken) {
+    if token.token.is_empty() {
+        return;
+    }
+    info!(valid_s = token.valid_s, "reconnection token received");
+    *view.resume_token.lock().expect("token") = Some(token.token);
 }
 
 /// A command of the menu: the control message it makes, or its work started
@@ -779,6 +965,8 @@ fn command_message(
             downloads.insert(id, to.into());
             Some(Msg::FsRequest(FsRequest { id, op: Some(fs_request::Op::Download(FsDownload { path, offset: 0 })) }))
         }
+        // Taken by [`View::command`] itself.
+        Command::Away { .. } => None,
         Command::Upload { id, path, name } => {
             uploads.entry(name.clone()).or_default().push(id);
             tokio::spawn(transfer::upload(view.clone(), conn.clone(), id, path.into(), name));
@@ -949,6 +1137,50 @@ mod tests {
         assert_eq!(close_reason(&app(2, "timed out")), CONNECTION_LOST);
         assert_eq!(close_reason(&ConnectionError::TimedOut), CONNECTION_LOST);
         assert_eq!(close_reason(&ConnectionError::LocallyClosed), "");
+    }
+
+    #[test]
+    fn reopen_failures() {
+        // Worth another attempt: the network, the server, the agent still holding the lost session.
+        for reason in [CONNECTION_LOST, PREVIOUS_CLOSING, BUSY, "@server.unreachable", "@net.timeout", "some error"] {
+            assert!(reopen_retryable(reason), "{reason}");
+        }
+        // The agent's refusals end it: ended at the PC, too late for the token, a password no longer right.
+        for reason in ["@agent.ended_at_computer", "@agent.reconnect_expired", "@agent.wrong_password", "@agent.rejected"] {
+            assert!(!reopen_retryable(reason), "{reason}");
+            assert!(!reopen_retryable_answer(reason), "{reason}");
+        }
+        let json = serde_json::to_string(&ViewEvent::Reconnecting).unwrap();
+        assert_eq!(json, r#"{"type":"reconnecting"}"#);
+    }
+
+    #[test]
+    fn away_is_taken_by_the_view() {
+        let (view, mut channels) = View::new(Sink::none());
+        assert!(!*view.away.borrow());
+        view.command(r#"{"cmd":"away","on":true}"#);
+        assert!(*view.away.borrow());
+        assert!(view.back.lock().unwrap().is_none());
+        view.command(r#"{"cmd":"away","on":false}"#);
+        assert!(!*view.away.borrow());
+        assert!(view.back.lock().unwrap().is_some());
+        // Not a menu command for the agent.
+        assert!(channels.commands.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lost_wait_ends_after_two_minutes_in_front_only() {
+        let (view, _channels) = View::new(Sink::none());
+        let mut stop = view.stop.subscribe();
+        let since = Instant::now() - LOST_WAIT;
+        // Away: no limit here (the app keeps its own 5 minutes).
+        view.set_away(true);
+        assert!(wait_lost(&view, since, CONNECTION_LOST, &mut stop).await.unwrap());
+        // Back in front: 2 minutes again from the return.
+        view.set_away(false);
+        assert!(wait_lost(&view, since, CONNECTION_LOST, &mut stop).await.unwrap());
+        *view.back.lock().unwrap() = Some(Instant::now() - LOST_WAIT);
+        assert!(wait_lost(&view, since, CONNECTION_LOST, &mut stop).await.is_err());
     }
 
     #[test]
