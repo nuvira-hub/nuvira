@@ -106,7 +106,8 @@ object SessionOutcome {
 }
 
 class SessionActivity : ComponentActivity() {
-    private lateinit var session: ViewerSession
+    /** Internal for the automatic tests (src/androidTest), which look at it and send files through it. */
+    internal lateinit var session: ViewerSession
     private var remember = false
     private var password = ""
     private var closed = false
@@ -237,6 +238,15 @@ private fun SessionPage(session: ViewerSession, close: (String) -> Unit) {
             imeSeen = false
             controls.keyboard = false
         }
+    }
+
+    // Adapted to this phone: again when the screen turns (the view's size changes).
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    LaunchedEffect(configuration.screenWidthDp, configuration.screenHeightDp) {
+        if (!session.adapted) return@LaunchedEffect
+        delay(600)
+        val v = screen[0] ?: return@LaunchedEffect
+        if (session.adapted && v.width > 0 && v.height > 0) session.setResolution(v.width, v.height)
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -558,8 +568,16 @@ private fun Notices(session: ViewerSession, modifier: Modifier) {
             if (session.notice == notice) session.notice = null
         }
     }
+    // Under the files sheet they could not be seen: shown in it then.
+    if (session.filesOpen) return
+    NoticeList(session, modifier.safeDrawingPadding().padding(bottom = 16.dp, start = 24.dp, end = 24.dp))
+}
+
+@Composable
+private fun NoticeList(session: ViewerSession, modifier: Modifier) {
+    val notice = session.notice
     Column(
-        modifier.safeDrawingPadding().padding(bottom = 16.dp, start = 24.dp, end = 24.dp),
+        modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -591,8 +609,16 @@ private fun ClipboardDialog(session: ViewerSession, dismiss: () -> Unit) {
         val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
         mutableStateOf(clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty())
     }
+    // The keyboard opened for the text field goes with the dialog.
+    val activity = androidx.activity.compose.LocalActivity.current
+    val close = {
+        val window = activity?.window
+        if (window != null) androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+        dismiss()
+    }
     AlertDialog(
-        onDismissRequest = dismiss,
+        onDismissRequest = close,
         title = { Text(L10n.t("mobile.clipboard_send")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -601,18 +627,16 @@ private fun ClipboardDialog(session: ViewerSession, dismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(onClick = { session.sendClipboard(text, paste = true); dismiss() }, enabled = text.isNotEmpty()) {
-                Text(L10n.t("mobile.paste_on_pc"))
-            }
-        },
-        dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = dismiss) { Text(L10n.t("mobile.cancel")) }
-                TextButton(onClick = { session.sendClipboard(text, paste = false); dismiss() }, enabled = text.isNotEmpty()) {
+                TextButton(onClick = { session.sendClipboard(text, paste = false); close() }, enabled = text.isNotEmpty()) {
                     Text(L10n.t("mobile.copy_on_pc"))
+                }
+                TextButton(onClick = { session.sendClipboard(text, paste = true); close() }, enabled = text.isNotEmpty()) {
+                    Text(L10n.t("mobile.paste_on_pc"))
                 }
             }
         },
+        dismissButton = { TextButton(onClick = close) { Text(L10n.t("mobile.cancel")) } },
     )
 }
 
@@ -675,8 +699,9 @@ private fun FilesSheet(session: ViewerSession) {
             }
             Text(
                 L10n.t("mobile.files_hint"), color = Color.Gray, fontSize = 12.sp,
-                modifier = Modifier.padding(top = 10.dp, bottom = 16.dp),
+                modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),
             )
+            NoticeList(session, Modifier.fillMaxWidth().padding(bottom = 16.dp))
         }
     }
 }

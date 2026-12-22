@@ -369,18 +369,21 @@ class ViewerSession(val target: String) : ViewListener {
                 }
             }
             "restarting" -> {
+                Log.i(TAG, "restarting: waiting for the computer")
                 phase = Phase.Restarting
                 audio.stop()
             }
             "resolution" -> {
                 adapted = event.optBoolean("adapted")
                 val error = event.optString("error")
+                Log.i(TAG, "resolution ${event.optInt("width")}x${event.optInt("height")} adapted=$adapted error=$error")
                 if (error.isNotEmpty()) notice = L10n.reason(error)
             }
             "privacy" -> {
                 privacy = event.optBoolean("on")
                 val error = event.optString("error")
                 val warning = event.optString("warning")
+                Log.i(TAG, "privacy mode on=$privacy error=$error warning=$warning")
                 notice = when {
                     error.isNotEmpty() -> L10n.t("viewer.privacy_failed", "reason" to L10n.reason(error))
                     privacy && warning.isNotEmpty() -> L10n.t("viewer.privacy_on_limited", "reason" to L10n.reason(warning))
@@ -405,6 +408,7 @@ class ViewerSession(val target: String) : ViewListener {
                 val t = transfers.firstOrNull { it.id == event.optInt("id") } ?: return
                 transfers.remove(t)
                 val message = event.optString("message")
+                Log.i(TAG, "transfer ${t.id} ${if (t.upload) "to" else "from"} the computer: ${t.name} ok=${event.optBoolean("ok")} $message")
                 when {
                     !event.optBoolean("ok") ->
                         notice = L10n.t("viewer.file_failed", "name" to t.name, "reason" to L10n.reason(message))
