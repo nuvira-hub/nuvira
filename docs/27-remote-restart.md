@@ -94,6 +94,25 @@ GNOME with unsaved work, 2026-12-22, VM Debian 13 GNOME 48 Wayland (user service
 - A root block inhibitor (`systemd-inhibit --what=shutdown --mode=block`, standing for an update): `@agent.restart_blocked`, the log names it, nothing restarted.
 - The rule taken away, Text Editor unsaved: `systemctl reboot -i` refused ("Interactive authentication required"), `@agent.restart_answer_on_screen`, the session stayed and showed GNOME's restart dialog with Text Editor listed; nobody answered and GNOME restarted 60 s later.
 
-Ubuntu 26.04 (gnome-session 50, systemd 259) takes the same `block` inhibitor (`CanReboot` = `challenge`, `reboot-ignore-inhibit` `auth_admin_keep`), checked without restarting. Not tried: the copy of the rule by `nuvira service system` (installation without the packages), Fedora and Arch packages.
+Ubuntu 26.04 (gnome-session 50, systemd 259) takes the same `block` inhibitor (`CanReboot` = `challenge`, `reboot-ignore-inhibit` `auth_admin_keep`), checked without restarting.
+
+The other distributions, 2026-12-22, the CI's `.deb` and `.rpm` of this branch (workflow run on the branch), the same headless viewer through the NAS server, permanent password; times from the agent's log ("restart asked"), the VM's boot time and the viewer's first frame again:
+
+| Computer | No inhibitor | Text editor with unsaved text | Root `block` inhibitor |
+|---|---|---|---|
+| Fedora 44 GNOME 50 Wayland, systemd 259, polkit 127, SELinux enforcing (managed installation, `.rpm`) | booted after about 25 s, back after 62 s | gnome-session's "user session inhibited" passed over: booted after 9 s, back after 45 s | `@agent.restart_blocked`, the log names it |
+| Ubuntu 26.04 GNOME 50 Wayland, systemd 259 (person's own installation, `.deb`) | back after 37 s | GNOME Text Editor: passed over, back after 39 s | `@agent.restart_blocked` |
+| Kubuntu 26.04 Plasma Wayland, systemd 259 (managed installation, `.deb`) | back after 57 s | Kate holds no inhibitor (KDE takes none): plain reboot, back after 36 s | `@agent.restart_blocked` |
+| Mint 22.3 Cinnamon X11, systemd 255, polkit 124 (person's own installation + `nuvira service system`, `.deb`) | back after 52 s | xed holds no inhibitor (cinnamon-session takes none): back after 31 s; a block inhibitor of the person's own (`systemd-inhibit` as that user) passed over, back after 22 s | `@agent.restart_blocked` |
+
+On Kubuntu, after each boot the agent started before the desktop's variables were there ("$DISPLAY not set") and the first session attempt failed; the next one, a few seconds later, worked: the viewer came back by itself every time.
+
+The rule's other paths:
+- Fedora: the packaged rule is labelled `usr_t` by rpm; taken away by hand, `nuvira service deploy` wrote the copy in `/etc/polkit-1/rules.d/` (`etc_t`, no SELinux denial), the forced restart with Text Editor unsaved went through (back after 55 s), and `nuvira service deploy --remove` deleted it. With the packaged rule back, a copy left in `/etc` was deleted by the next `deploy`. Without any rule: `@agent.restart_answer_on_screen`, GNOME 50's dialog listed Text Editor with its 60 s countdown and restarted by itself 64 s later.
+- Mint: the same with `nuvira service system` (how that VM is installed): the copy in `/etc`, the forced restart through it (back after 19 s), removed by `nuvira service system --remove`; with the packaged rule present the copy is not made (and an old one is deleted).
+- Mint, with no rule at all and the person's own block inhibitor: `systemctl reboot -i` went through anyway. logind of systemd 255 (Mint 22.3, Ubuntu 24.04) does not count the caller's own inhibitors; the newer one (257 on Debian 13, 259 on Ubuntu 26.04 and Fedora 44, the one with `block-weak`) asks polkit for `reboot-ignore-inhibit` even for the inhibitor's owner, which is why those need the rule.
+- Arch: the AUR package (`tools/aur-package.sh`, built with `makepkg` in an `archlinux` container from this branch's `.deb`) contains the rule in `/usr/share/polkit-1/rules.d/` and installs with `pacman -U` without warnings (that folder is `755 root root` in current Arch's polkit). Not tried on a real Arch desktop (no Arch VM).
+
+Not tried: the real desktop viewer (headless client only), an Arch desktop.
 
 Not tested yet: the refusal on a distribution with systemd's default policy, a refusal `@agent.restarting` (the computers went down before the first attempt).
