@@ -266,7 +266,9 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
      * alone was not felt on the owner's realme (Android 16, touch vibration on,
      * 2026-12-22), nor the predefined heavy click: its motor has no effects, so that
      * became a ~40 ms pulse (seen in dumpsys vibrator_manager). The heavy click where the
-     * phone has it, else a 250 ms pulse; the view's feedback with no vibrator service.
+     * The feel adapts to the phone's motor, best first: click primitive (high-end),
+     * predefined heavy click, a short full-strength pulse where the strength can be set,
+     * else a 250 ms pulse; the view's feedback with no vibrator service.
      */
     private fun felt() {
         val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= 31) {
@@ -275,18 +277,30 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
             @Suppress("DEPRECATION")
             context.getSystemService(Vibrator::class.java)
         }
-        if (vibrator == null || !vibrator.hasVibrator()) {
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        } else if (Build.VERSION.SDK_INT >= 30 &&
-            vibrator.areAllEffectsSupported(VibrationEffect.EFFECT_HEAVY_CLICK) == Vibrator.VIBRATION_EFFECT_SUPPORT_YES
-        ) {
-            vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
-        } else {
+        when {
+            vibrator == null || !vibrator.hasVibrator() ->
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            // High-end motors (Pixel, Galaxy S...): a strong, short click, as on the iPhone.
+            Build.VERSION.SDK_INT >= 30 &&
+                vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK) ->
+                vibrator.vibrate(
+                    VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1f)
+                        .compose(),
+                )
+            Build.VERSION.SDK_INT >= 30 &&
+                vibrator.areAllEffectsSupported(VibrationEffect.EFFECT_HEAVY_CLICK) ==
+                Vibrator.VIBRATION_EFFECT_SUPPORT_YES ->
+                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
+            // Mid-range: no effects, but the strength can be set: short at full strength.
+            vibrator.hasAmplitudeControl() ->
+                vibrator.vibrate(VibrationEffect.createOneShot(HOLD_STRONG_MS, 255))
             // A plain motor (the realme: no effects, no amplitude control): the heavy click
             // falls back to a ~40 ms pulse the owner did not feel; 250 ms felt closest to the
             // iPhone's heavy tap (owner, 2026-12-22, 120/250/500 ms played on the realme).
-            vibrator.vibrate(VibrationEffect.createOneShot(HOLD_BUZZ_MS, VibrationEffect.DEFAULT_AMPLITUDE))
+            else -> vibrator.vibrate(VibrationEffect.createOneShot(HOLD_BUZZ_MS, VibrationEffect.DEFAULT_AMPLITUDE))
         }
+    }
     }
 
     /** Touch and hold, then move: the left button goes down where the finger touched. */
@@ -313,6 +327,9 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
 
         /** The hold's buzz on a phone without predefined effects. */
         const val HOLD_BUZZ_MS = 250L
+
+        /** The hold's buzz where the strength can be set (full strength). */
+        const val HOLD_STRONG_MS = 60L
         /** Two-finger tap: the second finger within this of the first... */
         const val SECOND_FINGER_MS = 400L
         /** ...and lifted within this of touching down. */
