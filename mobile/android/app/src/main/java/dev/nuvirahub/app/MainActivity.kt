@@ -345,14 +345,17 @@ private fun ConnectTab(app: AppState) {
     }
 }
 
-/** Required by the licence's additional terms (ADDITIONAL-TERMS.md): one line, the link inside. */
+/**
+ * Required by the licence's additional terms (ADDITIONAL-TERMS.md). "Source code" on a line of its
+ * own: on phones the one line wrapped in the middle of the link (owner, 2026-12-22).
+ */
 @Composable
 fun Credits(version: String? = null) {
     val link = MaterialTheme.colorScheme.primary
     val text = buildAnnotatedString {
         // Settings only: the app's version and build, centred just above the credits.
         if (version != null) append(L10n.t("mobile.version", "v" to version) + "\n")
-        append("NuviraHub © 2026 Alessandro Blason · AGPL-3.0 · ")
+        append("NuviraHub © 2026 Alessandro Blason · AGPL-3.0\n")
         withLink(LinkAnnotation.Url(Nuvira.SOURCE_URL, TextLinkStyles(SpanStyle(color = link)))) { append("Source code") }
     }
     Text(
