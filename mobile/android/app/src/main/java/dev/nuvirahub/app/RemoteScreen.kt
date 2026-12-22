@@ -23,7 +23,11 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.os.Build
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.text.InputType
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -254,7 +258,27 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
         // does not stop the first finger's hold (cancelled only by a pinch or the wheel).
         if (mode != Mode.One && mode != Mode.Two) return@Runnable
         mode = Mode.Held
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        felt()
+    }
+
+    /**
+     * The hold is felt, as on the iPhone (a heavy tap). performHapticFeedback(LONG_PRESS)
+     * alone was not felt on the owner's realme (Android 16, touch vibration on,
+     * 2026-12-22): some makers map it to nothing for apps. A predefined heavy click
+     * from the vibrator is felt everywhere it exists; the view's feedback is the fallback.
+     */
+    private fun felt() {
+        val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= 31) {
+            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Vibrator::class.java)
+        }
+        if (Build.VERSION.SDK_INT >= 29 && vibrator?.hasVibrator() == true) {
+            vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
+        } else {
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
     }
 
     /** Touch and hold, then move: the left button goes down where the finger touched. */
