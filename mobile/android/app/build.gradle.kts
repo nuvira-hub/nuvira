@@ -22,7 +22,7 @@ android {
         targetSdk = 36
         // The CI gives its run number; local builds are 1.
         versionCode = providers.environmentVariable("NUVIRA_BUILD_NUMBER").orElse("1").get().toInt()
-        versionName = "0.1.5"
+        versionName = "0.1.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Only the ABIs the Rust core is built for (rustAbis below): without this the
         // AndroidX native libraries would bring armeabi-v7a/x86 folders, and Play would
