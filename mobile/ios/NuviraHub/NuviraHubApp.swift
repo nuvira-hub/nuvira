@@ -351,10 +351,20 @@ struct SettingsView: View {
                         Text(L10n.t("mobile.force_relay_hint"))
                     }
                 }
-                // Version and build, as other remote-control apps show in their settings.
+                // Version and build, as other remote-control apps show in their settings:
+                // centred at the bottom, just above the credits (as on Android).
                 Section {
-                    Text(L10n.t("mobile.version", ["v": Self.version]))
-                        .foregroundStyle(.secondary)
+                } footer: {
+                    VStack(spacing: 4) {
+                        Text(L10n.t("mobile.version", ["v": Self.version]))
+                        HStack(spacing: 4) {
+                            Text("NuviraHub © 2026 Alessandro Blason · AGPL-3.0 ·")
+                            Link("Source code", destination: Nuvira.sourceURL)
+                        }
+                    }
+                    .font(.caption2)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
                 }
             }
             .navigationTitle(L10n.t("mobile.settings"))
