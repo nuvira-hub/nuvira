@@ -61,6 +61,12 @@ object Native {
     /** Registers only to learn the ID; blocks up to about 40 s: never on the main thread. */
     @JvmStatic @Throws(NuviraException::class) external fun register(server: String, deviceName: String): String
 
+    /** Whether the text is written as a server address (empty: the public server). */
+    @JvmStatic external fun serverValid(server: String): Boolean
+
+    /** Whether the server answers: null, or why not (a message key); up to about 7 s, never on the main thread. */
+    @JvmStatic external fun checkServer(server: String): String?
+
     /** 0 when the share cannot start. */
     @JvmStatic external fun shareStart(server: String, deviceName: String, password: String, listener: ShareListener): Long
 

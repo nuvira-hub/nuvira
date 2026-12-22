@@ -1290,5 +1290,20 @@
   "mobile.restart_now": "Riavvia",
   "mobile.restart_waiting": "{agent} si sta riavviando: la sessione si ricollegherà da sola…",
   "mobile.restart_not_back": "il PC non è tornato entro 10 minuti dal riavvio",
-  "mobile.files_app_folder": "NuviraHub (app File)"
+  "mobile.files_app_folder": "NuviraHub (app File)",
+
+  "net.dns": "Server non trovato: controlla l'indirizzo del server nelle Impostazioni e che il telefono sia connesso a Internet.",
+  "net.offline": "Nessuna rete: controlla che il telefono sia connesso al Wi-Fi o ai dati mobili.",
+  "net.refused": "Il server ha rifiutato la connessione: controlla indirizzo e porta nelle Impostazioni e che il server sia acceso.",
+  "net.unreachable": "Il server non è raggiungibile: controlla l'indirizzo del server nelle Impostazioni e la connessione del telefono.",
+  "net.timeout": "Il server non risponde: controlla l'indirizzo del server nelle Impostazioni e la connessione del telefono, poi riprova.",
+  "net.tls": "L'identità del server non è quella che l'app conosce (certificato di sicurezza): se il server è stato reinstallato, chiedi al suo amministratore.",
+  "net.lost": "La connessione con il server si è interrotta: riprova.",
+  "net.server_error": "Il server ha risposto con un errore: riprova; se succede ancora, chiedi all'amministratore del server.",
+  "net.failed": "Impossibile collegarsi al server: controlla l'indirizzo del server nelle Impostazioni.",
+  "mobile.server_invalid": "Non è un indirizzo di server: scrivi un nome come server.esempio.it o un indirizzo IP, con :porta dopo se serve.",
+  "mobile.server_checking": "Controllo del server…",
+  "mobile.server_check_failed": "Il server non ha risposto alla verifica. Puoi salvarlo comunque o modificarlo.",
+  "mobile.server_save_anyway": "Salva comunque",
+  "mobile.server_edit": "Modifica"
 }

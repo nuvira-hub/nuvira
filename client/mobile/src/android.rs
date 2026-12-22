@@ -450,6 +450,34 @@ pub extern "system" fn Java_dev_nuvirahub_app_Native_register(
     }
 }
 
+/// Whether `server` is written as a server address (`nuvira_mobile_server_valid`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_nuvirahub_app_Native_serverValid(
+    mut env: JNIEnv,
+    _: JClass,
+    server: JString,
+) -> jboolean {
+    let server = string(&mut env, &server);
+    // SAFETY: a string made above.
+    jboolean::from(unsafe { crate::nuvira_mobile_server_valid(server.as_ptr()) })
+}
+
+/// Whether `server` answers (`nuvira_mobile_check_server`): null, or the reason as
+/// a message key. Blocks up to about 7 s.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_nuvirahub_app_Native_checkServer(
+    mut env: JNIEnv,
+    _: JClass,
+    server: JString,
+) -> jstring {
+    let server = string(&mut env, &server);
+    // SAFETY: a string made above.
+    match take(unsafe { crate::nuvira_mobile_check_server(server.as_ptr()) }) {
+        Some(reason) => java_string(&mut env, &reason),
+        None => std::ptr::null_mut(),
+    }
+}
+
 /// A share as Kotlin holds it (a `long`).
 struct AndroidShare {
     share: Arc<Share>,

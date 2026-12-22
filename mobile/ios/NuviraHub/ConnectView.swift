@@ -148,6 +148,7 @@ struct ConnectView: View {
             .navigationTitle(L10n.t("mobile.tab_connect"))
             .toolbar {
                 Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    .accessibilityIdentifier("settings")
                     .accessibilityLabel(L10n.t("mobile.settings"))
             }
             .sheet(isPresented: $showSettings) {

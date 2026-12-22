@@ -42,6 +42,8 @@ pub const KEY_FILE: &str = "viewer.key";
 
 /// A connection lost (not ended by either side): the message key for the app.
 pub const CONNECTION_LOST: &str = "@mobile.connection_lost";
+/// A session that could not start, for a reason that is none of the known ones.
+const SESSION_ERROR: &str = "@err.session_error";
 
 /// How often the statistics go to the app.
 const STATS_EVERY: Duration = Duration::from_secs(2);
@@ -299,7 +301,7 @@ pub async fn run(view: Arc<View>, request: Request, channels: Channels, frames: 
             Some(Denied(reason)) => reason.clone(),
             None => {
                 warn!("session: {e:#}");
-                format!("{e:#}")
+                crate::server::reason(&e, SESSION_ERROR)
             }
         },
     };
@@ -396,7 +398,12 @@ async fn session(
             Err(_) => {
                 close(&conn).await;
                 match ended {
-                    Err(e) => format!("{e:#}"),
+                    // Lost while it ran: the network, not the server's address.
+                    Err(e) => {
+                        info!("session: {e:#}");
+                        let reason = crate::server::reason(&e, CONNECTION_LOST);
+                        if reason.starts_with("@net.") { CONNECTION_LOST.to_string() } else { reason }
+                    }
                     Ok(()) => String::new(),
                 }
             }
@@ -497,7 +504,8 @@ async fn open(request: &Request) -> Result<(nuvira_transport::Connection, bool)>
             nuvira_transport::ServerTransport::WebSocket(_) => None,
         },
     };
-    let (conn, path) = p2p::viewer_connect(&identity, &route).await?;
+    // The server did its part: from here on it is the way to the computer.
+    let (conn, path) = p2p::viewer_connect(&identity, &route).await.context("@server.unreachable")?;
     info!(?path, remote = %p2p::canonical(conn.remote_address()), "path");
     Ok((conn, path == p2p::Path::Direct))
 }

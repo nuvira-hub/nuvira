@@ -1290,5 +1290,20 @@
   "mobile.restart_now": "Reiniciar",
   "mobile.restart_waiting": "{agent} se está reiniciando: la sesión se volverá a conectar sola…",
   "mobile.restart_not_back": "el PC no volvió en los 10 minutos siguientes al reinicio",
-  "mobile.files_app_folder": "NuviraHub (app Archivos)"
+  "mobile.files_app_folder": "NuviraHub (app Archivos)",
+
+  "net.dns": "Servidor no encontrado: comprueba la dirección del servidor en Ajustes y que el teléfono tenga conexión a Internet.",
+  "net.offline": "Sin red: comprueba que el teléfono esté conectado al Wi-Fi o a los datos móviles.",
+  "net.refused": "El servidor rechazó la conexión: comprueba la dirección y el puerto en Ajustes y que el servidor esté en marcha.",
+  "net.unreachable": "No se puede llegar al servidor: comprueba la dirección del servidor en Ajustes y la conexión del teléfono.",
+  "net.timeout": "El servidor no responde: comprueba la dirección del servidor en Ajustes y la conexión del teléfono, y vuelve a intentarlo.",
+  "net.tls": "La identidad del servidor no es la que conoce la app (certificado de seguridad): si el servidor se ha reinstalado, pregunta a su administrador.",
+  "net.lost": "Se perdió la conexión con el servidor: vuelve a intentarlo.",
+  "net.server_error": "El servidor respondió con un error: vuelve a intentarlo; si vuelve a pasar, pregunta al administrador del servidor.",
+  "net.failed": "No se pudo conectar con el servidor: comprueba la dirección del servidor en Ajustes.",
+  "mobile.server_invalid": "No es una dirección de servidor: escribe un nombre como servidor.ejemplo.es o una dirección IP, con :puerto detrás si hace falta.",
+  "mobile.server_checking": "Comprobando el servidor…",
+  "mobile.server_check_failed": "El servidor no respondió a la comprobación. Puedes guardarlo de todos modos o cambiarlo.",
+  "mobile.server_save_anyway": "Guardar de todos modos",
+  "mobile.server_edit": "Cambiar"
 }

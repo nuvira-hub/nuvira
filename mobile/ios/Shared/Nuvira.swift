@@ -68,6 +68,16 @@ enum Nuvira {
     }
 }
 
+extension Nuvira {
+    /// Whether the text is written as a server address (empty: the public server).
+    static func serverValid(_ server: String) -> Bool { nuvira_mobile_server_valid(server) }
+
+    /// Whether the server answers, off the main thread: nil, or why not (a message key).
+    static func checkServer(_ server: String) async -> String? {
+        await Task.detached(priority: .userInitiated) { take(nuvira_mobile_check_server(server)) }.value
+    }
+}
+
 struct NuviraError: LocalizedError {
     let message: String
     var errorDescription: String? { message }

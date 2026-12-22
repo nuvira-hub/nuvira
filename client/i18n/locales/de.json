@@ -1290,5 +1290,20 @@
   "mobile.restart_now": "Neu starten",
   "mobile.restart_waiting": "{agent} startet neu: die Sitzung verbindet sich von selbst wieder…",
   "mobile.restart_not_back": "der PC ist innerhalb von 10 Minuten nach dem Neustart nicht zurückgekommen",
-  "mobile.files_app_folder": "NuviraHub (App Dateien)"
+  "mobile.files_app_folder": "NuviraHub (App Dateien)",
+
+  "net.dns": "Server nicht gefunden: Prüf die Serveradresse in den Einstellungen und ob das Telefon online ist.",
+  "net.offline": "Kein Netzwerk: Prüf, ob das Telefon mit WLAN oder mobilen Daten verbunden ist.",
+  "net.refused": "Der Server hat die Verbindung abgelehnt: Prüf Adresse und Port in den Einstellungen und ob der Server läuft.",
+  "net.unreachable": "Der Server ist nicht erreichbar: Prüf die Serveradresse in den Einstellungen und die Verbindung des Telefons.",
+  "net.timeout": "Der Server antwortet nicht: Prüf die Serveradresse in den Einstellungen und die Verbindung des Telefons und versuch es dann erneut.",
+  "net.tls": "Die Identität des Servers ist nicht die, die diese App kennt (Sicherheitszertifikat): Wenn der Server neu installiert wurde, frag seinen Administrator.",
+  "net.lost": "Die Verbindung zum Server wurde unterbrochen: Versuch es erneut.",
+  "net.server_error": "Der Server hat mit einem Fehler geantwortet: Versuch es erneut; wenn es wieder passiert, frag den Administrator des Servers.",
+  "net.failed": "Keine Verbindung zum Server: Prüf die Serveradresse in den Einstellungen.",
+  "mobile.server_invalid": "Keine Serveradresse: Schreib einen Namen wie server.beispiel.de oder eine IP-Adresse, bei Bedarf mit :Port dahinter.",
+  "mobile.server_checking": "Server wird geprüft…",
+  "mobile.server_check_failed": "Der Server hat auf die Prüfung nicht geantwortet. Du kannst ihn trotzdem speichern oder ändern.",
+  "mobile.server_save_anyway": "Trotzdem speichern",
+  "mobile.server_edit": "Ändern"
 }

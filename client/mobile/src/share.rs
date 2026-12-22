@@ -194,7 +194,7 @@ async fn serve(share: &Arc<Share>, server_name: &str) {
     loop {
         if let Err(e) = signal_loop(share, &server_name, &identity).await {
             warn!("connection with nuvira-server lost: {e:#}; retrying in {} s", RETRY.as_secs());
-            share.emit(Event::Offline { reason: format!("{e:#}") });
+            share.emit(Event::Offline { reason: crate::server::reason(&e, crate::server::FAILED) });
         }
         tokio::time::sleep(RETRY).await;
     }
