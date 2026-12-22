@@ -375,7 +375,7 @@ private fun Toolbar(session: ViewerSession, controls: ScreenControls) {
     if (showHelp) GesturesPanel(controls.pointerMode) { showHelp = false }
 }
 
-private const val GESTURES_HIDDEN = "gestures_hidden"
+internal const val GESTURES_HIDDEN = "gestures_hidden"
 
 /** Gesture and what it does on the computer, for the mode in use. */
 private fun gestureLines(pointerMode: Boolean): List<Pair<String, String>> = buildList {
@@ -394,7 +394,7 @@ private fun gestureLines(pointerMode: Boolean): List<Pair<String, String>> = bui
  * outside closes it and reaches nothing on the computer. Same lines as the iPhone app.
  */
 @Composable
-private fun GesturesPanel(pointerMode: Boolean, close: () -> Unit) {
+internal fun GesturesPanel(pointerMode: Boolean, close: () -> Unit) {
     var hide by remember { mutableStateOf(Nuvira.prefs.getBoolean(GESTURES_HIDDEN, false)) }
     val done = {
         Nuvira.prefs.edit().putBoolean(GESTURES_HIDDEN, hide).apply()

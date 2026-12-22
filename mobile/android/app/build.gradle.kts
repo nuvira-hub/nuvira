@@ -23,6 +23,7 @@ android {
         // The CI gives its run number; local builds are 1.
         versionCode = providers.environmentVariable("NUVIRA_BUILD_NUMBER").orElse("1").get().toInt()
         versionName = "0.1.3"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Only the ABIs the Rust core is built for (rustAbis below): without this the
         // AndroidX native libraries would bring armeabi-v7a/x86 folders, and Play would
         // offer the app to phones where libnuvira_mobile.so is missing.
@@ -41,6 +42,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // A debug build next to the store app on a phone (tests on the owner's phone):
+            // -PnuviraIdSuffix=.gesturetest
+            providers.gradleProperty("nuviraIdSuffix").orNull?.let { applicationIdSuffix = it }
+        }
         release {
             signingConfig = signingConfigs.findByName("upload")
             isMinifyEnabled = true
@@ -144,4 +150,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
     implementation("androidx.browser:browser:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    // The gesture tests (src/androidTest): on the emulator or a phone, connectedDebugAndroidTest.
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }
