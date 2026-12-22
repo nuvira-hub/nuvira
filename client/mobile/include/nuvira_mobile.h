@@ -36,6 +36,15 @@ char *nuvira_mobile_cached_id(void);
 // *error set when error is not NULL.
 char *nuvira_mobile_register(const char *server, const char *device_name, char **error);
 
+// Whether server is written as a server address (empty: the public one): a host
+// name, an IPv4 or IPv6 address ([...] before a port), an optional :port.
+bool nuvira_mobile_server_valid(const char *server);
+
+// Whether server (empty: the public one) answers, without registering anything.
+// Blocks up to about 7 s: never on the main thread. NULL when it answers, else the
+// reason as a message key ("@net.dns", "@net.refused", ...).
+char *nuvira_mobile_check_server(const char *server);
+
 void nuvira_string_free(char *s);
 
 // A request to the address book of a NuviraHub Pro server, as JSON: {"server",

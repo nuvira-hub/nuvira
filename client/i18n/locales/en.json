@@ -1290,5 +1290,20 @@
   "mobile.restart_now": "Restart",
   "mobile.restart_waiting": "{agent} is restarting: the session will connect again by itself…",
   "mobile.restart_not_back": "the PC did not come back within 10 minutes of the restart",
-  "mobile.files_app_folder": "NuviraHub (Files app)"
+  "mobile.files_app_folder": "NuviraHub (Files app)",
+
+  "net.dns": "Server not found: check the server address in Settings and that the phone is online.",
+  "net.offline": "No network: check that the phone is connected to Wi-Fi or mobile data.",
+  "net.refused": "The server refused the connection: check the address and port in Settings and that the server is running.",
+  "net.unreachable": "The server cannot be reached: check the server address in Settings and the phone's connection.",
+  "net.timeout": "The server does not answer: check the server address in Settings and the phone's connection, then try again.",
+  "net.tls": "The server's identity is not the one this app knows (security certificate): if the server was reinstalled, ask its administrator.",
+  "net.lost": "The connection with the server was lost: try again.",
+  "net.server_error": "The server answered with an error: try again; if it happens again, ask the server's administrator.",
+  "net.failed": "Could not connect to the server: check the server address in Settings.",
+  "mobile.server_invalid": "Not a server address: write a name like server.example.com or an IP address, with :port after it if needed.",
+  "mobile.server_checking": "Checking the server…",
+  "mobile.server_check_failed": "The server did not answer the check. You can save it anyway or change it.",
+  "mobile.server_save_anyway": "Save anyway",
+  "mobile.server_edit": "Change"
 }

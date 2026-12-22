@@ -21,6 +21,7 @@ mod android;
 pub mod annexb;
 pub mod book;
 pub mod events;
+pub mod server;
 pub mod session;
 pub mod share;
 pub mod sound;
@@ -148,10 +149,33 @@ pub unsafe extern "C" fn nuvira_mobile_register(
             tracing::warn!("registration: {e:#}");
             if !error.is_null() {
                 // SAFETY: the caller gave a pointer to write to.
-                unsafe { *error = owned(format!("{e:#}")) };
+                unsafe { *error = owned(server::reason(&e, server::FAILED)) };
             }
             std::ptr::null_mut()
         }
+    }
+}
+
+/// Whether `server` is written as a server address (empty: the public server):
+/// a host name, an IPv4 or IPv6 address, an optional port. Says nothing about
+/// whether it exists: [`nuvira_mobile_check_server`] does.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_mobile_server_valid(server: *const c_char) -> bool {
+    // SAFETY: string from the caller.
+    server::valid_address(&unsafe { text(server) })
+}
+
+/// Whether `server` (empty: the public server) answers, without registering
+/// anything on it. Blocks up to about 7 s: call it off the main thread. NULL when
+/// it answers, otherwise the reason (a message key, "@net.dns"...); free it with
+/// [`nuvira_string_free`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_mobile_check_server(server: *const c_char) -> *mut c_char {
+    // SAFETY: string from the caller.
+    let server = unsafe { text(server) };
+    match runtime().block_on(server::probe(&server)) {
+        Ok(()) => std::ptr::null_mut(),
+        Err(reason) => owned(reason),
     }
 }
 
@@ -181,8 +205,8 @@ pub unsafe extern "C" fn nuvira_book_request(request: *const c_char, error: *mut
     match result {
         Ok(answer) => owned(answer),
         Err(e) => {
-            let text = format!("{e:#}");
-            tracing::debug!("address book request: {text}");
+            let text = server::reason(&e, server::SERVER_ERROR);
+            tracing::debug!("address book request: {e:#} ({text})");
             if !error.is_null() {
                 // SAFETY: the caller gave a pointer to write to.
                 unsafe { *error = owned(text) };

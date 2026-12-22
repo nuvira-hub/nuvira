@@ -239,7 +239,16 @@ pub async fn answer(request: Request) -> Result<Value> {
     }
 }
 
+/// The connection to the server; when it fails, the reason as a message key
+/// (`@net.*`): the server's own errors come later, from the requests.
 async fn open(server_name: &str, device_name: &str) -> Result<ApiClient> {
+    connect(server_name, device_name).await.map_err(|e| {
+        warn!("address book: connecting to {server_name}: {e:#}");
+        anyhow!(crate::server::reason(&e, crate::server::FAILED))
+    })
+}
+
+async fn connect(server_name: &str, device_name: &str) -> Result<ApiClient> {
     let server = crate::share::resolve(server_name).await?;
     let path = nuvira_transport::identity::data_dir().join(KEY_FILE);
     let identity = tokio::task::spawn_blocking(move || Identity::load_or_create(&path)).await??;
