@@ -10,7 +10,8 @@
 #     -derivedDataPath "$MAC_DD" CODE_SIGNING_ALLOWED=NO build-for-testing
 #
 # Environment:
-#   MAC, MAC_KEY   ssh destination of the Mac (user@host) and its key (optional)
+#   MAC, MAC_KEY   ssh destination of the Mac (user@host) and its key (optional);
+#                  MAC_SSH more ssh options
 #   MAC_SRC        the checkout on the Mac; MAC_DD the derived data folder used above
 #   SIM            the simulator's UDID
 #   PC, PC_KEY     ssh destination of the computer and its key
@@ -24,7 +25,8 @@ MAC_SRC=${MAC_SRC:?MAC_SRC}; MAC_DD=${MAC_DD:?MAC_DD}
 TARGET=${TARGET:?TARGET}; PASSWORD=${PASSWORD:?PASSWORD}; SERVER=${SERVER:?SERVER}
 HOME_NAME=${HOME_NAME:-$(ssh -o BatchMode=yes ${PC_KEY:+-i "$PC_KEY"} "$PC" whoami)}
 
-mac() { ssh -o BatchMode=yes ${MAC_KEY:+-i "$MAC_KEY"} "$MAC" "$@"; }
+# MAC_SSH: more ssh options for the Mac (its own known_hosts file, for one).
+mac() { ssh -o BatchMode=yes ${MAC_KEY:+-i "$MAC_KEY"} ${MAC_SSH:-} "$MAC" "$@"; }
 pc() { ssh -o BatchMode=yes ${PC_KEY:+-i "$PC_KEY"} "$PC" "$@"; }
 PCENV='export XDG_RUNTIME_DIR=/run/user/$(id -u); W=$(ls $XDG_RUNTIME_DIR 2>/dev/null | grep -m1 "^wayland-[0-9]*$"); [ -n "$W" ] && export WAYLAND_DISPLAY=$W; export DISPLAY=${DISPLAY:-:0};'
 pc_copy() { printf %s "$1" | pc "$PCENV"' if [ -n "${WAYLAND_DISPLAY:-}" ]; then wl-copy >/dev/null 2>&1; else xclip -selection clipboard; fi'; }
@@ -51,8 +53,8 @@ run() { # test, VAR=value...
     out=$(mac "cd $MAC_SRC/mobile/ios && env $vars xcodebuild -project NuviraHub.xcodeproj -scheme NuviraHub \
         -destination 'platform=iOS Simulator,id=$SIM' -derivedDataPath $MAC_DD CODE_SIGNING_ALLOWED=NO \
         test-without-building -only-testing:NuviraHubUITests/SessionMenuUITests/$t 2>&1")
-    if grep -q "Test Case .*$t\] skipped" <<<"$out"; then return 2; fi
-    if grep -q "Test Case .*$t\] passed" <<<"$out"; then return 0; fi
+    if grep -q "Test Case .*$t\]' skipped" <<<"$out"; then return 2; fi
+    if grep -q "Test Case .*$t\]' passed" <<<"$out"; then return 0; fi
     grep -E "error: .*$t" <<<"$out" | head -2 >&2
     return 1
 }
