@@ -399,6 +399,13 @@ private fun SettingsDialog(onDone: () -> Unit) {
                     }
                     Text(L10n.t("mobile.force_relay_hint"), style = MaterialTheme.typography.bodySmall)
                 }
+                // Version and build, as other remote-control apps show in their settings.
+                Text(
+                    L10n.t("mobile.version", "v" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
                 Credits()
             }
         },
