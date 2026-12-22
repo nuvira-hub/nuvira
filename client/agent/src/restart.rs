@@ -162,9 +162,10 @@ pub fn restart() -> Result<()> {
 /// person at the computer. Inhibitors of the system or of other people (an update
 /// being installed, for example) are never passed over: the restart is refused.
 /// Without the rule (installed without the packages), GNOME is asked to restart
-/// instead: its dialog then shows the apps with unsaved work, with "Restart
-/// Anyway", and the technician, told so, answers it in the session, which stays
-/// open (the agent then ends as at any restart, and the viewer connects again).
+/// instead: its dialog shows the apps with unsaved work and restarts by itself
+/// after 60 s (GNOME 48), or at once with its Restart button. The technician,
+/// told so, sees it in the session, which stays open (the agent then ends as at
+/// any restart, and the viewer connects again).
 #[cfg(target_os = "linux")]
 pub fn restart() -> Result<()> {
     // SAFETY: getuid has no failure mode.

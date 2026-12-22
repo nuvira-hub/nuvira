@@ -457,7 +457,7 @@
   "agent.reconnect_expired": "seit dem Verbindungsverlust ist zu viel Zeit vergangen: die Person am Computer muss die Sitzung erneut bestätigen",
   "agent.restart_unavailable": "dieser Computer kann von hier aus nicht neu gestartet werden",
   "agent.restart_blocked": "eine Aufgabe des Systems oder eines anderen Benutzers verhindert den Neustart dieses Computers (zum Beispiel ein laufendes Update): versuch es später noch einmal",
-  "agent.restart_answer_on_screen": "der entfernte Computer fragt in einem Fenster, ob Apps mit ungespeicherter Arbeit geschlossen werden sollen: antworte dort, um ihn neu zu starten",
+  "agent.restart_answer_on_screen": "der entfernte Computer zeigt sein Neustart-Fenster mit den Apps, die ungespeicherte Arbeit haben: er startet innerhalb einer Minute von selbst neu oder sofort mit Neu starten dort (Abbrechen hält ihn auf)",
   "agent.privacy_not_allowed": "die Person am entfernten PC erlaubt den Datenschutzmodus nicht",
   "agent.terminal_unavailable": "der entfernte Computer ist im Nur-Ansehen-Modus",
   "agent.terminal_disabled": "die Regeln des Servers erlauben kein Fernterminal",
