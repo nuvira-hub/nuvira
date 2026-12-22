@@ -47,6 +47,7 @@ wanted() { [ -z "${TESTS:-}" ] || [[ " $TESTS " == *" $1 "* ]]; }
 
 run() { # test, VAR=value...
     local t=$1; shift
+    sleep 3  # the computer done with the last session
     local vars="TEST_RUNNER_TARGET='$TARGET' TEST_RUNNER_PASSWORD='$PASSWORD' TEST_RUNNER_SERVER='$SERVER'"
     for kv in "$@"; do vars+=" TEST_RUNNER_${kv%%=*}='${kv#*=}'"; done
     local out
@@ -65,8 +66,11 @@ if wanted test02ClipboardFromPc; then
     TEXT="Copied on the computer $RANDOM"
     ( for i in $(seq 20); do pc_copy "$TEXT"; sleep 2; pc_copy "$TEXT "; sleep 2; done ) &
     LOOP=$!
+    # Booted before: xcodebuild then leaves it on, with its clipboard.
+    docs >/dev/null
     run test02ClipboardFromPc "CLIP_NOTICE=Text copied on the PC"; s=$?
     kill $LOOP 2>/dev/null; wait $LOOP 2>/dev/null
+    docs >/dev/null
     got=$(mac "xcrun simctl pbpaste $SIM")
     [ $s -eq 0 ] && [ "${got% }" != "$TEXT" ] && s=1
     check test02ClipboardFromPc $s "(simulator's clipboard: $got)"
