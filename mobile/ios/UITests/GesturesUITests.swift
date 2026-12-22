@@ -72,7 +72,9 @@ final class GesturesUITests: XCTestCase {
         }
         field.typeText(env["NUVIRA_SERVER"] ?? "")
         app.buttons[label("done")].firstMatch.tap()
-        app.tabBars.buttons[label("tab_connect")].tap()
+        // iPhone: a tab bar; iPad (iPadOS 18 and later): the floating tab bar at the top.
+        let tab = app.tabBars.buttons[label("tab_connect")]
+        (tab.exists ? tab : app.buttons[label("tab_connect")].firstMatch).tap()
         let id = app.textFields[label("remote_id")].firstMatch
         wait(id)
         id.tap()
