@@ -81,7 +81,7 @@ final class SessionMenuUITests: XCTestCase {
 
     func test07Resolution() {
         menuItem("Quality and resolution")
-        element("Fit to this phone").tap()
+        element("Fit to this device").tap()
         sleep(5)
         menuItem("Quality and resolution")
         element("Its own").tap()
@@ -113,13 +113,14 @@ final class SessionMenuUITests: XCTestCase {
         menuItem("Files of the PC")
         XCTAssertTrue(app.staticTexts["Drives and folders"].waitForExistence(timeout: 15))
         for folder in arg("DL_PATH").split(separator: "/") {
-            let row = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", String(folder))).firstMatch
-            XCTAssertTrue(row.waitForExistence(timeout: 10), "folder \(folder)")
+            let row = scrolledTo(app.buttons.matching(NSPredicate(format: "label == %@", String(folder))).firstMatch)
+            XCTAssertTrue(row.exists, "folder \(folder)")
             row.tap()
+            sleep(1)
         }
         let name = arg("DL_NAME")
-        let file = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
-        XCTAssertTrue(file.waitForExistence(timeout: 10), "file \(name)")
+        let file = scrolledTo(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name + ",")).firstMatch)
+        XCTAssertTrue(file.exists, "file \(name)")
         file.tap()
         XCTAssertTrue(notice(startingWith: "“\(name)” saved in").waitForExistence(timeout: 60), "seen in the sheet")
         attach("download")
@@ -190,6 +191,16 @@ final class SessionMenuUITests: XCTestCase {
         sleep(1)
         XCTAssertFalse(app.keyboards.firstMatch.exists, "the keyboard stayed open")
         sleep(2)
+    }
+
+    /// A row of a list, scrolled to (the list loads its rows as they come on screen).
+    private func scrolledTo(_ element: XCUIElement) -> XCUIElement {
+        if element.waitForExistence(timeout: 10) && element.isHittable { return element }
+        let list = app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : app.tables.firstMatch
+        for _ in 0..<15 where !(element.exists && element.isHittable) {
+            list.swipeUp()
+        }
+        return element
     }
 
     /// A tap, also where XCUITest finds an element not hittable (the picker's cells).

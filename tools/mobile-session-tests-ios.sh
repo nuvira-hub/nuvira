@@ -138,11 +138,13 @@ if wanted test11Sound; then
     pc "$PCENV"' nohup setsid timeout 90 pw-play /tmp/nuvira-tone.wav >/dev/null 2>&1 </dev/null &'
     docs >/dev/null
     run test11Sound; s=$?
-    line=$(mac "xcrun simctl spawn $SIM log show --last 2m --style compact --predicate 'eventMessage CONTAINS \"sound of the computer:\"' 2>/dev/null | grep packets | tail -1")
+    lines=$(mac "xcrun simctl spawn $SIM log show --last 2m --style compact --predicate 'eventMessage CONTAINS \"sound of the computer:\"' 2>/dev/null")
+    # The fullest 5 s (the last one is cut short by the end of the session).
+    line=$(grep -oE "[0-9]+ packets, peak [0-9]+" <<<"$lines" | sort -n | tail -1)
     packets=$(grep -oE "[0-9]+ packets" <<<"$line" | grep -oE "[0-9]+"); peak=$(grep -oE "peak [0-9]+" <<<"$line" | grep -oE "[0-9]+")
     [ $s -eq 0 ] && { [ "${packets:-0}" -lt 100 ] || [ "${peak:-0}" -lt 1000 ]; } && s=1
     pc "rm -f /tmp/nuvira-tone.wav" ; pc "pkill -x pw-play; true"
-    check test11Sound $s "(app: ${line##*viewer: })"
+    check test11Sound $s "(app, fullest 5 s: $line)"
 fi
 
 if wanted test12Privacy; then
