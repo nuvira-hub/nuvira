@@ -227,14 +227,37 @@ class GesturesTest {
     }
 
     @Test
-    fun secondFingerTooLateIsNoTap() {
+    fun secondFingerTooLateIsIgnoredAndTheHoldStillCounts() {
+        // After 0.4 s it is no two-finger tap; the first finger did not move, so lifting
+        // after the 0.5 s hold is a right click at the first finger.
+        val first = placeOf(a)
         twoFingers(a, b, gap = 450)
-        assertTrue(buttons(take()).isEmpty())
+        val e = take()
+        assertEquals(rightClick, buttons(e))
+        assertEquals(first, placeAtButton(e))
     }
 
     @Test
-    fun secondFingerHeldTooLongIsNoTap() {
+    fun secondFingerHeldTooLongIsIgnoredAndTheHoldStillCounts() {
+        // Held 0.4 s: too long for a tap, so the first finger's hold applies.
+        val first = placeOf(a)
         twoFingers(a, b, gap = 100, lift = 400)
+        val e = take()
+        assertEquals(rightClick, buttons(e))
+        assertEquals(first, placeAtButton(e))
+    }
+
+    @Test
+    fun aPinchAfterTheHoldIsNoClick() {
+        down(a); Thread.sleep(700)
+        second(MotionEvent.ACTION_POINTER_DOWN, a, b)
+        val far = b.first + 120f to b.second + 120f
+        for (i in 1..10) {
+            Thread.sleep(20)
+            send(MotionEvent.ACTION_MOVE, a, b.first + (far.first - b.first) * i / 10 to b.second + (far.second - b.second) * i / 10)
+        }
+        second(MotionEvent.ACTION_POINTER_UP, a, far); Thread.sleep(30)
+        up(a)
         assertTrue(buttons(take()).isEmpty())
     }
 

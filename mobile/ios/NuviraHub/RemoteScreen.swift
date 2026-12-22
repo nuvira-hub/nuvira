@@ -7,7 +7,10 @@
 // finer on a small screen.
 // Both: touch and hold (0.5 s, felt) then lift without moving = right click;
 // touch and hold then move = drag with the left button; two-finger tap = right
-// click; two fingers together = the wheel; pinch = zoom. As in Splashtop,
+// click; two fingers together = the wheel; pinch = zoom. A second finger that is
+// no tap (after 0.4 s, or held over 0.3 s) is ignored: the first finger's hold goes
+// on (lift without moving = right click there), unless the two fingers pinch or
+// scroll. As in Splashtop,
 // Microsoft Remote Desktop, Citrix, AnyDesk and TeamViewer (hold = right click) and
 // RealVNC, Chrome Remote Desktop (two-finger tap), nuvira-pro docs/internal/63.
 // Same numbers as the Android app (RemoteScreen.kt).
@@ -63,6 +66,16 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
     private var dragging = false
     /// The hold was made with an iPad's mouse or trackpad: a drag at once, as before.
     private var holdByMouse = false
+    private weak var holdGesture: UILongPressGestureRecognizer?
+    private weak var wheelGesture: UIPanGestureRecognizer?
+
+    /// Two fingers pinch or scroll: the first finger's hold is over, no right click.
+    private func cancelHold() {
+        guard !dragging, let hold = holdGesture, hold.state == .began || hold.state == .changed
+            || hold.state == .possible else { return }
+        hold.isEnabled = false
+        hold.isEnabled = true
+    }
     private var hardwareDown: Set<String> = []
     /// The tap felt when a drag starts: kept and prepared (one made on the spot
     /// was not felt, build 17).
@@ -124,7 +137,12 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         }
         move.require(toFail: hold)
         tap.require(toFail: twoFingerTap)
+        // A two-finger tap is no hold: the hold waits for it to fail (at most 0.4 s
+        // with one finger, 0.3 s after a second one; TwoFingerTap fails by itself).
+        hold.require(toFail: twoFingerTap)
         self.moveGesture = move
+        self.holdGesture = hold
+        self.wheelGesture = wheel
         picture.addInteraction(UIPointerInteraction(delegate: self))
         NotificationCenter.default.addObserver(
             self, selector: #selector(keyboardHidden), name: UIResponder.keyboardDidHideNotification, object: nil)
@@ -295,6 +313,8 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
             }
         case .changed:
             if !dragging {
+                // Two fingers down: a pinch or the wheel may come, not a drag.
+                if (wheelGesture?.numberOfTouches ?? 0) >= 2 { return }
                 let now = g.location(in: picture)
                 // The same slop as before the hold fired (allowableMovement).
                 guard hypot(now.x - holdAt.x, now.y - holdAt.y) > g.allowableMovement else { return }
@@ -381,7 +401,10 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
             fingersApart = g.numberOfTouches == 2 ? distance(g) : 0
             if isMouse(g) || !controls.pointerMode { session.move(normalized(g.location(in: picture))) }
         case .changed:
-            if wheelMode == nil { wheelMode = decideTwoFingers(g) }
+            if wheelMode == nil {
+                wheelMode = decideTwoFingers(g)
+                if wheelMode != nil && !isMouse(g) { cancelHold() }
+            }
             guard wheelMode == true else { return }
             let delta = g.translation(in: view)
             g.setTranslation(.zero, in: view)
@@ -457,7 +480,12 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if g is UILongPressGestureRecognizer { holdByMouse = touch.type == .indirectPointer }
+        if g is UILongPressGestureRecognizer {
+            // Only the first finger: a second one does not stop the hold (it is
+            // ignored, unless the two fingers pinch or scroll: wheeled).
+            if g.numberOfTouches > 0 { return false }
+            holdByMouse = touch.type == .indirectPointer
+        }
         return true
     }
 
@@ -713,7 +741,9 @@ extension KeyBar: UIInputViewAudioFeedback {
 /// beyond the slop, and lifts within 0.3 s of touching down. `firstPoint` is where
 /// the first finger touched: the click goes there in touch mode, not between the
 /// two fingers. Recognized when the first of the two lifts. UIKit's tap with two
-/// touches has neither the timings nor the first finger.
+/// touches has neither the timings nor the first finger. It fails by itself as soon
+/// as it can no longer be a tap (no second finger within 0.4 s, or the second one
+/// held over 0.3 s), so the hold, which waits for it, is not delayed further.
 final class TwoFingerTap: UIGestureRecognizer {
     static let secondWithin: TimeInterval = 0.4
     static let liftWithin: TimeInterval = 0.3
@@ -724,6 +754,17 @@ final class TwoFingerTap: UIGestureRecognizer {
     private var starts: [ObjectIdentifier: CGPoint] = [:]
     private var firstTime: TimeInterval = 0
     private var secondTime: TimeInterval?
+    private var generation = 0
+
+    /// Fails after `delay` unless recognized, failed or reset before.
+    private func failAfter(_ delay: TimeInterval) {
+        generation += 1
+        let mine = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.generation == mine, self.state == .possible else { return }
+            self.state = .failed
+        }
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         for t in touches.sorted(by: { $0.timestamp < $1.timestamp }) {
@@ -732,9 +773,11 @@ final class TwoFingerTap: UIGestureRecognizer {
                 starts[ObjectIdentifier(t)] = at
                 firstPoint = at
                 firstTime = t.timestamp
+                failAfter(Self.secondWithin)
             } else if starts.count == 1 && t.timestamp - firstTime <= Self.secondWithin {
                 starts[ObjectIdentifier(t)] = at
                 secondTime = t.timestamp
+                failAfter(Self.liftWithin)
             } else {
                 state = .failed
                 return
@@ -770,5 +813,6 @@ final class TwoFingerTap: UIGestureRecognizer {
         super.reset()
         starts = [:]
         secondTime = nil
+        generation += 1
     }
 }

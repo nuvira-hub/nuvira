@@ -12,9 +12,10 @@
 //
 // Two-finger tap: the second finger touches down within 0.4 s of the first, before
 // the first moved beyond the slop, and lifts within 0.3 s; it clicks where the FIRST
-// finger is (touch mode), at the pointer (pointer mode). A second finger after
-// 0.4 s is not a tap (it can still pinch or scroll); after the hold fired it is
-// ignored and the hold's rules apply.
+// finger is (touch mode), at the pointer (pointer mode). A second finger that is no
+// tap (after 0.4 s, or held over 0.3 s) is ignored: the first finger's hold goes on
+// (lift without moving = right click at the first finger), unless the two fingers
+// pinch or scroll.
 
 package dev.nuvirahub.app
 
@@ -220,7 +221,9 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
 
     /** The hold fired: right click if the finger lifts without moving, a drag if it moves. */
     private val longPress = Runnable {
-        if (mode != Mode.One) return@Runnable
+        // Also with a second finger down that is not (or no longer) a two-finger tap: it
+        // does not stop the first finger's hold (cancelled only by a pinch or the wheel).
+        if (mode != Mode.One && mode != Mode.Two) return@Runnable
         mode = Mode.Held
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
     }
@@ -252,6 +255,15 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
         const val TWO_TAP_LIFT_MS = 300L
     }
 
+    /** Two fingers down: where they are now, to tell a pinch from the wheel ([decideTwo]). */
+    private fun twoBaseline(e: MotionEvent) {
+        dist0 = spread(e)
+        cx0 = (e.getX(0) + e.getX(1)) / 2
+        cy0 = (e.getY(0) + e.getY(1)) / 2
+        lastCx = cx0
+        lastCy = cy0
+    }
+
     private fun spread(e: MotionEvent) = hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
 
     @SuppressLint("ClickableViewAccessibility")
@@ -269,28 +281,41 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (e.pointerCount == 2 && (mode == Mode.One || mode == Mode.Pan)) {
-                    removeCallbacks(longPress)
+                    // The hold keeps running (Mode.One): the second finger may be a tap, a
+                    // pinch, the wheel, or nothing.
                     twoStart = SystemClock.uptimeMillis()
                     twoTap = mode == Mode.One && twoStart - downTime <= SECOND_FINGER_MS
                     mode = Mode.Two
-                    dist0 = spread(e)
-                    cx0 = (e.getX(0) + e.getX(1)) / 2
-                    cy0 = (e.getY(0) + e.getY(1)) / 2
-                    lastCx = cx0
-                    lastCy = cy0
+                    twoBaseline(e)
+                } else if (e.pointerCount == 2 && mode == Mode.Held) {
+                    // After the hold: ignored, unless the two fingers then pinch or scroll.
+                    twoBaseline(e)
                 } else if (mode == Mode.Two || mode == Mode.Pinch || mode == Mode.Wheel) {
+                    removeCallbacks(longPress)
                     mode = Mode.Done
                 }
             }
             MotionEvent.ACTION_MOVE -> moved(e)
             MotionEvent.ACTION_POINTER_UP -> {
-                if (mode == Mode.Two && twoTap && SystemClock.uptimeMillis() - twoStart <= TWO_TAP_LIFT_MS) {
-                    // Two fingers tapped: a right click where the first one touched.
-                    val (x, y) = target(downX, downY)
-                    session.move(x, y)
-                    withModifiers { session.click(2) }
+                val firstLifted = e.getPointerId(e.actionIndex) == firstId
+                when {
+                    mode == Mode.Two && twoTap && SystemClock.uptimeMillis() - twoStart <= TWO_TAP_LIFT_MS -> {
+                        // Two fingers tapped: a right click where the first one touched.
+                        removeCallbacks(longPress)
+                        val (x, y) = target(downX, downY)
+                        session.move(x, y)
+                        withModifiers { session.click(2) }
+                        mode = Mode.Done
+                    }
+                    // Too late or too long for a tap: the first finger goes on as if alone
+                    // (its hold still counts).
+                    mode == Mode.Two && !firstLifted -> mode = Mode.One
+                    mode == Mode.Drag || mode == Mode.Held -> {}
+                    else -> {
+                        removeCallbacks(longPress)
+                        mode = Mode.Done
+                    }
                 }
-                if (mode != Mode.Drag && mode != Mode.Held) mode = Mode.Done
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longPress)
@@ -351,7 +376,10 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
                     apply()
                 }
             }
-            Mode.Held -> {
+            Mode.Held -> if (e.pointerCount >= 2) {
+                // Two fingers after the hold: a pinch or the wheel (no right click then).
+                decideTwo(e)
+            } else {
                 val i = e.findPointerIndex(firstId)
                 if (i >= 0 && hypot(e.getX(i) - downX, e.getY(i) - downY) > slop) {
                     startDrag()
@@ -416,6 +444,7 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
         val spread = abs(spread(e) - dist0) / density
         val together = hypot(cx - cx0, cy - cy0) / density
         if (spread > 8 && spread > together * 0.5f) {
+            removeCallbacks(longPress)
             mode = Mode.Pinch
             scale0 = scale
             ox0 = ox
@@ -424,6 +453,7 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
             cx0 = cx
             cy0 = cy
         } else if (together > 20 && spread < together * 0.35f) {
+            removeCallbacks(longPress)
             mode = Mode.Wheel
             wheelX = 0f
             wheelY = 0f
