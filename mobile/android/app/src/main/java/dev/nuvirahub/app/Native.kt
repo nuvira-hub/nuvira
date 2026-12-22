@@ -13,6 +13,9 @@ interface ViewListener {
 
     /** One H.264 frame in Annex B; SPS and PPS (no start codes) when it brings them. */
     fun onFrame(data: ByteArray, sps: ByteArray?, pps: ByteArray?, keyframe: Boolean)
+
+    /** The computer's sound: 48 kHz interleaved stereo samples (sound.rs). */
+    fun onAudio(samples: ShortArray)
 }
 
 object Native {
@@ -41,6 +44,9 @@ object Native {
     @JvmStatic external fun viewSelectDisplay(handle: Long, index: Int)
     @JvmStatic external fun viewRequestKeyframe(handle: Long)
     @JvmStatic external fun viewCode(handle: Long, code: String)
+
+    /** A command of the session menu as JSON (view.rs Command); answers come as events. */
+    @JvmStatic external fun viewCommand(handle: Long, json: String)
 
     /** Ends the session; no listener call comes after it returns (may wait a little). */
     @JvmStatic external fun viewStop(handle: Long)

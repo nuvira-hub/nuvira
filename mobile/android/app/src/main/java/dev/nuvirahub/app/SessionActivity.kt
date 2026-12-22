@@ -1,7 +1,10 @@
 // The session page: the computer's screen with a small bar (keyboard, menu, close),
 // and what comes before it (connecting, the person's consent, the two-factor code).
 // A session runs only while this page is in front, as on the iPhone: going to
-// another app ends it and the computer is told.
+// another app ends it and the computer is told (except the file picker the menu
+// opens). The menu (⋮): modes, view (fit or 1:1), screens, Ctrl+Alt+Del, text to
+// the computer's clipboard, files both ways, screenshot, picture quality and
+// resolution, privacy mode, the computer's sound, restart, chat, statistics.
 
 package dev.nuvirahub.app
 
@@ -106,6 +109,8 @@ class SessionActivity : ComponentActivity() {
     private var remember = false
     private var password = ""
     private var closed = false
+    /** The file picker of the menu is open: this page is behind it, the session goes on. */
+    var picking = false
 
     companion object {
         fun start(context: Context, target: String, password: String, remember: Boolean) {
@@ -129,6 +134,8 @@ class SessionActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         session = ViewerSession(target)
+        // Copies of the files sent or received by the last sessions.
+        SessionFiles.clear(this)
         session.start(password)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -169,7 +176,7 @@ class SessionActivity : ComponentActivity() {
     // the computer is told (it would otherwise wait for it).
     override fun onStop() {
         super.onStop()
-        if (::session.isInitialized && !isChangingConfigurations) {
+        if (::session.isInitialized && !isChangingConfigurations && !picking) {
             session.stop()
             close("")
         }
@@ -190,9 +197,32 @@ private fun SessionPage(session: ViewerSession, close: (String) -> Unit) {
     var confirmClose by remember { mutableStateOf(false) }
     val phase = session.phase
 
+    var oneToOne by remember { mutableStateOf(false) }
     LaunchedEffect(phase) {
         if (phase is Phase.Ended) close(phase.reason)
         activity.immersive(phase == Phase.Connected)
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // Text copied on the computer: on this phone's clipboard (the app is in front).
+    LaunchedEffect(session.remoteClipboard) {
+        val text = session.remoteClipboard ?: return@LaunchedEffect
+        session.remoteClipboard = null
+        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("NuviraHub", text))
+        // Android 13 and later say it themselves.
+        if (android.os.Build.VERSION.SDK_INT < 33) session.notice = L10n.t("mobile.clipboard_received")
+    }
+    // A download finished: into the phone's Downloads.
+    LaunchedEffect(session.downloaded) {
+        val (transfer, file) = session.downloaded ?: return@LaunchedEffect
+        session.downloaded = null
+        session.notice = SessionFiles.saveDownload(context, java.io.File(file), transfer.name)
+    }
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        activity.picking = false
+        SessionFiles.send(context, session, uris)
     }
     BackHandler {
         if (phase == Phase.Connected) confirmClose = true else session.stop()
@@ -210,7 +240,12 @@ private fun SessionPage(session: ViewerSession, close: (String) -> Unit) {
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
-            factory = { RemoteScreenView(it, session, controls).also { v -> screen[0] = v } },
+            factory = {
+                RemoteScreenView(it, session, controls).also { v ->
+                    screen[0] = v
+                    v.onOneToOne = { on -> oneToOne = on }
+                }
+            },
             update = { view ->
                 // Read here so the view follows them.
                 session.width
@@ -221,7 +256,25 @@ private fun SessionPage(session: ViewerSession, close: (String) -> Unit) {
             modifier = Modifier.fillMaxSize(),
         )
         if (phase == Phase.Connected) {
-            Toolbar(session, controls)
+            val actions = MenuActions(
+                oneToOne = oneToOne,
+                showOneToOne = { screen[0]?.showOneToOne(it) },
+                sendFiles = {
+                    activity.picking = true
+                    pick.launch(arrayOf("*/*"))
+                },
+                screenshot = {
+                    val bitmap = screen[0]?.snapshot()
+                    session.notice = if (bitmap == null) L10n.t("mobile.screenshot_failed", "reason" to "-")
+                    else SessionFiles.saveScreenshot(context, bitmap, session.agent)
+                },
+                adapt = { on ->
+                    val v = screen[0]
+                    if (on && v != null) session.setResolution(v.width, v.height) else session.setResolution(0, 0)
+                },
+            )
+            Toolbar(session, controls, actions)
+            Notices(session, Modifier.align(Alignment.BottomCenter).imePadding())
             if (controls.keyboard) {
                 KeyBar(session, controls, { screen[0] }, Modifier.align(Alignment.BottomCenter).imePadding())
             }
@@ -232,6 +285,8 @@ private fun SessionPage(session: ViewerSession, close: (String) -> Unit) {
 
     if (phase == Phase.Code) CodeDialog(session)
     if (session.chatOpen) ChatSheet(session)
+    if (session.filesOpen) FilesSheet(session)
+    session.restartOthers?.let { others -> RestartDialog(session, others) }
     if (confirmClose) {
         AlertDialog(
             onDismissRequest = { confirmClose = false },
@@ -254,7 +309,11 @@ private fun Waiting(session: ViewerSession) {
     ) {
         CircularProgressIndicator(color = Color.White)
         Text(
-            L10n.t(if (session.phase == Phase.Pending) "mobile.pending" else "mobile.connecting"),
+            when (session.phase) {
+                Phase.Pending -> L10n.t("mobile.pending")
+                Phase.Restarting -> L10n.t("mobile.restart_waiting", "agent" to session.agent)
+                else -> L10n.t("mobile.connecting")
+            },
             color = Color.White, textAlign = TextAlign.Center,
         )
         Text(Nuvira.grouped(session.target), color = Color.Gray, fontFamily = FontFamily.Monospace)
@@ -268,9 +327,11 @@ private fun Waiting(session: ViewerSession) {
  * (2026-12-20); place and folding are kept for the next sessions.
  */
 @Composable
-private fun Toolbar(session: ViewerSession, controls: ScreenControls) {
+private fun Toolbar(session: ViewerSession, controls: ScreenControls, actions: MenuActions) {
     var menu by remember { mutableStateOf(false) }
     var screens by remember { mutableStateOf(false) }
+    var picture by remember { mutableStateOf(false) }
+    var textDialog by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
     val prefs = Nuvira.prefs
     // The gestures, at the start of each session until "Don't show again"; the menu opens them again.
@@ -330,15 +391,53 @@ private fun Toolbar(session: ViewerSession, controls: ScreenControls) {
                                 Choice(L10n.t("mobile.touch_mode"), !controls.pointerMode) { controls.setPointer(false); menu = false }
                                 Choice(L10n.t("mobile.pointer_mode"), controls.pointerMode) { controls.setPointer(true); menu = false }
                                 HorizontalDivider()
+                                Choice(L10n.t("mobile.view_fit"), !actions.oneToOne) { menu = false; actions.showOneToOne(false) }
+                                Choice(L10n.t("mobile.view_actual"), actions.oneToOne) { menu = false; actions.showOneToOne(true) }
+                                HorizontalDivider()
                                 if (session.displays.size > 1) {
                                     Item(L10n.t("mobile.screens")) { menu = false; screens = true }
                                 }
                                 if (session.secureAttention) {
                                     Item(L10n.t("mobile.ctrl_alt_del")) { menu = false; session.ctrlAltDel() }
                                 }
+                                if (session.allowed.clipboard) {
+                                    Item(L10n.t("mobile.clipboard_send")) { menu = false; textDialog = true }
+                                }
+                                if (session.offers.files && session.allowed.files) {
+                                    Item(L10n.t("mobile.send_files")) { menu = false; actions.sendFiles() }
+                                    Item(L10n.t("mobile.get_files")) {
+                                        menu = false
+                                        if (session.folder == null) session.list("")
+                                        session.filesOpen = true
+                                    }
+                                }
+                                Item(L10n.t("mobile.screenshot")) { menu = false; actions.screenshot() }
+                                Item(L10n.t("mobile.picture")) { menu = false; picture = true }
+                                if (session.offers.privacy && session.allowed.input) {
+                                    Choice(L10n.t("mobile.privacy"), session.privacy) { menu = false; session.setPrivacy(!session.privacy) }
+                                }
+                                if (session.offers.audio && session.allowed.audio) {
+                                    Choice(L10n.t("mobile.sound"), session.sound) { menu = false; session.setSound(!session.sound) }
+                                }
+                                if (session.offers.restart && session.allowed.input) {
+                                    Item(L10n.t("mobile.restart")) { menu = false; session.askRestart() }
+                                }
+                                HorizontalDivider()
                                 Item(L10n.t("mobile.chat")) { menu = false; session.chatOpen = true }
                                 Item(L10n.t("mobile.gestures_title")) { menu = false; showHelp = true }
                                 Choice(L10n.t("mobile.stats"), showStats) { showStats = !showStats; menu = false }
+                            }
+                            DropdownMenu(expanded = picture, onDismissRequest = { picture = false }) {
+                                Header(L10n.t("mobile.quality"))
+                                for ((key, title) in listOf("sharp" to "tb.quality_sharp", "balanced" to "tb.quality_balanced", "fast" to "tb.quality_fast")) {
+                                    Choice(L10n.t(title), session.quality == key) { picture = false; session.setQuality(key) }
+                                }
+                                if (session.offers.resolution && session.allowed.resolution) {
+                                    HorizontalDivider()
+                                    Header(L10n.t("mobile.resolution"))
+                                    Choice(L10n.t("mobile.resolution_pc"), !session.adapted) { picture = false; actions.adapt(false) }
+                                    Choice(L10n.t("mobile.resolution_phone"), session.adapted) { picture = false; actions.adapt(true) }
+                                }
                             }
                             DropdownMenu(expanded = screens, onDismissRequest = { screens = false }) {
                                 session.displays.forEachIndexed { n, display ->
@@ -371,6 +470,7 @@ private fun Toolbar(session: ViewerSession, controls: ScreenControls) {
                 }
             }
         }
+        if (textDialog) ClipboardDialog(session) { textDialog = false }
     }
     if (showHelp) GesturesPanel(controls.pointerMode) { showHelp = false }
 }
@@ -426,6 +526,190 @@ internal fun GesturesPanel(pointerMode: Boolean, close: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = done) { Text(L10n.t("mobile.ok")) } },
     )
+}
+
+/** What the menu does through the page (the screen view, the file picker). */
+private class MenuActions(
+    val oneToOne: Boolean,
+    val showOneToOne: (Boolean) -> Unit,
+    val sendFiles: () -> Unit,
+    val screenshot: () -> Unit,
+    /** The computer's resolution adapted to this phone's screen, or its own again. */
+    val adapt: (Boolean) -> Unit,
+)
+
+/** A title line in a menu. */
+@Composable
+private fun Header(text: String) {
+    Text(
+        text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+}
+
+/** The results of the menu and the transfers going on, at the bottom, apart from each other. */
+@Composable
+private fun Notices(session: ViewerSession, modifier: Modifier) {
+    val notice = session.notice
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(5000)
+            if (session.notice == notice) session.notice = null
+        }
+    }
+    Column(
+        modifier.safeDrawingPadding().padding(bottom = 16.dp, start = 24.dp, end = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        for (t in session.transfers) {
+            val percent = if (t.total > 0) (t.done * 100 / t.total).toString() else "0"
+            NoticeLine(
+                if (t.upload) L10n.t("viewer.file_sending", "name" to t.name, "percent" to percent)
+                else L10n.t("mobile.file_receiving", "name" to t.name, "percent" to percent),
+            ) {}
+        }
+        if (notice != null) NoticeLine(notice) { session.notice = null }
+    }
+}
+
+@Composable
+private fun NoticeLine(text: String, onClick: () -> Unit) {
+    Text(
+        text, color = Color.White, fontSize = 13.sp, textAlign = TextAlign.Center,
+        modifier = Modifier.background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+    )
+}
+
+/** Text for the computer: the phone's clipboard to start with, sent and pasted there (or only copied). */
+@Composable
+private fun ClipboardDialog(session: ViewerSession, dismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var text by remember {
+        val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
+        mutableStateOf(clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty())
+    }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(L10n.t("mobile.clipboard_send")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(L10n.t("mobile.clipboard_hint"))
+                OutlinedTextField(value = text, onValueChange = { text = it }, maxLines = 6, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { session.sendClipboard(text, paste = true); dismiss() }, enabled = text.isNotEmpty()) {
+                Text(L10n.t("mobile.paste_on_pc"))
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = dismiss) { Text(L10n.t("mobile.cancel")) }
+                TextButton(onClick = { session.sendClipboard(text, paste = false); dismiss() }, enabled = text.isNotEmpty()) {
+                    Text(L10n.t("mobile.copy_on_pc"))
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun RestartDialog(session: ViewerSession, others: List<String>) {
+    var text = L10n.t("viewer.restart_confirm", "agent" to session.agent)
+    if (others.isNotEmpty()) text += "\n\n" + L10n.t("viewer.restart_others", "users" to others.joinToString(", "))
+    AlertDialog(
+        onDismissRequest = { session.restartOthers = null },
+        title = { Text(L10n.t("viewer.restart_title")) },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = { session.restartOthers = null; session.restart() }) { Text(L10n.t("mobile.restart_now")) }
+        },
+        dismissButton = { TextButton(onClick = { session.restartOthers = null }) { Text(L10n.t("mobile.cancel")) } },
+    )
+}
+
+/** The computer's files: folders to open, files to save on this phone (Downloads). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FilesSheet(session: ViewerSession) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val folder = session.folder
+    ModalBottomSheet(onDismissRequest = { session.filesOpen = false }, sheetState = state) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    L10n.t("mobile.files_title", "agent" to session.agent),
+                    style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { session.filesOpen = false }) { Text(L10n.t("mobile.done")) }
+            }
+            Text(
+                folder?.path?.ifEmpty { L10n.t("mobile.files_places") } ?: L10n.t("mobile.connecting"),
+                color = Color.Gray, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(vertical = 6.dp),
+            )
+            if (folder != null && folder.error.isNotEmpty()) {
+                Text(L10n.reason(folder.error), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 6.dp))
+            }
+            LazyColumn(Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 520.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (folder != null && folder.path.isNotEmpty()) {
+                    item {
+                        FileRow("⬆  " + L10n.t("mobile.files_up"), "") { session.list(parentOf(folder.path)) }
+                    }
+                }
+                items(folder?.entries.orEmpty()) { e ->
+                    if (e.dir) {
+                        FileRow("📁  " + e.name, "") { session.list(e.path) }
+                    } else {
+                        FileRow("📄  " + e.name, size(e.size)) {
+                            session.download(e, SessionFiles.downloadTarget(session, e.name))
+                        }
+                    }
+                }
+                if (folder != null && folder.error.isEmpty() && folder.entries.isEmpty()) {
+                    item { Text(L10n.t("mobile.files_empty"), color = Color.Gray, modifier = Modifier.padding(8.dp)) }
+                }
+            }
+            Text(
+                L10n.t("mobile.files_hint"), color = Color.Gray, fontSize = 12.sp,
+                modifier = Modifier.padding(top = 10.dp, bottom = 16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FileRow(title: String, detail: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, modifier = Modifier.weight(1f), maxLines = 1)
+        if (detail.isNotEmpty()) Text(detail, color = Color.Gray, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
+    }
+}
+
+/** The folder above `path` ("" above a drive or the root: the places). */
+private fun parentOf(path: String): String {
+    val trimmed = path.trimEnd('/', '\\')
+    val cut = trimmed.lastIndexOfAny(charArrayOf('/', '\\'))
+    return when {
+        trimmed.isEmpty() || cut < 0 -> ""
+        cut == 0 -> "/"
+        // C:\ and the like: the drive itself.
+        trimmed.length == 2 && trimmed[1] == ':' -> ""
+        else -> trimmed.substring(0, cut).let { if (it.length == 2 && it[1] == ':') "$it\\" else it }
+    }.let { if (it == path) "" else it }
+}
+
+private fun size(bytes: Long): String = when {
+    bytes >= 1L shl 30 -> "%.1f GB".format(bytes / (1L shl 30).toDouble())
+    bytes >= 1L shl 20 -> "%.1f MB".format(bytes / (1L shl 20).toDouble())
+    bytes >= 1L shl 10 -> "%.0f KB".format(bytes / (1L shl 10).toDouble())
+    else -> "$bytes B"
 }
 
 /** A menu line, in line with those that can have a tick. */

@@ -23,6 +23,8 @@ pub mod book;
 pub mod events;
 pub mod session;
 pub mod share;
+pub mod sound;
+pub mod transfer;
 pub mod view;
 
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -432,6 +434,28 @@ pub unsafe extern "C" fn nuvira_view_request_keyframe(view: *const NuviraView) {
 pub unsafe extern "C" fn nuvira_view_code(view: *const NuviraView, code: *const c_char) {
     let code = unsafe { text(code) };
     unsafe { with_view(view, |v| v.give_code(code.trim().to_string())) };
+}
+
+/// A command of the session menu as JSON (`view::Command`: {"cmd":"clipboard",
+/// "text":"...","paste":true}, {"cmd":"quality","quality":"sharp"}, ...). Its
+/// answers come as events.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_command(view: *const NuviraView, json: *const c_char) {
+    let json = unsafe { text(json) };
+    unsafe { with_view(view, |v| v.command(&json)) };
+}
+
+/// Where the computer's sound goes: `callback` gets 48 kHz interleaved stereo
+/// 16-bit samples (the buffer lives during the call), from any thread, with
+/// `context`, until [`nuvira_view_stop`] returns; NULL: not played.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nuvira_view_set_audio(
+    view: *const NuviraView,
+    callback: Option<sound::AudioCallback>,
+    context: *mut c_void,
+) {
+    let sink = callback.map(|c| sound::AudioSink::new(c, context));
+    unsafe { with_view(view, |v| v.set_audio(sink)) };
 }
 
 /// Ends the session (if still open) and frees `view`. When it returns, no

@@ -6,11 +6,15 @@
 //! The frames go to Swift as they come (VideoToolbox decodes them, in AVCC with the
 //! parameter sets apart: [`crate::annexb::to_avcc`]); the rest as JSON events
 //! ([`ViewEvent`]). The pointer is drawn into the picture by the computer (no
-//! `Hello.cursor`). Not here yet: files, clipboard, sound, reconnection after a
-//! network loss, the local network without the server.
+//! `Hello.cursor`). The session menu's commands come as JSON ([`Command`]): the
+//! clipboard's text, quality, resolution, privacy mode, the computer's sound
+//! (Opus datagrams decoded here, [`crate::sound`]), restart with the reconnection
+//! afterwards, files both ways ([`crate::transfer`]). Not here yet: reconnection
+//! after a network loss, the local network without the server.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,12 +26,14 @@ use nuvira_proto::v1::{
 use nuvira_transport::identity::Identity;
 use nuvira_transport::signal::{self, DeviceInfo, TransportMode};
 use nuvira_transport::{FramedRecv, FramedSend, p2p};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{info, warn};
 
 use crate::annexb;
 use crate::events::Sink;
+use crate::sound::{AudioSink, Sound};
+use crate::transfer::{self, Downloads};
 
 /// The viewer's own device key (its own ID), apart from the share's: the share in
 /// the extension stays registered while the app connects to a computer, as on the
@@ -39,6 +45,18 @@ pub const CONNECTION_LOST: &str = "@mobile.connection_lost";
 
 /// How often the statistics go to the app.
 const STATS_EVERY: Duration = Duration::from_secs(2);
+
+/// After a restart asked from the menu (as the desktop viewer, `client/viewer`
+/// RESTART_*): the first attempt after 20 s, then every 2 s for a minute, then
+/// every 6 s, up to 10 minutes.
+const RESTART_FIRST_TRY: Duration = Duration::from_secs(20);
+const RESTART_QUICK: Duration = Duration::from_secs(60);
+const RESTART_QUICK_RETRY: Duration = Duration::from_secs(2);
+const RESTART_RETRY: Duration = Duration::from_secs(6);
+const RESTART_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// The computer did not come back after a restart: the message key for the app.
+pub const RESTART_NOT_BACK: &str = "@mobile.restart_not_back";
 
 /// What the viewer tells the app.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -61,7 +79,38 @@ pub enum ViewEvent {
         text: bool,
         /// Ctrl+Alt+Del can be sent (Windows).
         secure_attention: bool,
+        /// What the session menu can offer (the agent's Hello): restart with the
+        /// reconnection, privacy mode, its sound, adapting its resolution, files,
+        /// the paste after the clipboard's text.
+        restart: bool,
+        privacy: bool,
+        audio: bool,
+        resolution: bool,
+        files: bool,
+        paste: bool,
     },
+    /// What the person at the computer or the server's rules allow now.
+    Permissions { input: bool, clipboard: bool, files: bool, resolution: bool, audio: bool },
+    /// Text copied on the computer.
+    Clipboard { text: String },
+    /// The other people signed in there, for the restart's confirmation.
+    RestartUsers { others: Vec<String> },
+    /// The answer to the restart: `reconnect` when the session comes back by itself.
+    Restart { ok: bool, error: String, reconnect: bool },
+    /// The computer is restarting: the session connects again by itself (attempts
+    /// for `seconds` more).
+    Restarting { seconds: u32 },
+    /// The answer to a resolution asked (`error`: a message key or a text).
+    Resolution { width: u32, height: u32, adapted: bool, error: String },
+    /// Privacy mode now (`error`, `warning`: message keys).
+    Privacy { on: bool, error: String, warning: String },
+    /// A folder of the computer listed (`error` when it could not be).
+    Folder { id: u32, path: String, error: String, entries: Vec<Entry> },
+    /// A transfer going on: bytes done out of `total`.
+    Transfer { id: u32, done: u64, total: u64 },
+    /// A transfer ended: where it went (download: the file here; upload: the
+    /// folder there, a message key) or why not.
+    TransferDone { id: u32, ok: bool, message: String },
     /// The size of the picture changed (another screen, another resolution).
     Format { width: u32, height: u32 },
     /// The computer's screens; `current` is the one shown (65535: all of them).
@@ -74,6 +123,39 @@ pub enum ViewEvent {
     /// The session ended (`reason`: a message key starting with '@', a text, or
     /// empty when the phone ended it).
     Ended { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Entry {
+    pub name: String,
+    pub path: String,
+    pub dir: bool,
+    pub size: u64,
+    pub modified: i64,
+}
+
+/// What the session menu asks for, as JSON from the app (`nuvira_view_command`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Command {
+    /// Text to the computer's clipboard; `paste`: pasted there too.
+    Clipboard { text: String, #[serde(default)] paste: bool },
+    /// "sharp", "balanced" or "fast" (Hello.quality as the desktop viewer's menu).
+    Quality { quality: String },
+    /// The computer's screen at this size; 0 x 0: its own again.
+    Resolution { width: u32, height: u32 },
+    Privacy { on: bool },
+    /// The computer's sound on the phone.
+    Audio { on: bool },
+    /// Who else is signed in there ([`ViewEvent::RestartUsers`] answers).
+    RestartCheck,
+    Restart,
+    /// A folder of the computer ("": its drives and known folders).
+    List { id: u32, path: String },
+    /// A file of the computer into the file `to` here.
+    Download { id: u32, path: String, to: String },
+    /// The file `path` here into the computer's Downloads folder as `name`.
+    Upload { id: u32, path: String, name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -121,11 +203,17 @@ impl FrameSink {
 
 /// A session of this phone with a computer.
 pub struct View {
-    sink: Sink,
+    pub(crate) sink: Sink,
     input: mpsc::UnboundedSender<InputEvent>,
     control: mpsc::UnboundedSender<Msg>,
+    commands: mpsc::UnboundedSender<Command>,
     /// Waiting for the two-factor code ([`ViewEvent::CodeRequired`]).
     code: Mutex<Option<oneshot::Sender<String>>>,
+    /// The computer's sound, decoded, to the app (set by it; none: not played).
+    pub(crate) audio: Mutex<Option<AudioSink>>,
+    /// The computer is restarting and comes back by itself: the end of the
+    /// connection is not the end of the session.
+    restarting: AtomicBool,
     pub stop: watch::Sender<bool>,
 }
 
@@ -133,14 +221,40 @@ pub struct View {
 pub struct Channels {
     input: mpsc::UnboundedReceiver<InputEvent>,
     control: mpsc::UnboundedReceiver<Msg>,
+    commands: mpsc::UnboundedReceiver<Command>,
 }
 
 impl View {
     pub fn new(sink: Sink) -> (Arc<View>, Channels) {
         let (input, input_rx) = mpsc::unbounded_channel();
         let (control, control_rx) = mpsc::unbounded_channel();
-        let view = View { sink, input, control, code: Mutex::new(None), stop: watch::channel(false).0 };
-        (Arc::new(view), Channels { input: input_rx, control: control_rx })
+        let (commands, commands_rx) = mpsc::unbounded_channel();
+        let view = View {
+            sink,
+            input,
+            control,
+            commands,
+            code: Mutex::new(None),
+            audio: Mutex::new(None),
+            restarting: AtomicBool::new(false),
+            stop: watch::channel(false).0,
+        };
+        (Arc::new(view), Channels { input: input_rx, control: control_rx, commands: commands_rx })
+    }
+
+    /// A command of the session menu (JSON, [`Command`]); unknown ones are logged.
+    pub fn command(&self, json: &str) {
+        match serde_json::from_str::<Command>(json) {
+            Ok(command) => {
+                let _ = self.commands.send(command);
+            }
+            Err(e) => warn!("command not understood ({e}): {json}"),
+        }
+    }
+
+    /// Where the computer's sound goes (none: nowhere).
+    pub fn set_audio(&self, sink: Option<AudioSink>) {
+        *self.audio.lock().expect("audio") = sink;
     }
 
     /// Touches and keys: dropped until the session starts.
@@ -205,41 +319,90 @@ impl std::error::Error for Denied {}
 async fn session(
     view: &Arc<View>,
     request: Request,
-    channels: Channels,
+    mut channels: Channels,
     frames: FrameSink,
 ) -> Result<String> {
     let mut stop = view.stop.subscribe();
     view.sink.send(ViewEvent::Connecting);
-    let (conn, direct) = tokio::select! {
-        r = open(&request) => r?,
-        () = stopped(&mut stop) => return Ok(String::new()),
-    };
-    let ended = tokio::select! {
-        r = connected(view, &conn, direct, request, channels, frames) => r,
-        () = stopped(&mut stop) => {
+    // Waiting for the computer to come back after a restart: since when.
+    let mut restart: Option<Instant> = None;
+    loop {
+        let opened = tokio::select! {
+            r = open(&request) => r,
+            () = stopped(&mut stop) => return Ok(String::new()),
+        };
+        let (conn, direct) = match (opened, restart) {
+            (Ok(opened), _) => opened,
+            // Not back yet (offline, starting): tried again until the end of the wait.
+            (Err(e), Some(since)) => {
+                if !wait_restart(since, &e, &mut stop).await? {
+                    return Ok(String::new());
+                }
+                continue;
+            }
+            (Err(e), None) => return Err(e),
+        };
+        let ended = tokio::select! {
+            r = connected(view, &conn, direct, &request, &mut channels, frames) => r,
+            () = stopped(&mut stop) => {
+                close(&conn).await;
+                return Ok(String::new());
+            }
+        };
+        if view.restarting.swap(false, Ordering::Relaxed) {
+            // The computer restarts: this connection ends, the session waits for it.
             close(&conn).await;
-            return Ok(String::new());
-        }
-    };
-    // Refused (password, code): the computer's reason.
-    if let Err(e) = &ended
-        && e.downcast_ref::<Denied>().is_some()
-    {
-        close(&conn).await;
-        return ended.map(|()| String::new());
-    }
-    // A channel ended: the computer closed the connection (its reason may come a
-    // moment after the channels ended), or the network was lost.
-    let closed = tokio::time::timeout(Duration::from_millis(500), conn.closed()).await;
-    Ok(match closed {
-        Ok(closed) => close_reason(&closed),
-        Err(_) => {
-            close(&conn).await;
-            match ended {
-                Err(e) => format!("{e:#}"),
-                Ok(()) => String::new(),
+            info!("the computer restarts: connecting again in {}s", RESTART_FIRST_TRY.as_secs());
+            view.sink.send(ViewEvent::Restarting { seconds: RESTART_WAIT.as_secs() as u32 });
+            restart = Some(Instant::now());
+            tokio::select! {
+                () = tokio::time::sleep(RESTART_FIRST_TRY) => continue,
+                () = stopped(&mut stop) => return Ok(String::new()),
             }
         }
+        if let Err(e) = &ended
+            && e.downcast_ref::<Denied>().is_some()
+        {
+            close(&conn).await;
+            // Refused right after the restart (the agent not ready yet): again.
+            if let Some(since) = restart {
+                if !wait_restart(since, e, &mut stop).await? {
+                    return Ok(String::new());
+                }
+                continue;
+            }
+            // Refused (password, code): the computer's reason.
+            return ended.map(|()| String::new());
+        }
+        // A channel ended: the computer closed the connection (its reason may come a
+        // moment after the channels ended), or the network was lost.
+        let closed = tokio::time::timeout(Duration::from_millis(500), conn.closed()).await;
+        return Ok(match closed {
+            Ok(closed) => close_reason(&closed),
+            Err(_) => {
+                close(&conn).await;
+                match ended {
+                    Err(e) => format!("{e:#}"),
+                    Ok(()) => String::new(),
+                }
+            }
+        });
+    }
+}
+
+/// After a failed attempt while the computer restarts: the pause before the next
+/// one (false: stopped meanwhile), or the end when it did not come back in time.
+async fn wait_restart(since: Instant, error: &anyhow::Error, stop: &mut watch::Receiver<bool>) -> Result<bool> {
+    let waited = since.elapsed();
+    if waited >= RESTART_WAIT {
+        warn!("not back after the restart: {error:#}");
+        return Err(Denied(RESTART_NOT_BACK.into()).into());
+    }
+    info!("not back after the restart yet ({}s): {error:#}", waited.as_secs());
+    let pause = if waited < RESTART_QUICK { RESTART_QUICK_RETRY } else { RESTART_RETRY };
+    Ok(tokio::select! {
+        () = tokio::time::sleep(pause) => true,
+        () = stopped(stop) => false,
     })
 }
 
@@ -349,17 +512,17 @@ async fn connected(
     view: &Arc<View>,
     conn: &nuvira_transport::Connection,
     direct: bool,
-    Request { device_name, password, .. }: Request,
-    channels: Channels,
+    request: &Request,
+    channels: &mut Channels,
     frames: FrameSink,
 ) -> Result<()> {
-    let Channels { input: mut input_rx, control: mut control_rx } = channels;
+    let Channels { input: input_rx, control: control_rx, commands: commands_rx } = channels;
     let (send, recv) = conn.open_bi().await?;
     let (mut ctrl_tx, mut ctrl_rx) = (FramedSend::new(send), FramedRecv::new(recv));
     ctrl_tx
         .send(&control(Msg::Hello(Hello {
             protocol_version: nuvira_proto::PROTOCOL_VERSION,
-            device_name,
+            device_name: request.device_name.clone(),
             // "ios" or "android" (the computer's session log shows it).
             os: std::env::consts::OS.into(),
             app_version: env!("CARGO_PKG_VERSION").into(),
@@ -367,6 +530,8 @@ async fn connected(
             two_factor: true,
             // The end by the person at the PC comes as "@agent.ended_at_computer".
             end_reason: true,
+            // The computer's sound as datagrams, played by the app.
+            audio: conn.max_datagram_size().is_some(),
             ..Default::default()
         })))
         .await?;
@@ -374,6 +539,7 @@ async fn connected(
         bail!("the computer did not introduce itself");
     };
     if agent.password_required {
+        let password = request.password.clone();
         if password.is_empty() {
             return Err(Denied("@viewer.password_required".into()).into());
         }
@@ -406,7 +572,19 @@ async fn connected(
     let Some(ControlMessage { msg: Some(Msg::VideoFormat(format)) }) = ctrl_rx.recv().await? else {
         bail!("missing video format");
     };
-    info!(agent = agent.device_name, os = agent.os, w = format.width, h = format.height, direct, "connected");
+    info!(
+        agent = agent.device_name,
+        os = agent.os,
+        w = format.width,
+        h = format.height,
+        direct,
+        restart = agent.restart,
+        privacy = agent.privacy_mode,
+        audio = agent.audio,
+        resolution = agent.resolution,
+        files = agent.file_manager,
+        "connected"
+    );
     view.sink.send(ViewEvent::Connected {
         agent: agent.device_name.clone(),
         os: agent.os.clone(),
@@ -417,13 +595,20 @@ async fn connected(
         // Older agents send no system: they are all Windows. A Windows agent not
         // started by the service says it cannot.
         secure_attention: (agent.os.is_empty() || agent.os == "windows") && !agent.no_secure_attention,
+        restart: agent.restart,
+        privacy: agent.privacy_mode,
+        audio: agent.audio,
+        resolution: agent.resolution,
+        files: agent.file_manager,
+        paste: agent.paste,
     });
     let mut input_tx = FramedSend::new(conn.open_uni().await?);
     // An empty event: the computer sees the stream only with its first bytes.
     input_tx.send(&InputEvent::default()).await?;
     let mut video_rx = FramedRecv::new(conn.accept_uni().await?);
-    // Touches made before the session started are not sent late.
+    // Touches and commands made before the session started are not sent late.
     while input_rx.try_recv().is_ok() {}
+    while commands_rx.try_recv().is_ok() {}
 
     let numbers = Numbers::default();
     let video = async {
@@ -441,6 +626,24 @@ async fn connected(
         }
         anyhow::Ok(())
     };
+    // Files of the computer asked for: where each one goes here.
+    let downloads = Downloads::default();
+    // After the video one, the computer's unidirectional streams carry the files
+    // downloaded (and clipboard images, printed documents: not taken here).
+    let streams = transfer::accept_downloads(view.clone(), conn.clone(), downloads.clone());
+    // The computer's sound: Opus in datagrams (no video comes that way here).
+    let sound = async {
+        if !agent.audio {
+            return std::future::pending::<Result<()>>().await;
+        }
+        let mut sound = Sound::new()?;
+        loop {
+            let datagram = conn.read_datagram().await?;
+            sound.datagram(&datagram, view);
+        }
+    };
+    // Files sent to the computer's Downloads (no transfer id there): by name.
+    let mut uploads: HashMap<String, Vec<u32>> = HashMap::new();
     let control_loop = async {
         let mut ping = tokio::time::interval(Duration::from_secs(1));
         let mut stats = tokio::time::interval(STATS_EVERY);
@@ -476,8 +679,16 @@ async fn connected(
                     Some(msg) => ctrl_tx.send(&control(msg)).await?,
                     None => return anyhow::Ok(()),
                 },
+                command = commands_rx.recv() => match command {
+                    Some(command) => {
+                        if let Some(msg) = command_message(view, conn, &agent, &downloads, &mut uploads, command) {
+                            ctrl_tx.send(&control(msg)).await?;
+                        }
+                    }
+                    None => return anyhow::Ok(()),
+                },
                 msg = ctrl_rx.recv::<ControlMessage>() => match msg? {
-                    Some(ControlMessage { msg: Some(msg) }) => agent_message(view, &numbers, msg),
+                    Some(ControlMessage { msg: Some(msg) }) => agent_message(view, &numbers, &downloads, &mut uploads, msg),
                     Some(_) => {}
                     None => bail!("the control channel ended"),
                 },
@@ -489,6 +700,8 @@ async fn connected(
         r = video => r,
         r = input => r,
         r = control_loop => r,
+        r = streams => r,
+        r = sound => r,
     };
     let frames = numbers.frames.load(Ordering::Relaxed);
     let secs = started.elapsed().as_secs_f32().max(0.001);
@@ -502,7 +715,63 @@ async fn connected(
     result
 }
 
-fn agent_message(view: &View, numbers: &Numbers, msg: Msg) {
+/// A command of the menu: the control message it makes, or its work started
+/// apart (files).
+fn command_message(
+    view: &Arc<View>,
+    conn: &nuvira_transport::Connection,
+    agent: &Hello,
+    downloads: &Downloads,
+    uploads: &mut HashMap<String, Vec<u32>>,
+    command: Command,
+) -> Option<Msg> {
+    use nuvira_proto::v1::{
+        Clipboard, FsDownload, FsRequest, Paste, Quality, Restart, RestartCheck, SetAudio, SetPrivacy, SetQuality,
+        SetResolution, fs_request,
+    };
+    info!(?command, "menu");
+    match command {
+        Command::Clipboard { text, paste } => {
+            let paste = if paste && agent.paste { Paste::Shortcut } else { Paste::None };
+            Some(Msg::Clipboard(Clipboard { text, paste: paste as i32 }))
+        }
+        Command::Quality { quality } => {
+            let quality = match quality.as_str() {
+                "sharp" => Quality::Sharp,
+                "fast" => Quality::Fast,
+                _ => Quality::Balanced,
+            };
+            Some(Msg::SetQuality(SetQuality { quality: quality as i32 }))
+        }
+        Command::Resolution { width, height } => Some(Msg::SetResolution(SetResolution { width, height })),
+        Command::Privacy { on } => Some(Msg::SetPrivacy(SetPrivacy { on })),
+        Command::Audio { on } => Some(Msg::SetAudio(SetAudio { on })),
+        Command::RestartCheck if agent.restart_users => Some(Msg::RestartCheck(RestartCheck {})),
+        Command::RestartCheck => {
+            view.sink.send(ViewEvent::RestartUsers { others: Vec::new() });
+            None
+        }
+        Command::Restart => Some(Msg::Restart(Restart { safe_mode: false })),
+        Command::List { id, path } => Some(Msg::FsRequest(FsRequest { id, op: Some(fs_request::Op::List(path)) })),
+        Command::Download { id, path, to } => {
+            downloads.insert(id, to.into());
+            Some(Msg::FsRequest(FsRequest { id, op: Some(fs_request::Op::Download(FsDownload { path, offset: 0 })) }))
+        }
+        Command::Upload { id, path, name } => {
+            uploads.entry(name.clone()).or_default().push(id);
+            tokio::spawn(transfer::upload(view.clone(), conn.clone(), id, path.into(), name));
+            None
+        }
+    }
+}
+
+fn agent_message(
+    view: &View,
+    numbers: &Numbers,
+    downloads: &Downloads,
+    uploads: &mut HashMap<String, Vec<u32>>,
+    msg: Msg,
+) {
     match msg {
         Msg::Pong(pong) => {
             let now = nuvira_proto::now_us();
@@ -530,6 +799,66 @@ fn agent_message(view: &View, numbers: &Numbers, msg: Msg) {
         }),
         Msg::VideoFormat(f) => view.sink.send(ViewEvent::Format { width: f.width, height: f.height }),
         Msg::Chat(chat) => view.sink.send(ViewEvent::Chat { text: chat.text }),
+        Msg::Permissions(p) => {
+            info!(?p, "permissions of the session");
+            view.sink.send(ViewEvent::Permissions {
+                input: p.input,
+                clipboard: p.clipboard,
+                files: p.files,
+                resolution: p.resolution,
+                audio: p.audio,
+            });
+        }
+        Msg::Clipboard(clip) => {
+            info!(chars = clip.text.chars().count(), "text copied on the computer");
+            view.sink.send(ViewEvent::Clipboard { text: clip.text });
+        }
+        Msg::RestartUsers(u) => view.sink.send(ViewEvent::RestartUsers { others: u.others }),
+        Msg::RestartState(r) => {
+            info!(ok = r.ok, error = r.error, reconnect = r.reconnect, "restart");
+            if r.ok && r.reconnect {
+                view.restarting.store(true, Ordering::Relaxed);
+            }
+            view.sink.send(ViewEvent::Restart { ok: r.ok, error: r.error, reconnect: r.reconnect });
+        }
+        Msg::ResolutionState(r) => view.sink.send(ViewEvent::Resolution {
+            width: r.width,
+            height: r.height,
+            adapted: r.adapted,
+            error: r.error,
+        }),
+        Msg::PrivacyState(p) => {
+            info!(on = p.on, error = p.error, warning = p.warning, "privacy mode");
+            view.sink.send(ViewEvent::Privacy { on: p.on, error: p.error, warning: p.warning });
+        }
+        Msg::FsResponse(answer) => {
+            // The answer to a download: refused, no stream comes for it; accepted,
+            // the stream follows.
+            if downloads.contains(answer.id) {
+                if !answer.error.is_empty() {
+                    downloads.remove(answer.id);
+                    view.sink.send(ViewEvent::TransferDone { id: answer.id, ok: false, message: answer.error });
+                }
+                return;
+            }
+            view.sink.send(ViewEvent::Folder {
+                id: answer.id,
+                path: answer.path,
+                error: answer.error,
+                entries: answer
+                    .entries
+                    .into_iter()
+                    .map(|e| Entry { name: e.name, path: e.path, dir: e.dir, size: e.size, modified: e.modified })
+                    .collect(),
+            });
+        }
+        Msg::FileReceived(f) => {
+            let id = uploads.get_mut(&f.name).and_then(|ids| (!ids.is_empty()).then(|| ids.remove(0)));
+            info!(name = f.name, ok = f.ok, message = f.message, "file at the computer");
+            if let Some(id) = id {
+                view.sink.send(ViewEvent::TransferDone { id, ok: f.ok, message: f.message });
+            }
+        }
         _ => {}
     }
 }

@@ -1,9 +1,14 @@
 // The phone as a viewer: one session with a computer through the Rust core
 // (client/mobile, view.rs). Events come as JSON; frames as H.264 in Annex B that
-// MediaCodec decodes straight onto the screen's surface.
+// MediaCodec decodes straight onto the screen's surface; the computer's sound as
+// 48 kHz stereo samples for an AudioTrack. The session menu's commands go to the
+// core as JSON (view.rs Command).
 
 package dev.nuvirahub.app
 
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -28,6 +33,37 @@ data class RemoteDisplay(val index: Int, val name: String, val width: Int, val h
 
 data class ChatLine(val fromTechnician: Boolean, val text: String)
 
+/** A file or folder of the computer (FsEntry). */
+data class RemoteEntry(val name: String, val path: String, val dir: Boolean, val size: Long)
+
+/** A folder of the computer as listed; `error` when it could not be. */
+data class RemoteFolder(val path: String, val entries: List<RemoteEntry>, val error: String)
+
+/** A file going to or coming from the computer. */
+class Transfer(val id: Int, val name: String, val upload: Boolean) {
+    var done by mutableStateOf(0L)
+    var total by mutableStateOf(0L)
+}
+
+/** What the session menu can offer, from the computer's introduction. */
+data class Offers(
+    val restart: Boolean = false,
+    val privacy: Boolean = false,
+    val audio: Boolean = false,
+    val resolution: Boolean = false,
+    val files: Boolean = false,
+    val paste: Boolean = false,
+)
+
+/** What the person at the computer or the server's rules allow now. */
+data class Allowed(
+    val input: Boolean = true,
+    val clipboard: Boolean = true,
+    val files: Boolean = true,
+    val resolution: Boolean = true,
+    val audio: Boolean = true,
+)
+
 /** The computer streams all its screens at once (Displays.current). */
 const val ALL_DISPLAYS = 65535
 
@@ -36,6 +72,9 @@ sealed interface Phase {
     data object Pending : Phase
     data object Code : Phase
     data object Connected : Phase
+
+    /** The computer restarts: the session connects again by itself. */
+    data object Restarting : Phase
 
     /** The reason ('@' message key or text); empty when the phone ended it. */
     data class Ended(val reason: String) : Phase
@@ -70,6 +109,37 @@ class ViewerSession(val target: String) : ViewListener {
     /** The session reached the computer (for the recent list). */
     var reached by mutableStateOf(false)
         private set
+    var offers by mutableStateOf(Offers())
+        private set
+    var allowed by mutableStateOf(Allowed())
+        private set
+    var privacy by mutableStateOf(false)
+        private set
+    /** The computer's sound played here (kept for the next sessions). */
+    var sound by mutableStateOf(Nuvira.prefs.getBoolean("session_sound", true))
+        private set
+    /** "sharp", "balanced" or "fast" (kept for the next sessions). */
+    var quality by mutableStateOf(Nuvira.prefs.getString("session_quality", "balanced") ?: "balanced")
+        private set
+    /** The computer's resolution adapted to this phone. */
+    var adapted by mutableStateOf(false)
+        private set
+    /** A short message over the screen (results of the menu), or null. */
+    var notice by mutableStateOf<String?>(null)
+    /** Asked to confirm a restart: the others signed in there (null: not asked). */
+    var restartOthers by mutableStateOf<List<String>?>(null)
+    /** Text copied on the computer, for the phone's clipboard (the page puts it there). */
+    var remoteClipboard by mutableStateOf<String?>(null)
+    /** The folder of the computer shown in the files sheet (null: none yet). */
+    var folder by mutableStateOf<RemoteFolder?>(null)
+        private set
+    var filesOpen by mutableStateOf(false)
+    val transfers = mutableStateListOf<Transfer>()
+    /** Downloads done: the file here (in the app's cache), for the page to save. */
+    var downloaded by mutableStateOf<Pair<Transfer, String>?>(null)
+    private var nextId = 1
+    private var listId = 0
+    private val audio = SoundPlayer()
 
     val decoder = VideoDecoder { main.post { requestKeyframe() } }
     private val main = Handler(Looper.getMainLooper())
@@ -98,7 +168,60 @@ class ViewerSession(val target: String) : ViewListener {
         thread(name = "nuvira-stop") {
             Native.viewStop(h)
             decoder.stop()
+            audio.stop()
         }
+    }
+
+    // session menu (view.rs Command)
+
+    private fun command(json: JSONObject) = withHandle { Native.viewCommand(it, json.toString()) }
+
+    /** Text to the computer's clipboard; `paste`: pasted where its cursor is. */
+    fun sendClipboard(text: String, paste: Boolean) {
+        if (text.isEmpty()) return
+        command(JSONObject().put("cmd", "clipboard").put("text", text).put("paste", paste))
+    }
+
+    fun setQuality(q: String) {
+        quality = q
+        Nuvira.prefs.edit().putString("session_quality", q).apply()
+        command(JSONObject().put("cmd", "quality").put("quality", q))
+    }
+
+    /** The computer's screen at this size (pixels); 0 x 0: its own. */
+    fun setResolution(w: Int, h: Int) = command(JSONObject().put("cmd", "resolution").put("width", w).put("height", h))
+
+    fun setPrivacy(on: Boolean) = command(JSONObject().put("cmd", "privacy").put("on", on))
+
+    fun setSound(on: Boolean) {
+        sound = on
+        Nuvira.prefs.edit().putBoolean("session_sound", on).apply()
+        audio.muted = !on
+        command(JSONObject().put("cmd", "audio").put("on", on))
+    }
+
+    /** First who else is signed in there ([restartOthers]), then [restart]. */
+    fun askRestart() = command(JSONObject().put("cmd", "restart_check"))
+
+    fun restart() = command(JSONObject().put("cmd", "restart"))
+
+    fun list(path: String) {
+        listId = nextId++
+        command(JSONObject().put("cmd", "list").put("id", listId).put("path", path))
+    }
+
+    /** A file of the computer into the file `to` here. */
+    fun download(entry: RemoteEntry, to: String) {
+        val t = Transfer(nextId++, entry.name, upload = false).also { it.total = entry.size }
+        transfers.add(t)
+        command(JSONObject().put("cmd", "download").put("id", t.id).put("path", entry.path).put("to", to))
+    }
+
+    /** The file `path` here to the computer's Downloads folder as `name`. */
+    fun upload(path: String, name: String, size: Long) {
+        val t = Transfer(nextId++, name, upload = true).also { it.total = size }
+        transfers.add(t)
+        command(JSONObject().put("cmd", "upload").put("id", t.id).put("path", path).put("name", name))
     }
 
     // input
@@ -188,6 +311,10 @@ class ViewerSession(val target: String) : ViewListener {
         decoder.frame(data, sps, pps, keyframe)
     }
 
+    override fun onAudio(samples: ShortArray) {
+        audio.play(samples)
+    }
+
     private fun handle(json: String) {
         val event = try {
             JSONObject(json)
@@ -205,9 +332,88 @@ class ViewerSession(val target: String) : ViewListener {
                 takesText = event.optBoolean("text")
                 secureAttention = event.optBoolean("secure_attention")
                 setSize(event.optInt("width"), event.optInt("height"))
+                offers = Offers(
+                    restart = event.optBoolean("restart"), privacy = event.optBoolean("privacy"),
+                    audio = event.optBoolean("audio"), resolution = event.optBoolean("resolution"),
+                    files = event.optBoolean("files"), paste = event.optBoolean("paste"),
+                )
+                val back = phase == Phase.Restarting
                 reached = true
                 phase = Phase.Connected
-                Log.i(TAG, "connected to $agent ($remoteOS), ${width}x$height, ${if (direct) "direct" else "relayed"}")
+                privacy = false
+                adapted = false
+                Log.i(TAG, "connected to $agent ($remoteOS), ${width}x$height, ${if (direct) "direct" else "relayed"}, $offers")
+                // The choices kept from the last sessions.
+                if (quality != "balanced") command(JSONObject().put("cmd", "quality").put("quality", quality))
+                audio.muted = !sound
+                if (offers.audio && !sound) command(JSONObject().put("cmd", "audio").put("on", false))
+                if (back) notice = L10n.t("viewer.restart_back")
+            }
+            "permissions" -> allowed = Allowed(
+                input = event.optBoolean("input"), clipboard = event.optBoolean("clipboard"),
+                files = event.optBoolean("files"), resolution = event.optBoolean("resolution"),
+                audio = event.optBoolean("audio"),
+            )
+            "clipboard" -> remoteClipboard = event.optString("text")
+            "restart_users" -> {
+                val list = event.optJSONArray("others")
+                restartOthers = (0 until (list?.length() ?: 0)).map { list!!.getString(it) }
+            }
+            "restart" -> {
+                val error = event.optString("error")
+                when {
+                    !event.optBoolean("ok") ->
+                        notice = L10n.t("viewer.restart_failed", "reason" to L10n.reason(error))
+                    !event.optBoolean("reconnect") -> notice = L10n.t("viewer.restarted", "agent" to agent)
+                    else -> notice = L10n.t("viewer.restarting")
+                }
+            }
+            "restarting" -> {
+                phase = Phase.Restarting
+                audio.stop()
+            }
+            "resolution" -> {
+                adapted = event.optBoolean("adapted")
+                val error = event.optString("error")
+                if (error.isNotEmpty()) notice = L10n.reason(error)
+            }
+            "privacy" -> {
+                privacy = event.optBoolean("on")
+                val error = event.optString("error")
+                val warning = event.optString("warning")
+                notice = when {
+                    error.isNotEmpty() -> L10n.t("viewer.privacy_failed", "reason" to L10n.reason(error))
+                    privacy && warning.isNotEmpty() -> L10n.t("viewer.privacy_on_limited", "reason" to L10n.reason(warning))
+                    privacy -> L10n.t("viewer.privacy_on")
+                    else -> L10n.t("viewer.privacy_off")
+                }
+            }
+            "folder" -> {
+                if (event.optInt("id") != listId) return
+                val list = event.optJSONArray("entries")
+                val entries = (0 until (list?.length() ?: 0)).map {
+                    val e = list!!.getJSONObject(it)
+                    RemoteEntry(e.optString("name"), e.optString("path"), e.optBoolean("dir"), e.optLong("size"))
+                }
+                folder = RemoteFolder(event.optString("path"), entries, event.optString("error"))
+            }
+            "transfer" -> transfers.firstOrNull { it.id == event.optInt("id") }?.let {
+                it.done = event.optLong("done")
+                it.total = event.optLong("total")
+            }
+            "transfer_done" -> {
+                val t = transfers.firstOrNull { it.id == event.optInt("id") } ?: return
+                transfers.remove(t)
+                val message = event.optString("message")
+                when {
+                    !event.optBoolean("ok") ->
+                        notice = L10n.t("viewer.file_failed", "name" to t.name, "reason" to L10n.reason(message))
+                    t.upload -> notice = L10n.t(
+                        "viewer.file_arrived", "name" to t.name,
+                        "folder" to if (message.startsWith("@")) L10n.t(message) else message,
+                    )
+                    else -> downloaded = t to message
+                }
             }
             "format" -> setSize(event.optInt("width"), event.optInt("height"))
             "displays" -> {
@@ -233,7 +439,10 @@ class ViewerSession(val target: String) : ViewListener {
                 Log.i(TAG, "ended ($reason)")
                 if (phase !is Phase.Ended) phase = Phase.Ended(reason)
                 handle = 0L
-                thread(name = "nuvira-decoder-stop") { decoder.stop() }
+                thread(name = "nuvira-decoder-stop") {
+                    decoder.stop()
+                    audio.stop()
+                }
             }
         }
     }
@@ -389,5 +598,58 @@ class VideoDecoder(private val onBroken: () -> Unit) {
         }
         c.release()
         waitKeyframe = true
+    }
+}
+
+/**
+ * The computer's sound: 48 kHz stereo 16-bit samples, as they come, into an
+ * AudioTrack (streaming, written without waiting: when it is full the samples are
+ * dropped rather than letting a delay build up).
+ */
+class SoundPlayer {
+    private var track: AudioTrack? = null
+    @Volatile var muted = false
+    private val lock = Any()
+
+    fun play(samples: ShortArray) {
+        if (muted) return
+        synchronized(lock) {
+            val t = track ?: create().also { track = it } ?: return
+            t.write(samples, 0, samples.size, AudioTrack.WRITE_NON_BLOCKING)
+        }
+    }
+
+    fun stop() {
+        synchronized(lock) {
+            track?.let {
+                try {
+                    it.stop()
+                } catch (_: Exception) {
+                }
+                it.release()
+            }
+            track = null
+        }
+    }
+
+    private fun create(): AudioTrack? = try {
+        val format = AudioFormat.Builder().setSampleRate(48_000).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
+        val min = AudioTrack.getMinBufferSize(48_000, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+        // About 200 ms: room for the network's jitter, not more delay than that.
+        val size = maxOf(min * 2, 48_000 * 2 * 2 / 5)
+        AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build(),
+            )
+            .setAudioFormat(format).setBufferSizeInBytes(size).setTransferMode(AudioTrack.MODE_STREAM).build()
+            .also {
+                it.play()
+                Log.i(TAG, "sound of the computer: AudioTrack of $size bytes")
+            }
+    } catch (e: Exception) {
+        Log.w(TAG, "no AudioTrack: $e")
+        null
     }
 }
