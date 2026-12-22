@@ -380,13 +380,13 @@ async fn presence(app: &AppHandle, book: &mut BookUi) -> Result<(), String> {
     Ok(())
 }
 
-/// The address book name of a device ("" in no book): the first entry with a name
-/// for that ID (or alias), in the order the books are shown.
 /// Whether any address book shown (the local one included) has this ID.
 fn in_a_book(books: &[BookUi], device_id: &str) -> bool {
     books.iter().flat_map(|b| &b.entries).any(|e| e.device_id == device_id)
 }
 
+/// The address book name of a device ("" in no book): the first entry with a name
+/// for that ID (or alias), in the order the books are shown.
 pub fn book_name_of(books: &[BookUi], device_id: &str) -> String {
     books
         .iter()
