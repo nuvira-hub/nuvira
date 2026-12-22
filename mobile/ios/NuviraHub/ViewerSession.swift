@@ -80,6 +80,8 @@ final class ViewerSession: ObservableObject, Identifiable {
         case connected
         /// The computer is restarting: the session comes back by itself.
         case restarting
+        /// The connection was lost: the session is reopened with the computer's token.
+        case reconnecting
         /// The reason ('@' message key or text); empty when the phone ended it.
         case ended(String)
     }
@@ -164,18 +166,76 @@ final class ViewerSession: ObservableObject, Identifiable {
         nuvira_view_set_audio(handle, viewAudio, bridge.toOpaque())
     }
 
-    /// Ends the session (the computer is told) without holding up the screen.
-    func stop() {
+    /// Ends the session (the computer is told) without holding up the screen;
+    /// `reason` ('@' key) when the phone ended it by itself (too long away).
+    func stop(reason: String = "") {
         guard let handle else { return }
         self.handle = nil
         let bridge = self.bridge
         self.bridge = nil
-        if case .ended = phase {} else { phase = .ended("") }
+        endBackgroundTask()
+        if case .ended = phase {} else { phase = .ended(reason) }
         DispatchQueue.global(qos: .userInitiated).async {
             nuvira_view_stop(handle)
             bridge?.takeUnretainedValue().sound.stop()
             bridge?.release()
         }
+    }
+
+    // MARK: in the background
+
+    /// How long a session may stay away (another app in front) and still be shown
+    /// again, as on Android (owner, 2026-12-22): past it, it ends on return.
+    static let awayLimit: TimeInterval = 5 * 60
+    /// When the app went to the background (nil: in front).
+    private(set) var awaySince: Date?
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    /// Adapted to this phone when the connection was lost: asked again once back.
+    private var resolutionWanted = false
+    /// The page's way to fit the computer's resolution to the screen again.
+    var adaptAgain: (() -> Void)?
+
+    /// The app went to the background: the session goes on for as long as iOS lets
+    /// the app run (about 30 s), the picture not decoded. Then iOS suspends the app
+    /// with the connection open: the computer sees it lost after 10 s and keeps the
+    /// session for the token (2 minutes), and on return the core reopens it
+    /// (view.rs), or the password does where no confirmation is needed.
+    func enterBackground() {
+        guard handle != nil, awaySince == nil else { return }
+        awaySince = Date()
+        renderer.hidden = true
+        // Not reopened by the core past the limit (it may run a moment on return).
+        command(["cmd": "away", "on": true, "limit_s": Int(Self.awayLimit)])
+        endBackgroundTask()
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "NuviraHub session") { [weak self] in
+            // The time is up: the app is suspended as it is (no end: that would
+            // make the computer drop the session instead of keeping it).
+            NSLog("%@", "NuviraHub viewer: background time over, the app is suspended")
+            self?.endBackgroundTask()
+        }
+        NSLog("%@", "NuviraHub viewer: in the background, \(Int(min(UIApplication.shared.backgroundTimeRemaining, 9999))) s granted")
+    }
+
+    /// Back in front: the picture again at once, or the end when away too long.
+    func enterForeground() {
+        endBackgroundTask()
+        guard let since = awaySince else { return }
+        awaySince = nil
+        renderer.hidden = false
+        let away = Date().timeIntervalSince(since)
+        NSLog("%@", "NuviraHub viewer: back in front after \(Int(away)) s")
+        if away > Self.awayLimit {
+            stop(reason: "@mobile.background_ended")
+            return
+        }
+        command(["cmd": "away", "on": false])
+        requestKeyframe()
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
 
     // MARK: session menu (view.rs Command)
@@ -349,6 +409,7 @@ final class ViewerSession: ObservableObject, Identifiable {
                 restart: flag("restart"), privacy: flag("privacy"), audio: flag("audio"),
                 resolution: flag("resolution"), files: flag("files"), paste: flag("paste"))
             let back = phase == .restarting
+            let reopened = phase == .reconnecting
             reached = true
             phase = .connected
             privacy = false
@@ -359,6 +420,11 @@ final class ViewerSession: ObservableObject, Identifiable {
             bridge?.takeUnretainedValue().sound.muted = !sound
             if offers.audio && !sound { command(["cmd": "audio", "on": false]) }
             if back { notice = L10n.t("viewer.restart_back") }
+            if reopened {
+                notice = L10n.t("viewer.lost_back", ["agent": agent])
+                // Its settings as they were: the picture fitted to this phone again.
+                if resolutionWanted { adaptAgain?() }
+            }
         case "permissions":
             allowed = Allowed(
                 input: flag("input"), clipboard: flag("clipboard"), files: flag("files"),
@@ -378,6 +444,10 @@ final class ViewerSession: ObservableObject, Identifiable {
             } else {
                 notice = L10n.t("viewer.restarting")
             }
+        case "reconnecting":
+            NSLog("%@", "NuviraHub viewer: connection lost, reconnecting")
+            resolutionWanted = adapted
+            phase = .reconnecting
         case "restarting":
             NSLog("%@", "NuviraHub viewer: restarting, waiting for the computer")
             phase = .restarting
@@ -519,6 +589,23 @@ final class VideoRenderer {
 
     /// The decoder lost track: a keyframe is needed.
     var onBroken: (() -> Void)?
+    /// The app is in the background: frames are dropped, none decoded (the display
+    /// layer may fail there); back, the layer starts again from a keyframe.
+    var hidden = false {
+        didSet {
+            if hidden || !oldValue { return }
+            queue.async { [layer] in
+                if #available(iOS 17.0, *) { layer.sampleBufferRenderer.flush() } else { layer.flush() }
+            }
+            waitKeyframe = true
+            askedAt = Date()
+        }
+    }
+    /// Back from `hidden`: nothing is shown before the next keyframe.
+    private var waitKeyframe = false
+    /// When a keyframe was last asked for while waiting: the computer takes one
+    /// request a second, so a dropped one is asked again.
+    private var askedAt = Date.distantPast
     private(set) var shown = 0
     private var format: CMVideoFormatDescription?
     private var sets: (Data, Data)?
@@ -536,6 +623,17 @@ final class VideoRenderer {
     }
 
     func frame(data: UnsafePointer<UInt8>, len: Int, sps: Data?, pps: Data?, keyframe: Bool) {
+        if hidden { return }
+        if waitKeyframe {
+            if !keyframe {
+                if Date().timeIntervalSince(askedAt) >= 1.5 {
+                    askedAt = Date()
+                    onBroken?()
+                }
+                return
+            }
+            waitKeyframe = false
+        }
         if let sps, let pps, !sps.isEmpty, !pps.isEmpty, sets.map({ $0.0 != sps || $0.1 != pps }) ?? true {
             format = Self.format(sps: sps, pps: pps)
             sets = (sps, pps)

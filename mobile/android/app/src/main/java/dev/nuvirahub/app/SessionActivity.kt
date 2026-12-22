@@ -1,8 +1,9 @@
 // The session page: the computer's screen with a small bar (keyboard, menu, close),
 // and what comes before it (connecting, the person's consent, the two-factor code).
-// A session runs only while this page is in front, as on the iPhone: going to
-// another app ends it and the computer is told (except the file picker the menu
-// opens). The menu (⋮): modes, view (fit or 1:1), screens, Ctrl+Alt+Del, text to
+// Going to another app keeps the session for up to 5 minutes (SessionService, with
+// its notification: tap to return, End), as TeamViewer and AnyDesk do; a connection
+// lost meanwhile (some phones cut the network of background apps) is reopened with
+// the computer's token (view.rs). The menu (⋮): modes, view (fit or 1:1), screens, Ctrl+Alt+Del, text to
 // the computer's clipboard, files both ways, screenshot, picture quality and
 // resolution, privacy mode, the computer's sound, restart, chat, statistics.
 
@@ -11,6 +12,7 @@ package dev.nuvirahub.app
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import kotlin.math.roundToInt
@@ -127,18 +129,29 @@ class SessionActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         L10n.refresh(applicationContext)
         val target = intent.getStringExtra("target").orEmpty()
-        password = intent.getStringExtra("password").orEmpty()
-        remember = intent.getBooleanExtra("remember", false)
-        // Started again by the system after the app was gone: no session to show.
-        if (savedInstanceState != null || target.isEmpty()) {
+        val running = SessionHolder.alive()
+        val resume = savedInstanceState != null || intent.getBooleanExtra(SessionService.EXTRA_RESUME, false)
+        if (running != null && resume) {
+            // Made again by the system while the app was in the background, or opened
+            // from the notification: the session that goes on.
+            session = running
+            password = SessionHolder.password
+            remember = SessionHolder.remember
+        } else if (resume || target.isEmpty()) {
+            // Started again by the system after the app was gone: no session to show.
             finish()
             return
+        } else {
+            password = intent.getStringExtra("password").orEmpty()
+            remember = intent.getBooleanExtra("remember", false)
+            session = ViewerSession(target)
+            SessionHolder.hold(session, password, remember)
+            // Copies of the files sent or received by the last sessions.
+            SessionFiles.clear(this)
+            session.start(password)
         }
+        SessionHolder.onEndedAway = { reason -> close(reason) }
         enableEdgeToEdge()
-        session = ViewerSession(target)
-        // Copies of the files sent or received by the last sessions.
-        SessionFiles.clear(this)
-        session.start(password)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 SessionPage(session) { reason -> close(reason) }
@@ -150,6 +163,8 @@ class SessionActivity : ComponentActivity() {
     private fun close(reason: String) {
         if (closed) return
         closed = true
+        SessionHolder.release(session)
+        SessionService.release()
         if (session.reached) {
             Recents.add(session.target, session.agent)
             if (remember) Passwords.set(password, session.target, Nuvira.server)
@@ -174,11 +189,46 @@ class SessionActivity : ComponentActivity() {
         }
     }
 
-    // In the background Android may stop the app at any time: the session ends now,
-    // the computer is told (it would otherwise wait for it).
+    /** Opened again from the notification while this page still exists. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!::session.isInitialized || closed) return
+        val wasAway = SessionHolder.background
+        SessionHolder.background = false
+        SessionService.release()
+        // Ended while away (the computer, the 5 minutes, End in the notification): why.
+        val phase = session.phase
+        if (phase is Phase.Ended) {
+            close(phase.reason)
+            return
+        }
+        if (wasAway) {
+            Log.i("NuviraHub", "back in front: the session goes on")
+            session.away(false)
+            session.decoder.hide(false)
+        }
+    }
+
+    // In the background Android may stop the app at any time: the session is kept by a
+    // foreground service with its notification, for at most 5 minutes; the picture is
+    // not decoded meanwhile. The file picker of the menu keeps it as before.
     override fun onStop() {
         super.onStop()
-        if (::session.isInitialized && !isChangingConfigurations && !picking) {
+        if (!::session.isInitialized || isChangingConfigurations || picking || closed) return
+        if (session.phase is Phase.Ended) return
+        SessionHolder.background = true
+        if (SessionService.keep(this)) {
+            Log.i("NuviraHub", "in the background: the session is kept")
+            session.away(true)
+            session.decoder.hide(true)
+        } else {
+            // Android refused the service: the session ends now, the computer is told.
+            SessionHolder.background = false
             session.stop()
             close("")
         }
@@ -186,7 +236,14 @@ class SessionActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (::session.isInitialized) session.stop()
+        if (!::session.isInitialized) return
+        // Destroyed by the system while the service keeps the session: the page made
+        // again takes it back. Otherwise the session ends with its page.
+        if (!closed && !isChangingConfigurations && SessionHolder.background && SessionHolder.session === session) return
+        if (!isChangingConfigurations) {
+            session.stop()
+            SessionHolder.release(session)
+        }
     }
 }
 
@@ -205,6 +262,20 @@ private fun SessionPage(session: ViewerSession, close: (String) -> Unit) {
         activity.immersive(phase == Phase.Connected)
     }
     val context = androidx.compose.ui.platform.LocalContext.current
+    // The notification of a session kept in the background (Android 13+): asked once,
+    // when a session first reaches a computer (as for the share).
+    val notifications = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) {}
+    LaunchedEffect(phase == Phase.Connected) {
+        if (phase != Phase.Connected || android.os.Build.VERSION.SDK_INT < 33) return@LaunchedEffect
+        if (Nuvira.prefs.getBoolean("notificationsAsked", false)) return@LaunchedEffect
+        if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return@LaunchedEffect
+        Nuvira.prefs.edit().putBoolean("notificationsAsked", true).apply()
+        notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
     // Text copied on the computer: on this phone's clipboard (the app is in front).
     LaunchedEffect(session.remoteClipboard) {
         val text = session.remoteClipboard ?: return@LaunchedEffect
@@ -254,6 +325,8 @@ private fun SessionPage(session: ViewerSession, close: (String) -> Unit) {
             factory = {
                 RemoteScreenView(it, session, controls).also { v ->
                     screen[0] = v
+                    // Reopened after a loss: fitted to this phone again if it was.
+                    session.adaptAgain = { if (v.width > 0 && v.height > 0) session.setResolution(v.width, v.height) }
                     v.onOneToOne = { on -> oneToOne = on }
                 }
             },
@@ -323,6 +396,7 @@ private fun Waiting(session: ViewerSession) {
             when (session.phase) {
                 Phase.Pending -> L10n.t("mobile.pending")
                 Phase.Restarting -> L10n.t("mobile.restart_waiting", "agent" to session.agent)
+                Phase.Reconnecting -> L10n.t("viewer.waiting_lost", "agent" to session.agent.ifEmpty { Nuvira.grouped(session.target) })
                 else -> L10n.t("mobile.connecting")
             },
             color = Color.White, textAlign = TextAlign.Center,

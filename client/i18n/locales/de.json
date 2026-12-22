@@ -1305,5 +1305,9 @@
   "mobile.server_checking": "Server wird geprüft…",
   "mobile.server_check_failed": "Der Server hat auf die Prüfung nicht geantwortet. Du kannst ihn trotzdem speichern oder ändern.",
   "mobile.server_save_anyway": "Trotzdem speichern",
-  "mobile.server_edit": "Ändern"
+  "mobile.server_edit": "Ändern",
+  "mobile.session_channel": "Laufende Sitzung",
+  "mobile.session_background": "Mit {agent} verbunden",
+  "mobile.session_background_hint": "Tippe, um zurückzukehren. Die Sitzung endet nach 5 Minuten im Hintergrund von selbst.",
+  "mobile.background_ended": "Die Sitzung wurde beendet, weil die App zu lange im Hintergrund war."
 }

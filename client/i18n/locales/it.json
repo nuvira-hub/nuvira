@@ -1305,5 +1305,9 @@
   "mobile.server_checking": "Controllo del server…",
   "mobile.server_check_failed": "Il server non ha risposto alla verifica. Puoi salvarlo comunque o modificarlo.",
   "mobile.server_save_anyway": "Salva comunque",
-  "mobile.server_edit": "Modifica"
+  "mobile.server_edit": "Modifica",
+  "mobile.session_channel": "Sessione in corso",
+  "mobile.session_background": "Collegato a {agent}",
+  "mobile.session_background_hint": "Tocca per tornare. La sessione si chiude da sola dopo 5 minuti in background.",
+  "mobile.background_ended": "La sessione si è chiusa perché l'app è rimasta troppo a lungo in background."
 }

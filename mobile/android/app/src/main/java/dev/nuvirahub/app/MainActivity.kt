@@ -106,6 +106,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * A session kept in the background (SessionService): the app opened from its icon
+     * shows it again (the launcher brings this page to the front and Android closes
+     * the session page above it; the session itself goes on).
+     */
+    override fun onResume() {
+        super.onResume()
+        if (SessionHolder.alive() != null && SessionHolder.background) {
+            startActivity(Intent(this, SessionActivity::class.java).putExtra(SessionService.EXTRA_RESUME, true))
+        }
+    }
+
     /** Back from the single sign-on page (the browser tab over the app). */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

@@ -6,6 +6,8 @@
     <!-- This phone shared: the capture runs in a foreground service with its notification. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- A session with a computer kept while the person is in another app (SessionService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- The touch-and-hold in a session is felt (RemoteScreen.felt). -->
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -47,6 +49,18 @@
             android:name=".ShareService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <!-- A session with a computer kept for up to 5 minutes while another app is in
+             front, with its notification (tap to return, End). None of the other types
+             fits a remote desktop session (Play Console: declare it as special use). -->
+        <service
+            android:name=".SessionService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the remote desktop session the user opened while they briefly switch to another app (at most 5 minutes; an ongoing notification returns to it or ends it)." />
+        </service>
 
         <!-- The technician's input on this phone, once the person turns it on. -->
         <service
