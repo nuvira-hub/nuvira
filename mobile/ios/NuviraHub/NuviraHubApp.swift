@@ -276,11 +276,12 @@ struct ContentView: View {
 
     /// Required by the licence's additional terms (ADDITIONAL-TERMS.md).
     private var credits: some View {
-        HStack(spacing: 4) {
-            Text("NuviraHub © 2026 Alessandro Blason · AGPL-3.0 ·")
+        // "Source code" on a line of its own, as on Android (owner, 2026-12-22).
+        VStack(spacing: 2) {
+            Text("NuviraHub © 2026 Alessandro Blason · AGPL-3.0")
             Link("Source code", destination: Nuvira.sourceURL)
         }
-        .font(.caption2).foregroundStyle(.secondary)
+        .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
         .padding(.top, 12)
     }
 }
@@ -362,10 +363,8 @@ struct SettingsView: View {
                 } footer: {
                     VStack(spacing: 4) {
                         Text(L10n.t("mobile.version", ["v": Self.version]))
-                        HStack(spacing: 4) {
-                            Text("NuviraHub © 2026 Alessandro Blason · AGPL-3.0 ·")
-                            Link("Source code", destination: Nuvira.sourceURL)
-                        }
+                        Text("NuviraHub © 2026 Alessandro Blason · AGPL-3.0")
+                        Link("Source code", destination: Nuvira.sourceURL)
                     }
                     .font(.caption2)
                     .multilineTextAlignment(.center)
