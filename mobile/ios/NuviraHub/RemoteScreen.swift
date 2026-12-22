@@ -251,6 +251,8 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
 
     /// A pinch: no longer 1:1.
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        // A pinch: the first finger's hold is over (no right click, no drag).
+        cancelHold()
         if !settingOneToOne && controls.oneToOne {
             shownOneToOne = false
             controls.oneToOne = false
@@ -287,8 +289,6 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
     func scrollViewDidZoom(_ scrollView: UIScrollView) { center() }
 
     /// A pinch: the first finger's hold is over (no right click, no drag).
-    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { cancelHold() }
-
     /// Changes from the SwiftUI page.
     func update() {
         if session.size != lastSize { layoutPicture(force: true) }
