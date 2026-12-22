@@ -347,9 +347,11 @@ private fun ConnectTab(app: AppState) {
 
 /** Required by the licence's additional terms (ADDITIONAL-TERMS.md): one line, the link inside. */
 @Composable
-fun Credits() {
+fun Credits(version: String? = null) {
     val link = MaterialTheme.colorScheme.primary
     val text = buildAnnotatedString {
+        // Settings only: the app's version and build, centred just above the credits.
+        if (version != null) append(L10n.t("mobile.version", "v" to version) + "\n")
         append("NuviraHub © 2026 Alessandro Blason · AGPL-3.0 · ")
         withLink(LinkAnnotation.Url(Nuvira.SOURCE_URL, TextLinkStyles(SpanStyle(color = link)))) { append("Source code") }
     }
@@ -399,7 +401,8 @@ private fun SettingsDialog(onDone: () -> Unit) {
                     }
                     Text(L10n.t("mobile.force_relay_hint"), style = MaterialTheme.typography.bodySmall)
                 }
-                Credits()
+                // Version and build, as other remote-control apps show in their settings.
+                Credits(version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             }
         },
         confirmButton = { TextButton(onClick = done) { Text(L10n.t("mobile.done")) } },
