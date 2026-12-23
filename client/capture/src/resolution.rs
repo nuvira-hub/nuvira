@@ -873,9 +873,20 @@ mod x11 {
             let screen = self.conn.setup().roots.iter().find(|s| s.root == self.root).context("X screen")?;
             let (sw, sh) = (screen.width_in_pixels as u32, screen.height_in_pixels as u32);
             let (mmw, mmh) = (screen.width_in_millimeters as u32, screen.height_in_millimeters as u32);
-            // The screen must hold the CRTC at every step (as xrandr does): grown first,
-            // shrunk after.
-            let (nw, nh) = (crtc.x as u32 + to.width, crtc.y as u32 + to.height);
+            // The screen must hold the CRTCs at every step (as xrandr does): grown first,
+            // shrunk after. Its new size also holds the other monitors' CRTCs: sized
+            // for this one alone, RRSetScreenSize failed (BadMatch) with a second
+            // monitor to the right, and the technician was told the change failed
+            // although the mode had changed (Mint 22.3, two outputs, 2026-12-23).
+            let (mut nw, mut nh) = (crtc.x as u32 + to.width, crtc.y as u32 + to.height);
+            let res = self.conn.randr_get_screen_resources_current(self.root)?.reply()?;
+            for &other in res.crtcs.iter().filter(|&&c| c != self.crtc) {
+                let info = self.conn.randr_get_crtc_info(other, self.config_timestamp)?.reply()?;
+                if info.mode != 0 {
+                    nw = nw.max(info.x.max(0) as u32 + info.width as u32);
+                    nh = nh.max(info.y.max(0) as u32 + info.height as u32);
+                }
+            }
             let (bw, bh) = (sw.max(nw), sh.max(nh));
             let mm =
                 |px: u32, of_px: u32, of_mm: u32| (px as u64 * of_mm as u64 / of_px.max(1) as u64) as u32;
