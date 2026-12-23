@@ -494,10 +494,16 @@ impl Promise {
 
 /// `path` (Finder's destination for the promise `name`) with `name` as the other
 /// side has it when the two differ only in Unicode form (Finder decomposes it).
+/// A name of Finder's own ("name 2" beside an entry of the same name) is kept,
+/// composed when the other side's name is: Finder decomposes it too (rented Mac,
+/// 2026-12-23: "cartella è 2" arrived decomposed, its inner names composed).
 fn as_named(path: &Path, name: &str) -> PathBuf {
     match path.file_name().and_then(|n| n.to_str()) {
         Some(asked) if asked != name && crate::mac_files::nfc(asked) == crate::mac_files::nfc(name) => {
             path.with_file_name(name)
+        }
+        Some(asked) if crate::mac_files::nfc(name) == name && crate::mac_files::nfc(asked) != asked => {
+            path.with_file_name(crate::mac_files::nfc(asked))
         }
         _ => path.to_path_buf(),
     }
@@ -551,6 +557,10 @@ mod tests {
         assert_eq!(as_named(&dir.join("perch\u{e9}.txt"), "perch\u{e9}.txt"), dir.join("perch\u{e9}.txt"));
         // Another name (Finder's own "name 2", a rename): Finder's is kept.
         assert_eq!(as_named(&dir.join("a 2.txt"), "a.txt"), dir.join("a 2.txt"));
+        // Finder's "name 2" decomposed: composed as the other side's name is.
+        assert_eq!(as_named(&dir.join("perche\u{301} 2.txt"), "perch\u{e9}.txt"), dir.join("perch\u{e9} 2.txt"));
+        // The other side's name decomposed: Finder's name is kept as it is.
+        assert_eq!(as_named(&dir.join("perche\u{301} 2.txt"), "perche\u{301}.txt"), dir.join("perche\u{301} 2.txt"));
     }
     use nuvira_proto::v1::ClipboardFile;
 
