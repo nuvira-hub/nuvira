@@ -16,7 +16,7 @@ nuvira service password-hash
 - **Password hash** (APP-7): `--password-hash` and the policy's `password_hash` must be hashes `nuvira service password-hash` makes: `pbkdf2-sha256$<iterations>$<salt>$<hash>` with 100,000 to 10,000,000 iterations, at least 16 bytes of salt and 32 bytes of hash. Anything else (a hash cut short in a copy and paste, a password in clear text) is refused by `deploy`, ignored in a policy with a warning in the log, and matches no password.
 - **Again** (or from the package's update) it keeps what it is not given: ID, password, server.
 - **Over a person's own installation** (the app's "Install on this computer" with the administrator password, which copied that person's ID into `/var/lib/nuvira`): the computer keeps that ID, and that person's own installation gives way at their next sign-in.
-- **Remove**: `deploy --remove`, or removing the package. The computer keeps its ID, password and server in `/var/lib/nuvira` for a later installation, as Windows keeps `%ProgramData%\nuvira`: delete the folder to forget them. The policy file stays.
+- **Remove**: `deploy --remove`, or removing the package. The computer keeps its ID, password and server in `/var/lib/nuvira` for a later installation, as Windows keeps `%ProgramData%\nuvira`: delete the folder to forget them. The policy file stays. Removing the package also quits what still runs from it (`nuvira service end-running`): the app in every session (in the tray or open), its viewers and the agents of people's own unattended access; `deploy --remove` alone leaves the app running, since the package (and the app's start at sign-in) stays installed.
 
 ## What is installed
 
