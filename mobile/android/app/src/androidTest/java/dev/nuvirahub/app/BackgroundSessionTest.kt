@@ -235,6 +235,46 @@ class BackgroundSessionTest {
         waitFor(10_000, "new pictures") { (session.decoder.shown > before + 3).takeIf { it } }
     }
 
+    /**
+     * An ATTENDED session (temporary password, confirmed at the computer) whose network is cut
+     * while away for `cut` seconds (default 150: past the agent's 2 minutes without a new
+     * question): the reopen is refused with `@agent.reconnect_expired`, the session ends while
+     * away, and the page says why on return (no frozen picture). With a short cut (< 2 minutes)
+     * pass `expect=connected`: reopened without a new question.
+     */
+    @Test
+    fun b09_attendedNetworkLostAway() {
+        val cut = arg("cut").toLongOrNull() ?: 150L
+        val expectConnected = arg("expect") == "connected"
+        device.pressHome()
+        Thread.sleep(2000)
+        shell("cmd connectivity airplane-mode enable")
+        waitFor(40_000, "the loss seen") { (onMain { session.phase } == Phase.Reconnecting).takeIf { it } }
+        log("attended: network cut for $cut s")
+        Thread.sleep(cut * 1000)
+        shell("cmd connectivity airplane-mode disable")
+        if (expectConnected) {
+            waitFor(60_000, "reopened while away") { (onMain { session.phase } == Phase.Connected).takeIf { it } }
+        } else {
+            waitFor(90_000, "ended while away") { (onMain { session.phase } as? Phase.Ended)?.takeIf { true } }
+            log("attended: ended while away: ${(onMain { session.phase } as Phase.Ended).reason}")
+            waitFor(10_000, "notification gone") { (notification() == null).takeIf { it } }
+        }
+        context.startActivity(context.packageManager.getLaunchIntentForPackage(context.packageName)!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        if (expectConnected) {
+            val back = waitFor(10_000, "the session page in front") { resumed() }
+            assertSame(session, onMain { back.session })
+            val before = session.decoder.shown
+            waitFor(15_000, "new pictures") { (session.decoder.shown > before + 3).takeIf { it } }
+        } else {
+            assertEquals("@agent.reconnect_expired", (onMain { session.phase } as Phase.Ended).reason)
+            val text = L10n.t("agent.reconnect_expired")
+            assertNotNull("the reason on screen: $text", device.wait(Until.findObject(By.textContains(text.drop(5).take(25))), 10_000))
+        }
+        Thread.sleep(1000)
+        device.takeScreenshot(java.io.File(context.getExternalFilesDir(null), "b09-return.png"))
+    }
+
     // ---- helpers
 
     private fun titlePrefix(): String {
