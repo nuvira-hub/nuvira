@@ -994,6 +994,22 @@ pub async fn serve_via_server(
         });
     }
 
+    // The person's commands: those the agent answers itself go at once, also while
+    // the server cannot be reached (a request on the local network accepted, a
+    // session ended); the rest wait for the server in `signal_loop`. A request let
+    // in only by the person's answer was never accepted with the server down (live
+    // test on macOS, 2026-12-23).
+    let (server_tx, mut server_commands) = mpsc::unbounded_channel::<AgentCommand>();
+    let pump = {
+        let ctx = ctx.clone();
+        async move {
+            while let Some(command) = commands.recv().await {
+                if let Some(command) = signalling::local_command(&ctx, command) {
+                    let _ = server_tx.send(command);
+                }
+            }
+        }
+    };
     let serve = async {
         let mut back_to_udp = false;
         loop {
@@ -1003,7 +1019,7 @@ pub async fn serve_via_server(
             }
             let expected =
                 opts.server_key.or_else(|| nuvira_transport::signal::known_server::get(&opts.server_name));
-            match signal_loop(&ctx, &opts, &identity, server, expected, &mut commands).await {
+            match signal_loop(&ctx, &opts, &identity, server, expected, &mut server_commands).await {
                 Ok(()) => return Ok(()),
                 Err(_) if SUCCEEDED.load(Ordering::Relaxed) => {
                     info!("the next agent took the ID on the server: no registration again");
@@ -1023,6 +1039,8 @@ pub async fn serve_via_server(
     };
     tokio::select! {
         r = serve => r,
+        // The app closed its side: the agent ends (signal_loop did it when connected).
+        () = pump => Ok(()),
         key = LEAVE.asked() => {
             leave(&ctx, key).await;
             LEAVE.done.notify_one();

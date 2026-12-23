@@ -456,39 +456,6 @@ pub(crate) async fn signal_loop(
                 None => bail!("nuvira-server closed the connection"),
             },
             cmd = commands.recv() => match cmd {
-                Some(AgentCommand::Respond { session_id, accept }) => {
-                    if let Some(answer) = ctx.pending.lock().expect("requests").remove(&session_id) {
-                        let _ = answer.send(accept);
-                    }
-                    None
-                }
-                Some(AgentCommand::RespondCamera { request_id, accept, no_app }) => {
-                    let reply = match (accept, no_app) {
-                        (_, true) => camera::Reply::NoApp,
-                        (true, false) => camera::Reply::Allow,
-                        (false, false) => camera::Reply::Refuse,
-                    };
-                    if !camera::respond(&ctx.camera_pending, &request_id, reply) {
-                        info!(request_id, "answer to a camera question no longer pending");
-                    }
-                    None
-                }
-                Some(AgentCommand::Chat { text }) => {
-                    if let Some(chat) = ctx.chat.lock().expect("chat").as_ref() {
-                        let _ = chat.send(text);
-                    }
-                    None
-                }
-                Some(AgentCommand::NewPassword) => {
-                    let password = random_password();
-                    *ctx.password.lock().expect("password") = password.clone();
-                    let _ = ctx.events.send(AgentEvent::Password { password });
-                    None
-                }
-                Some(AgentCommand::EndSession) => {
-                    ctx.end_session.notify_waiters();
-                    None
-                }
                 Some(AgentCommand::RequestSupport { message, invite, user_name, user_email }) => {
                     let ticket = support_ticket();
                     *ctx.support_ticket.lock().expect("support") = Some(ticket.clone());
@@ -497,104 +464,10 @@ pub(crate) async fn signal_loop(
                     *ctx.support_request.lock().expect("support") = Some(request.clone());
                     Some(client_message::Msg::SupportRequest(request))
                 }
-                Some(AgentCommand::AllowPrivacy { allow }) => {
-                    if ctx.allow_privacy.swap(allow, Ordering::Relaxed) != allow {
-                        info!(allow, "privacy mode allowed by the person at the PC");
-                        ctx.save_permissions();
-                    }
-                    None
-                }
-                Some(AgentCommand::AllowTunnel { allow }) => {
-                    if ctx.allow_tunnel.swap(allow, Ordering::Relaxed) != allow {
-                        info!(allow, "tunnels allowed by the person at the PC");
-                        ctx.save_permissions();
-                    }
-                    None
-                }
-                Some(AgentCommand::AllowPrint { allow }) => {
-                    if ctx.allow_print.swap(allow, Ordering::Relaxed) != allow {
-                        info!(allow, "remote printing allowed by the person at the PC");
-                        ctx.save_permissions();
-                    }
-                    None
-                }
-                Some(AgentCommand::LanVisible { visible }) => {
-                    if ctx.allow_lan.swap(visible, Ordering::Relaxed) != visible {
-                        info!(visible, "announcement on the local network set by the person at the PC");
-                        ctx.save_permissions();
-                    }
-                    ctx.lan_wake.notify_one();
-                    None
-                }
-                Some(AgentCommand::AllowRecording { allow }) => {
-                    if ctx.allow_recording.swap(allow, Ordering::Relaxed) != allow {
-                        info!(allow, "session recording allowed by the person at the PC");
-                        ctx.save_permissions();
-                    }
-                    None
-                }
-                Some(AgentCommand::IdleMinutes { minutes }) => {
-                    if ctx.idle_minutes.swap(minutes, Ordering::Relaxed) != minutes {
-                        info!(minutes, "sessions end after a time without activity, by the person at the PC");
-                        ctx.save_permissions();
-                    }
-                    None
-                }
-                Some(AgentCommand::MuteMicrophone { muted }) => {
-                    info!(muted, "technician's microphone muted by the person at the PC");
-                    ctx.mic_muted.send_replace(muted);
-                    None
-                }
                 Some(AgentCommand::SetAlias { alias }) => {
                     // Kept once the server takes it (AliasState).
                     let alias = alias.trim().to_lowercase();
                     Some(client_message::Msg::SetAlias(nuvira_proto::v1::SetAlias { alias }))
-                }
-                Some(AgentCommand::GetAccess) => {
-                    let _ = ctx.events.send(AgentEvent::Access { view: access::View::of(&ctx.access_dir) });
-                    None
-                }
-                Some(AgentCommand::LockOnEnd { on }) => {
-                    if ctx.lock_on_end.swap(on, Ordering::Relaxed) != on {
-                        info!(on, "lock at the end of sessions, by the person at the PC");
-                        ctx.save_permissions();
-                    }
-                    None
-                }
-                Some(AgentCommand::AllowTerminal { allow }) => {
-                    if ctx.allow_terminal.swap(allow, Ordering::Relaxed) != allow {
-                        info!(allow, "remote terminal allowed by the person at the PC");
-                        ctx.save_permissions();
-                    }
-                    None
-                }
-                Some(AgentCommand::AllowSystemTools { allow }) => {
-                    if ctx.allow_system_tools.swap(allow, Ordering::Relaxed) != allow {
-                        info!(allow, "system tools allowed by the person at the PC");
-                        ctx.save_permissions();
-                    }
-                    None
-                }
-                Some(AgentCommand::AllowCamera { allow }) => {
-                    if ctx.allow_camera.swap(allow, Ordering::Relaxed) != allow {
-                        info!(allow, "remote camera allowed by the person at the PC");
-                        ctx.save_permissions();
-                    }
-                    None
-                }
-                Some(AgentCommand::Switch { name, on }) => {
-                    let switches = ctx.switches.lock().expect("switches").clone();
-                    match (switches, switches::bit(&name)) {
-                        (Some(switches), Some(bit)) if switches.set(bit, on) => {
-                            info!(name, on, "switched by the person at the PC for this session");
-                        }
-                        _ => warn!(name, "nothing to switch in this session"),
-                    }
-                    None
-                }
-                Some(AgentCommand::ErrorReportsChoice { send, project, stored, installation }) => {
-                    crate::error_reports::keep_choice(ctx, send, project, stored, &installation);
-                    None
                 }
                 Some(AgentCommand::SendErrorReports { reports }) => {
                     error_reports.add_from_app(ctx, reports);
@@ -607,6 +480,12 @@ pub(crate) async fn signal_loop(
                         cancel: true,
                         ..Default::default()
                     }))
+                }
+                // The rest is answered here without the server, also while it cannot be
+                // reached (serve_via_server pumps them through local_command first).
+                Some(other) => {
+                    let _ = local_command(ctx, other);
+                    None
                 }
                 None => return Ok(()),
             },
@@ -625,6 +504,129 @@ pub(crate) async fn signal_loop(
             }
         }
     }
+}
+
+/// The person's commands answered by the agent itself, with or without the server:
+/// a connection request on the local network is accepted (or a session ended, the
+/// password renewed) also while the server cannot be reached. Gives back those that
+/// go to the server (support requests, alias, error reports), kept for when it
+/// answers.
+pub(crate) fn local_command(ctx: &Arc<SessionContext>, command: AgentCommand) -> Option<AgentCommand> {
+    match command {
+        AgentCommand::Respond { session_id, accept } => {
+            if let Some(answer) = ctx.pending.lock().expect("requests").remove(&session_id) {
+                let _ = answer.send(accept);
+            }
+        }
+        AgentCommand::RespondCamera { request_id, accept, no_app } => {
+            let reply = match (accept, no_app) {
+                (_, true) => camera::Reply::NoApp,
+                (true, false) => camera::Reply::Allow,
+                (false, false) => camera::Reply::Refuse,
+            };
+            if !camera::respond(&ctx.camera_pending, &request_id, reply) {
+                info!(request_id, "answer to a camera question no longer pending");
+            }
+        }
+        AgentCommand::Chat { text } => {
+            if let Some(chat) = ctx.chat.lock().expect("chat").as_ref() {
+                let _ = chat.send(text);
+            }
+        }
+        AgentCommand::NewPassword => {
+            let password = random_password();
+            *ctx.password.lock().expect("password") = password.clone();
+            let _ = ctx.events.send(AgentEvent::Password { password });
+        }
+        AgentCommand::EndSession => {
+            ctx.end_session.notify_waiters();
+        }
+        AgentCommand::AllowPrivacy { allow } => {
+            if ctx.allow_privacy.swap(allow, Ordering::Relaxed) != allow {
+                info!(allow, "privacy mode allowed by the person at the PC");
+                ctx.save_permissions();
+            }
+        }
+        AgentCommand::AllowTunnel { allow } => {
+            if ctx.allow_tunnel.swap(allow, Ordering::Relaxed) != allow {
+                info!(allow, "tunnels allowed by the person at the PC");
+                ctx.save_permissions();
+            }
+        }
+        AgentCommand::AllowPrint { allow } => {
+            if ctx.allow_print.swap(allow, Ordering::Relaxed) != allow {
+                info!(allow, "remote printing allowed by the person at the PC");
+                ctx.save_permissions();
+            }
+        }
+        AgentCommand::LanVisible { visible } => {
+            if ctx.allow_lan.swap(visible, Ordering::Relaxed) != visible {
+                info!(visible, "announcement on the local network set by the person at the PC");
+                ctx.save_permissions();
+            }
+            ctx.lan_wake.notify_one();
+        }
+        AgentCommand::AllowRecording { allow } => {
+            if ctx.allow_recording.swap(allow, Ordering::Relaxed) != allow {
+                info!(allow, "session recording allowed by the person at the PC");
+                ctx.save_permissions();
+            }
+        }
+        AgentCommand::IdleMinutes { minutes } => {
+            if ctx.idle_minutes.swap(minutes, Ordering::Relaxed) != minutes {
+                info!(minutes, "sessions end after a time without activity, by the person at the PC");
+                ctx.save_permissions();
+            }
+        }
+        AgentCommand::MuteMicrophone { muted } => {
+            info!(muted, "technician's microphone muted by the person at the PC");
+            ctx.mic_muted.send_replace(muted);
+        }
+        AgentCommand::GetAccess => {
+            let _ = ctx.events.send(AgentEvent::Access { view: access::View::of(&ctx.access_dir) });
+        }
+        AgentCommand::LockOnEnd { on } => {
+            if ctx.lock_on_end.swap(on, Ordering::Relaxed) != on {
+                info!(on, "lock at the end of sessions, by the person at the PC");
+                ctx.save_permissions();
+            }
+        }
+        AgentCommand::AllowTerminal { allow } => {
+            if ctx.allow_terminal.swap(allow, Ordering::Relaxed) != allow {
+                info!(allow, "remote terminal allowed by the person at the PC");
+                ctx.save_permissions();
+            }
+        }
+        AgentCommand::AllowSystemTools { allow } => {
+            if ctx.allow_system_tools.swap(allow, Ordering::Relaxed) != allow {
+                info!(allow, "system tools allowed by the person at the PC");
+                ctx.save_permissions();
+            }
+        }
+        AgentCommand::AllowCamera { allow } => {
+            if ctx.allow_camera.swap(allow, Ordering::Relaxed) != allow {
+                info!(allow, "remote camera allowed by the person at the PC");
+                ctx.save_permissions();
+            }
+        }
+        AgentCommand::Switch { name, on } => {
+            let switches = ctx.switches.lock().expect("switches").clone();
+            match (switches, switches::bit(&name)) {
+                (Some(switches), Some(bit)) if switches.set(bit, on) => {
+                    info!(name, on, "switched by the person at the PC for this session");
+                }
+                _ => warn!(name, "nothing to switch in this session"),
+            }
+        }
+        AgentCommand::ErrorReportsChoice { send, project, stored, installation } => {
+            crate::error_reports::keep_choice(ctx, send, project, stored, &installation);
+        }
+        other @ (AgentCommand::RequestSupport { .. }
+        | AgentCommand::CancelSupport
+        | AgentCommand::SetAlias { .. }
+        | AgentCommand::SendErrorReports { .. }) => return Some(other),
+    }
+    None
 }
 
 /// The viewer's claims of a session on the local network without the server,
