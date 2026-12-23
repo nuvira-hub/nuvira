@@ -880,11 +880,23 @@ mod x11 {
             // although the mode had changed (Mint 22.3, two outputs, 2026-12-23).
             let (mut nw, mut nh) = (crtc.x as u32 + to.width, crtc.y as u32 + to.height);
             let res = self.conn.randr_get_screen_resources_current(self.root)?.reply()?;
+            // The monitors to the right of this one (or below it) move by as much as
+            // it changed, as Windows does: left where they were, a narrower first
+            // monitor left a strip of desktop no monitor shows between the two
+            // (Mint 22.3, two monitors, 2026-12-23). Putting the size back moves
+            // them back.
+            let old_size = Size { width: crtc.width.into(), height: crtc.height.into() };
+            let mut moved = Vec::new();
             for &other in res.crtcs.iter().filter(|&&c| c != self.crtc) {
                 let info = self.conn.randr_get_crtc_info(other, self.config_timestamp)?.reply()?;
-                if info.mode != 0 {
-                    nw = nw.max(info.x.max(0) as u32 + info.width as u32);
-                    nh = nh.max(info.y.max(0) as u32 + info.height as u32);
+                if info.mode == 0 {
+                    continue;
+                }
+                let (x, y) = shifted((crtc.x, crtc.y), old_size, to, (info.x, info.y));
+                nw = nw.max(x.max(0) as u32 + info.width as u32);
+                nh = nh.max(y.max(0) as u32 + info.height as u32);
+                if (x, y) != (info.x, info.y) {
+                    moved.push((other, x, y, info));
                 }
             }
             let (bw, bh) = (sw.max(nw), sh.max(nh));
@@ -917,6 +929,24 @@ mod x11 {
                 if reply.status != randr::SetConfig::SUCCESS {
                     bail!("RRSetCrtcConfig: {:?}", reply.status);
                 }
+                for (other, x, y, info) in &moved {
+                    let reply = self
+                        .conn
+                        .randr_set_crtc_config(
+                            *other,
+                            x11rb::CURRENT_TIME,
+                            self.config_timestamp,
+                            *x,
+                            *y,
+                            info.mode,
+                            info.rotation,
+                            &info.outputs,
+                        )?
+                        .reply()?;
+                    if reply.status != randr::SetConfig::SUCCESS {
+                        bail!("RRSetCrtcConfig (moving a monitor beside it): {:?}", reply.status);
+                    }
+                }
                 if (nw, nh) != (bw, bh) {
                     resize(nw, nh)?;
                 }
@@ -925,6 +955,21 @@ mod x11 {
             let _ = self.conn.ungrab_server();
             let _ = self.conn.flush();
             result
+        }
+    }
+
+    /// Where a monitor at `other` goes when the one at `at` changes from `from` to
+    /// `to`: moved right (or down) by the change if it starts past this one's right
+    /// (or bottom) edge, otherwise left where it is.
+    pub(super) fn shifted(at: (i16, i16), from: Size, to: Size, other: (i16, i16)) -> (i16, i16) {
+        let (dx, dy) = (to.width as i64 - from.width as i64, to.height as i64 - from.height as i64);
+        let (x, y) = (other.0 as i64, other.1 as i64);
+        if x >= at.0 as i64 + from.width as i64 {
+            ((x + dx).max(0) as i16, other.1)
+        } else if y >= at.1 as i64 + from.height as i64 {
+            (other.0, (y + dy).max(0) as i16)
+        } else {
+            other
         }
     }
 
@@ -1055,6 +1100,21 @@ mod tests {
 
     fn s(width: u32, height: u32) -> Size {
         Size { width, height }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn x11_neighbours_follow() {
+        use super::x11::shifted;
+        // 1280x1024 on the left made 896x672: the monitor to its right comes left.
+        assert_eq!(shifted((0, 0), s(1280, 1024), s(896, 672), (1280, 0)), (896, 0));
+        // And goes back when the size is put back.
+        assert_eq!(shifted((0, 0), s(896, 672), s(1280, 1024), (896, 0)), (1280, 0));
+        // A monitor to the left, or overlapping (a clone), stays.
+        assert_eq!(shifted((1600, 0), s(1280, 1024), s(896, 672), (0, 0)), (0, 0));
+        assert_eq!(shifted((0, 0), s(1280, 1024), s(896, 672), (0, 0)), (0, 0));
+        // One below moves up.
+        assert_eq!(shifted((0, 0), s(1920, 1080), s(1280, 720), (0, 1080)), (0, 720));
     }
 
     const MODES: [Size; 7] = [
