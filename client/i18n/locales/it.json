@@ -51,6 +51,7 @@
   "queue.alert_many": "{n} nuove richieste di assistenza",
   "queue.alert_body": "Apri la coda di assistenza per prenderla.",
   "queue.alert_open": "Apri la coda",
+  "queue.sign_in_to_take": "Accedi con il tuo account: poi la richiesta di assistenza viene presa e ti colleghi.",
   "queue.hint": "Le richieste dei computer di questo server. Prendine una per collegarti: la persona al PC accetta.",
   "queue.empty": "Nessuno in attesa.",
   "queue.take": "Prendi",

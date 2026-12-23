@@ -51,6 +51,7 @@
   "queue.alert_many": "{n} nuevas solicitudes de asistencia",
   "queue.alert_body": "Abre la cola de asistencia para tomarla.",
   "queue.alert_open": "Abrir la cola",
+  "queue.sign_in_to_take": "Entra con tu cuenta: luego se toma la solicitud de asistencia y te conectas.",
   "queue.hint": "Las solicitudes de los equipos de este servidor. Toma una para conectarte: la persona del PC acepta.",
   "queue.empty": "No hay nadie esperando.",
   "queue.take": "Tomar",

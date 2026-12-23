@@ -207,18 +207,25 @@ async function refreshQueue() {
       take.textContent = t("queue.take");
       take.addEventListener("click", async () => {
         take.disabled = true;
-        try {
-          await invoke("support_take", { id: r.id });
-        } catch (err) {
-          $("queue-error").textContent = msg(String(err));
-          $("queue-error").classList.remove("hidden");
-        }
-        refreshQueue();
+        await takeRequest(r.id);
       });
       row.append(take);
     }
     list.append(row);
   }
+}
+
+// Takes a request and connects (the person at the PC accepts): from its Take
+// button, or from a notification's link (tray.js). A request already taken by a
+// colleague, or no longer there, is told above the queue.
+async function takeRequest(id) {
+  try {
+    await invoke("support_take", { id });
+  } catch (err) {
+    $("queue-error").textContent = msg(String(err));
+    $("queue-error").classList.remove("hidden");
+  }
+  refreshQueue();
 }
 
 // New requests this technician can take (the plain ones and those made from their

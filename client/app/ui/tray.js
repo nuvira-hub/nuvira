@@ -31,18 +31,27 @@ $("tray-notice-ok").addEventListener("click", () => {
   invoke("tray_hide").catch(console.error);
 });
 
-// A notification's link (nuvirahub://queue, invite.rs): the support queue, once
-// the app is signed in and the server announces it (a few seconds after a cold
-// start); otherwise the address book, to sign in.
+// A notification's link (invite.rs): nuvirahub://queue shows the support queue,
+// nuvirahub://take/ID shows it and takes that request (connecting to the person
+// asking), once the app is signed in and the server announces the queue (a few
+// seconds after a cold start). Not signed in: the address book, to sign in; a
+// request to take is still taken if that happens within 5 minutes.
 async function openQueueFromLink() {
-  if (!(await invoke("take_queue_link"))) return;
-  for (let i = 0; i < 20; i++) {
-    if (!$("nav-queue").classList.contains("hidden")) {
-      $("nav-queue").click(); // as the menu does: shown, loaded and refreshed
-      return;
-    }
-    await new Promise((r) => setTimeout(r, 500));
+  const link = await invoke("take_queue_link");
+  if (link == null) return;
+  const queueShown = () => !$("nav-queue").classList.contains("hidden");
+  const wait = async (seconds) => {
+    for (let i = 0; i < seconds * 2 && !queueShown(); i++) await new Promise((r) => setTimeout(r, 500));
+    return queueShown();
+  };
+  if (!(await wait(10))) {
+    showSection("address-book");
+    if (!link) return;
+    showBookMessage(t("queue.sign_in_to_take"));
+    if (!(await wait(300))) return;
   }
-  showSection("address-book");
+  $("nav-queue").click(); // as the menu does: shown, loaded and refreshed
+  if (link) await takeRequest(link);
 }
+
 openQueueFromLink();

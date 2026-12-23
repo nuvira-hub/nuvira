@@ -51,6 +51,7 @@
   "queue.alert_many": "{n} neue Hilfeanfragen",
   "queue.alert_body": "Öffne die Support-Warteschlange, um sie zu übernehmen.",
   "queue.alert_open": "Warteschlange öffnen",
+  "queue.sign_in_to_take": "Melde dich mit deinem Konto an: Dann wird die Hilfeanfrage übernommen und du verbindest dich.",
   "queue.hint": "Die Anfragen der Computer dieses Servers. Übernimm eine, um dich zu verbinden: Die Person am PC stimmt zu.",
   "queue.empty": "Niemand wartet.",
   "queue.take": "Übernehmen",

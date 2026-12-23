@@ -51,6 +51,7 @@
   "queue.alert_many": "{n} new support requests",
   "queue.alert_body": "Open the support queue to take it.",
   "queue.alert_open": "Open the queue",
+  "queue.sign_in_to_take": "Sign in with your account: then the support request is taken and you connect.",
   "queue.hint": "Requests of the computers of this server. Take one to connect: the person at the PC accepts.",
   "queue.empty": "Nobody is waiting.",
   "queue.take": "Take",

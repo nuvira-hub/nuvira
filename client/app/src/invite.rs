@@ -10,7 +10,7 @@
 
 use nuvira_agent::AgentCommand;
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use tauri::{AppHandle, Emitter, Manager};
 use tracing::{info, warn};
@@ -82,32 +82,58 @@ pub(crate) fn open_url(app: &AppHandle, link: &str) {
         open_queue(app);
         return;
     }
+    if let Some(id) = take_link(link) {
+        take_request(app, id);
+        return;
+    }
     match from_url(link) {
         Some((code, server)) => receive(app, code, server),
         None => warn!("link not understood: {link}"),
     }
 }
 
-/// `nuvirahub://queue`: the page the Pro server's notifications link to opens the
-/// technician's app on its support queue (where a request is taken).
+/// `nuvirahub://queue`: the app's system notification and the notifications'
+/// test open the technician's app on its support queue.
 pub(crate) fn is_queue_link(link: &str) -> bool {
     url::Url::parse(link).is_ok_and(|u| u.scheme() == "nuvirahub" && u.host_str() == Some("queue"))
 }
 
-/// A queue link not yet taken by the window (it may still be loading).
-static QUEUE_LINK: AtomicBool = AtomicBool::new(false);
+/// `nuvirahub://take/ID`: a Pro server's notification of a request (through the
+/// website's page /open/) takes that request and connects to the person asking.
+/// The ID is the server's: 16 hex digits now, a little room for later.
+pub(crate) fn take_link(link: &str) -> Option<String> {
+    let url = url::Url::parse(link).ok()?;
+    if url.scheme() != "nuvirahub" || url.host_str()? != "take" {
+        return None;
+    }
+    let id = url.path().trim_matches('/');
+    (!id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then(|| id.to_string())
+}
+
+/// A queue link not yet taken by the window (it may still be loading): "" for
+/// the queue, a request's ID to take it.
+static QUEUE_LINK: Mutex<Option<String>> = Mutex::new(None);
 
 pub(crate) fn open_queue(app: &AppHandle) {
     info!("link to the support queue");
-    QUEUE_LINK.store(true, Ordering::Relaxed);
+    *QUEUE_LINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(String::new());
     crate::bring_to_front(app);
     let _ = app.emit("tray", "queue");
 }
 
-/// The window asks, when it loads and on the "queue" event, whether to show the queue.
+fn take_request(app: &AppHandle, id: String) {
+    info!("link to take a support request");
+    *QUEUE_LINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+    crate::bring_to_front(app);
+    let _ = app.emit("tray", "queue");
+}
+
+/// The window asks, when it loads and on the "queue" event, whether to show the
+/// queue (`""`) or take a request (its ID); `None`: nothing to do.
 #[tauri::command]
-pub(crate) fn take_queue_link() -> bool {
-    QUEUE_LINK.swap(false, Ordering::Relaxed)
+pub(crate) fn take_queue_link() -> Option<String> {
+    QUEUE_LINK.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// An invitation arrived: asked for at once on this server, kept for the person's
@@ -198,6 +224,14 @@ mod tests {
         assert_eq!(from_url("nuvirahub://queue"), None);
         assert!(is_queue_link("nuvirahub://queue") && is_queue_link("nuvirahub://queue/"));
         assert!(!is_queue_link("nuvirahub://invite/abcdefghjk") && !is_queue_link("https://queue/"));
+        assert_eq!(take_link("nuvirahub://take/0a1b2c3d4e5f6789").as_deref(), Some("0a1b2c3d4e5f6789"));
+        assert_eq!(take_link("nuvirahub://take/0a1b2c3d4e5f6789/").as_deref(), Some("0a1b2c3d4e5f6789"));
+        assert_eq!(take_link("nuvirahub://take/"), None);
+        assert_eq!(take_link("nuvirahub://take/ab%20cd"), None);
+        assert_eq!(take_link("nuvirahub://take/ab/cd"), None);
+        assert_eq!(take_link("nuvirahub://queue/0a1b"), None);
+        assert_eq!(take_link("https://take/0a1b"), None);
+        assert_eq!(from_url("nuvirahub://take/0a1b"), None);
         assert_eq!(from_url("https://invite/abcdefghjk"), None);
         assert_eq!(from_url("nuvirahub://invite/abcdefghjk?server=a%20b"), None);
         assert_eq!(from_url("nuvirahub://invite/abcdefghjk?server=x%22%20--rm"), None);

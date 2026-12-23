@@ -51,6 +51,7 @@
   "queue.alert_many": "{n} nouvelles demandes d'assistance",
   "queue.alert_body": "Ouvre la file d'assistance pour la prendre.",
   "queue.alert_open": "Ouvrir la file",
+  "queue.sign_in_to_take": "Connecte-toi avec ton compte : ensuite la demande d'assistance est prise et tu te connectes.",
   "queue.hint": "Les demandes des ordinateurs de ce serveur. Prends-en une pour te connecter : la personne devant le PC accepte.",
   "queue.empty": "Personne n'attend.",
   "queue.take": "Prendre",
