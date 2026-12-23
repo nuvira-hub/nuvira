@@ -754,6 +754,7 @@ pub fn uninstall(remove_program: bool, from_msi: bool) -> Result<()> {
         && !from_msi
         && let Some(code) = ServiceConfig::load().ok().and_then(|c| c.msi_product)
     {
+        let _spared = crate::quit::spare_while_removing();
         let status = hidden("msiexec").args(["/x", &code, "/qn", "/norestart"]).status();
         match status.map(|s| s.code()) {
             Ok(Some(0)) => {

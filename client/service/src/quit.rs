@@ -127,9 +127,6 @@ pub fn before_package_removal() -> anyhow::Result<()> {
 #[cfg(windows)]
 fn end_copies_within(exe: &Path, wait: Duration) -> Vec<u32> {
     use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-    };
     use windows::Win32::System::Threading::{
         GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
@@ -138,21 +135,12 @@ fn end_copies_within(exe: &Path, wait: Duration) -> Vec<u32> {
 
     enable_debug_privilege();
     let own = unsafe { GetCurrentProcessId() };
-    let mut processes = Vec::new();
-    if let Ok(snapshot) = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) } {
-        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
-        while more {
-            processes.push((entry.th32ProcessID, entry.th32ParentProcessID));
-            more = unsafe { Process32NextW(snapshot, &mut entry) }.is_ok();
-        }
-        let _ = unsafe { CloseHandle(snapshot) };
-    }
+    let processes = processes();
     let parent = processes.iter().find(|(pid, _)| *pid == own).map(|(_, parent)| *parent);
     let deadline = Instant::now() + wait;
     let mut ended = Vec::new();
     for (pid, _) in processes {
-        if pid == own || Some(pid) == parent || pid == 0 {
+        if pid == own || Some(pid) == parent || pid == 0 || removing(pid) {
             continue;
         }
         let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
@@ -179,6 +167,82 @@ fn end_copies_within(exe: &Path, wait: Duration) -> Vec<u32> {
         let _ = unsafe { CloseHandle(process) };
     }
     ended
+}
+
+/// Every process and its parent's ID.
+#[cfg(windows)]
+fn processes() -> Vec<(u32, u32)> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+
+    let mut processes = Vec::new();
+    if let Ok(snapshot) = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) } {
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
+        while more {
+            processes.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            more = unsafe { Process32NextW(snapshot, &mut entry) }.is_ok();
+        }
+        let _ = unsafe { CloseHandle(snapshot) };
+    }
+    processes
+}
+
+/// Followed by a process ID: that copy is removing NuviraHub through its MSI package
+/// and waits for Windows Installer, whose uninstall action (another copy, as SYSTEM)
+/// ends the copies still running: not this one, nor the one that started it.
+#[cfg(windows)]
+const REMOVING_EVENT: &str = r"Global\nuvira-removing-";
+
+/// Marked by [`spare_while_removing`].
+#[cfg(windows)]
+fn removing(pid: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenEventW, SYNCHRONIZATION_SYNCHRONIZE};
+
+    let name = windows::core::HSTRING::from(format!("{REMOVING_EVENT}{pid}"));
+    match unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) } {
+        Ok(event) => {
+            let _ = unsafe { CloseHandle(event) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Marks this process and its parent (the copy that asked for administrator rights)
+/// as removing NuviraHub ([`REMOVING_EVENT`], default security: administrators and
+/// SYSTEM) until the result is dropped. Without it, `service uninstall
+/// --remove-program` on a computer installed by the MSI was ended by the package's
+/// own uninstall action: exit code 1 and nothing printed, the removal itself done.
+#[cfg(windows)]
+pub(crate) fn spare_while_removing() -> Spared {
+    use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcessId};
+
+    let own = unsafe { GetCurrentProcessId() };
+    let parent = processes().into_iter().find(|(pid, _)| *pid == own).map(|(_, parent)| parent);
+    let events = std::iter::once(own)
+        .chain(parent)
+        .filter_map(|pid| {
+            let name = windows::core::HSTRING::from(format!("{REMOVING_EVENT}{pid}"));
+            unsafe { CreateEventW(None, true, false, &name) }.ok()
+        })
+        .collect();
+    Spared(events)
+}
+
+#[cfg(windows)]
+pub(crate) struct Spared(Vec<windows::Win32::Foundation::HANDLE>);
+
+#[cfg(windows)]
+impl Drop for Spared {
+    fn drop(&mut self) {
+        for &event in &self.0 {
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(event) };
+        }
+    }
 }
 
 /// `exe` itself, or a copy of it moved aside when it was replaced while running
@@ -232,6 +296,27 @@ fn enable_debug_privilege() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The copy removing through the MSI and the one that started it are marked
+    /// while the guard lives, nothing else (the test needs administrator rights for
+    /// the Global namespace, as the removal has: skipped without them).
+    #[cfg(windows)]
+    #[test]
+    fn marks_the_removing_copy_and_its_parent() {
+        let own = std::process::id();
+        let parent = processes().into_iter().find(|(pid, _)| *pid == own).map(|(_, p)| p).unwrap();
+        let spared = spare_while_removing();
+        if spared.0.is_empty() {
+            eprintln!("no administrator rights: not tried");
+            return;
+        }
+        assert!(removing(own));
+        assert!(removing(parent));
+        assert!(!removing(4));
+        drop(spared);
+        assert!(!removing(own));
+        assert!(!removing(parent));
+    }
 
     /// A copy of a harmless system program in a folder of its own next to the test
     /// (in the build tree), started twice, ended by its path; the original program
