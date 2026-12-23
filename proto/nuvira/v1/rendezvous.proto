@@ -448,7 +448,55 @@ message ApiRequest {
     // sent it to the agent; the outcome comes from the agent in the session).
     CredentialsFor credentials_for = 35;
     UseCredential use_credential = 36;
+    // Notifications of the support queue (NuviraHub Pro, feature "pro.notify"),
+    // signed-in accounts: their own settings (answered with NotifySettings), a
+    // link to connect their Telegram chat to the server's bot (NotifyLink), a test
+    // on every channel they set (NotifyTest).
+    GetNotify get_notify = 37;
+    NotifySettings put_notify = 38;
+    NotifyTelegramLink notify_telegram_link = 39;
+    TestNotify test_notify = 40;
   }
+}
+
+message GetNotify {}
+
+// A technician's notifications of new support requests. In put_notify the read
+// only fields are ignored.
+message NotifySettings {
+  // Tell this account of every new request (the requests made from its own
+  // invitations are always told on the channels it set).
+  bool on_requests = 1;
+  // E-mail address ("" none), sent through the server's SMTP.
+  string email = 2;
+  // ntfy topic URL ("" none), e.g. https://ntfy.sh/<topic>.
+  string ntfy_url = 3;
+  // Telegram chat linked to this account (its name; "" none). Read only; set by
+  // the link of NotifyTelegramLink, removed by unlink_telegram.
+  string telegram_chat = 4;
+  bool unlink_telegram = 5;
+  // Read only: the server can send e-mail (SMTP set) / has a Telegram bot.
+  bool email_available = 6;
+  bool telegram_available = 7;
+  // Read only: the last sending to this account ("" none yet), as "@key" or text.
+  string last_error = 8;
+  int64 last_sent = 9;
+}
+
+message NotifyTelegramLink {}
+
+// The link that opens the server's bot in Telegram with a one-time code.
+message NotifyLink {
+  string url = 1;
+}
+
+message TestNotify {}
+
+// Outcome of a test: the channels that took it and those that failed ("name:
+// error").
+message NotifyTest {
+  repeated string sent = 1;
+  repeated string failed = 2;
 }
 
 // A link a technician sends a customer: it opens (or downloads) NuviraHub, which
@@ -789,6 +837,9 @@ message ApiResponse {
     Invite invite = 18;
     Invites invites = 19;
     Credentials credentials = 20;
+    NotifySettings notify = 21;
+    NotifyLink notify_link = 22;
+    NotifyTest notify_test = 23;
   }
 }
 
