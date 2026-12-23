@@ -420,6 +420,8 @@ struct State {
     in_ram: bool,
     /// The first DMA-BUF's layout was logged.
     dmabuf_logged: bool,
+    /// The compositor's first pointer metadata was logged.
+    cursor_logged: bool,
     /// The pointer as metadata: the last picture (without it), to draw it again
     /// when only the pointer moves and it must be in the picture; the last
     /// bitmap, its serial, and the generation of the pointer drawn.
@@ -470,6 +472,7 @@ fn stream_loop(
         generation,
         in_ram: in_ram(),
         dmabuf_logged: false,
+        cursor_logged: false,
         last: None,
         bitmap: Vec::new(),
         serial: 0,
@@ -630,8 +633,13 @@ fn stream_loop(
             }
             let chunk = data.chunk();
             let (offset, len, stride) = (chunk.offset() as usize, chunk.size() as usize, chunk.stride());
+            // CORRUPTED: "do not look at the contents". KWin sends a buffer so marked,
+            // with the full size, when only the pointer moved: its pixels are whatever
+            // that buffer held before, an older picture or zeros (a black screen until
+            // the next change, seen on a still second monitor with KWin 6.8).
+            let corrupted = chunk.flags().contains(spa::buffer::ChunkFlags::CORRUPTED);
             // An empty chunk: nothing changed (or only the cursor, with metadata).
-            if len == 0 || stride <= 0 {
+            if len == 0 || stride <= 0 || corrupted {
                 // The pointer moved and must be in the picture: the last picture again.
                 if cursor::active() && cursor::composite() && crate::nested().is_none() && state.drawn != cursor::generation()
                     && let Some(last) = &state.last
@@ -775,7 +783,8 @@ fn read_cursor(buffer: &pw::buffer::Buffer, state: &mut State) {
         }
         return;
     };
-    if state.serial == 0 && meta.id != 0 {
+    // Once: until a bitmap comes (the serial), every buffer would say it again.
+    if state.serial == 0 && meta.id != 0 && !std::mem::replace(&mut state.cursor_logged, true) {
         info!(id = meta.id, bitmap = meta.bitmap_offset, "pointer metadata from the compositor");
     }
     // Part of all the screens: the pointer in the combined picture's coordinates,
