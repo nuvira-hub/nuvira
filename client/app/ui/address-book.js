@@ -183,6 +183,8 @@ function renderAddressBook(state) {
   // Who is signed in, and a way out, on the address book page itself.
   $("address-book-account").classList.toggle("hidden", !account);
   if (account) $("address-book-account-name").textContent = `${account.username} · ${t(`role.${account.role}`)}`;
+  // notify.js: the technician's notifications, on a server that offers them.
+  if (typeof renderNotifyLink === "function") renderNotifyLink(state, account);
   if (account) $("account-name").textContent = `${t("settings.signed_in", { name: account.username })} · ${t(`role.${account.role}`)}`;
   renderTwoFactor(account);
   paintBookMessage(state.address_book_error ?? null);

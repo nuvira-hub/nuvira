@@ -1271,3 +1271,86 @@ pub async fn device_inventory(app: AppHandle, device_id: String) -> Result<Inven
 pub async fn wake_device(app: AppHandle, device_id: String) -> Result<(), String> {
     call(&app, Call::WakeDevice(pb::WakeDevice { device_id })).await.map(|_| ())
 }
+
+/// The signed-in technician's notifications of new support requests (NuviraHub
+/// Pro, feature "pro.notify"; nuvira-pro docs/internal/66).
+#[derive(Debug, Clone, Serialize)]
+pub struct NotifyUi {
+    on_requests: bool,
+    email: String,
+    ntfy_url: String,
+    /// The linked Telegram chat ("" none).
+    telegram_chat: String,
+    email_available: bool,
+    telegram_available: bool,
+    last_error: String,
+    /// Seconds since 1970 (0: never).
+    last_sent: i64,
+}
+
+impl From<pb::NotifySettings> for NotifyUi {
+    fn from(s: pb::NotifySettings) -> Self {
+        Self {
+            on_requests: s.on_requests,
+            email: s.email,
+            ntfy_url: s.ntfy_url,
+            telegram_chat: s.telegram_chat,
+            email_available: s.email_available,
+            telegram_available: s.telegram_available,
+            last_error: s.last_error,
+            last_sent: s.last_sent,
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn notify_get(app: AppHandle) -> Result<NotifyUi, String> {
+    let Some(ApiResult::Notify(s)) = call(&app, Call::GetNotify(pb::GetNotify {})).await? else {
+        return Err(t("err.server_too_old"));
+    };
+    Ok(s.into())
+}
+
+#[tauri::command]
+pub async fn notify_save(
+    app: AppHandle,
+    on_requests: bool,
+    email: String,
+    ntfy_url: String,
+    unlink_telegram: bool,
+) -> Result<NotifyUi, String> {
+    let settings = pb::NotifySettings { on_requests, email, ntfy_url, unlink_telegram, ..Default::default() };
+    let Some(ApiResult::Notify(s)) = call(&app, Call::PutNotify(settings)).await? else {
+        return Err(t("err.server_too_old"));
+    };
+    info!("notifications saved");
+    Ok(s.into())
+}
+
+/// Opens the server's Telegram bot with a one-time code that links this chat.
+#[tauri::command]
+pub async fn notify_telegram_link(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+
+    let Some(ApiResult::NotifyLink(link)) =
+        call(&app, Call::NotifyTelegramLink(pb::NotifyTelegramLink {})).await?
+    else {
+        return Err(t("err.server_too_old"));
+    };
+    app.opener().open_url(&link.url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Sends a test on every channel set: the channels that took it and those that failed.
+#[derive(Debug, Clone, Serialize)]
+pub struct NotifyTestUi {
+    sent: Vec<String>,
+    failed: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn notify_test(app: AppHandle) -> Result<NotifyTestUi, String> {
+    let Some(ApiResult::NotifyTest(r)) = call(&app, Call::TestNotify(pb::TestNotify {})).await? else {
+        return Err(t("err.server_too_old"));
+    };
+    Ok(NotifyTestUi { sent: r.sent, failed: r.failed })
+}

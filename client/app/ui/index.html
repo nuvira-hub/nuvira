@@ -174,7 +174,7 @@
         <header class="page-head">
           <div class="page-title">
             <h1 data-i18n="address_book.title">Address book</h1>
-            <p id="address-book-account" class="hint hidden"><span id="address-book-account-name"></span> · <button type="button" id="address-book-signout" class="link" data-i18n="settings.logout">Sign out</button></p>
+            <p id="address-book-account" class="hint hidden"><span id="address-book-account-name"></span> · <button type="button" id="address-book-notify" class="link hidden" data-i18n="notify.open">Notifications</button><span id="address-book-notify-sep" class="hidden"> · </span><button type="button" id="address-book-signout" class="link" data-i18n="settings.logout">Sign out</button></p>
           </div>
           <div id="address-book-tools" class="tools hidden">
             <input id="address-book-search" type="search" autocomplete="off" data-i18n-placeholder="address_book.search" placeholder="Search name, company, ID…">
@@ -664,6 +664,34 @@
     </form>
   </div>
 
+  <div id="notify-dialog" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="notify-title">
+    <form id="notify-form" class="dialog wide">
+      <h2 id="notify-title" data-i18n="notify.title">Notifications of support requests</h2>
+      <p class="hint" data-i18n="notify.hint">Be told when a computer asks for support, also with NuviraHub closed.</p>
+      <div class="grid">
+        <label class="check full"><input id="notify-on" type="checkbox"> <span><span data-i18n="notify.on_requests">Tell me of every new request</span><br><small class="hint" data-i18n="notify.on_requests_hint">The requests from your invitations reach you anyway, on the channels set here.</small></span></label>
+        <label class="full"><span data-i18n="notify.email">E-mail address</span><input id="notify-email" type="email" maxlength="254" autocomplete="email"></label>
+        <p id="notify-email-off" class="hint full hidden" data-i18n="notify.email_off">This server cannot send e-mail (no SMTP): ask its administrator.</p>
+        <label class="full"><span data-i18n="notify.ntfy">ntfy (push to the phone)</span><input id="notify-ntfy" type="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="https://ntfy.sh/…"></label>
+        <p class="hint full" data-i18n="notify.ntfy_hint">Install the ntfy app on your phone, subscribe to a topic with a name hard to guess and paste its address here.</p>
+        <div class="full">
+          <span class="label" data-i18n="notify.telegram">Telegram</span>
+          <p id="notify-telegram-state" class="hint"></p>
+          <p><button type="button" id="notify-telegram-link" class="hidden" data-i18n="notify.telegram_link">Link Telegram</button>
+            <button type="button" id="notify-telegram-unlink" class="hidden" data-i18n="notify.telegram_unlink">Unlink</button></p>
+        </div>
+      </div>
+      <p id="notify-last" class="hint"></p>
+      <p id="notify-message" class="message hidden"></p>
+      <div class="actions">
+        <button type="button" id="notify-test" data-i18n="notify.test">Send a test</button>
+        <span class="spacer"></span>
+        <button type="button" id="notify-cancel" data-i18n="entry.cancel">Cancel</button>
+        <button type="submit" class="primary" data-i18n="entry.save">Save</button>
+      </div>
+    </form>
+  </div>
+
   <div id="error-reports-ask" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="error-reports-ask-title">
     <div class="dialog stack">
       <h2 id="error-reports-ask-title" data-i18n="error_reports.ask_title">Help with error reports?</h2>
@@ -692,6 +720,7 @@
   <script src="main.js"></script>
   <script src="address-book.js"></script>
   <script src="support.js"></script>
+  <script src="notify.js"></script>
   <script src="rmm.js"></script>
   <script src="access.js"></script>
   <script src="tray.js"></script>
