@@ -795,6 +795,14 @@ pub fn uninstall(remove_program: bool, from_msi: bool) -> Result<()> {
         return Ok(());
     }
     let _ = run(hidden("reg").args(["delete", UNINSTALL_KEY, "/f"]));
+    // The app in every person's session (in the tray since their sign-in), its
+    // viewers and anything else run from the program folder: as TeamViewer, AnyDesk,
+    // Splashtop and RustDesk do, nothing keeps running from a removed program (and
+    // the folder below can go whole). This process and its parent are spared.
+    let ended = crate::quit::end_copies(&config::program_dir().join(config::PROGRAM_EXE));
+    if !ended.is_empty() {
+        println!("NuviraHub closed in the sessions where it was running ({} processes)", ended.len());
+    }
     // The data stays (ID, password) for a later installation, the package does not.
     if let Ok(mut config) = ServiceConfig::load()
         && config.msi_product.take().is_some()

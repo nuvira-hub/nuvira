@@ -91,6 +91,8 @@ pre_remove() {
     /usr/bin/nuvira service system --remove >/dev/null 2>&1 || true
   fi
   /usr/bin/nuvira service printer --remove || true
+  # The app, its viewers and the people's own agents: nothing keeps running.
+  /usr/bin/nuvira service end-running || true
 }
 EOF
 
