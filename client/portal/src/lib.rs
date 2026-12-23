@@ -69,7 +69,7 @@ enum Cmd {
 /// An open session. It closes when the last `Arc` is dropped.
 pub struct Session {
     cmds: mpsc::UnboundedSender<Cmd>,
-    /// The shared screens, the primary one first.
+    /// The shared screens, left to right (see [`sort_screens`]).
     screens: Vec<Screen>,
     /// The real pixel size of each screen, once its stream told it (the session
     /// gives logical sizes, smaller with a display scale above 100%).
@@ -161,7 +161,7 @@ impl Session {
         Ok(Self { cmds, screens, pixels, open, thread: Mutex::new(Some(thread)) })
     }
 
-    /// The first (primary) shared screen.
+    /// The first shared screen (the leftmost).
     pub fn screen(&self) -> Screen {
         self.screens[0]
     }
@@ -663,7 +663,7 @@ async fn start(
     {
         warn!("cannot keep the remote desktop permission: {e}");
     }
-    let screens: Vec<Screen> = started
+    let mut screens: Vec<Screen> = started
         .streams()
         .iter()
         .map(|stream| {
@@ -681,8 +681,17 @@ async fn start(
     if screens.is_empty() {
         bail!("no screen shared");
     }
+    sort_screens(&mut screens);
     info!(?screens, "remote desktop session started");
     Ok(screens)
+}
+
+/// The portal gives the streams in its own order, not the desktop's: KDE Plasma 6.8
+/// put the monitor on the right first (seen on the MSI with two monitors,
+/// 2026-12-23), so "Screen 1" in the viewer was not the main one. Left to right,
+/// then top to bottom, as the X11 capture numbers its monitors.
+fn sort_screens(screens: &mut [Screen]) {
+    screens.sort_by_key(|s| (s.left, s.top));
 }
 
 fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
@@ -698,4 +707,23 @@ fn write_private_bytes(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<
     let mut file =
         std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
     file.write_all(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(node_id: u32, left: i32, top: i32) -> Screen {
+        Screen { node_id, left, top, width: 1280, height: 1024 }
+    }
+
+    #[test]
+    fn screens_left_to_right() {
+        let mut screens = [at(63, 1600, 0), at(66, 0, 0)];
+        sort_screens(&mut screens);
+        assert_eq!(screens.map(|s| s.node_id), [66, 63]);
+        let mut screens = [at(1, 0, 1200), at(2, -1280, 0), at(3, 0, 0)];
+        sort_screens(&mut screens);
+        assert_eq!(screens.map(|s| s.node_id), [2, 3, 1]);
+    }
 }
