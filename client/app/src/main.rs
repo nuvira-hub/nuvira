@@ -1185,6 +1185,7 @@ fn main() {
             request_attention,
             invite::accept_invite,
             invite::dismiss_invite,
+            invite::take_queue_link,
             address_book::invite_create,
             address_book::invites_list,
             address_book::invite_delete,

@@ -10,7 +10,9 @@
 
 use nuvira_agent::AgentCommand;
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tauri::{AppHandle, Emitter, Manager};
 use tracing::{info, warn};
 
 use crate::{NuviraApp, SupportUi};
@@ -76,10 +78,36 @@ fn same_server(a: &str, b: &str) -> bool {
 
 /// A link the app was opened with (or handed by another start of it).
 pub(crate) fn open_url(app: &AppHandle, link: &str) {
+    if is_queue_link(link) {
+        open_queue(app);
+        return;
+    }
     match from_url(link) {
         Some((code, server)) => receive(app, code, server),
         None => warn!("link not understood: {link}"),
     }
+}
+
+/// `nuvirahub://queue`: the page the Pro server's notifications link to opens the
+/// technician's app on its support queue (where a request is taken).
+pub(crate) fn is_queue_link(link: &str) -> bool {
+    url::Url::parse(link).is_ok_and(|u| u.scheme() == "nuvirahub" && u.host_str() == Some("queue"))
+}
+
+/// A queue link not yet taken by the window (it may still be loading).
+static QUEUE_LINK: AtomicBool = AtomicBool::new(false);
+
+fn open_queue(app: &AppHandle) {
+    info!("link to the support queue");
+    QUEUE_LINK.store(true, Ordering::Relaxed);
+    crate::bring_to_front(app);
+    let _ = app.emit("tray", "queue");
+}
+
+/// The window asks, when it loads and on the "queue" event, whether to show the queue.
+#[tauri::command]
+pub(crate) fn take_queue_link() -> bool {
+    QUEUE_LINK.swap(false, Ordering::Relaxed)
 }
 
 /// An invitation arrived: asked for at once on this server, kept for the person's
@@ -167,6 +195,9 @@ mod tests {
         assert_eq!(from_url("nuvirahub://invite/abcdefghjk"), Some(("abcdefghjk".into(), String::new())));
         assert_eq!(from_url("nuvirahub://invite/abc"), None);
         assert_eq!(from_url("nuvirahub://other/abcdefghjk"), None);
+        assert_eq!(from_url("nuvirahub://queue"), None);
+        assert!(is_queue_link("nuvirahub://queue") && is_queue_link("nuvirahub://queue/"));
+        assert!(!is_queue_link("nuvirahub://invite/abcdefghjk") && !is_queue_link("https://queue/"));
         assert_eq!(from_url("https://invite/abcdefghjk"), None);
         assert_eq!(from_url("nuvirahub://invite/abcdefghjk?server=a%20b"), None);
         assert_eq!(from_url("nuvirahub://invite/abcdefghjk?server=x%22%20--rm"), None);
