@@ -53,6 +53,8 @@ object ShareState {
     var serverChanges by mutableIntStateOf(0)
     /** The accessibility service is on: the technician may control the phone. */
     var control by mutableStateOf(false)
+    /** Why the server cannot be reached while sharing (OFFLINE): a text key such as "@net.offline". */
+    var offlineReason by mutableStateOf("")
     /** Why the last share stopped by itself (the phone locked...), shown once. */
     var stopped by mutableStateOf<String?>(null)
     val chat = mutableStateListOf<ShareChatLine>()
@@ -225,11 +227,15 @@ class ShareService : Service(), ShareListener {
         when (event.optString("type")) {
             "online" -> {
                 ShareState.id = event.optString("id").ifEmpty { null }
+                ShareState.offlineReason = ""
                 // The server cannot change while sharing: the share's is the one set.
                 if (ShareState.id != null) Nuvira.idServer = Nuvira.server
                 if (ShareState.phase != ShareState.Phase.CONNECTED) ShareState.phase = ShareState.Phase.WAITING
             }
-            "offline" -> if (ShareState.phase != ShareState.Phase.CONNECTED) ShareState.phase = ShareState.Phase.OFFLINE
+            "offline" -> if (ShareState.phase != ShareState.Phase.CONNECTED) {
+                ShareState.phase = ShareState.Phase.OFFLINE
+                ShareState.offlineReason = event.optString("reason")
+            }
             "connected" -> {
                 ShareState.viewer = event.optString("viewer")
                 ShareState.chat.clear()
@@ -334,7 +340,9 @@ class ShareService : Service(), ShareListener {
 /** The status line of the Share tab and of the notification. */
 fun statusText(): String = when (ShareState.phase) {
     ShareState.Phase.IDLE -> L10n.t("mobile.status_idle")
-    ShareState.Phase.OFFLINE -> L10n.t("mobile.status_offline")
+    // With what to check (no network, server not found...): only a mapped text, never the raw error.
+    ShareState.Phase.OFFLINE -> L10n.t("mobile.status_offline") +
+        ShareState.offlineReason.takeIf { it.startsWith("@") }?.let { "\n" + L10n.t(it) }.orEmpty()
     ShareState.Phase.WAITING -> L10n.t("mobile.status_waiting")
     ShareState.Phase.CONNECTED -> L10n.t(
         if (ShareState.control) "mobile.status_controlled" else "mobile.status_connected",
