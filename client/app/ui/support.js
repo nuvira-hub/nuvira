@@ -154,7 +154,10 @@ async function refreshQueue() {
   let requests;
   try {
     requests = await invoke("support_queue");
-    $("queue-error").classList.add("hidden");
+    // A failed take stays told for a while: the list refreshes every 3 seconds.
+    const takeFailed = takeError && Date.now() < takeError.until;
+    $("queue-error").textContent = takeFailed ? takeError.text : "";
+    $("queue-error").classList.toggle("hidden", !takeFailed);
   } catch (err) {
     $("queue-error").textContent = msg(String(err));
     $("queue-error").classList.remove("hidden");
@@ -218,14 +221,16 @@ async function refreshQueue() {
 // Takes a request and connects (the person at the PC accepts): from its Take
 // button, or from a notification's link (tray.js). A request already taken by a
 // colleague, or no longer there, is told above the queue.
+let takeError = null;
+
 async function takeRequest(id) {
+  takeError = null;
   try {
     await invoke("support_take", { id });
   } catch (err) {
-    $("queue-error").textContent = msg(String(err));
-    $("queue-error").classList.remove("hidden");
+    takeError = { text: msg(String(err)), until: Date.now() + 20000 };
   }
-  refreshQueue();
+  await refreshQueue();
 }
 
 // New requests this technician can take (the plain ones and those made from their

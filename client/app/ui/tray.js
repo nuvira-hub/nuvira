@@ -47,7 +47,7 @@ async function openQueueFromLink() {
   if (!(await wait(10))) {
     showSection("address-book");
     if (!link) return;
-    showBookMessage(t("queue.sign_in_to_take"));
+    showBookMessage(t("queue.sign_in_to_take"), true);
     if (!(await wait(300))) return;
   }
   $("nav-queue").click(); // as the menu does: shown, loaded and refreshed
