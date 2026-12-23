@@ -7,8 +7,8 @@
 //!
 //! Windows: a toast under the app's AppUserModelID, registered for the user in
 //! HKCU\Software\Classes\AppUserModelId (name and icon, as Microsoft documents for
-//! unpackaged apps). Linux: org.freedesktop.Notifications. macOS: not yet (the
-//! dot and the Dock icon's bounce only).
+//! unpackaged apps). Linux: org.freedesktop.Notifications. macOS:
+//! UNUserNotificationCenter (queue_alert_mac.rs).
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -24,6 +24,7 @@ const EVERY: Duration = Duration::from_secs(10);
 
 /// The app's identifier (tauri.conf.json), also its AppUserModelID and its Linux
 /// desktop entry and icon.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const APP_ID: &str = "io.github.nuvira-hub.nuvira";
 
 pub(crate) fn start(app: &AppHandle) {
@@ -60,6 +61,12 @@ async fn check(app: &AppHandle, seen: &mut HashSet<String>) {
         seen.clear();
         return;
     };
+    // macOS asks for the permission once a technician uses the queue.
+    #[cfg(target_os = "macos")]
+    {
+        let app = app.clone();
+        mac::prepare(move || crate::invite::open_queue(&app));
+    }
     let Ok(requests) = crate::address_book::support_queue(app.clone()).await else { return };
     // Requests this technician can take: a plain one, or one from their own invitation.
     let mine: Vec<_> = requests.iter().filter(|r| r.takeable_by(&me)).collect();
@@ -109,7 +116,13 @@ fn show(app: &AppHandle, title: &str, body: &str) {
 }
 
 #[cfg(target_os = "macos")]
-fn show(_app: &AppHandle, _title: &str, _body: &str) {}
+#[path = "queue_alert_mac.rs"]
+mod mac;
+
+#[cfg(target_os = "macos")]
+fn show(_app: &AppHandle, title: &str, body: &str) {
+    mac::show(title, body);
+}
 
 #[cfg(windows)]
 mod win {
