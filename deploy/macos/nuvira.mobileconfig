@@ -6,8 +6,11 @@
   every PayloadUUID a new value (uuidgen), and deploy it with the MDM before or
   with nuvira-macos.pkg. Four payloads:
   1. NuviraHub's settings (managed preferences of io.github.nuvira-hub.nuvira);
-  2. privacy (PPPC): Accessibility allowed; Screen Recording cannot be allowed by
-     a profile (Apple), only left to a standard user to allow once;
+  2. privacy (PPPC): Accessibility and the Desktop, Documents and Downloads
+     folders allowed (without them a file of those folders asked for in an
+     unattended session raises a question nobody answers); Screen Recording
+     cannot be allowed by a profile (Apple), only left to a standard user to
+     allow once;
   3. the virtual keyboard's driver extension (lock screen), allowed beforehand;
   4. the background items, so that nobody switches them off in Login Items.
 -->
@@ -72,6 +75,45 @@
 			<key>Services</key>
 			<dict>
 				<key>Accessibility</key>
+				<array>
+					<dict>
+						<key>Identifier</key>
+						<string>io.github.nuvira-hub.nuvira</string>
+						<key>IdentifierType</key>
+						<string>bundleID</string>
+						<key>CodeRequirement</key>
+						<string>identifier "io.github.nuvira-hub.nuvira" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = "2T2G3ULLTF"</string>
+						<key>Authorization</key>
+						<string>Allow</string>
+					</dict>
+				</array>
+				<key>SystemPolicyDesktopFolder</key>
+				<array>
+					<dict>
+						<key>Identifier</key>
+						<string>io.github.nuvira-hub.nuvira</string>
+						<key>IdentifierType</key>
+						<string>bundleID</string>
+						<key>CodeRequirement</key>
+						<string>identifier "io.github.nuvira-hub.nuvira" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = "2T2G3ULLTF"</string>
+						<key>Authorization</key>
+						<string>Allow</string>
+					</dict>
+				</array>
+				<key>SystemPolicyDocumentsFolder</key>
+				<array>
+					<dict>
+						<key>Identifier</key>
+						<string>io.github.nuvira-hub.nuvira</string>
+						<key>IdentifierType</key>
+						<string>bundleID</string>
+						<key>CodeRequirement</key>
+						<string>identifier "io.github.nuvira-hub.nuvira" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = "2T2G3ULLTF"</string>
+						<key>Authorization</key>
+						<string>Allow</string>
+					</dict>
+				</array>
+				<key>SystemPolicyDownloadsFolder</key>
 				<array>
 					<dict>
 						<key>Identifier</key>
