@@ -16,6 +16,9 @@ struct NuviraHubApp: App {
         if let i = args.firstIndex(of: "-uiTestServer"), i + 1 < args.count { Nuvira.server = args[i + 1] }
         #endif
         Nuvira.start(logName: "app.log")
+        #if DEBUG
+        UITestShare.startIfAsked()
+        #endif
     }
 
     var body: some Scene {
@@ -244,6 +247,13 @@ struct ContentView: View {
         return VStack(spacing: 8) {
             Label(text, systemImage: status.state == .connected ? "eye.fill" : "dot.radiowaves.left.and.right")
                 .font(.callout)
+                .accessibilityIdentifier("shareStatus")
+            // With what to check (no network, server not found, its identity changed...).
+            if let reason = status.offlineReason {
+                Text(reason)
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("shareOfflineReason")
+            }
             if status.state == .connected {
                 Button(L10n.t("mobile.end_session"), role: .destructive) { model.endSession() }
                     .buttonStyle(.bordered)
