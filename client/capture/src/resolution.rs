@@ -738,7 +738,12 @@ mod gnome {
         }
 
         pub fn original(&self) -> Result<Original> {
-            Ok(Original { connector: self.monitor.connector.clone(), size: self.current()? })
+            let now = by_connector(&self.monitor.connector)?;
+            Ok(Original {
+                connector: self.monitor.connector.clone(),
+                size: self.current()?,
+                mode: Some(now.current.clone()),
+            })
         }
     }
 
@@ -755,6 +760,10 @@ mod gnome {
     pub struct Original {
         connector: String,
         size: Size,
+        /// The mode it had (id): putting back by size alone took the refresh
+        /// nearest the adapted mode's, 1600x1200 at 59.87 Hz instead of 60 (GNOME
+        /// 51, a monitor with three 1600x1200 modes, 2026-12-23).
+        mode: Option<String>,
     }
 
     impl Original {
@@ -767,7 +776,15 @@ mod gnome {
         }
 
         pub fn put_back(&self) -> Result<()> {
-            set(&self.connector, self.size)
+            let monitor = by_connector(&self.connector)?;
+            match &self.mode {
+                Some(id) if monitor.modes.iter().any(|m| &m.id == id) => {
+                    config::set_mode(&self.connector, id)?;
+                    nuvira_portal::forget();
+                    Ok(())
+                }
+                _ => set(&self.connector, self.size),
+            }
         }
     }
 
