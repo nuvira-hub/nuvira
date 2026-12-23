@@ -38,7 +38,7 @@ async function openQueueFromLink() {
   if (!(await invoke("take_queue_link"))) return;
   for (let i = 0; i < 20; i++) {
     if (!$("nav-queue").classList.contains("hidden")) {
-      showSection("queue");
+      $("nav-queue").click(); // as the menu does: shown, loaded and refreshed
       return;
     }
     await new Promise((r) => setTimeout(r, 500));
