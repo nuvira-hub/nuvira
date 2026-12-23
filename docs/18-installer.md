@@ -43,7 +43,7 @@ The permanent password cannot be read back (only its hash is stored), so a forgo
 The installation copies the program to `%ProgramFiles%\nuvira\nuvira.exe`, installs the service, opens the firewall for the direct path, enables Ctrl+Alt+Del for services and adds:
 
 - a Start menu shortcut (all users);
-- an entry in the installed apps, whose uninstall command is `nuvira.exe service uninstall --remove-program`: it asks for administrator rights by itself and removes service, firewall rule, entry, shortcut and the program folder. The data in `%ProgramData%\nuvira` stays, so reinstalling keeps the device ID.
+- an entry in the installed apps, whose uninstall command is `nuvira.exe service uninstall --remove-program`: it asks for administrator rights by itself and removes service, firewall rule, entry, shortcut and the program folder, after closing NuviraHub wherever it still runs (the app in every person's session, in the tray or open, and its viewers), as the other remote-control programs do. The data in `%ProgramData%\nuvira` stays, so reinstalling keeps the device ID.
 
 Updating over a running installation: a running program cannot be overwritten but can be renamed, so the installed one is moved aside (`nuvira.old.exe`, deleted at the next update) when the copy fails.
 

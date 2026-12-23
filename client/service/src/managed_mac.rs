@@ -344,9 +344,23 @@ pub fn remove() -> Result<()> {
     for uid in leftovers() {
         release(uid);
     }
-    // The agent's job in every session it was loaded in.
+    // The agent's job in every session it was loaded in, and the app's at login
+    // (its bootout ends the hidden app it started).
     for uid in gui_sessions() {
         let _ = launchctl(&["bootout", &format!("gui/{uid}/{AGENT_LABEL}")]);
+        let _ = launchctl(&["bootout", &format!("gui/{uid}/{APP_LABEL}")]);
+    }
+    // Then the app opened by hand, its viewers and anything else of this program:
+    // as TeamViewer, AnyDesk, Splashtop and RustDesk do on removal, nothing of
+    // NuviraHub keeps running (it ran until the person logged out).
+    match std::env::current_exe() {
+        Ok(exe) => {
+            let ended = crate::quit::end_copies(&exe);
+            if !ended.is_empty() {
+                info!(?ended, "NuviraHub's running copies ended");
+            }
+        }
+        Err(e) => errors.push(format!("program path: {e}")),
     }
     if let Err(e) = signin::remove(true) {
         errors.push(format!("sign-in screen: {e:#}"));

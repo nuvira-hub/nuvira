@@ -12,6 +12,10 @@ case "$1" in
             /usr/bin/nuvira service system --remove >/dev/null 2>&1 || true
         fi
         /usr/bin/nuvira service printer --remove || true
+        # The app (in the tray since the sign-in, or open), its viewers and the
+        # agents of the people's own unattended access: nothing keeps running
+        # from the removed program, as with the other remote-control programs.
+        /usr/bin/nuvira service end-running || true
         if [ -d /run/systemd/system ]; then
             systemctl disable --now nuvira-update.timer >/dev/null 2>&1 || true
         fi

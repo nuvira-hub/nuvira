@@ -37,6 +37,8 @@ pub mod signin;
 /// The root part of unattended access: printer, sign-in screen.
 #[cfg(unix)]
 pub mod system;
+/// The copies still running when NuviraHub is removed.
+mod quit;
 #[cfg(unix)]
 mod unix_shared;
 #[cfg(any(unix, test))]
@@ -457,6 +459,9 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> anyhow::Result
         }
         // The agent of a person's session on a computer installed with `deploy`.
         Some("session-agent") => managed::session_agent(),
+        // Linux: the package's removal ends what still runs from it.
+        #[cfg(target_os = "linux")]
+        Some("end-running") => quit::before_package_removal(),
         // macOS: launchd's daemon of the installation for the whole Mac.
         #[cfg(target_os = "macos")]
         Some("managed-run") => managed::run(),

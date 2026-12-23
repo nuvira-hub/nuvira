@@ -77,7 +77,8 @@ an app already open is left as it is.
 - **macOS**: the system LaunchAgent `io.github.nuvira-hub.nuvira.app-at-login`
   (`/Library/LaunchAgents`, `RunAtLoad`, not kept alive: Quit lasts until the next
   login), written by `nuvira service deploy` (the `.pkg`) from the next login on
-  and removed by `service deploy --remove`.
+  and removed by `service deploy --remove`, which also quits the app in every
+  session.
 - **Linux**: `/etc/xdg/autostart/io.github.nuvira-hub.nuvira.desktop`
   (`Exec=/usr/bin/nuvira --hidden`) in the `.deb` and `.rpm` packages, removed
   with them. The `tar.gz` installs no autostart entry.
