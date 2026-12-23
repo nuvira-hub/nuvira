@@ -91,6 +91,14 @@ struct ShareStatus: Codable, Equatable {
     var viewer: String?
     var reason: String?
 
+    /// Why the server is not reached while sharing (`.offline`), in words: only a
+    /// mapped message key of the core ("@net.offline", "@net.tls"...), never a raw
+    /// error. Gone once the server answers ("online" starts a new status).
+    var offlineReason: String? {
+        guard state == .offline, let reason, reason.hasPrefix("@") else { return nil }
+        return L10n.t(reason)
+    }
+
     static var current: ShareStatus {
         get {
             guard let data = Nuvira.defaults.data(forKey: "status"),
