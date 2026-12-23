@@ -414,7 +414,9 @@ mod tests {
                 drop(tcp);
             }
         });
-        assert_eq!(probe(&addr.to_string()).await, Err(FAILED.to_string()));
+        // The handshake fails, or the connection is reset by the close (Linux, CI).
+        let got = probe(&addr.to_string()).await;
+        assert!(got == Err(FAILED.to_string()) || got == Err(LOST.to_string()), "{got:?}");
         // A QUIC server: it answers the probe with its versions.
         let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = udp.local_addr().unwrap();
