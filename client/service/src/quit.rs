@@ -241,6 +241,18 @@ mod tests {
         let (source, name, args) = (Path::new("/bin/sleep").to_path_buf(), "nuvira-quit-test", ["60", "60"]);
         let copy = dir.join(name);
         std::fs::copy(&source, &copy).unwrap();
+        // A copy of a system program keeps Apple's signature for another path and
+        // is killed at start ("Code Signature Invalid"): signed again, ad hoc.
+        #[cfg(target_os = "macos")]
+        assert!(
+            std::process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&copy)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
         let quiet = || std::process::Stdio::null();
         let mut ours: Vec<_> = (0..2)
             .map(|_| std::process::Command::new(&copy).args(args).stdout(quiet()).spawn().unwrap())
