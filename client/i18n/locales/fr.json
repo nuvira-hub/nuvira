@@ -385,6 +385,7 @@
   "viewer.lost_back": "Reconnecté à {agent}",
   "viewer.lost_not_back": "La connexion avec {agent} n'a pas pu être rétablie en 2 minutes. Reconnecte-toi : si la personne devant l'ordinateur avait accepté la session, elle devra la confirmer de nouveau. ({reason})",
   "viewer.lost_refused": "{agent} a refusé de rétablir la connexion. Reconnecte-toi : si la personne devant l'ordinateur avait accepté la session, elle devra la confirmer de nouveau. ({reason})",
+  "viewer.lost_not_kept": "{agent} n'a plus cette session (NuviraHub y a probablement redémarré) : la personne devant l'ordinateur doit la confirmer de nouveau. Reconnecte-toi et la question lui sera posée.",
   "viewer.confirm_again": "Sur {agent}, NuviraHub a redémarré : la personne devant l'ordinateur doit confirmer de nouveau la session. Reconnecte-toi et la question lui sera posée.",
   "app.waiting_confirmation": "En attente que la personne à l'ordinateur distant accepte la connexion…",
   "viewer.title": "NuviraHub — {agent} · {fps} ips · latence {latency} · RTT {rtt} ms · {mbps} Mbit/s · enc. {enc} ms · déc. {dec} ms",

@@ -385,6 +385,7 @@
   "viewer.lost_back": "Reconnected to {agent}",
   "viewer.lost_not_back": "The connection to {agent} could not be restored within 2 minutes. Connect again: if the person at the computer accepted the session, they will be asked to confirm it again. ({reason})",
   "viewer.lost_refused": "{agent} refused to restore the connection. Connect again: if the person at the computer accepted the session, they will be asked to confirm it again. ({reason})",
+  "viewer.lost_not_kept": "{agent} no longer has this session (NuviraHub probably started again there): the person at the computer must confirm it again. Connect again and they will be asked.",
   "viewer.confirm_again": "NuviraHub started again on {agent}: the person at the computer must confirm the session again. Connect again and they will be asked.",
   "app.waiting_confirmation": "Waiting for the person at the remote computer to accept the connection…",
   "viewer.title": "NuviraHub — {agent} · {fps} fps · latency {latency} · RTT {rtt} ms · {mbps} Mbit/s · enc. {enc} ms · dec. {dec} ms",
