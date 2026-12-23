@@ -221,8 +221,10 @@ async function refreshQueue() {
   }
 }
 
-// Requests made for this technician (invitations): the queue's icon gets a dot and
-// the window asks for attention, also while another section is open.
+// New requests this technician can take (the plain ones and those made from their
+// own invitation; not those of another technician's invitation, nor the taken
+// ones): the queue's icon gets a dot and the window asks for attention, also while
+// another section is open.
 let watchTimer = null;
 let lastQueueCount = -1;
 const seenForMe = new Set();
@@ -235,7 +237,7 @@ function watchQueue(technician) {
   }
   if (watchTimer) return;
   checkForMe();
-  watchTimer = setInterval(checkForMe, 15000);
+  watchTimer = setInterval(checkForMe, 10000);
 }
 
 async function checkForMe(requests) {
@@ -248,14 +250,15 @@ async function checkForMe(requests) {
       return;
     }
   }
+  const forMe = (r) => !r.taken_by && (!r.for_account || r.for_account === me);
   let fresh = false;
   for (const r of requests) {
-    if (r.for_account === me && !r.taken_by && !seenForMe.has(r.id)) {
+    if (forMe(r) && !seenForMe.has(r.id)) {
       seenForMe.add(r.id);
       fresh = true;
     }
   }
-  const waiting = requests.some((r) => r.for_account === me && !r.taken_by);
+  const waiting = requests.some(forMe);
   $("queue-new").classList.toggle("hidden", !waiting || section === "queue");
   if (fresh) invoke("request_attention").catch(() => {});
 }
