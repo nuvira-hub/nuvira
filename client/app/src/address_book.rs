@@ -1111,6 +1111,25 @@ pub struct QueueItemUi {
     for_account: String,
 }
 
+impl QueueItemUi {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Waiting, and plain or from this account's own invitation.
+    pub(crate) fn takeable_by(&self, account: &str) -> bool {
+        self.taken_by.is_empty() && (self.for_account.is_empty() || self.for_account == account)
+    }
+}
+
 /// An invitation link (NuviraHub Pro, feature "pro.invite", docs/47-invitations.md).
 #[derive(Debug, Clone, Serialize)]
 pub struct InviteOut {

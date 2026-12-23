@@ -24,6 +24,7 @@ mod mac_links;
 mod linux_links;
 mod local_book;
 mod outgoing;
+mod queue_alert;
 mod settings;
 mod settings_ui;
 mod tray;
@@ -1245,6 +1246,7 @@ fn main() {
                 let _ = window.set_title(&b.name);
             }
             tray::init(app.handle());
+            queue_alert::start(app.handle());
             start_update_checks(app.handle());
             start_auto_restart(app.handle());
             error_reports::start(app.handle());

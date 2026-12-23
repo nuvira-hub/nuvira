@@ -97,7 +97,7 @@ pub(crate) fn is_queue_link(link: &str) -> bool {
 /// A queue link not yet taken by the window (it may still be loading).
 static QUEUE_LINK: AtomicBool = AtomicBool::new(false);
 
-fn open_queue(app: &AppHandle) {
+pub(crate) fn open_queue(app: &AppHandle) {
     info!("link to the support queue");
     QUEUE_LINK.store(true, Ordering::Relaxed);
     crate::bring_to_front(app);

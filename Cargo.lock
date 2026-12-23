@@ -3729,6 +3729,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "base64 0.22.1",
+ "futures-util",
  "libc",
  "nuvira-agent",
  "nuvira-annotate",
