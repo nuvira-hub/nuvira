@@ -114,7 +114,7 @@ Some modules are part of NuviraHub Pro: a separate server image that needs a lic
 - session log, with the recordings kept on the server and their events on the player's timeline;
 - custom installers;
 - allowed addresses and alarms about failed attempts;
-- support queue, invitation links and support time reports;
+- support queue, with notifications of new requests (the app's system notification; e-mail, ntfy, Telegram, Slack, Discord, Teams with a link that takes the request and connects), invitation links and support time reports;
 - helpdesk: tickets in Zammad, Freshdesk or Zendesk with a note for each session, and signed webhooks;
 - one language setting for everything the server writes (tickets and notes, alarm e-mails, invitation and single sign-on pages);
 - saved credentials, typed by the agent into the Windows sign-in screen or a UAC prompt without the technician seeing them;
