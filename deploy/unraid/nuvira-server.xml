@@ -28,6 +28,8 @@ In the NuviraHub app, enter this server's address in Settings → Server. A sing
   <PostArgs/>
   <Requires>Forward port 21116 UDP (and TCP for the WebSocket fallback) from the router to Unraid, to reach the server from outside your network. Back up the Data folder: it holds the server's identity, which the apps pin.</Requires>
   <Changes>
+### 0.99.21 (2026-12-23)
+- Server unchanged (the protocol only gains the messages of the Pro support notifications). New apps 0.99.21 (the queue marks every new support request; Linux remote resolution and two-monitor fixes on X11, GNOME and KDE; removing NuviraHub quits the running app; fixes): extract the new update zip into the updates folder.
 ### 0.99.20 (2026-12-22)
 - Server unchanged. New apps 0.99.20 (Linux: restart from a session on GNOME with unsaved work; the app no longer adds IDs from a shown address book to the Pro personal book; fixes): extract the new update zip into the updates folder.
 ### 0.99.19 (2026-12-22)
