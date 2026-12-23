@@ -241,7 +241,9 @@ mod linux {
         hints.insert("desktop-entry", Value::from(APP_ID));
         hints.insert("urgency", Value::from(1u8));
         let open = nuvira_i18n::t("queue.alert_open");
-        let actions = vec!["default", open.as_str()];
+        // "default" is a click on the notification (GNOME, KDE); Cinnamon only takes
+        // actions with a button, so the same one also has its button.
+        let actions = vec!["default", open.as_str(), "open", open.as_str()];
         let id: u32 =
             proxy.call("Notify", &(app_name(), 0u32, APP_ID, title, body, actions, hints, -1i32)).await?;
         let app = app.clone();
