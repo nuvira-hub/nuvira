@@ -1317,6 +1317,7 @@
   "notify.on_requests": "Benachrichtige mich bei jeder neuen Anfrage",
   "notify.on_requests_hint": "Anfragen aus deinen Einladungen erreichen dich ohnehin, über die hier eingestellten Kanäle.",
   "notify.email": "E-Mail-Adresse",
+  "notify.kind_email": "E-Mail",
   "notify.email_off": "Dieser Server kann keine E-Mails senden (kein SMTP): Frag seinen Administrator.",
   "notify.ntfy": "ntfy (Push aufs Handy)",
   "notify.ntfy_hint": "Installiere die ntfy-App auf deinem Handy, abonniere ein Thema mit einem schwer zu erratenden Namen und füge seine Adresse hier ein.",

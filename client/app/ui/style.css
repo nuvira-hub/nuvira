@@ -359,6 +359,7 @@ label.check.sub, p.hint.sub { margin-left: 22px; }
 .grid label input, .grid label select, .grid label textarea { font-size: 14px; color: var(--text); }
 .grid .full { grid-column: 1 / -1; }
 /* "Show password" under the entry's password, in the same column */
+.grid label.check { flex-direction: row; gap: 6px; font-size: 14px; color: var(--text); }
 .grid label.show-password { flex-direction: row; align-items: center; gap: 6px; grid-column: 2; margin-top: -6px; font-size: 13px; color: var(--text); }
 
 /* narrow window */

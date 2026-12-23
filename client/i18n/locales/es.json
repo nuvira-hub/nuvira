@@ -1317,6 +1317,7 @@
   "notify.on_requests": "Avísame de cada nueva solicitud",
   "notify.on_requests_hint": "Las solicitudes de tus invitaciones te llegan de todos modos, por los canales configurados aquí.",
   "notify.email": "Dirección de correo",
+  "notify.kind_email": "correo",
   "notify.email_off": "Este servidor no puede enviar correos (sin SMTP): pregunta a su administrador.",
   "notify.ntfy": "ntfy (notificación en el teléfono)",
   "notify.ntfy_hint": "Instala la aplicación ntfy en tu teléfono, suscríbete a un tema con un nombre difícil de adivinar y pega aquí su dirección.",

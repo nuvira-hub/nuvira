@@ -82,14 +82,21 @@ $("notify-form").addEventListener("submit", async (e) => {
   }
 });
 
+// channelName shows a channel the server names ("email", or "email: why") in the UI's language.
+function channelName(s) {
+  const [kind, ...why] = s.split(": ");
+  const name = { email: t("notify.kind_email"), ntfy: "ntfy", telegram: "Telegram" }[kind] || kind;
+  return why.length ? `${name}: ${why.join(": ")}` : name;
+}
+
 // Test: saves first (what is typed is what is tried), then sends on every channel.
 $("notify-test").addEventListener("click", async () => {
   notifyMessage(null);
   try {
     fillNotify(await saveNotify());
     const r = await invoke("notify_test");
-    if (r.failed.length) notifyMessage(t("notify.test_failed", { error: r.failed.join("; ") }));
-    else notifyMessage(t("notify.test_sent", { channels: r.sent.join(", ") }), true);
+    if (r.failed.length) notifyMessage(t("notify.test_failed", { error: r.failed.map(channelName).join("; ") }));
+    else notifyMessage(t("notify.test_sent", { channels: r.sent.map(channelName).join(", ") }), true);
     fillNotify(await invoke("notify_get"), true);
   } catch (err) {
     notifyMessage(msg(String(err)));
