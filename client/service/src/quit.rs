@@ -137,7 +137,6 @@ fn end_copies_within(exe: &Path, wait: Duration) -> Vec<u32> {
     };
 
     enable_debug_privilege();
-    let wanted = exe.to_string_lossy().to_string();
     let own = unsafe { GetCurrentProcessId() };
     let mut processes = Vec::new();
     if let Ok(snapshot) = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) } {
@@ -170,7 +169,7 @@ fn end_copies_within(exe: &Path, wait: Duration) -> Vec<u32> {
         }
         .ok()
         .map(|()| String::from_utf16_lossy(&buffer[..len as usize]));
-        if image.is_some_and(|image| image.eq_ignore_ascii_case(&wanted))
+        if image.is_some_and(|image| same_program(Path::new(&image), exe))
             && unsafe { TerminateProcess(process, 1) }.is_ok()
         {
             let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
@@ -180,6 +179,25 @@ fn end_copies_within(exe: &Path, wait: Duration) -> Vec<u32> {
         let _ = unsafe { CloseHandle(process) };
     }
     ended
+}
+
+/// `exe` itself, or a copy of it moved aside when it was replaced while running
+/// (`nuvira.old.exe`, `nuvira.old-<seconds>[-n].exe`, crate::swap): the app opened
+/// before an update or a reinstall by the setup keeps running from there, and
+/// Windows names the renamed file. Left running, it stayed in the tray after the
+/// removal and kept the program folder (PC-LENOVO-ALE, 2026-12-23).
+#[cfg(windows)]
+fn same_program(image: &Path, exe: &Path) -> bool {
+    if image.as_os_str().eq_ignore_ascii_case(exe.as_os_str()) {
+        return true;
+    }
+    let (Some(dir), Some(exe_dir)) = (image.parent(), exe.parent()) else { return false };
+    let (Some(name), Some(stem)) = (image.file_name(), exe.file_stem()) else { return false };
+    let name = name.to_string_lossy().to_lowercase();
+    let aside = format!("{}.old", stem.to_string_lossy().to_lowercase());
+    dir.as_os_str().eq_ignore_ascii_case(exe_dir.as_os_str())
+        && name.ends_with(".exe")
+        && (name == format!("{aside}.exe") || name.starts_with(&format!("{aside}-")))
 }
 
 /// An administrator's copy opens the processes of the other people signed in only
@@ -257,6 +275,14 @@ mod tests {
         let mut ours: Vec<_> = (0..2)
             .map(|_| std::process::Command::new(&copy).args(args).stdout(quiet()).spawn().unwrap())
             .collect();
+        // Windows: the two running copies moved aside as an update does (crate::swap),
+        // the program copied again and started once more; all three are its copies.
+        #[cfg(windows)]
+        {
+            std::fs::rename(&copy, copy.with_extension("old-1.exe")).unwrap();
+            std::fs::copy(&source, &copy).unwrap();
+            ours.push(std::process::Command::new(&copy).args(args).stdout(quiet()).spawn().unwrap());
+        }
         let mut other = std::process::Command::new(&source).args(args).stdout(quiet()).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(500));
 
