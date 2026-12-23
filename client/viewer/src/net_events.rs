@@ -1192,10 +1192,10 @@ impl App {
                 info!("disconnected after {after}: {reason}");
                 self.exit_reason = Some(format!("disconnected after {after}: {reason}"));
                 let message = match self.restarting {
-                    Some(_) => {
+                    Some(since) => {
                         let confirm_again = self.rejoin.needs_confirmation(&reason);
                         tf(
-                            self.rejoin.not_back_text(retry, confirm_again),
+                            self.rejoin.not_back_text(retry, confirm_again, since.elapsed()),
                             &[("agent", &self.shown()), ("reason", &reason)],
                         )
                     }

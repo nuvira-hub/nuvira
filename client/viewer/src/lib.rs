@@ -144,6 +144,14 @@ pub(crate) const REOPEN: &str = "\u{1}reopen\n";
 /// How long after a network loss the viewer tries to get its session back (the
 /// agent keeps the token as long, from when it saw the loss).
 const LOST_WAIT: Duration = Duration::from_secs(120);
+/// Before this long after a network loss the agent still keeps a confirmed
+/// session for the token ([`LOST_WAIT`], from about when this window saw the
+/// loss): its "@agent.reconnect_expired" sooner does not mean the time ran out
+/// but that it has no such session any more, mostly because NuviraHub started
+/// again there (killed, crashed, updated: the new agent has a new temporary
+/// password and no token; LAN round 2026-12-23: refused 1 s after it came back,
+/// and the window said "too much time has passed").
+const TOKEN_STILL_KEPT: Duration = Duration::from_secs(100);
 /// After this long without the network, the reconnection is tried every
 /// [`LOST_SLOW_RETRY`] instead of every 2 s: a server lets an address ask for 10
 /// connections a minute (15 at once), and 2 minutes at 2 s ran out of them, so the
@@ -351,8 +359,14 @@ impl Rejoin {
     /// the new agent had no token for a session the person had accepted: "could
     /// not be reached" and "too much time has passed" both read wrong there (it
     /// answered at once, linux18 round 2026-12-19).
-    fn not_back_text(self, retry: bool, confirm_again: bool) -> &'static str {
+    ///
+    /// `waited`: since the loss. A token refused after a network loss well within
+    /// the time the agent keeps it ([`TOKEN_STILL_KEPT`]) is not "too much time"
+    /// (the agent's own words for that refusal): the computer no longer has the
+    /// session.
+    fn not_back_text(self, retry: bool, confirm_again: bool, waited: Duration) -> &'static str {
         match (self, retry) {
+            (Rejoin::Lost, false) if confirm_again && waited < TOKEN_STILL_KEPT => "viewer.lost_not_kept",
             (Rejoin::Lost, false) => "viewer.lost_refused",
             (_, false) if confirm_again => "viewer.confirm_again",
             _ => self.texts()[3],
@@ -1843,6 +1857,7 @@ mod tests {
     /// language; the token goes before the password, which follows it.
     #[test]
     fn a_lost_connection_is_waited_for_two_minutes() {
+        let s = Duration::from_secs;
         let (first, retry, wait) = Rejoin::Lost.timing();
         assert!(first <= Duration::from_secs(2) && retry <= Duration::from_secs(2));
         assert_eq!(wait, Duration::from_secs(120));
@@ -1851,12 +1866,17 @@ mod tests {
         }
         assert!(tf(Rejoin::Lost.texts()[3], &[("agent", "pc-1"), ("reason", "x")]).contains("pc-1"));
         // Refused rather than not reached: no "within 2 minutes".
-        assert_eq!(Rejoin::Lost.not_back_text(true, false), "viewer.lost_not_back");
-        assert_eq!(Rejoin::Lost.not_back_text(false, false), "viewer.lost_refused");
-        assert_eq!(Rejoin::Lost.not_back_text(false, true), "viewer.lost_refused");
-        assert_eq!(Rejoin::Restart.not_back_text(false, false), "viewer.restart_not_back");
-        assert_eq!(Rejoin::Agent.not_back_text(false, true), "viewer.confirm_again");
-        assert_eq!(Rejoin::Restart.not_back_text(true, true), "viewer.restart_not_back");
+        assert_eq!(Rejoin::Lost.not_back_text(true, false, s(5)), "viewer.lost_not_back");
+        assert_eq!(Rejoin::Lost.not_back_text(false, false, s(5)), "viewer.lost_refused");
+        // The token refused 2 s after the loss: the agent started again (LAN round
+        // 2026-12-23), not "too much time"; near the end of the 2 minutes as before.
+        assert_eq!(Rejoin::Lost.not_back_text(false, true, s(2)), "viewer.lost_not_kept");
+        assert_eq!(Rejoin::Lost.not_back_text(false, true, s(115)), "viewer.lost_refused");
+        assert_eq!(Rejoin::Lost.not_back_text(true, true, s(2)), "viewer.lost_not_back");
+        assert_eq!(Rejoin::Restart.not_back_text(false, false, s(5)), "viewer.restart_not_back");
+        assert_eq!(Rejoin::Agent.not_back_text(false, true, s(2)), "viewer.confirm_again");
+        assert_eq!(Rejoin::Restart.not_back_text(true, true, s(5)), "viewer.restart_not_back");
+        assert!(tf("viewer.lost_not_kept", &[("agent", "pc-1")]).contains("pc-1"));
         assert!(tf("viewer.confirm_again", &[("agent", "pc-1")]).contains("pc-1"));
         let expired = format!("access denied: {}", t("agent.reconnect_expired"));
         let wrong = format!("access denied: {}", t("agent.wrong_password"));
