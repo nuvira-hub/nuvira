@@ -137,6 +137,10 @@ struct ContentView: View {
                     if model.status.state == .connected { chatBox }
                     Text(L10n.t("mobile.view_only_note"))
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    // iOS locks the screen by itself after its Auto-Lock time, also while
+                    // sharing from another app (no app may stop it there): that ends the share.
+                    Text(L10n.t("mobile.ios_autolock"))
+                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     credits
                 }
                 .padding()

@@ -475,6 +475,15 @@ private fun Toolbar(session: ViewerSession, controls: ScreenControls, actions: M
                         IconButton(onClick = { controls.keyboard = !controls.keyboard }) {
                             Icon(AppIcons.Keyboard, L10n.t("mobile.keyboard"))
                         }
+                        // A remote Android phone: its Back, Home and recent apps. Swiping up from
+                        // the edge goes home on this phone (iPhone, gesture navigation), and Android
+                        // does not always take a system gesture made by an app: buttons, as AnyDesk
+                        // and TeamViewer show them. The phone's ControlService reads these keys.
+                        if (session.remoteOS == "android" && session.allowed.input) {
+                            IconButton(onClick = { session.press("BrowserBack") }) { Icon(AppIcons.NavBack, L10n.t("mobile.nav_back")) }
+                            IconButton(onClick = { session.press("BrowserHome") }) { Icon(AppIcons.NavHome, L10n.t("mobile.nav_home")) }
+                            IconButton(onClick = { session.press("ContextMenu") }) { Icon(AppIcons.NavRecents, L10n.t("mobile.nav_recents")) }
+                        }
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, L10n.t("mobile.more")) }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {

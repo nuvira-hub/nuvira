@@ -26,6 +26,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
@@ -201,10 +202,31 @@ class ShareService : Service(), ShareListener {
         if (handle != 0L) Native.shareEndSession(handle)
     }
 
+    /**
+     * The screen kept on while a technician is connected, also in other apps: the screen
+     * turning off locks the phone, and Android then stops the capture (the session was
+     * lost as soon as the technician left NuviraHub, 2026-12-25). As TeamViewer and
+     * AnyDesk do. Only the screen's timeout: the person can still lock it.
+     */
+    private var awake: PowerManager.WakeLock? = null
+
+    private fun keepAwake(on: Boolean) {
+        if (on && awake == null) {
+            @Suppress("DEPRECATION")
+            awake = getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "NuviraHub:session")
+                .apply { setReferenceCounted(false); acquire() }
+        } else if (!on) {
+            awake?.takeIf { it.isHeld }?.release()
+            awake = null
+        }
+    }
+
     /** Stops everything; `reason`: a text key to show (the share stopped by itself). */
     fun stopShare(reason: String?) {
         if (stopping) return
         stopping = true
+        keepAwake(false)
         running = null
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displays)
         encoder?.release()
@@ -258,8 +280,10 @@ class ShareService : Service(), ShareListener {
                 ShareState.chat.clear()
                 ShareState.phase = ShareState.Phase.CONNECTED
                 startEncoder()
+                keepAwake(true)
             }
             "ended" -> {
+                keepAwake(false)
                 stopEncoder()
                 ControlService.instance?.reset()
                 ShareState.phase = ShareState.Phase.WAITING

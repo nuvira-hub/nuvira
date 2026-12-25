@@ -4,6 +4,7 @@
 package dev.nuvirahub.app
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
@@ -13,6 +14,19 @@ object AppIcons {
     private fun icon(name: String, path: String) = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
         .addPath(addPathNodes(path), fill = SolidColor(Color.Black))
         .build()
+
+    /** An outline: the inner shape is a hole (even-odd). */
+    private fun outline(name: String, path: String) = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+        .addPath(addPathNodes(path), pathFillType = PathFillType.EvenOdd, fill = SolidColor(Color.Black))
+        .build()
+
+    // Android's three navigation buttons, drawn as Android draws them: for a remote phone.
+    /** Back: a triangle pointing left. */
+    val NavBack = outline("NavBack", "M18,3.8V20.2L4.6,12ZM16,7.4L8.4,12L16,16.6Z")
+    /** Home: a circle. */
+    val NavHome = outline("NavHome", "M4,12a8,8 0 1,0 16,0a8,8 0 1,0 -16,0zM6,12a6,6 0 1,0 12,0a6,6 0 1,0 -12,0z")
+    /** Recent apps: a square. */
+    val NavRecents = outline("NavRecents", "M5,5h14v14H5zM7,7v10h10V7z")
 
     val Keyboard = icon(
         "Keyboard",
