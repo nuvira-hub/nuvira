@@ -26,6 +26,8 @@ cp "$KEY" "$KEYDIR/repo-signing.asc"
 cp "$ROOT"/deploy/repo/nuvirahub.{gpg,asc,sources,repo} "$KEYDIR/"
 chmod 600 "$KEYDIR/repo-signing.asc"
 
-"$ENGINE" run --rm \
+# SELinux hosts (Fedora) refuse the container access to the mounted files unless
+# their labels are left alone.
+"$ENGINE" run --rm --security-opt label=disable \
     -v "$IN:/in:ro" -v "$KEYDIR:/key:ro" -v "$REPO:/repo" -v "$ROOT/deploy/repo/build-repo.sh:/build-repo.sh:ro" \
     docker.io/library/debian:12 sh /build-repo.sh
