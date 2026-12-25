@@ -26,7 +26,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
@@ -54,6 +53,9 @@ object ShareState {
     var serverChanges by mutableIntStateOf(0)
     /** NuviraHub's accessibility service is on (Android's settings). */
     var service by mutableStateOf(false)
+    /** A technician is connected: the screen is kept on (ShareService.keepAwake). */
+    var awake = false
+
     /**
      * The person allows control in the app. Turning control off here only pauses it:
      * the accessibility service stays on, so turning it back on is one tap, without
@@ -206,20 +208,14 @@ class ShareService : Service(), ShareListener {
      * The screen kept on while a technician is connected, also in other apps: the screen
      * turning off locks the phone, and Android then stops the capture (the session was
      * lost as soon as the technician left NuviraHub, 2026-12-25). As TeamViewer and
-     * AnyDesk do. Only the screen's timeout: the person can still lock it.
+     * AnyDesk do; only the screen's timeout, the person can still lock it. Through the
+     * accessibility service's window (ControlService.keepScreenOn): a screen wake lock
+     * made ColorOS kill the app in the background ("WakeLockCheck", o-kill, realme
+     * 2026-12-25), the session with it. Without the service (view only) nothing keeps it.
      */
-    private var awake: PowerManager.WakeLock? = null
-
     private fun keepAwake(on: Boolean) {
-        if (on && awake == null) {
-            @Suppress("DEPRECATION")
-            awake = getSystemService(PowerManager::class.java)
-                .newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "NuviraHub:session")
-                .apply { setReferenceCounted(false); acquire() }
-        } else if (!on) {
-            awake?.takeIf { it.isHeld }?.release()
-            awake = null
-        }
+        ShareState.awake = on
+        ControlService.instance?.keepScreenOn(on)
     }
 
     /** Stops everything; `reason`: a text key to show (the share stopped by itself). */

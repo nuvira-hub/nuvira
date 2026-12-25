@@ -19,6 +19,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -29,6 +30,9 @@ import android.os.PersistableBundle
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONObject
@@ -87,6 +91,8 @@ class ControlService : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
         ShareState.service = true
+        // Turned on during a session: the screen is kept on from now.
+        if (ShareState.awake) keepScreenOn(true)
         ShareService.running?.updateControl()
     }
 
@@ -101,9 +107,41 @@ class ControlService : AccessibilityService() {
     }
 
     private fun off() {
+        keepScreenOn(false)
         if (instance === this) instance = null
         ShareState.service = false
         ShareService.running?.updateControl()
+    }
+
+    /** The window that keeps the screen on: one transparent pixel, no touches. */
+    private var screenOn: View? = null
+
+    /**
+     * Keeps the screen on while a technician is connected (ShareService.keepAwake): a
+     * window with FLAG_KEEP_SCREEN_ON, the way the system keeps a visible app's screen
+     * on; the accessibility service's own window type needs no other permission.
+     */
+    fun keepScreenOn(on: Boolean) {
+        val windows = getSystemService(WindowManager::class.java)
+        if (on && screenOn == null) {
+            val view = View(this)
+            val params = WindowManager.LayoutParams(
+                1, 1,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                PixelFormat.TRANSPARENT,
+            ).apply { gravity = Gravity.TOP or Gravity.START }
+            try {
+                windows.addView(view, params)
+                screenOn = view
+            } catch (e: RuntimeException) {
+                // The service going away meanwhile: nothing kept on.
+            }
+        } else if (!on) {
+            screenOn?.let { runCatching { windows.removeView(it) } }
+            screenOn = null
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}

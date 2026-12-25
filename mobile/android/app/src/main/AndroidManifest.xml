@@ -11,8 +11,6 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- The touch-and-hold in a session is felt (RemoteScreen.felt). -->
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- The shared phone's screen kept on while a technician is connected (ShareService.awake). -->
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- No backup: the device key, the remembered passwords and the address book
          sign-in belong to this phone only (as "this device only" on iOS). -->
