@@ -475,15 +475,6 @@ private fun Toolbar(session: ViewerSession, controls: ScreenControls, actions: M
                         IconButton(onClick = { controls.keyboard = !controls.keyboard }) {
                             Icon(AppIcons.Keyboard, L10n.t("mobile.keyboard"))
                         }
-                        // A remote Android phone: its Back, Home and recent apps. Swiping up from
-                        // the edge goes home on this phone (iPhone, gesture navigation), and Android
-                        // does not always take a system gesture made by an app: buttons, as AnyDesk
-                        // and TeamViewer show them. The phone's ControlService reads these keys.
-                        if (session.remoteOS == "android" && session.allowed.input) {
-                            IconButton(onClick = { session.press("BrowserBack") }) { Icon(AppIcons.NavBack, L10n.t("mobile.nav_back")) }
-                            IconButton(onClick = { session.press("BrowserHome") }) { Icon(AppIcons.NavHome, L10n.t("mobile.nav_home")) }
-                            IconButton(onClick = { session.press("ContextMenu") }) { Icon(AppIcons.NavRecents, L10n.t("mobile.nav_recents")) }
-                        }
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, L10n.t("mobile.more")) }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -554,6 +545,23 @@ private fun Toolbar(session: ViewerSession, controls: ScreenControls, actions: M
                         IconButton(onClick = { session.stop() }) { Icon(Icons.Filled.Close, L10n.t("mobile.disconnect")) }
                         IconButton(onClick = { folded = true; prefs.edit().putBoolean("session_bar_folded", true).apply() }) {
                             Icon(AppIcons.Fold, L10n.t("mobile.fold_bar"))
+                        }
+                    }
+                }
+                // A remote Android phone: its Back, Home and recent apps, in a second bar under
+                // the first (all in one did not fit a phone's width). Swiping up from the edge
+                // goes home on this phone (gesture navigation, the iPhone), and Android does not
+                // always take a system gesture made by an app: buttons, as AnyDesk and TeamViewer
+                // show them. The phone's ControlService reads these keys.
+                if (session.remoteOS == "android" && session.allowed.input) {
+                    Surface(
+                        Modifier.padding(top = 6.dp),
+                        shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.55f), contentColor = Color.White,
+                    ) {
+                        Row(Modifier.padding(horizontal = 6.dp)) {
+                            IconButton(onClick = { session.press("BrowserBack") }) { Icon(AppIcons.NavBack, L10n.t("mobile.nav_back")) }
+                            IconButton(onClick = { session.press("BrowserHome") }) { Icon(AppIcons.NavHome, L10n.t("mobile.nav_home")) }
+                            IconButton(onClick = { session.press("ContextMenu") }) { Icon(AppIcons.NavRecents, L10n.t("mobile.nav_recents")) }
                         }
                     }
                 }

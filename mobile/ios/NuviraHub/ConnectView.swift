@@ -462,18 +462,6 @@ struct SessionView: View {
                 HStack(spacing: 6) {
                     Button(action: tap { controls.keyboard.toggle() }) { icon("keyboard") }
                         .accessibilityLabel(L10n.t("mobile.keyboard"))
-                    // A remote Android phone: its Back, Home and recent apps. Swiping up from the
-                    // bottom edge goes home on this iPhone, and Android does not always take a
-                    // system gesture made by an app: buttons, as AnyDesk and TeamViewer show them
-                    // (as SessionActivity.kt). The phone's ControlService reads these keys.
-                    if session.remoteOS == "android" && session.allowed.input {
-                        Button(action: tap { session.press("BrowserBack") }) { icon("arrowtriangle.left") }
-                            .accessibilityLabel(L10n.t("mobile.nav_back"))
-                        Button(action: tap { session.press("BrowserHome") }) { icon("circle") }
-                            .accessibilityLabel(L10n.t("mobile.nav_home"))
-                        Button(action: tap { session.press("ContextMenu") }) { icon("square") }
-                            .accessibilityLabel(L10n.t("mobile.nav_recents"))
-                    }
                     Menu {
                         Picker(selection: $controls.pointerMode) {
                             Label(L10n.t("mobile.touch_mode"), systemImage: "hand.point.up.left").tag(false)
@@ -570,6 +558,27 @@ struct SessionView: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 8).padding(.vertical, 2)
                 .background(Capsule().fill(.black.opacity(0.55)))
+                // A remote Android phone: its Back, Home and recent apps, in a second bar
+                // under the first (all in one did not fit an iPhone's width). Swiping up
+                // from the bottom edge goes home on this iPhone, and Android does not
+                // always take a system gesture made by an app: buttons, as AnyDesk and
+                // TeamViewer show them (as SessionActivity.kt). The phone's
+                // ControlService reads these keys.
+                if session.remoteOS == "android" && session.allowed.input {
+                    HStack(spacing: 6) {
+                        Button(action: tap { session.press("BrowserBack") }) { icon("arrowtriangle.left") }
+                            .accessibilityLabel(L10n.t("mobile.nav_back"))
+                        Button(action: tap { session.press("BrowserHome") }) { icon("circle") }
+                            .accessibilityLabel(L10n.t("mobile.nav_home"))
+                        Button(action: tap { session.press("ContextMenu") }) { icon("square") }
+                            .accessibilityLabel(L10n.t("mobile.nav_recents"))
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8).padding(.vertical, 2)
+                    .background(Capsule().fill(.black.opacity(0.55)))
+                }
                 if showStats {
                     StatsView(prefix: "\(session.agent) · \(L10n.t(session.direct ? "mobile.direct" : "mobile.relayed"))",
                               stats: session.stats)
