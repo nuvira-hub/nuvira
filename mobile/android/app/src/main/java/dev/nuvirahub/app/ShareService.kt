@@ -51,8 +51,25 @@ object ShareState {
     var id by mutableStateOf<String?>(null)
     /** Counts the changes of server in the settings: the ID is asked again at each. */
     var serverChanges by mutableIntStateOf(0)
-    /** The accessibility service is on: the technician may control the phone. */
-    var control by mutableStateOf(false)
+    /** NuviraHub's accessibility service is on (Android's settings). */
+    var service by mutableStateOf(false)
+    /**
+     * The person allows control in the app. Turning control off here only pauses it:
+     * the accessibility service stays on, so turning it back on is one tap, without
+     * Android's accessibility menus (as other remote-support apps do).
+     */
+    var allowed by mutableStateOf(Nuvira.prefs.getBoolean("controlAllowed", true))
+        private set
+
+    fun allow(on: Boolean) {
+        allowed = on
+        Nuvira.prefs.edit().putBoolean("controlAllowed", on).apply()
+        if (!on) ControlService.instance?.reset()
+        ShareService.running?.updateControl()
+    }
+
+    /** The technician may control the phone: the service is on and the person allows it. */
+    val control: Boolean get() = service && allowed
     /** Why the server cannot be reached while sharing (OFFLINE): a text key such as "@net.offline". */
     var offlineReason by mutableStateOf("")
     /** Why the last share stopped by itself (the phone locked...), shown once. */

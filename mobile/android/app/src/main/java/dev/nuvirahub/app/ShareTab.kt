@@ -147,7 +147,7 @@ fun ShareTab(ids: IdState) {
     LifecycleResumeEffect(Unit) {
         password = ShareState.password
         // Turned on or off in the settings meanwhile.
-        ShareState.control = ControlService.instance != null
+        ShareState.service = ControlService.instance != null
         register()
         onPauseOrDispose {}
     }
@@ -217,7 +217,10 @@ fun ShareTab(ids: IdState) {
                     }
                 }
             }
-            ControlCard(onEnable = { disclosure = true })
+            ControlCard(onEnable = {
+                // The service already on: allowed again here, with no trip to Android's settings.
+                if (ShareState.service) ShareState.allow(true) else disclosure = true
+            })
             if (ShareState.phase == ShareState.Phase.CONNECTED) ChatBox()
             Hint(L10n.t("mobile.android_share_note"))
             Credits()
@@ -234,6 +237,7 @@ fun ShareTab(ids: IdState) {
             confirmButton = {
                 TextButton(onClick = {
                     disclosure = false
+                    ShareState.allow(true)
                     context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 }) { Text(L10n.t("mobile.control_agree")) }
             },
@@ -254,7 +258,9 @@ private fun ControlCard(onEnable: () -> Unit) {
         Text(L10n.t("mobile.control_title"), style = MaterialTheme.typography.titleMedium)
         Text(L10n.t(if (ShareState.control) "mobile.control_on" else "mobile.control_off"))
         if (ShareState.control) {
-            OutlinedButton(onClick = { ControlService.instance?.turnOff() }) { Text(L10n.t("mobile.control_disable")) }
+            OutlinedButton(onClick = { ShareState.allow(false) }) { Text(L10n.t("mobile.control_disable")) }
+        } else if (ShareState.service) {
+            Button(onClick = onEnable) { Text(L10n.t("mobile.control_enable")) }
         } else {
             Button(onClick = onEnable) { Text(L10n.t("mobile.control_enable")) }
             Text(L10n.t("mobile.control_restricted"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

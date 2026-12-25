@@ -86,7 +86,7 @@ class ControlService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
-        ShareState.control = true
+        ShareState.service = true
         ShareService.running?.updateControl()
     }
 
@@ -102,18 +102,12 @@ class ControlService : AccessibilityService() {
 
     private fun off() {
         if (instance === this) instance = null
-        ShareState.control = false
+        ShareState.service = false
         ShareService.running?.updateControl()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
-
-    /** Turned off from the app (the person's choice). */
-    fun turnOff() {
-        reset()
-        disableSelf()
-    }
 
     /** Forgets what is held (the session ended, control switched off). */
     fun reset() {
@@ -157,7 +151,7 @@ class ControlService : AccessibilityService() {
 
     /** One event of the core (ShareService), on the main thread. */
     fun input(event: JSONObject) {
-        if (ShareService.running == null) return
+        if (ShareService.running == null || !ShareState.control) return
         when (event.optString("type")) {
             "pointer" -> {
                 x = event.optDouble("x", 0.5).toFloat()
