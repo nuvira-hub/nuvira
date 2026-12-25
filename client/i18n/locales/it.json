@@ -1257,6 +1257,7 @@
   "mobile.gesture_move": "Muovi un dito",
   "mobile.gesture_move_pointer": "Sposta il puntatore",
   "mobile.gesture_move_picture": "Sposta l'immagine ingrandita",
+  "mobile.gesture_swipe_phone": "Scorri sul telefono (con l'immagine ingrandita: la sposti)",
   "mobile.gesture_bar": "Trascina la barra dei pulsanti per spostarla",
   "mobile.connect_hint": "ID e password sono in NuviraHub sul computer.",
   "mobile.force_relay": "Solo relay (prova)",

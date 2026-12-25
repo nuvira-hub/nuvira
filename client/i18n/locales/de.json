@@ -1257,6 +1257,7 @@
   "mobile.gesture_move": "Einen Finger bewegen",
   "mobile.gesture_move_pointer": "Zeiger bewegen",
   "mobile.gesture_move_picture": "Vergrößertes Bild verschieben",
+  "mobile.gesture_swipe_phone": "Wische auf dem Handy (vergrößert: verschiebt das Bild)",
   "mobile.gesture_bar": "Ziehe die Knopfleiste, um sie zu verschieben",
   "mobile.connect_hint": "ID und Passwort stehen in NuviraHub auf dem Computer.",
   "mobile.force_relay": "Nur Relay (Test)",

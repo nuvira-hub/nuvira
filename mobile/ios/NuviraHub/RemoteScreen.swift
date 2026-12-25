@@ -138,19 +138,26 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         let move = UIPanGestureRecognizer(target: self, action: #selector(moved(_:)))
         move.maximumNumberOfTouches = 1
         // iPad: a mouse dragged with its button down.
+        // A remote phone in touch mode, not zoomed in: one finger swipes there (swiped).
+        let swipe = UIPanGestureRecognizer(target: self, action: #selector(swiped(_:)))
+        swipe.maximumNumberOfTouches = 1
+        swipe.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        swipe.isEnabled = false
         let mouseDrag = UIPanGestureRecognizer(target: self, action: #selector(mouseDragged(_:)))
         mouseDrag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
-        for g in [tap, twoFingerTap, secondaryClick, hold, wheel, move, mouseDrag, hover] as [UIGestureRecognizer] {
+        for g in [tap, twoFingerTap, secondaryClick, hold, wheel, move, swipe, mouseDrag, hover] as [UIGestureRecognizer] {
             g.delegate = self
             picture.addGestureRecognizer(g)
         }
         move.require(toFail: hold)
+        swipe.require(toFail: hold)
         tap.require(toFail: twoFingerTap)
         // A two-finger tap is no hold: the hold waits for it to fail (at most 0.4 s
         // with one finger, 0.3 s after a second one; TwoFingerTap fails by itself).
         hold.require(toFail: twoFingerTap)
         self.moveGesture = move
+        self.swipeGesture = swipe
         self.holdGesture = hold
         self.wheelGesture = wheel
         picture.addInteraction(UIPointerInteraction(delegate: self))
@@ -162,6 +169,21 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
     }
 
     private var moveGesture: UIPanGestureRecognizer?
+    private var swipeGesture: UIPanGestureRecognizer?
+
+    /// One finger swipes on the remote screen, not the picture here: a remote phone
+    /// (Android) in touch mode, the picture not zoomed in (zoomed, one finger still
+    /// moves it), as between phones in AnyDesk and TeamViewer.
+    private var swipes: Bool {
+        !controls.pointerMode && scroll.zoomScale <= 1.01 && session.remoteOS == "android" && session.allowed.input
+    }
+
+    /// Which one-finger gesture is on: the picture's pan or the swipe on the phone.
+    private func oneFinger() {
+        let swipe = swipes
+        swipeGesture?.isEnabled = swipe
+        scroll.panGestureRecognizer.isEnabled = !controls.pointerMode && !swipe
+    }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -286,7 +308,10 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
 
-    func scrollViewDidZoom(_ scrollView: UIScrollView) { center() }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        center()
+        oneFinger()
+    }
 
     /// A pinch: the first finger's hold is over (no right click, no drag).
     /// Changes from the SwiftUI page.
@@ -294,7 +319,7 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
         if session.size != lastSize { layoutPicture(force: true) }
         if controls.oneToOne != shownOneToOne { showOneToOne(controls.oneToOne) }
         moveGesture?.isEnabled = controls.pointerMode
-        scroll.panGestureRecognizer.isEnabled = !controls.pointerMode
+        oneFinger()
         keyInput.update(os: session.remoteOS, secureAttention: session.secureAttention)
         // Only when the page asks for a change: the keyboard closed by iOS's own key
         // stays closed (it came back at every refresh of the page, build 17).
@@ -426,7 +451,7 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
             }
             dragging = false
             dragStart = nil
-            scroll.panGestureRecognizer.isEnabled = !controls.pointerMode
+            oneFinger()
         }
     }
 
@@ -450,6 +475,29 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
 
     private func clamp(_ p: CGPoint) -> CGPoint {
         CGPoint(x: min(max(p.x, 0), 1), y: min(max(p.y, 0), 1))
+    }
+
+    /// A remote phone: the finger goes down where it touched and swipes there.
+    @objc private func swiped(_ g: UIPanGestureRecognizer) {
+        let finger = normalized(g.location(in: picture))
+        switch g.state {
+        case .began:
+            // Where the finger first touched, before the pan's own slop.
+            let t = g.translation(in: picture)
+            let at = g.location(in: picture)
+            startDrag(at: normalized(CGPoint(x: at.x - t.x, y: at.y - t.y)))
+            pointer = finger
+            session.move(pointer)
+        case .changed:
+            pointer = finger
+            session.move(pointer)
+        default:
+            guard dragging else { return }
+            session.button(1, down: false)
+            for m in held.reversed() { session.key(m, down: false) }
+            releaseHeld()
+            dragging = false
+        }
     }
 
     /// Pointer mode: one finger moves the pointer by how much it moves.

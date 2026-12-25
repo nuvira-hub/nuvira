@@ -1257,6 +1257,7 @@
   "mobile.gesture_move": "Move one finger",
   "mobile.gesture_move_pointer": "Move the pointer",
   "mobile.gesture_move_picture": "Move the zoomed picture",
+  "mobile.gesture_swipe_phone": "Swipe on the phone (zoomed in: moves the picture)",
   "mobile.gesture_bar": "Drag the button bar to move it",
   "mobile.connect_hint": "The ID and the password are in NuviraHub on the computer.",
   "mobile.force_relay": "Relay only (test)",

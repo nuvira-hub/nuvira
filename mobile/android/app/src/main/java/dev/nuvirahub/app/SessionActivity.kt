@@ -28,6 +28,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -339,6 +340,10 @@ private fun SessionPage(session: ViewerSession, close: (String) -> Unit) {
             },
             modifier = Modifier.fillMaxSize(),
         )
+        if (phase == Phase.Connected && session.remoteOS in REMOTE_PHONES) {
+            // A phone on a phone looks like this one: a thin frame says it is the other.
+            Box(Modifier.fillMaxSize().border(REMOTE_FRAME_WIDTH, RemoteFrame))
+        }
         if (phase == Phase.Connected) {
             val actions = MenuActions(
                 oneToOne = oneToOne,
@@ -557,13 +562,19 @@ private fun Toolbar(session: ViewerSession, controls: ScreenControls, actions: M
         }
         if (textDialog) ClipboardDialog(session) { textDialog = false }
     }
-    if (showHelp) GesturesPanel(controls.pointerMode) { showHelp = false }
+    if (showHelp) GesturesPanel(controls.pointerMode, session.remoteOS == "android") { showHelp = false }
 }
 
 internal const val GESTURES_HIDDEN = "gestures_hidden"
 
+/** The remote systems that are phones or tablets: their screen gets a frame here. */
+private val REMOTE_PHONES = setOf("android", "ios")
+/** The frame around a remote phone's screen: orange, unlike NuviraHub's blue and Android's colours. */
+private val RemoteFrame = Color(0xFFFF8A00)
+private val REMOTE_FRAME_WIDTH = 3.dp
+
 /** Gesture and what it does on the computer, for the mode in use. */
-private fun gestureLines(pointerMode: Boolean): List<Pair<String, String>> = buildList {
+private fun gestureLines(pointerMode: Boolean, phone: Boolean = false): List<Pair<String, String>> = buildList {
     if (pointerMode) add("mobile.gesture_move" to "mobile.gesture_move_pointer")
     add("mobile.gesture_tap" to if (pointerMode) "mobile.gesture_click_pointer" else "mobile.gesture_click")
     add("mobile.gesture_hold" to "mobile.gesture_right_click")
@@ -571,7 +582,7 @@ private fun gestureLines(pointerMode: Boolean): List<Pair<String, String>> = bui
     add("mobile.gesture_hold_move" to "mobile.gesture_drag")
     add("mobile.gesture_two_move" to "mobile.gesture_scroll")
     add("mobile.gesture_pinch" to "mobile.gesture_zoom")
-    if (!pointerMode) add("mobile.gesture_move" to "mobile.gesture_move_picture")
+    if (!pointerMode) add("mobile.gesture_move" to if (phone) "mobile.gesture_swipe_phone" else "mobile.gesture_move_picture")
 }
 
 /**
@@ -579,7 +590,7 @@ private fun gestureLines(pointerMode: Boolean): List<Pair<String, String>> = bui
  * outside closes it and reaches nothing on the computer. Same lines as the iPhone app.
  */
 @Composable
-internal fun GesturesPanel(pointerMode: Boolean, close: () -> Unit) {
+internal fun GesturesPanel(pointerMode: Boolean, phone: Boolean = false, close: () -> Unit) {
     var hide by remember { mutableStateOf(Nuvira.prefs.getBoolean(GESTURES_HIDDEN, false)) }
     val done = {
         Nuvira.prefs.edit().putBoolean(GESTURES_HIDDEN, hide).apply()
@@ -590,7 +601,7 @@ internal fun GesturesPanel(pointerMode: Boolean, close: () -> Unit) {
         title = { Text(L10n.t("mobile.gestures_title")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                gestureLines(pointerMode).forEach { (gesture, action) ->
+                gestureLines(pointerMode, phone).forEach { (gesture, action) ->
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(L10n.t(gesture), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1.2f))
                         Text(L10n.t(action), modifier = Modifier.weight(1f))

@@ -2,7 +2,7 @@
 // turned into the mouse, the on-screen keyboard and a hardware keyboard.
 //
 // Touch mode: the finger is the pointer (tap = click where it is; one finger moves
-// the zoomed picture). Pointer mode (trackpad): one finger moves the pointer, a tap
+// the zoomed picture; on a remote phone not zoomed in, one finger swipes there). Pointer mode (trackpad): one finger moves the pointer, a tap
 // clicks where the pointer is; finer on a small screen.
 // Both: touch and hold (0.5 s, felt) then lift without moving = right click;
 // touch and hold then move = drag with the left button; two-finger tap = right
@@ -302,6 +302,13 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
         }
     }
 
+    /**
+     * One finger moving swipes on the remote screen, not the picture here: a remote
+     * phone in touch mode, the picture not zoomed in (zoomed, one finger still moves it).
+     */
+    private fun swipes() = !controls.pointerMode && scale <= 1.01f &&
+        session.remoteOS == "android" && session.allowed.input
+
     /** Touch and hold, then move: the left button goes down where the finger touched. */
     private fun startDrag() {
         mode = Mode.Drag
@@ -437,6 +444,13 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
         when (mode) {
             Mode.One -> if (hypot(e.x - downX, e.y - downY) > slop) {
                 removeCallbacks(longPress)
+                if (swipes()) {
+                    // A remote phone: the finger swipes there at once (pages, lists, the
+                    // notification shade), as between phones in AnyDesk and TeamViewer.
+                    startDrag()
+                    moved(e)
+                    return
+                }
                 mode = Mode.Pan
                 lastX = e.x
                 lastY = e.y

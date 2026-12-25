@@ -1257,6 +1257,7 @@
   "mobile.gesture_move": "Déplacer un doigt",
   "mobile.gesture_move_pointer": "Déplacer le pointeur",
   "mobile.gesture_move_picture": "Déplacer l'image agrandie",
+  "mobile.gesture_swipe_phone": "Balaie sur le téléphone (image agrandie : la déplace)",
   "mobile.gesture_bar": "Fais glisser la barre de boutons pour la déplacer",
   "mobile.connect_hint": "L'ID et le mot de passe se trouvent dans NuviraHub sur l'ordinateur.",
   "mobile.force_relay": "Relais uniquement (test)",

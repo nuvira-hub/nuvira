@@ -263,6 +263,14 @@ struct SessionView: View {
             RemoteScreen(session: session, controls: controls)
                 .ignoresSafeArea(.keyboard)
                 .opacity(session.phase == .connected ? 1 : 0)
+            if session.phase == .connected && ["android", "ios"].contains(session.remoteOS) {
+                // A phone on a phone looks like this one: a thin orange frame says it is the
+                // other (as SessionActivity.kt).
+                Rectangle()
+                    .strokeBorder(Color(red: 1, green: 0.54, blue: 0), lineWidth: 3)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
             if session.phase == .connected {
                 // Kept above the keyboard and its key bar (the page itself ignores them).
                 GeometryReader { geo in movable(in: geo.size) }
@@ -563,7 +571,7 @@ struct SessionView: View {
                 Color.black.opacity(0.45).ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { showHelp = false }
-                GesturesPanel(pointerMode: controls.pointerMode, hidden: $gesturesHidden) { showHelp = false }
+                GesturesPanel(pointerMode: controls.pointerMode, phone: session.remoteOS == "android", hidden: $gesturesHidden) { showHelp = false }
                     .padding(24)
             }
         }
@@ -575,6 +583,8 @@ struct SessionView: View {
 /// (SessionActivity.kt, gestureLines).
 struct GesturesPanel: View {
     let pointerMode: Bool
+    /// A remote phone: one finger swipes there (RemoteScreen.swiped).
+    var phone = false
     @Binding var hidden: Bool
     let close: () -> Void
 
@@ -587,7 +597,9 @@ struct GesturesPanel: View {
         all.append(("mobile.gesture_hold_move", "mobile.gesture_drag"))
         all.append(("mobile.gesture_two_move", "mobile.gesture_scroll"))
         all.append(("mobile.gesture_pinch", "mobile.gesture_zoom"))
-        if !pointerMode { all.append(("mobile.gesture_move", "mobile.gesture_move_picture")) }
+        if !pointerMode {
+            all.append(("mobile.gesture_move", phone ? "mobile.gesture_swipe_phone" : "mobile.gesture_move_picture"))
+        }
         return all
     }
 

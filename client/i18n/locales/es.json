@@ -1257,6 +1257,7 @@
   "mobile.gesture_move": "Mover un dedo",
   "mobile.gesture_move_pointer": "Mover el puntero",
   "mobile.gesture_move_picture": "Mover la imagen ampliada",
+  "mobile.gesture_swipe_phone": "Desliza en el teléfono (con la imagen ampliada: la mueve)",
   "mobile.gesture_bar": "Arrastra la barra de botones para moverla",
   "mobile.connect_hint": "El ID y la contraseña están en NuviraHub en el ordenador.",
   "mobile.force_relay": "Solo relé (prueba)",
