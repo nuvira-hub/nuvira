@@ -263,6 +263,10 @@ struct SessionView: View {
             RemoteScreen(session: session, controls: controls)
                 .ignoresSafeArea(.keyboard)
                 .opacity(session.phase == .connected ? 1 : 0)
+                // A remote phone: a swipe from this iPhone's edges goes to it first (iOS
+                // then wants a second swipe to leave the app), as full-screen games do;
+                // the bar's Home button is the sure way.
+                .defersSystemGestures(on: ["android", "ios"].contains(session.remoteOS) ? .all : [])
             if session.phase == .connected && ["android", "ios"].contains(session.remoteOS) {
                 // A phone on a phone looks like this one: a thin orange frame says it is the
                 // other (as SessionActivity.kt).
