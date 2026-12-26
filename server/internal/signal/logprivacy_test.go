@@ -63,6 +63,8 @@ func TestLogDoesNotTellWhoConnectsToWhom(t *testing.T) {
 	}
 	o := &observer{}
 	run(slog.LevelInfo, o)
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if last := o.events[len(o.events)-1]; !last.Local || last.ViewerName != "Laptop" {
 		t.Errorf("local session not passed to the session log: %+v", last)
 	}

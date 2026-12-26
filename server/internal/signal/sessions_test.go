@@ -11,13 +11,20 @@ import (
 	"github.com/nuvira-hub/nuvira/server/internal/store"
 )
 
-type observer struct{ events []ext.SessionEvent }
+type observer struct {
+	mu     sync.Mutex
+	events []ext.SessionEvent
+}
 
 func (o *observer) Features() []string                                          { return nil }
 func (o *observer) Policy() (*pb.Policy, error)                                 { return nil, nil }
 func (o *observer) Routes(*http.ServeMux)                                       {}
 func (o *observer) Api(ext.Conn, *pb.ApiRequest, *pb.ApiResponse) (bool, error) { return false, nil }
-func (o *observer) SessionEvent(ev ext.SessionEvent)                            { o.events = append(o.events, ev) }
+func (o *observer) SessionEvent(ev ext.SessionEvent) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.events = append(o.events, ev)
+}
 
 func TestSessionReport(t *testing.T) {
 	s := newTestServer(t)
