@@ -19,7 +19,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 stage=$(mktemp -d)/nuvira-$version
 trap 'rm -rf "$(dirname "$stage")"' EXIT
 
-cargo build --release -p nuvira-app -p nuvira-cups
+cargo build --release --locked -p nuvira-app -p nuvira-cups
 
 mkdir -p "$stage/icons" "$out/symbols"
 out=$(cd "$out" && pwd)

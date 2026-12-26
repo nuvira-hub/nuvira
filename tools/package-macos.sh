@@ -29,7 +29,7 @@ export CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
-    cargo build --release --target "$target" -p nuvira-app -p nuvira-cups
+    cargo build --release --locked --target "$target" -p nuvira-app -p nuvira-cups
     mkdir -p "$out/symbols/$target" "$stage/bin/$target"
     for program in nuvira nuvira-cups; do
         rm -rf "$out/symbols/$target/$program.dSYM"

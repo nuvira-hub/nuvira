@@ -15,7 +15,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 echo "== building"
-(cd "$ROOT/client" && cargo build --release -p nuvira-app -p nuvira-update)
+(cd "$ROOT/client" && cargo build --release --locked -p nuvira-app -p nuvira-update)
 rm -rf "$ROOT/dist/update"
 # Authenticode first: the update signature covers the final bytes.
 "$ROOT/tools/sign-code.sh" "$ROOT/target/release/nuvira.exe"
