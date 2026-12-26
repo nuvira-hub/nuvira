@@ -868,6 +868,7 @@ mod tests {
     /// The local files of the downloads, whatever the names on the other side.
     #[test]
     fn downloaded_files_get_clean_names_and_resume() {
+        let _lock = crate::events::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("nuvira-fm-names-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
