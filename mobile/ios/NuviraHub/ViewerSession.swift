@@ -744,32 +744,50 @@ final class SoundPlayer {
     private var packets = 0
     private var peak: Int16 = 0
     private var since = Date()
-    /// No new engine before then: iOS refused the last one (a call still going on).
+    /// No new engine before then: iOS refused the last one.
     private var retryAt = Date.distantPast
-    private var observer: NSObjectProtocol?
+    /// A call, an alarm or Siri has the sound: no engine until it ends.
+    private var interruption = false
+    private var observers: [NSObjectProtocol] = []
 
     init() {
-        observer = NotificationCenter.default.addObserver(
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
             forName: AVAudioSession.interruptionNotification, object: nil, queue: nil
         ) { [weak self] note in
             let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
                 .flatMap(AVAudioSession.InterruptionType.init(rawValue:))
             self?.interrupted(type == .began)
-        }
+        })
+        // iOS does not always tell the end: back in the app with nothing else playing,
+        // it is over.
+        observers.append(center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            guard let self, self.isInterrupted, !AVAudioSession.sharedInstance().isOtherAudioPlaying else { return }
+            self.interrupted(false)
+        })
     }
 
     deinit {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    private var isInterrupted: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return interruption
     }
 
     /// A call, an alarm, Siri: the engine goes, the first samples after the end make a new
-    /// one. The end is not always told: tried again now and then meanwhile (iOS refuses
-    /// during a call).
+    /// one. Not tried meanwhile: iOS may allow it (seen with a ringing timer), and the
+    /// computer's sound would play over the alarm or the call.
     private func interrupted(_ on: Bool) {
         NSLog("%@", "NuviraHub viewer: sound interruption \(on ? "began" : "ended")")
         lock.lock()
         let old = on ? takeOut() : nil
-        retryAt = on ? Date().addingTimeInterval(Self.retryAfter) : .distantPast
+        interruption = on
+        retryAt = .distantPast
         lock.unlock()
         discard(old)
     }
@@ -844,7 +862,7 @@ final class SoundPlayer {
 
     /// Called with the lock held.
     private func start() -> AVAudioPlayerNode? {
-        guard Date() >= retryAt else { return nil }
+        guard !interruption, Date() >= retryAt else { return nil }
         do {
             // Played with the phone's other sounds, also in silent mode (as a video call).
             try AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
