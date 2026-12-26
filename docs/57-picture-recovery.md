@@ -45,6 +45,26 @@ If it stops again within a minute, or nothing opens for 10 s, the session goes o
 in software (OpenH264) until its end; the next session starts with the hardware
 again. The same holds on Linux and macOS for the encoder and the two threads.
 
+## The graphics card of the technician's computer
+
+The viewer draws with wgpu (`client/viewer/src/render.rs`). When the card is lost, or
+wgpu reports an error, the window stays open (`Renderer::recover`):
+
+- the renderer is made again and the last picture drawn on it; while the driver is
+  starting it is tried every second;
+- lost again within a minute, or not to be opened for 10 s, the CPU draws until the
+  window closes (`NUVIRA_RENDERER=gpu` never goes over to it);
+- on Windows the CPU then draws into a child window that fills the session's window:
+  after Direct3D has presented on a window, what GDI draws there is not shown any
+  more.
+
+The camera window does the same. With `NUVIRA_DECODER=hardware` the decoder works on
+the card too, and is not opened again by this.
+
+To try it without touching the driver (Windows): `cargo run -p nuvira-viewer --example
+gpu_soak -- 15 30 4` loses the card every 4 s and says whether the picture is still on
+the screen.
+
 ## By system
 
 | System | Monitors followed |

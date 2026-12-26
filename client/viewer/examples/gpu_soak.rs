@@ -6,6 +6,8 @@
 //! process's private memory (Windows: private bytes; Linux: anonymous memory)
 //! and the bytes Rust code holds, so that growth in the graphics driver
 //! (private memory grows, Rust's does not) shows apart from our own.
+//! A third argument loses the graphics card (Windows) every so many seconds, as a
+//! driver that restarts does: "drawn" then says whether the picture is on the screen.
 //! `NUVIRA_RENDERER=cpu|gpu` and `WGPU_BACKEND` as in the viewer.
 
 #![allow(dead_code)]
@@ -25,7 +27,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Window, WindowId};
+use winit::window::{Window, WindowId, WindowLevel};
 
 /// Bytes allocated by Rust code and not freed yet.
 static LIVE: AtomicI64 = AtomicI64::new(0);
@@ -60,6 +62,10 @@ struct App {
     last_print: Instant,
     window: Option<Arc<Window>>,
     renderer: Option<render::Renderer>,
+    lose: Option<Duration>,
+    /// Another grey after each loss: the last picture of the lost card is not enough.
+    losses: u8,
+    next_loss: Instant,
     frame: YuvFrame,
 }
 
@@ -70,6 +76,11 @@ impl ApplicationHandler for App {
             .with_title("NuviraHub - renderer soak")
             .with_inner_size(LogicalSize::new(480, 270))
             .with_position(LogicalPosition::new(0, 0))
+            // What is on the screen is looked at: not under another window.
+            .with_window_level(match self.lose {
+                Some(_) => WindowLevel::AlwaysOnTop,
+                None => WindowLevel::Normal,
+            })
             .with_active(false);
         let window = Arc::new(el.create_window(attrs).expect("window"));
         let (renderer, info) = render::Renderer::new(window.clone()).expect("renderer");
@@ -106,12 +117,23 @@ impl ApplicationHandler for App {
                 let w = self.frame.width as usize;
                 let bar = (self.frames as usize * 8) % w;
                 for row in self.frame.y.chunks_mut(w) {
-                    row.fill(60);
+                    row.fill(60 + 20 * self.losses);
                     row[bar..(bar + 16).min(w)].fill(235);
                 }
                 r.upload(&self.frame);
                 r.render();
                 self.frames += 1;
+                if let Some(info) = r.recover() {
+                    println!("lost at {:?}, renderer: {info}", self.started.elapsed());
+                }
+                #[cfg(windows)]
+                if let Some(every) = self.lose.filter(|_| now > self.next_loss) {
+                    self.next_loss = now + every;
+                    println!("drawn: {}", self.window.as_deref().is_some_and(|w| drawn(w, 60 + 20 * self.losses)));
+                    self.losses = (self.losses + 1) % 5;
+                    println!("losing the graphics card");
+                    r.lose_card();
+                }
                 if now.duration_since(self.last_print) >= Duration::from_secs(5) {
                     self.last_print = now;
                     self.print();
@@ -125,6 +147,43 @@ impl ApplicationHandler for App {
         if let Some(w) = &self.window {
             w.request_redraw();
         }
+    }
+}
+
+/// Whether the grey picture of this brightness is what the window shows, as Windows composes it (its
+/// child windows included; also with the screen locked).
+#[cfg(windows)]
+fn drawn(window: &Window, luma: u8) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetPixel, ReleaseDC,
+        SelectObject,
+    };
+    use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PW_CLIENTONLY, PrintWindow};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    /// `PW_RENDERFULLCONTENT`: what Direct3D draws too.
+    const FULL: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
+    let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) else { return false };
+    let size = window.inner_size();
+    let expected = ((f32::from(luma) - 16.0) * 1.164383).round() as u8;
+    // SAFETY: a bitmap of the window's size, released with its device context.
+    unsafe {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, size.width as i32, size.height as i32);
+        let old = SelectObject(dc, bitmap.into());
+        let hwnd = HWND(handle.hwnd.get() as *mut _);
+        let printed = PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(PW_CLIENTONLY.0 | FULL.0)).as_bool();
+        let grey = (1..8).all(|i| {
+            let at = (size.width as i32 * i / 8, size.height as i32 / 2);
+            let [r, g, b, _] = GetPixel(dc, at.0, at.1).0.to_le_bytes();
+            [r, g, b].iter().all(|c| c.abs_diff(expected) <= 3 || *c > 200)
+        });
+        SelectObject(dc, old);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        printed && grey
     }
 }
 
@@ -179,6 +238,7 @@ fn private_kb() -> u64 {
 fn main() {
     let secs: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(60);
     let fps: u64 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let lose = std::env::args().nth(3).and_then(|s| s.parse().ok()).map(Duration::from_secs);
     let (w, h) = (1920u32, 1080u32);
     let (cw, ch) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
     // The struct update fills the macOS and Windows fields.
@@ -203,6 +263,9 @@ fn main() {
         last_print: now,
         window: None,
         renderer: None,
+        lose,
+        losses: 0,
+        next_loss: now + lose.unwrap_or_default(),
         frame,
     };
     event_loop.run_app(&mut app).expect("run");

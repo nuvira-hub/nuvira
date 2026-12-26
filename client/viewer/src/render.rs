@@ -10,6 +10,8 @@
 //! laptop, shrunk to 75%.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use nuvira_codec::YuvFrame;
@@ -374,6 +376,8 @@ struct Planes {
 }
 
 pub struct GpuRenderer {
+    /// The card gave an error that drawing again does not cure, or is gone.
+    lost: Arc<AtomicBool>,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -484,6 +488,21 @@ impl GpuRenderer {
             ..Default::default()
         }))
         .with_context(|| format!("wgpu device on {adapter_info}"))?;
+        // Without these wgpu ends the program at the first error.
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = lost.clone();
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            if !flag.swap(true, Ordering::AcqRel) {
+                tracing::warn!("graphics error: {e}");
+            }
+        }));
+        let flag = lost.clone();
+        device.set_device_lost_callback(move |reason, message| {
+            // Also called when the renderer is dropped.
+            if reason != wgpu::DeviceLostReason::Destroyed && !flag.swap(true, Ordering::AcqRel) {
+                tracing::warn!("graphics card lost: {message}");
+            }
+        });
 
         let caps = surface.get_capabilities(&adapter);
         // The shader produces values already in sRGB gamma: a non-sRGB format is needed,
@@ -595,6 +614,7 @@ impl GpuRenderer {
 
         let params_belt = wgpu::util::StagingBelt::new(device.clone(), STAGING_CHUNK);
         Ok(Self {
+            lost,
             surface,
             device,
             queue,
@@ -618,6 +638,30 @@ impl GpuRenderer {
             #[cfg(windows)]
             opened: std::collections::HashMap::new(),
         })
+    }
+
+    /// Whether it must be made again (see [`Renderer::recover`]). Direct3D is asked:
+    /// wgpu notices only at the next call that fails, and may panic there.
+    pub fn lost(&self) -> bool {
+        #[cfg(windows)]
+        // SAFETY: a plain query of the renderer's own device.
+        unsafe {
+            if let Some(hal) = self.device.as_hal::<wgpu::hal::api::Dx12>()
+                && let Err(e) = hal.raw_device().GetDeviceRemovedReason()
+                && !self.lost.swap(true, Ordering::AcqRel)
+            {
+                tracing::warn!("graphics card lost: {e}");
+            }
+        }
+        self.lost.load(Ordering::Acquire)
+    }
+
+    /// Uses the card unless it is gone.
+    fn guard(&mut self, f: impl FnOnce(&mut Self)) {
+        if !self.lost() {
+            let lost = self.lost.clone();
+            guarded(Some(&lost), || f(self));
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -1051,22 +1095,83 @@ impl GpuRenderer {
     }
 }
 
-/// The drawing method chosen for this window.
-pub enum Renderer {
+/// A card lost again this soon is given up: the CPU draws until the window closes.
+const AGAIN: Duration = Duration::from_secs(60);
+/// While no card can be opened (the driver is starting again), it is tried this
+/// often, for this long; then the CPU draws.
+const RETRY: Duration = Duration::from_secs(1);
+const GIVE_UP: Duration = Duration::from_secs(10);
+
+/// What to do after the graphics card was lost: when to open it again, when to go
+/// on with the CPU.
+#[derive(Debug, Default)]
+struct Losses {
+    /// The last time it was lost.
+    last: Option<Instant>,
+    /// Nothing draws: since when, and when to try again.
+    missing: Option<(Instant, Instant)>,
+    cpu: bool,
+}
+
+impl Losses {
+    fn lost(&mut self, now: Instant) {
+        self.cpu |= self.last.replace(now).is_some_and(|last| now.duration_since(last) < AGAIN);
+        self.missing = Some((now, now));
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.missing.is_some_and(|(_, next)| now >= next)
+    }
+
+    /// Nothing could be opened.
+    fn failed(&mut self, now: Instant) {
+        let since = self.missing.map_or(now, |(since, _)| since);
+        self.cpu |= now.duration_since(since) >= GIVE_UP;
+        self.missing = Some((since, now + RETRY));
+    }
+}
+
+enum Draw {
     Gpu(Box<GpuRenderer>),
     Cpu(Box<crate::cpu::CpuRenderer>),
+    /// The graphics card was lost and nothing is open in its place yet.
+    Nothing,
+}
+
+/// The drawing method chosen for this window, and what it needs to change it.
+pub struct Renderer {
+    draw: Draw,
+    window: Arc<Window>,
+    view: View,
+    cursor: Option<CursorOverlay>,
+    /// Where the picture was, while nothing draws.
+    viewport: Viewport,
+    losses: Losses,
 }
 
 impl Renderer {
     /// GPU (wgpu) if there is a modern API; CPU if the card is reachable only through OpenGL or wgpu fails.
     /// `NUVIRA_RENDERER=gpu|cpu` forces the choice.
     pub fn new(window: Arc<Window>) -> Result<(Self, String)> {
+        let (draw, info) = Self::open(&window)?;
+        let renderer = Self {
+            draw,
+            window,
+            view: View::default(),
+            cursor: None,
+            viewport: Viewport::default(),
+            losses: Losses::default(),
+        };
+        Ok((renderer, info))
+    }
+
+    fn open(window: &Arc<Window>) -> Result<(Draw, String)> {
         let forced = std::env::var("NUVIRA_RENDERER").ok();
         if forced.as_deref() != Some("cpu") {
             match GpuRenderer::new(window.clone()) {
                 Ok(gpu) if gpu.backend != wgpu::Backend::Gl || forced.as_deref() == Some("gpu") => {
                     let info = gpu.adapter_info.clone();
-                    return Ok((Renderer::Gpu(Box::new(gpu)), info));
+                    return Ok((Draw::Gpu(Box::new(gpu)), info));
                 }
                 Ok(gpu) => {
                     tracing::info!("{} available only through OpenGL: drawing with the CPU", gpu.adapter_info)
@@ -1075,56 +1180,155 @@ impl Renderer {
                 Err(e) => tracing::info!("wgpu not available ({e:#}): drawing with the CPU"),
             }
         }
-        let cpu = crate::cpu::CpuRenderer::new(window)?;
-        Ok((Renderer::Cpu(Box::new(cpu)), "CPU (softbuffer)".into()))
+        let cpu = crate::cpu::CpuRenderer::new(window.clone())?;
+        Ok((Draw::Cpu(Box::new(cpu)), CPU_INFO.into()))
     }
 
-    pub fn upload(&mut self, frame: &YuvFrame) {
-        match self {
-            Renderer::Gpu(r) => r.upload(frame),
-            Renderer::Cpu(r) => r.upload(&frame.with_planes()),
+    /// Once the graphics card was lost (its driver restarted, was updated, crashed),
+    /// opens it again, or goes on with the CPU: to be called after drawing. The new
+    /// renderer's description when there is one, which has no picture yet.
+    /// `NUVIRA_RENDERER=gpu` never goes over to the CPU.
+    pub fn recover(&mut self) -> Option<String> {
+        let now = Instant::now();
+        if matches!(&self.draw, Draw::Gpu(gpu) if gpu.lost()) {
+            self.viewport = self.viewport();
+            // Gone before another one takes the window.
+            if let Draw::Gpu(gpu) = std::mem::replace(&mut self.draw, Draw::Nothing) {
+                guarded(None, || drop(gpu));
+            }
+            self.losses.lost(now);
         }
-    }
-
-    pub fn render(&mut self) {
-        match self {
-            Renderer::Gpu(r) => r.render(),
-            Renderer::Cpu(r) => {
-                if let Err(e) = r.render() {
-                    tracing::debug!("presentation failed: {e:#}");
-                }
+        if !matches!(self.draw, Draw::Nothing) || !self.losses.due(now) {
+            return None;
+        }
+        let forced = gpu_forced();
+        let made = if self.losses.cpu && !forced {
+            nuvira_codec::set_native_frames(false);
+            crate::cpu::CpuRenderer::after_gpu(self.window.clone())
+                .map(|cpu| (Draw::Cpu(Box::new(cpu)), CPU_INFO.to_string()))
+        } else {
+            guarded(None, || GpuRenderer::new(self.window.clone()))
+                .unwrap_or_else(|| Err(anyhow::anyhow!("wgpu panicked")))
+                .and_then(|gpu| {
+                    anyhow::ensure!(!gpu.lost(), "lost again at once");
+                    anyhow::ensure!(gpu.backend != wgpu::Backend::Gl || forced, "only through OpenGL");
+                    let info = gpu.adapter_info.clone();
+                    Ok((Draw::Gpu(Box::new(gpu)), info))
+                })
+        };
+        match made {
+            Ok((draw, info)) => {
+                tracing::warn!("the graphics card was lost: drawing again with {info}");
+                self.draw = draw;
+                self.losses.missing = None;
+                self.set_view(self.view);
+                self.set_cursor(self.cursor.clone());
+                Some(info)
+            }
+            Err(e) => {
+                tracing::debug!("graphics card not open yet: {e:#}");
+                self.losses.failed(now);
+                // A still picture brings no event of its own to try again at.
+                let window = self.window.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(RETRY);
+                    window.request_redraw();
+                });
+                None
             }
         }
     }
 
+    /// Tests: the graphics card is lost now, as when its driver restarts.
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    pub fn lose_card(&self) {
+        use windows::Win32::Graphics::Direct3D12::ID3D12Device5;
+        use windows::core::Interface;
+        let Draw::Gpu(gpu) = &self.draw else { return };
+        // SAFETY: the renderer's own Direct3D 12 device, removed on purpose.
+        unsafe {
+            if let Some(hal) = gpu.device.as_hal::<wgpu::hal::api::Dx12>()
+                && let Ok(device) = hal.raw_device().cast::<ID3D12Device5>()
+            {
+                device.RemoveDevice();
+            }
+        }
+    }
+
+    pub fn upload(&mut self, frame: &YuvFrame) {
+        match &mut self.draw {
+            Draw::Gpu(r) => r.guard(|r| r.upload(frame)),
+            Draw::Cpu(r) => r.upload(&frame.with_planes()),
+            Draw::Nothing => {}
+        }
+    }
+
+    pub fn render(&mut self) {
+        match &mut self.draw {
+            Draw::Gpu(r) => r.guard(|r| r.render()),
+            Draw::Cpu(r) => {
+                if let Err(e) = r.render() {
+                    tracing::debug!("presentation failed: {e:#}");
+                }
+            }
+            Draw::Nothing => {}
+        }
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
-        match self {
-            Renderer::Gpu(r) => r.resize(width, height),
-            Renderer::Cpu(r) => r.resize(width, height),
+        match &mut self.draw {
+            Draw::Gpu(r) => r.guard(|r| r.resize(width, height)),
+            Draw::Cpu(r) => r.resize(width, height),
+            Draw::Nothing => {}
         }
     }
 
     pub fn viewport(&self) -> Viewport {
-        match self {
-            Renderer::Gpu(r) => r.viewport(),
-            Renderer::Cpu(r) => r.viewport(),
+        match &self.draw {
+            Draw::Gpu(r) => r.viewport(),
+            Draw::Cpu(r) => r.viewport(),
+            Draw::Nothing => self.viewport,
         }
     }
 
     pub fn set_view(&mut self, view: View) {
-        match self {
-            Renderer::Gpu(r) => r.set_view(view),
-            Renderer::Cpu(r) => r.set_view(view),
+        self.view = view;
+        match &mut self.draw {
+            Draw::Gpu(r) => r.set_view(view),
+            Draw::Cpu(r) => r.set_view(view),
+            Draw::Nothing => {}
         }
     }
 
     /// The remote pointer drawn on the image; whether the picture changes.
     pub fn set_cursor(&mut self, cursor: Option<CursorOverlay>) -> bool {
-        match self {
-            Renderer::Gpu(r) => r.set_cursor(cursor),
-            Renderer::Cpu(r) => r.set_cursor(cursor),
+        self.cursor.clone_from(&cursor);
+        match &mut self.draw {
+            Draw::Gpu(r) => {
+                let mut changed = false;
+                r.guard(|r| changed = r.set_cursor(cursor));
+                changed
+            }
+            Draw::Cpu(r) => r.set_cursor(cursor),
+            Draw::Nothing => false,
         }
     }
+}
+
+const CPU_INFO: &str = "CPU (softbuffer)";
+
+/// Runs something that uses the graphics card: wgpu panics in a few calls when the
+/// card is gone, and that must not end the session. `None` after a panic, noted in
+/// `lost`.
+fn guarded<T>(lost: Option<&AtomicBool>, f: impl FnOnce() -> T) -> Option<T> {
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok();
+    if done.is_none()
+        && let Some(lost) = lost
+    {
+        lost.store(true, Ordering::Release);
+    }
+    done
 }
 
 /// The LUID of a Direct3D 12 adapter of wgpu.
@@ -1141,6 +1345,39 @@ fn adapter_luid(adapter: &wgpu::Adapter) -> Option<(u32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lost once, the card is opened again; lost again within a minute, or not to be
+    /// opened for 10 s, the CPU draws.
+    #[test]
+    fn the_cpu_draws_after_a_second_loss() {
+        let start = Instant::now();
+        let mut l = Losses::default();
+        assert!(!l.due(start));
+        l.lost(start);
+        assert!(l.due(start) && !l.cpu);
+        l.failed(start);
+        assert!(!l.due(start + RETRY / 2) && l.due(start + RETRY) && !l.cpu);
+        l.failed(start + GIVE_UP);
+        assert!(l.cpu, "not to be opened");
+
+        let mut l = Losses::default();
+        l.lost(start);
+        l.missing = None;
+        l.lost(start + 2 * AGAIN);
+        assert!(!l.cpu, "long after");
+        l.lost(start + 2 * AGAIN + AGAIN / 2);
+        assert!(l.cpu, "again");
+    }
+
+    /// A panic of wgpu ends that call, not the session.
+    #[test]
+    fn a_panic_counts_as_a_loss() {
+        let lost = AtomicBool::new(false);
+        assert_eq!(guarded(Some(&lost), || 5), Some(5));
+        assert!(!lost.load(Ordering::Acquire));
+        assert_eq!(guarded(Some(&lost), || -> u32 { panic!("Parent device is lost") }), None);
+        assert!(lost.load(Ordering::Acquire));
+    }
 
     #[test]
     fn real_size_follows_the_pan() {
