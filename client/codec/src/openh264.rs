@@ -11,10 +11,12 @@ use crate::{BgraImage, EncodedFrame, EncoderSettings, SizeLimit, VideoDecoder, V
 pub struct OpenH264Encoder {
     encoder: Encoder,
     bitrate: u32,
-    /// The current bitrate has already been given to the encoder (done after the
-    /// first frame: before that the encoder is not initialised).
-    bitrate_applied: bool,
-    initialized: bool,
+    max_fps: u32,
+    /// The current bitrate and frame rate have already been given to the encoder
+    /// (done after the first frame: before that the encoder is not initialised).
+    rates_applied: bool,
+    /// Size of the last picture (0 before the first).
+    size: (usize, usize),
     y: Vec<u8>,
     u: Vec<u8>,
     v: Vec<u8>,
@@ -35,8 +37,9 @@ impl OpenH264Encoder {
         Ok(Self {
             encoder,
             bitrate: settings.bitrate_bps,
-            bitrate_applied: true,
-            initialized: false,
+            max_fps: settings.max_fps,
+            rates_applied: true,
+            size: (0, 0),
             y: Vec::new(),
             u: Vec::new(),
             v: Vec::new(),
@@ -51,7 +54,14 @@ impl VideoEncoder for OpenH264Encoder {
 
     fn set_bitrate(&mut self, bps: u32) {
         self.bitrate = bps;
-        self.bitrate_applied = false;
+        self.rates_applied = false;
+    }
+
+    fn set_max_fps(&mut self, fps: u32) {
+        if fps != self.max_fps {
+            self.max_fps = fps;
+            self.rates_applied = false;
+        }
     }
 
     fn max_size(&self) -> SizeLimit {
@@ -70,22 +80,28 @@ impl VideoEncoder for OpenH264Encoder {
         if force_keyframe {
             self.encoder.force_intra_frame();
         }
-        // The new bitrate is given only to an already initialised encoder (after the first frame).
-        if !self.bitrate_applied && self.initialized {
+        // The new rates are given only to an encoder initialised at this size: the first
+        // frame, and every new size, starts it with the rates it was made with.
+        let starts = self.size != (w, h);
+        if !self.rates_applied && !starts {
+            let mut fps = self.max_fps.max(1) as f32;
             let mut info = openh264_sys2::SBitrateInfo {
                 iLayer: openh264_sys2::SPATIAL_LAYER_ALL,
                 iBitrate: self.bitrate as i32,
             };
-            // SAFETY: documented OpenH264 option with the structure it expects.
+            // SAFETY: documented OpenH264 options with the structure each expects.
             unsafe {
-                self.encoder
-                    .raw_api()
-                    .set_option(openh264_sys2::ENCODER_OPTION_BITRATE, (&raw mut info).cast());
+                let api = self.encoder.raw_api();
+                api.set_option(openh264_sys2::ENCODER_OPTION_FRAME_RATE, (&raw mut fps).cast());
+                api.set_option(openh264_sys2::ENCODER_OPTION_BITRATE, (&raw mut info).cast());
             }
-            self.bitrate_applied = true;
+            self.rates_applied = true;
         }
         let bitstream = self.encoder.encode(&yuv).context("OpenH264 encoding")?;
-        self.initialized = true;
+        if starts {
+            self.size = (w, h);
+            self.rates_applied = false;
+        }
         let keyframe = match bitstream.frame_type() {
             FrameType::Skip | FrameType::Invalid => return Ok(None),
             FrameType::IDR | FrameType::I => true,
@@ -163,6 +179,40 @@ mod tests {
         assert_eq!((frame.width, frame.height), (w, h));
         assert_eq!(frame.y.len(), (w * h) as usize);
         assert_eq!(frame.u.len(), (w / 2 * h / 2) as usize);
+    }
+
+    /// The bitrate and the frame rate changed during the session hold, also after a
+    /// change of size (which starts the encoder again with those it was made with).
+    #[test]
+    fn rates_hold_after_a_new_size() {
+        let settings = EncoderSettings { bitrate_bps: 8_000_000, max_fps: 60, ltr: false };
+        let mut enc = OpenH264Encoder::new(settings).unwrap();
+        let data = vec![90u8; 640 * 480 * 4];
+        let encode = |enc: &mut OpenH264Encoder, w: u32, h: u32| {
+            let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &data };
+            enc.encode(&image, false).unwrap();
+        };
+        let rates = |enc: &mut OpenH264Encoder| {
+            let mut fps = 0f32;
+            let mut info =
+                openh264_sys2::SBitrateInfo { iLayer: openh264_sys2::SPATIAL_LAYER_ALL, iBitrate: 0 };
+            // SAFETY: as in `encode`.
+            unsafe {
+                let api = enc.encoder.raw_api();
+                api.get_option(openh264_sys2::ENCODER_OPTION_FRAME_RATE, (&raw mut fps).cast());
+                api.get_option(openh264_sys2::ENCODER_OPTION_BITRATE, (&raw mut info).cast());
+            }
+            (info.iBitrate, fps)
+        };
+        encode(&mut enc, 640, 480);
+        assert_eq!(rates(&mut enc), (8_000_000, 60.0));
+        enc.set_bitrate(1_000_000);
+        enc.set_max_fps(30);
+        encode(&mut enc, 640, 480);
+        assert_eq!(rates(&mut enc), (1_000_000, 30.0));
+        encode(&mut enc, 320, 240);
+        encode(&mut enc, 320, 240);
+        assert_eq!(rates(&mut enc), (1_000_000, 30.0));
     }
 
     /// The `openh264` crate's own size check (0.9.9 `encoder.rs` `reinit`), which

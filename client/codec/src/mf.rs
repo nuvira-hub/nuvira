@@ -316,11 +316,13 @@ fn set_types(
 /// `activate`'s MFT, unlocked for asynchronous use with low latency.
 fn activate_transform(activate: &IMFActivate) -> Result<IMFTransform> {
     let transform: IMFTransform = unsafe { activate.ActivateObject() }.context("ActivateObject")?;
+    let opening = Opening::new(&transform, activate);
     unsafe {
         let attrs = transform.GetAttributes()?;
         attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).context("asynchronous MFT unlock")?;
         let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
     }
+    opening.opened();
     Ok(transform)
 }
 
@@ -331,6 +333,29 @@ fn shut_down(transform: &IMFTransform, activate: &IMFActivate) {
             let _ = shutdown.Shutdown();
         }
         let _ = activate.ShutdownObject();
+    }
+}
+
+/// An MFT whose session is being opened: closed again if that fails. Only let go,
+/// it kept its hardware session, and the events thread waited for it for ever.
+struct Opening(Option<(IMFTransform, IMFActivate)>);
+
+impl Opening {
+    fn new(transform: &IMFTransform, activate: &IMFActivate) -> Self {
+        Self(Some((transform.clone(), activate.clone())))
+    }
+
+    /// Open: whoever has the MFT closes it.
+    fn opened(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        if let Some((transform, activate)) = &self.0 {
+            shut_down(transform, activate);
+        }
     }
 }
 
@@ -376,6 +401,7 @@ impl Session {
             Some(transform) => transform,
             None => activate_transform(activate)?,
         };
+        let opening = Opening::new(&transform, activate);
         let t_activate = t0.elapsed();
         // With a D3D11 device the MFT reads the NV12 textures straight from the GPU.
         // The manager must be handed over before setting the input and output types.
@@ -466,6 +492,7 @@ impl Session {
             );
         }
 
+        opening.opened();
         Ok(Self {
             activate: activate.clone(),
             transform,
@@ -927,12 +954,16 @@ pub struct MfEncoder {
     /// Bitrate the current session was started with, and when.
     session_bitrate: u32,
     session_started: Instant,
+    /// Frames per second the current session was started with.
+    session_fps: u32,
     name: String,
     settings: EncoderSettings,
     /// Present if the encoder takes GPU textures instead of images in RAM.
     device: Option<ID3D11Device>,
     session: Option<Session>,
     outputs: VecDeque<EncodedFrame>,
+    /// [`OUTPUT_TIMEOUT`] (shorter in the tests).
+    output_timeout: Duration,
     started: Instant,
     /// Long-term reference requests for the next frame.
     next_mark: Option<u8>,
@@ -972,8 +1003,10 @@ impl MfEncoder {
             device: None,
             session_bitrate: settings.bitrate_bps,
             session_started: Instant::now(),
+            session_fps: settings.max_fps,
             session: None,
             outputs: VecDeque::new(),
+            output_timeout: OUTPUT_TIMEOUT,
             started: Instant::now(),
             next_mark: None,
             next_use: None,
@@ -1072,19 +1105,22 @@ impl MfEncoder {
         make_sample: impl FnOnce(&mut Session, i64) -> Result<IMFSample>,
     ) -> Result<Option<EncodedFrame>> {
         let (w, h) = (output.0 & !1, output.1 & !1);
-        let bitrate_due = self.session.is_some() && self.bitrate_restart_due();
+        let rate_due = self.session.is_some()
+            && (self.bitrate_restart_due() || self.session_fps != self.settings.max_fps);
         if let Some(session) = self.session.as_mut()
-            && (bitrate_due || session.width != w || session.height != h || session.input != input)
+            && (rate_due || session.width != w || session.height != h || session.input != input)
         {
             info!(
-                "reconfiguring the hardware encoder: {w}x{h}, bitrate from {} to {} kbit/s",
+                "reconfiguring the hardware encoder: {w}x{h}, bitrate from {} to {} kbit/s, {} fps",
                 self.session_bitrate / 1000,
-                self.settings.bitrate_bps / 1000
+                self.settings.bitrate_bps / 1000,
+                self.settings.max_fps
             );
             match session.reconfigure(input, (w, h), self.settings, self.device.as_ref()) {
                 Ok(()) => {
                     self.outputs.clear();
                     self.session_bitrate = self.settings.bitrate_bps;
+                    self.session_fps = self.settings.max_fps;
                     self.session_started = Instant::now();
                     // Taken: a later refusal (another picture) starts with the side.
                     self.last_step = None;
@@ -1150,6 +1186,7 @@ impl MfEncoder {
             self.open_failures = 0;
             self.last_step = None;
             self.session_bitrate = self.settings.bitrate_bps;
+            self.session_fps = self.settings.max_fps;
             self.session_started = Instant::now();
             let source = if self.device.is_some() { "GPU texture" } else { "RAM" };
             info!("hardware encoder {} started at {w}x{h}, input from {source}", self.name);
@@ -1159,12 +1196,24 @@ impl MfEncoder {
 
         // Waits until the encoder is ready to take a frame.
         let t_wait = Instant::now();
-        while session.need_input == 0 {
+        while let Ok(event) = session.events.try_recv() {
+            session.handle(event, &mut self.outputs)?;
+        }
+        while session.need_input == 0 && self.outputs.is_empty() {
             match session.events.recv_timeout(INPUT_TIMEOUT) {
                 Ok(event) => session.handle(event, &mut self.outputs)?,
                 Err(RecvTimeoutError::Timeout) => bail!("the encoder does not accept frames"),
                 Err(RecvTimeoutError::Disconnected) => bail!("encoder closed"),
             }
+        }
+
+        // The output of an earlier picture came after its time ([`OUTPUT_TIMEOUT`]):
+        // it is given back now and this picture is not encoded. Given back as this
+        // one's, every later picture was shown one behind, until the session's end. A
+        // keyframe asked for stays asked: the caller sees that this is not one.
+        if let Some(late) = self.outputs.pop_front() {
+            debug!(keyframe = late.keyframe, "late output of the hardware encoder given back");
+            return Ok(Some(late));
         }
 
         let force_keyframe = force_keyframe || std::mem::take(&mut session.force_key);
@@ -1244,7 +1293,7 @@ impl MfEncoder {
 
         // Waits for this frame's output, with a limit: if it does not arrive in time
         // it will be returned at the next call.
-        let deadline = Instant::now() + OUTPUT_TIMEOUT;
+        let deadline = Instant::now() + self.output_timeout;
         while self.outputs.is_empty() {
             let left = deadline.saturating_duration_since(Instant::now());
             match session.events.recv_timeout(left) {
@@ -1318,6 +1367,16 @@ impl VideoEncoder for MfEncoder {
         }
     }
 
+    fn set_max_fps(&mut self, fps: u32) {
+        // Applied like the bitrate, but at once: it changes only when a person
+        // chooses another quality. The limit of the size never goes up again.
+        self.settings.max_fps = fps.max(1);
+        self.limit = self.limit.at_fps(fps);
+        if let Some(sw) = &mut self.fallback {
+            sw.set_max_fps(fps);
+        }
+    }
+
     fn mark_ltr(&mut self, slot: u8) -> bool {
         if self.fallback.is_some() || !self.settings.ltr || slot >= LTR_SLOTS {
             return false;
@@ -1352,6 +1411,14 @@ impl VideoEncoder for MfEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test that needs a hardware MFT ends here on a computer without it; with
+    /// `NUVIRA_EXPECT_MF=1` (a computer that has it) that is a failure.
+    fn skip(why: &str) {
+        let expected = std::env::var("NUVIRA_EXPECT_MF").is_ok_and(|v| v == "1");
+        assert!(!expected, "NUVIRA_EXPECT_MF=1 but {why}");
+        eprintln!("{why}: skipped");
+    }
 
     /// The pictures refused, and the one taken ([`step_down`]).
     type Steps = (Vec<(u32, u32)>, Option<(u32, u32)>);
@@ -1465,13 +1532,13 @@ mod tests {
     #[test]
     fn falls_back_to_openh264_after_repeated_failures() {
         let Ok(device) = crate::gpu::create_device() else {
-            eprintln!("no D3D11 device: skipped");
+            skip("no D3D11 device");
             return;
         };
         let mut enc = match MfEncoder::with_device(EncoderSettings::default(), GpuDevice(device.clone())) {
             Ok(enc) => enc,
             Err(e) => {
-                eprintln!("no hardware encoder ({e:#}): skipped");
+                skip(&format!("no hardware encoder ({e:#})"));
                 return;
             }
         };
@@ -1511,7 +1578,7 @@ mod tests {
     #[test]
     fn texture_beyond_the_limit_gets_a_smaller_size() {
         let Ok(device) = crate::gpu::create_device() else {
-            eprintln!("no D3D11 device: skipped");
+            skip("no D3D11 device");
             return;
         };
         for (w, h) in [(2560u32, 1440u32), (3840, 2160)] {
@@ -1519,7 +1586,7 @@ mod tests {
             let mut enc = match opened {
                 Ok(enc) => enc,
                 Err(e) => {
-                    eprintln!("no hardware encoder ({e:#}): skipped");
+                    skip(&format!("no hardware encoder ({e:#})"));
                     return;
                 }
             };
@@ -1574,7 +1641,7 @@ mod tests {
             let mut enc = match MfEncoder::new(settings) {
                 Ok(enc) => enc,
                 Err(e) => {
-                    eprintln!("no hardware encoder ({e:#}): skipped");
+                    skip(&format!("no hardware encoder ({e:#})"));
                     return;
                 }
             };
@@ -2230,6 +2297,94 @@ mod tests {
             assert!(!refusals.is_empty(), "{w}x{h} was not refused on reconfigure");
             assert!(enc.fallback.is_none(), "went over to OpenH264");
             assert!(decoded >= 30);
+        }
+    }
+
+    /// Told a lower frame rate, the encoder gives each frame a larger share of the
+    /// bitrate (it kept the rate it was opened with: at 30 fps half of the bitrate
+    /// was used). Needs a hardware MFT.
+    #[test]
+    fn the_bitrate_follows_the_frame_rate() {
+        let (w, h) = (1280u32, 720u32);
+        let settings = EncoderSettings { bitrate_bps: 12_000_000, max_fps: 60, ltr: false };
+        let bytes = |fps: Option<u32>| {
+            let mut enc = match MfEncoder::new(settings) {
+                Ok(enc) => enc,
+                Err(e) => {
+                    skip(&format!("no hardware encoder ({e:#})"));
+                    return None;
+                }
+            };
+            let mut seed = 1u32;
+            let mut total = 0;
+            for i in 0..90 {
+                if i == 5
+                    && let Some(fps) = fps
+                {
+                    enc.set_max_fps(fps);
+                }
+                // Noise in blocks: more than the bitrate can hold.
+                let mut data = vec![0u8; (w * h * 4) as usize];
+                for by in 0..h / 8 {
+                    for bx in 0..w / 8 {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        for y in 0..8 {
+                            let at = (((by * 8 + y) * w + bx * 8) * 4) as usize;
+                            data[at..at + 32].fill((seed >> 24) as u8);
+                        }
+                    }
+                }
+                let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &data };
+                if let Some(frame) = enc.encode(&image, i == 0).unwrap()
+                    && i >= 30
+                {
+                    total += frame.data.len();
+                }
+            }
+            assert!(enc.fallback.is_none());
+            Some(total)
+        };
+        let (Some(at60), Some(at30)) = (bytes(None), bytes(Some(30))) else { return };
+        eprintln!("60 frames of noise: {at60} bytes at 60 fps, {at30} at 30 fps");
+        assert!(at30 as f64 > at60 as f64 * 1.5, "{at60} -> {at30}");
+    }
+
+    /// An output that comes too late is given back at the next call, and the
+    /// pictures after it are again the ones given, not one behind. Needs a hardware
+    /// MFT.
+    #[test]
+    fn a_late_output_leaves_no_picture_behind() {
+        let mut enc = match MfEncoder::new(EncoderSettings::default()) {
+            Ok(enc) => enc,
+            Err(e) => {
+                skip(&format!("no hardware encoder ({e:#})"));
+                return;
+            }
+        };
+        let (w, h) = (640u32, 360u32);
+        let mut decoder = crate::OpenH264Decoder::new().unwrap();
+        // The grey of the picture that comes out when a grey one is given.
+        let mut give = |enc: &mut MfEncoder, grey: u8, key: bool| {
+            let data = vec![grey; (w * h * 4) as usize];
+            let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &data };
+            let frame = enc.encode(&image, key).unwrap()?;
+            let yuv = crate::VideoDecoder::decode(&mut decoder, &frame.data).unwrap().expect("picture");
+            Some(yuv.y[(w * h / 2 + w / 2) as usize])
+        };
+        let luma = |grey: u8| 16 + (u32::from(grey) * 219 / 255) as u8;
+        let near = |got: Option<u8>, grey: u8| {
+            assert!(got.is_some_and(|y| y.abs_diff(luma(grey)) <= 8), "{got:?}, not {}", luma(grey));
+        };
+        near(give(&mut enc, 20, true), 20);
+        near(give(&mut enc, 50, false), 50);
+        enc.output_timeout = Duration::ZERO;
+        let late = give(&mut enc, 80, false);
+        enc.output_timeout = Duration::from_secs(2);
+        assert_eq!(late, None, "no output at once");
+        std::thread::sleep(Duration::from_millis(200));
+        near(give(&mut enc, 110, false), 80);
+        for grey in [140, 170, 200, 230] {
+            near(give(&mut enc, grey, false), grey);
         }
     }
 

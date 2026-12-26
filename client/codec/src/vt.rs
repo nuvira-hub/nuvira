@@ -294,6 +294,9 @@ struct Session {
     hardware: Option<bool>,
     /// Scales captured GPU buffers to the session's size (made at the first).
     transfer: *mut c_void,
+    /// A frame did not come out in time and is not waited for any more: the next
+    /// ones refer to it, so the viewer needs a keyframe.
+    given_up: bool,
 }
 
 impl Session {
@@ -364,8 +367,17 @@ impl Session {
             drop(unsafe { Box::from_raw(refcon) });
             bail!("VTCompressionSessionCreate: {status}");
         }
-        let mut this =
-            Self { session, outputs, refcon, width, height, low_latency, hardware: None, transfer: ptr::null_mut() };
+        let mut this = Self {
+            session,
+            outputs,
+            refcon,
+            width,
+            height,
+            low_latency,
+            hardware: None,
+            transfer: ptr::null_mut(),
+            given_up: false,
+        };
         this.configure(settings)?;
         Ok(this)
     }
@@ -424,6 +436,12 @@ impl Session {
         }
         self.hardware = self.using_hardware();
         Ok(())
+    }
+
+    /// What VideoToolbox expects (a hint, taken also during the session).
+    fn set_max_fps(&self, fps: u32) {
+        let fps = number(i64::from(fps.max(1)));
+        self.try_set(unsafe { kVTCompressionPropertyKey_ExpectedFrameRate }, &fps, "frame rate");
     }
 
     fn set_bitrate(&self, bps: u32) {
@@ -552,7 +570,10 @@ impl Session {
                 unsafe { VTCompressionSessionCompleteFrames(self.session, CMTIME_INVALID) };
                 match self.outputs.recv_timeout(OUTPUT_WAIT_FORCED) {
                     Ok(output) => output,
-                    Err(_) => return Ok(None),
+                    Err(_) => {
+                        self.given_up = true;
+                        return Ok(None);
+                    }
                 }
             }
             Err(RecvTimeoutError::Disconnected) => bail!("VideoToolbox output closed"),
@@ -626,6 +647,50 @@ impl VtEncoder {
         info!(hardware = ?probe.hardware, low_latency = probe.low_latency, "VideoToolbox encoder");
         Ok(Self { settings, require_hardware, session: None, start: Instant::now(), force_key: true })
     }
+
+    /// The session for pictures of `w`x`h`, opened again when the size changes.
+    fn session_for(&mut self, w: u32, h: u32) -> Result<()> {
+        if self.session.as_ref().is_none_or(|s| (s.width, s.height) != (w, h)) {
+            self.session = None;
+            let session = Session::new(w, h, self.settings, self.require_hardware)?;
+            debug!(w, h, hardware = ?session.hardware, "VideoToolbox session");
+            self.session = Some(session);
+            self.force_key = true;
+        }
+        Ok(())
+    }
+
+    /// Encodes a picture of `w`x`h` with `encode` (session, time, keyframe). After an
+    /// error the session is closed, and the next picture opens a new one; a keyframe
+    /// that did not come out, or a frame given up, makes the next one a keyframe.
+    fn encode_with(
+        &mut self,
+        (w, h): (u32, u32),
+        force_keyframe: bool,
+        encode: impl FnOnce(&mut Session, i64, bool) -> Result<Option<Vec<u8>>>,
+    ) -> Result<Option<EncodedFrame>> {
+        self.session_for(w, h)?;
+        let pending = std::mem::take(&mut self.force_key);
+        let key = force_keyframe || pending;
+        let pts = self.start.elapsed().as_micros() as i64;
+        let session = self.session.as_mut().context("VideoToolbox session")?;
+        let result = encode(session, pts, key);
+        let given_up = std::mem::take(&mut session.given_up);
+        match result {
+            Ok(Some(data)) => {
+                let keyframe = has_idr(&data);
+                Ok(Some(EncodedFrame { data, keyframe, ..Default::default() }))
+            }
+            Ok(None) => {
+                self.force_key = key || given_up;
+                Ok(None)
+            }
+            Err(e) => {
+                self.session = None;
+                Err(e)
+            }
+        }
+    }
 }
 
 /// The largest picture given to VideoToolbox. It chooses the H.264 level itself
@@ -652,25 +717,22 @@ impl VideoEncoder for VtEncoder {
         }
     }
 
+    fn set_max_fps(&mut self, fps: u32) {
+        if fps != self.settings.max_fps {
+            self.settings.max_fps = fps;
+            if let Some(session) = &self.session {
+                session.set_max_fps(fps);
+            }
+        }
+    }
+
     fn encode(&mut self, image: &BgraImage, force_keyframe: bool) -> Result<Option<EncodedFrame>> {
         let (w, h) = crate::convert::even_size(image);
         let (w, h) = (w as u32, h as u32);
         if w == 0 || h == 0 {
             return Ok(None);
         }
-        if self.session.as_ref().is_none_or(|s| (s.width, s.height) != (w, h)) {
-            self.session = None;
-            let session = Session::new(w, h, self.settings, self.require_hardware)?;
-            debug!(w, h, hardware = ?session.hardware, "VideoToolbox session");
-            self.session = Some(session);
-            self.force_key = true;
-        }
-        let key = force_keyframe || std::mem::take(&mut self.force_key);
-        let pts = self.start.elapsed().as_micros() as i64;
-        let session = self.session.as_mut().context("VideoToolbox session")?;
-        let Some(data) = session.encode(image, pts, key)? else { return Ok(None) };
-        let keyframe = has_idr(&data);
-        Ok(Some(EncodedFrame { data, keyframe, ..Default::default() }))
+        self.encode_with((w, h), force_keyframe, |session, pts, key| session.encode(image, pts, key))
     }
 
     fn encode_pixel_buffer(
@@ -684,22 +746,10 @@ impl VideoEncoder for VtEncoder {
         if w == 0 || h == 0 || buffer.is_null() {
             return Some(Ok(None));
         }
-        Some((|| {
-            if self.session.as_ref().is_none_or(|s| (s.width, s.height) != (w, h)) {
-                self.session = None;
-                let session = Session::new(w, h, self.settings, self.require_hardware)?;
-                debug!(w, h, hardware = ?session.hardware, "VideoToolbox session");
-                self.session = Some(session);
-                self.force_key = true;
-            }
-            let key = force_keyframe || std::mem::take(&mut self.force_key);
-            let pts = self.start.elapsed().as_micros() as i64;
-            let session = self.session.as_mut().context("VideoToolbox session")?;
+        Some(self.encode_with((w, h), force_keyframe, |session, pts, key| {
             let taken = session.take_buffer(buffer, input)?;
-            let Some(data) = session.encode_buffer(taken, pts, key)? else { return Ok(None) };
-            let keyframe = has_idr(&data);
-            Ok(Some(EncodedFrame { data, keyframe, ..Default::default() }))
-        })())
+            session.encode_buffer(taken, pts, key)
+        }))
     }
 }
 
@@ -759,6 +809,27 @@ mod tests {
         assert_eq!((dw, dh), (322, 180));
         // x=100, y=90: B=100, G=90, R=128 → Y about 16 + 0.257*128 + 0.504*90 + 0.098*100 ≈ 104.
         assert!((90..=118).contains(&luma), "luma {luma}");
+    }
+
+    /// A frame given up makes the next one a keyframe; an error closes the session
+    /// and the next picture opens another.
+    #[test]
+    fn recovers_after_a_frame_given_up_and_after_an_error() {
+        let (w, h) = (320u32, 180u32);
+        let data = vec![90u8; (w * h * 4) as usize];
+        let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &data };
+        let mut enc = VtEncoder::new(EncoderSettings::default(), false).expect("VideoToolbox");
+        assert!(enc.encode(&image, true).unwrap().expect("a frame").keyframe);
+        assert!(!enc.encode(&image, false).unwrap().expect("a frame").keyframe);
+        let given_up = enc.encode_with((w, h), false, |session, _, _| {
+            session.given_up = true;
+            Ok(None)
+        });
+        assert!(given_up.unwrap().is_none());
+        assert!(enc.encode(&image, false).unwrap().expect("a frame").keyframe);
+        assert!(enc.encode_with((w, h), false, |_, _, _| bail!("broken")).is_err());
+        assert!(enc.session.is_none());
+        assert!(enc.encode(&image, false).unwrap().expect("a frame").keyframe);
     }
 
     /// The level VideoToolbox writes in the SPS (level_idc) for a size at 60 fps.

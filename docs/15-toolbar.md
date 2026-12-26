@@ -76,7 +76,7 @@ The toolbar's WebView is only as tall as the bar: a menu drawn in it would be cu
 | Sharp | double | at most 30 |
 | Smooth | half | the agent's |
 
-The bitrate stays adaptive: the quality only moves its ceiling.
+The bitrate stays adaptive: the quality only moves its ceiling. The encoder is told the frame rate too, so that at 30 frames per second each one gets twice the share of the bitrate it has at 60 (with Media Foundation, NVENC and VA-API the change starts with a keyframe).
 
 ## Shrinking
 

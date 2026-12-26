@@ -37,6 +37,10 @@ impl QpControl {
         self.bitrate = bps;
     }
 
+    pub(super) fn set_max_fps(&mut self, fps: u32) {
+        self.max_fps = fps.max(1);
+    }
+
     pub(super) fn frame(&mut self, bytes: usize, keyframe: bool) {
         let now = std::time::Instant::now();
         let min = 1.0 / self.max_fps as f32;

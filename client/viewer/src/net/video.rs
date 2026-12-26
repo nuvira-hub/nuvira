@@ -190,10 +190,9 @@ pub(super) fn decode_loop(
             if r.has_files() {
                 recording.set_written(n);
             }
-            let (files, error) = match r.finish() {
-                Ok(files) => (files, error),
-                Err(e) => (Vec::new(), Some(error.unwrap_or_else(|| format!("{e:#}")))),
-            };
+            // Also with an error: the files written until then are there.
+            let closing = r.close_part().err().map(|e| format!("{e:#}"));
+            let (files, error) = (r.into_files(), error.or(closing));
             let _ = proxy.send_event(NetEvent::RecordingSaved { files, error });
         }
     };

@@ -297,12 +297,20 @@ pub fn upload_bgra(device: &ID3D11Device, width: u32, height: u32, data: &[u8]) 
 mod tests {
     use super::*;
 
+    /// A test that needs Direct3D 11 ends here on a computer without it; with
+    /// `NUVIRA_EXPECT_D3D11=1` (a computer that has it) that is a failure.
+    fn skip(why: &str) {
+        let expected = std::env::var("NUVIRA_EXPECT_D3D11").is_ok_and(|v| v == "1");
+        assert!(!expected, "NUVIRA_EXPECT_D3D11=1 but {why}");
+        eprintln!("{why}: skipped");
+    }
+
     /// What goes up comes back the same (the software fallback of Media Foundation
     /// reads the captured textures this way).
     #[test]
     fn texture_read_back() {
         let Ok(device) = create_device() else {
-            eprintln!("no D3D11 device: skipped");
+            skip("no D3D11 device");
             return;
         };
         let (w, h) = (322u32, 180u32);
