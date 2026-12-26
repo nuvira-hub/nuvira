@@ -348,7 +348,23 @@ mod imp {
     /// one of them is left, so it stays the shell's also after the shell has ended.
     fn session_members(session: libc::pid_t) -> Vec<libc::pid_t> {
         // SAFETY: getsid only reads.
-        processes().into_iter().filter(|&pid| pid > 0 && unsafe { libc::getsid(pid) } == session).collect()
+        let of_session = |&pid: &libc::pid_t| pid > 0 && unsafe { libc::getsid(pid) } == session;
+        processes().into_iter().filter(of_session).filter(|&pid| !ended(pid)).collect()
+    }
+
+    /// Ended, only not yet collected by its parent: in a container whose first
+    /// process collects nobody it stays like that.
+    #[cfg(not(target_os = "macos"))]
+    fn ended(pid: libc::pid_t) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return true };
+        // The state follows the name, which can hold anything, in parentheses.
+        stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with(['Z', 'X']))
+    }
+
+    /// `getsid` does not answer for them there.
+    #[cfg(target_os = "macos")]
+    fn ended(_: libc::pid_t) -> bool {
+        false
     }
 
     #[cfg(target_os = "macos")]
