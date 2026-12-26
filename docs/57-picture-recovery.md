@@ -65,6 +65,12 @@ To try it without touching the driver (Windows): `cargo run -p nuvira-viewer --e
 gpu_soak -- 15 30 4` loses the card every 4 s and says whether the picture is still on
 the screen.
 
+## A slow decoder
+
+At most 4 frames wait for the viewer's decoder; with more the video is not read from
+the network, and the agent lowers its bitrate. The keyboard, the mouse and the control
+messages, on the same connection, do not wait for it.
+
 ## By system
 
 | System | Monitors followed |

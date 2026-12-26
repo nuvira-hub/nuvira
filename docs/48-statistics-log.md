@@ -106,7 +106,7 @@ Viewer:
 | `latency_ms` | capture (agent) to drawn (here), with the clock offset measured by the pings; `null` until the offset is known |
 | `transit_ms` | end of encoding (agent) to arrival of the whole frame (here) |
 | `decode_ms`, `render_ms` | decoding; upload and drawing in the window |
-| `decode_queue_wait_ms` | time the network task waited because the decoding queue (4 frames) was full |
+| `decode_queue_wait_ms` | time the video waited because the decoding queue (4 frames) was full (keyboard, mouse and control messages go on meanwhile) |
 | `freezes`, `freeze_ms` | pauses between two frames drawn longer than 200 ms (as the `--stats-file` report) |
 | `rtt_ms` | last ping round trip of the control channel; `quic.rtt_ms` is QUIC's own estimate |
 | `kbps_received` | video bytes of the frames received |
