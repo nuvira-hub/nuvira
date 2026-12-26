@@ -209,13 +209,24 @@ impl Resumes {
     pub(crate) fn hand_over(&self, dir: &Path, now: Instant, wall: SystemTime) -> bool {
         let path = dir.join(HANDOVER_FILE);
         let _ = std::fs::remove_file(&path);
+        self.record(false, now, wall).is_some_and(|record| std::fs::write(&path, record).is_ok())
+    }
+
+    /// The record of the session lost, for another agent ([`Resumes::put`]); with
+    /// `in_progress` of the one in progress too, as if it were lost now (nothing
+    /// changes here). `None` when there is none to reopen.
+    pub(crate) fn record(&self, in_progress: bool, now: Instant, wall: SystemTime) -> Option<String> {
         let slot = self.slot.lock().expect("resume");
         // Not one taken by a session that reopens it (as before it could be given
         // back: spent).
-        let Some(entry) = slot.as_ref().filter(|e| e.reopening.is_none()) else { return false };
-        let Some((at, off)) = entry.lost else { return false };
+        let entry = slot.as_ref().filter(|e| e.reopening.is_none())?;
+        let (at, off) = match entry.lost {
+            Some(lost) => lost,
+            None if in_progress => (now, entry.off.as_ref().map_or(0, |o| o.mask())),
+            None => return None,
+        };
         let age = now.saturating_duration_since(at);
-        let Some(lost_at) = wall.checked_sub(age).filter(|_| age < RESUME_VALID) else { return false };
+        let lost_at = wall.checked_sub(age).filter(|_| age < RESUME_VALID)?;
         let lost_ms = lost_at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let mut record = serde_json::json!({
             "session_id": entry.session_id,
@@ -233,7 +244,29 @@ impl Resumes {
         if let Some(secret) = &entry.lan_secret {
             record["lan_secret"] = nuvira_secret::hex(secret).into();
         }
-        std::fs::write(&path, record.to_string()).is_ok()
+        Some(record.to_string())
+    }
+
+    /// Takes the session of a [`Resumes::record`] from the agent before; `false`
+    /// when it does not read or is too old.
+    pub(crate) fn put(&self, record: &str, now: Instant, wall: SystemTime) -> bool {
+        let entry = Self::entry_of(record, now, wall);
+        let taken = entry.is_some();
+        *self.slot.lock().expect("resume") = entry;
+        taken
+    }
+
+    /// A lost session can still be reopened with its token.
+    pub(crate) fn waits(&self, now: Instant) -> bool {
+        let slot = self.slot.lock().expect("resume");
+        slot.as_ref()
+            .and_then(|e| e.lost)
+            .is_some_and(|(at, _)| now.saturating_duration_since(at) < RESUME_VALID)
+    }
+
+    /// Nothing can be reopened here any more.
+    pub(crate) fn forget(&self) {
+        *self.slot.lock().expect("resume") = None;
     }
 
     /// Windows: a record handed over after this agent started (the previous one
@@ -263,43 +296,45 @@ impl Resumes {
         let path = dir.join(HANDOVER_FILE);
         let text = std::fs::read_to_string(&path);
         let _ = std::fs::remove_file(&path);
-        let entry =
-            text.ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| {
-                let text = |k: &str| v.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
-                let number = |k: &str| v.get(k).and_then(serde_json::Value::as_u64);
-                let lost_at = SystemTime::UNIX_EPOCH + Duration::from_millis(number("lost_unix_ms")?);
-                // A clock put back makes the age negative: not taken either.
-                let age = wall.duration_since(lost_at).ok().filter(|age| *age < RESUME_VALID)?;
-                let key: [u8; 32] = nuvira_secret::unhex(&text("viewer_key")?)?.try_into().ok()?;
-                let access = text("access")?;
-                // Without them (an agent before 0.99.23, or a record tampered
-                // with) nothing says what the session was allowed: only through
-                // the server, which gives the limits again.
-                let limits = text("limits")
-                    .and_then(|t| nuvira_secret::unhex(&t))
-                    .and_then(|b| Policy::decode(b.as_slice()).ok());
-                Some(Entry {
-                    session_id: text("session_id")?,
-                    viewer_id: text("viewer_id")?,
-                    viewer_key: key,
-                    token_hash: text("token_hash")?,
-                    // Exactly the 32 bytes of an HMAC-SHA256 ([`LAN_SECRET_LEN`]):
-                    // anything else (a record cut or tampered with) offers nothing
-                    // on the local network; the session still reopens through
-                    // the server.
-                    lan_secret: text("lan_secret")
-                        .and_then(|t| nuvira_secret::unhex(&t))
-                        .filter(|s| s.len() == LAN_SECRET_LEN && limits.is_some()),
-                    access: ACCESSES.iter().copied().find(|a| *a == access)?,
-                    profile_off: u16::try_from(number("profile_off")?).ok()?,
-                    limits: limits.unwrap_or_default(),
-                    off: None,
-                    lost: Some((now.checked_sub(age)?, u16::try_from(number("off")?).ok()?)),
-                    reopening: None,
-                    given_back: false,
-                })
-            });
-        Self { slot: Mutex::new(entry) }
+        Self { slot: Mutex::new(text.ok().and_then(|t| Self::entry_of(&t, now, wall))) }
+    }
+
+    /// The session of a [`Resumes::record`].
+    fn entry_of(record: &str, now: Instant, wall: SystemTime) -> Option<Entry> {
+        let v = serde_json::from_str::<serde_json::Value>(record).ok()?;
+        let text = |k: &str| v.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
+        let number = |k: &str| v.get(k).and_then(serde_json::Value::as_u64);
+        let lost_at = SystemTime::UNIX_EPOCH + Duration::from_millis(number("lost_unix_ms")?);
+        // A clock put back makes the age negative: not taken either.
+        let age = wall.duration_since(lost_at).ok().filter(|age| *age < RESUME_VALID)?;
+        let key: [u8; 32] = nuvira_secret::unhex(&text("viewer_key")?)?.try_into().ok()?;
+        let access = text("access")?;
+        // Without them (an agent before 0.99.23, or a record tampered
+        // with) nothing says what the session was allowed: only through
+        // the server, which gives the limits again.
+        let limits = text("limits")
+            .and_then(|t| nuvira_secret::unhex(&t))
+            .and_then(|b| Policy::decode(b.as_slice()).ok());
+        Some(Entry {
+            session_id: text("session_id")?,
+            viewer_id: text("viewer_id")?,
+            viewer_key: key,
+            token_hash: text("token_hash")?,
+            // Exactly the 32 bytes of an HMAC-SHA256 ([`LAN_SECRET_LEN`]):
+            // anything else (a record cut or tampered with) offers nothing
+            // on the local network; the session still reopens through
+            // the server.
+            lan_secret: text("lan_secret")
+                .and_then(|t| nuvira_secret::unhex(&t))
+                .filter(|s| s.len() == LAN_SECRET_LEN && limits.is_some()),
+            access: ACCESSES.iter().copied().find(|a| *a == access)?,
+            profile_off: u16::try_from(number("profile_off")?).ok()?,
+            limits: limits.unwrap_or_default(),
+            off: None,
+            lost: Some((now.checked_sub(age)?, u16::try_from(number("off")?).ok()?)),
+            reopening: None,
+            given_back: false,
+        })
     }
 
     /// The secret a viewer with device key `viewer_key` proves on the local

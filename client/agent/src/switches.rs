@@ -29,6 +29,11 @@ pub const CAMERA: u16 = 512;
 /// Saved credentials (S6, typed by the agent into the sign-in or UAC field).
 pub const CREDENTIALS: u16 = 1024;
 
+/// Keyboard and mouse held back for a moment by the agent itself, not switched off
+/// by the person ([`Switches::hold_input`]): [`INPUT`] then reads as off, the
+/// masks given out never have it.
+const HELD: u16 = 1 << 15;
+
 /// The switches with their names (in the app's commands and in `Permissions`).
 pub const ALL: [(u16, &str); 11] = [
     (INPUT, "input"),
@@ -77,6 +82,15 @@ impl Switches {
         self.tx.send_if_modified(|off| std::mem::replace(off, *off | bits) & bits != bits);
     }
 
+    /// Holds the remote keyboard and mouse back, or lets them go on: while the
+    /// person answers a question the technician must not answer (`elevate`).
+    pub fn hold_input(&self, hold: bool) {
+        self.tx.send_if_modified(|off| {
+            let new = if hold { *off | HELD } else { *off & !HELD };
+            std::mem::replace(off, new) != new
+        });
+    }
+
     /// Sets one switch; false if the session does not offer it.
     pub fn set(&self, bit: u16, on: bool) -> bool {
         if self.offered() & bit == 0 {
@@ -88,6 +102,10 @@ impl Switches {
         });
         true
     }
+}
+
+fn bit_is_on(mask: u16, bit: u16) -> bool {
+    mask & bit == 0 && (bit & INPUT == 0 || mask & HELD == 0)
 }
 
 /// What the session reads: whether a switch is on, and when one goes off.
@@ -102,18 +120,18 @@ pub fn channel() -> (Arc<Switches>, Off) {
 
 impl Off {
     pub fn is_on(&self, bit: u16) -> bool {
-        *self.0.borrow() & bit == 0
+        bit_is_on(*self.0.borrow(), bit)
     }
 
     /// The bits off now.
     pub fn mask(&self) -> u16 {
-        *self.0.borrow()
+        *self.0.borrow() & !HELD
     }
 
     /// Ends when the switch goes off (never, if it stays on).
     pub async fn switched_off(&self, bit: u16) {
         let mut rx = self.0.clone();
-        if rx.wait_for(|off| off & bit != 0).await.is_err() {
+        if rx.wait_for(|off| !bit_is_on(*off, bit)).await.is_err() {
             std::future::pending::<()>().await;
         }
     }
@@ -123,7 +141,7 @@ impl Off {
         if self.0.changed().await.is_err() {
             std::future::pending::<()>().await;
         }
-        *self.0.borrow_and_update()
+        *self.0.borrow_and_update() & !HELD
     }
 }
 
@@ -150,6 +168,24 @@ mod tests {
         assert!(!switches.set(FILES, true) && !switches.set(TERMINAL, true));
         assert_eq!(off.mask(), FILES | TERMINAL);
         assert!(switches.set(INPUT, false), "the person still switches the rest");
+    }
+
+    /// Held back, the keyboard is off without looking switched off; the person's
+    /// switch stays as it was.
+    #[tokio::test]
+    async fn input_held_back() {
+        let (switches, mut off) = channel();
+        switches.set_offered(INPUT | FILES);
+        switches.hold_input(true);
+        assert_eq!(off.changed().await, 0, "nothing the person switched off");
+        assert!(!off.is_on(INPUT) && off.is_on(FILES));
+        assert!(until_off(off.clone(), INPUT, std::future::pending::<()>()).await.is_none());
+        assert_eq!(off.mask(), 0);
+        assert!(switches.set(INPUT, false));
+        switches.hold_input(false);
+        assert!(!off.is_on(INPUT), "still switched off by the person");
+        assert!(switches.set(INPUT, true));
+        assert!(off.is_on(INPUT));
     }
 
     #[tokio::test]

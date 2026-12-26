@@ -114,6 +114,8 @@ pub(crate) fn local_hello() -> Hello {
         no_secure_attention: false,
         auto_reconnect: false,
         drag_out: false,
+        can_elevate: false,
+        elevated: false,
     }
 }
 

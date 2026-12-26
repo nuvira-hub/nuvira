@@ -111,6 +111,10 @@ pub(crate) fn lock_after(ctx: &SessionContext, request: &Request, connected: boo
         info!("not locked: the session was handed over");
         return;
     }
+    if ctx.elevation.as_ref().is_some_and(|e| e.replaced()) {
+        info!("not locked: the session goes on as administrator");
+        return;
+    }
     match lock::lock() {
         Ok(()) => info!("computer locked at the end of the session"),
         Err(e) => warn!("computer not locked at the end of the session: {e:#}"),

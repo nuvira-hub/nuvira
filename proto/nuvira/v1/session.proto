@@ -80,7 +80,35 @@ message ControlMessage {
     // Both directions (both sides with Hello.drag_out): files dragged out of
     // the remote picture (A15 b).
     DragOut drag_out = 51;
+    // Viewer → agent (agents with Hello.can_elevate): continue this session as
+    // administrator (docs/58). The person at the computer is asked.
+    ElevateRequest elevate_request = 52;
+    // Agent → viewer: how that request goes.
+    ElevateState elevate_state = 53;
   }
+}
+
+// The technician asks to continue as administrator (docs/58): Windows, NuviraHub
+// not installed there. The session ends with "@agent.agent_restarting" and is
+// reopened with its token by the agent that runs as SYSTEM; its Hello has
+// `elevated`.
+message ElevateRequest {}
+
+message ElevateState {
+  enum Phase {
+    PHASE_UNSPECIFIED = 0;
+    // The person at the computer reads the question.
+    PHASE_ASKED = 1;
+    // Accepted: Windows asks for its own confirmation (UAC).
+    PHASE_PROMPT = 2;
+    // Confirmed: the agent with the administrator's rights starts.
+    PHASE_STARTING = 3;
+    // Refused, no answer or an error (`error`): the session goes on as it was.
+    PHASE_FAILED = 4;
+  }
+  Phase phase = 1;
+  // With PHASE_FAILED: "@key" or "@key: <English detail>".
+  string error = 2;
 }
 
 // Files dragged from the remote desktop out of the viewer's window (A15 b).
@@ -759,6 +787,11 @@ message Hello {
   // viewer: it can start a drag of the remote files on its own desktop
   // (Windows). Used only when both set it; older sides leave it false.
   bool drag_out = 42;
+  // From the agent: the viewer may send ElevateRequest in this session (Windows,
+  // NuviraHub not installed and not administrator). Older agents leave it false.
+  bool can_elevate = 43;
+  // From the agent: the session continues as administrator (after ElevateRequest).
+  bool elevated = 44;
 }
 
 // From the agent, after AuthResult and whenever it changes: what the viewer may do

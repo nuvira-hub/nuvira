@@ -340,6 +340,11 @@ pub(crate) async fn run_session(
         && conn.max_datagram_size().is_some()
         && nuvira_audio::capture::available();
     slow.step("sound capture");
+    let reconnects = hello.auto_reconnect && hello.signin_reconnect;
+    let has_input = !terminal_only && !config.view_only && !no_input;
+    let elevation = gate
+        .filter(|g| reconnects && has_input && !g.request.join && g.local.is_none())
+        .and_then(|g| g.ctx.elevation.clone());
     let hello = Hello {
         password_required: gate.is_some() || reverse.is_some(),
         file_manager: !config.view_only
@@ -408,6 +413,10 @@ pub(crate) async fn run_session(
             && !policy.no_files
             && !crate::at_signin_screen()
             && nuvira_clipboard::drag::can_probe(),
+        // Continuing as administrator: to a viewer that comes back by itself with
+        // its token, with the keyboard and mouse (`elevate`).
+        can_elevate: elevation.is_some(),
+        elevated: gate.is_some_and(|g| g.ctx.only_resumed),
         ..local_hello()
     };
     // A session without the screen with the tools: terminal, tunnels, files,
@@ -1031,8 +1040,19 @@ pub(crate) async fn run_session(
             Some(s) => s.subscribe(),
             None => tokio::sync::watch::channel(nuvira_proto::v1::Guests::default()).1,
         };
+        // Continuing as administrator, while it is asked and prepared.
+        let mut elevating: Option<crate::elevate::Running> = None;
+        let (elevate_tx, mut elevate_rx) = mpsc::unbounded_channel::<nuvira_proto::v1::ElevateState>();
         loop {
             let msg = tokio::select! {
+                Some(state) = elevate_rx.recv() => {
+                    ctrl_tx.send(&control(Msg::ElevateState(state))).await?;
+                    continue;
+                }
+                () = async { elevating.as_mut().expect("guarded").await }, if elevating.is_some() => {
+                    elevating = None;
+                    continue;
+                }
                 msg = ctrl_rx.recv::<ControlMessage>() => match msg? {
                     Some(msg) => msg,
                     None => return anyhow::Ok(()),
@@ -1696,6 +1716,39 @@ pub(crate) async fn run_session(
                     let state = nuvira_proto::v1::PrivacyState { on: privacy.is_some(), error, warning };
                     ctrl_tx.send(&control(Msg::PrivacyState(state))).await?;
                 }
+                Some(Msg::ElevateRequest(_)) => {
+                    let refused = match (&elevation, gate) {
+                        _ if elevating.is_some() => None,
+                        (Some(e), Some(g)) => {
+                            let allowed = !g.policy().no_input && off.is_on(switches::INPUT);
+                            match crate::elevate::refusal(allowed, privacy.is_some()) {
+                                Some(refused) => Some(refused),
+                                None => {
+                                    let who = crate::elevate::Asker {
+                                        session_id: g.session_id.to_string(),
+                                        viewer_id: g.request.viewer_id.clone(),
+                                        viewer_name: g.request.viewer_name.clone(),
+                                    };
+                                    elevating = Some(Box::pin(crate::elevate::run(
+                                        e.clone(),
+                                        who,
+                                        g.ctx.permissions(),
+                                        g.ctx.resume.clone(),
+                                        g.ctx.events.clone(),
+                                        switches.clone(),
+                                        elevate_tx.clone(),
+                                    )));
+                                    None
+                                }
+                            }
+                        }
+                        _ => Some(crate::elevate::UNAVAILABLE),
+                    };
+                    if let Some(error) = refused {
+                        info!(error, "continuing as administrator refused");
+                        ctrl_tx.send(&control(Msg::ElevateState(crate::elevate::failed(error)))).await?;
+                    }
+                }
                 Some(Msg::SetRecording(set)) if !set.on && recording_required => {
                     warn!("session ended: the viewer stopped the recording the server's rules want");
                     tell_app(false);
@@ -1834,16 +1887,16 @@ pub(crate) async fn run_session(
                     }
                     None => break,
                 },
-                now = input_changes.changed(), if offered & switches::INPUT != 0 => {
-                    match (now & switches::INPUT == 0, injector.is_some()) {
+                _ = input_changes.changed(), if offered & switches::INPUT != 0 => {
+                    match (input_changes.is_on(switches::INPUT), injector.is_some()) {
                         // Ending the thread releases the keys still pressed.
                         (false, true) => {
                             injector = None;
-                            info!("keyboard and mouse switched off by the person at the PC");
+                            info!("keyboard and mouse off (the person at the PC, or a question they are answering)");
                         }
                         (true, false) => {
                             injector = Some(open_injector(*screen_rx.borrow_and_update())?);
-                            info!("keyboard and mouse switched on again by the person at the PC");
+                            info!("keyboard and mouse on again");
                         }
                         _ => {}
                     }
