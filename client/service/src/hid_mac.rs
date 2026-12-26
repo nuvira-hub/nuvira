@@ -10,7 +10,8 @@
 //! running, opens the virtual keyboard and listens on [`SOCKET`] for the person's
 //! agent: only the program of this same bundle may connect (checked by the peer's
 //! executable path). The agent sends HID keyboard reports while the screen is
-//! locked; they are passed on as they are.
+//! locked; they are passed on as they are, as long as that agent's person is the one
+//! in front of the Mac (fast user switching).
 //!
 //! Installed and removed with the rest of the system part (`nuvira service system`);
 //! the driver extension must be allowed once in System Settings (the app opens the
@@ -242,7 +243,53 @@ fn open_keyboard(keyboard: &mut Option<Karabiner>, daemon: &Mutex<Option<Child>>
 /// they came out in one burst and macOS lost keys.
 const REPORT_SPACING: Duration = Duration::from_millis(12);
 
-fn serve_agent(mut stream: UnixStream, keyboard: &Mutex<Option<Karabiner>>, daemon: &Mutex<Option<Child>>) {
+/// How soon the keys an agent holds down are released once its person is no longer in
+/// front of the Mac.
+const FRONT_CHECK_MS: libc::c_int = 250;
+
+/// The user (uid) of the process at the other end of a Unix socket.
+fn peer_uid(stream: &UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: a valid socket and out pointers.
+    (unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0).then_some(uid)
+}
+
+/// The agent of `uid` types for the person in front of the Mac, `console`. The
+/// virtual keyboard types into whatever is on the screen: with fast user switching
+/// that is another person's session, or the sign-in screen (nobody: root's agent).
+fn in_front(uid: u32, console: Option<u32>) -> bool {
+    console.unwrap_or(0) == uid
+}
+
+/// A report with a modifier or a key held down.
+fn holds_keys(report: &[u8; REPORT_SIZE]) -> bool {
+    report[1..].iter().any(|b| *b != 0)
+}
+
+/// Something to read (or the end of the connection) within `ms` milliseconds.
+fn readable_within(stream: &UnixStream, ms: libc::c_int) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut fd = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid pollfd.
+    unsafe { libc::poll(&mut fd, 1, ms) != 0 }
+}
+
+/// Releases every key of the virtual keyboard.
+fn release_keys(keyboard: &Mutex<Option<Karabiner>>) {
+    let mut empty = [0u8; REPORT_SIZE];
+    empty[0] = 1;
+    if let Some(k) = keyboard.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        let _ = k.post(&empty);
+    }
+}
+
+fn serve_agent(
+    mut stream: UnixStream,
+    uid: u32,
+    keyboard: &Mutex<Option<Karabiner>>,
+    daemon: &Mutex<Option<Child>>,
+) {
     // The agent connects when the screen locks: the keyboard is opened now, so
     // that the first keys find it ready.
     if let Err(e) = open_keyboard(&mut keyboard.lock().unwrap_or_else(|e| e.into_inner()), daemon) {
@@ -253,7 +300,17 @@ fn serve_agent(mut stream: UnixStream, keyboard: &Mutex<Option<Karabiner>>, daem
     // disturbs Karabiner's daemon).
     let mut retry_at = Instant::now();
     let mut last_post = Instant::now();
+    // Keys this agent holds down; whether its person was in front at the last report.
+    let mut held = false;
+    let mut front = true;
     loop {
+        if held && !readable_within(&stream, FRONT_CHECK_MS) {
+            if !in_front(uid, crate::signin::console_uid()) {
+                release_keys(keyboard);
+                held = false;
+            }
+            continue;
+        }
         if stream.read_exact(&mut report).is_err() {
             break;
         }
@@ -279,7 +336,20 @@ fn serve_agent(mut stream: UnixStream, keyboard: &Mutex<Option<Karabiner>>, daem
         if since < REPORT_SPACING {
             std::thread::sleep(REPORT_SPACING - since);
         }
+        // Last, right before typing: somebody else may be in front by now.
+        let was_front = std::mem::replace(&mut front, in_front(uid, crate::signin::console_uid()));
+        if !front {
+            if was_front {
+                info!(uid, "keys left out: another person is in front of the Mac");
+            }
+            drop(kv);
+            if std::mem::take(&mut held) {
+                release_keys(keyboard);
+            }
+            continue;
+        }
         last_post = Instant::now();
+        held = holds_keys(&report);
         if let Some(k) = kv.as_mut()
             && let Err(e) = k.post(&report)
         {
@@ -288,11 +358,7 @@ fn serve_agent(mut stream: UnixStream, keyboard: &Mutex<Option<Karabiner>>, daem
         }
     }
     // Nothing left held down.
-    let mut empty = [0u8; REPORT_SIZE];
-    empty[0] = 1;
-    if let Some(k) = keyboard.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        let _ = k.post(&empty);
-    }
+    release_keys(keyboard);
 }
 
 /// `nuvira service hid-run` (LaunchDaemon, root).
@@ -335,9 +401,10 @@ pub fn run() -> Result<()> {
             warn!(?program, "connection refused: not NuviraHub's agent");
             continue;
         }
-        info!("agent connected");
+        let Some(uid) = peer_uid(&stream) else { continue };
+        info!(uid, "agent connected");
         let (keyboard, daemon) = (keyboard.clone(), daemon.clone());
-        std::thread::spawn(move || serve_agent(stream, &keyboard, &daemon));
+        std::thread::spawn(move || serve_agent(stream, uid, &keyboard, &daemon));
     }
     Ok(())
 }
@@ -508,6 +575,32 @@ pub fn driver_enabled() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_person_in_front_types() {
+        assert!(in_front(501, Some(501)));
+        assert!(!in_front(501, Some(502)), "another person's session on the screen");
+        assert!(!in_front(501, None), "the sign-in screen");
+        assert!(in_front(0, None), "the sign-in screen's agent");
+        assert!(!in_front(0, Some(501)));
+        let mut report = [0u8; REPORT_SIZE];
+        report[0] = 1;
+        assert!(!holds_keys(&report));
+        report[1] = 0x02;
+        assert!(holds_keys(&report));
+    }
+
+    #[test]
+    fn peer_and_waiting_on_the_socket() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        // SAFETY: getuid cannot fail.
+        assert_eq!(peer_uid(&ours), Some(unsafe { libc::getuid() }));
+        assert!(!readable_within(&ours, 10));
+        theirs.write_all(&[1]).unwrap();
+        assert!(readable_within(&ours, 1000));
+        drop(theirs);
+        assert!(readable_within(&ours, 1000), "the end of the connection wakes it too");
+    }
 
     #[test]
     fn frames_as_pqrs_writes_them() {
