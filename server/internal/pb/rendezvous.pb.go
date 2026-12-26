@@ -1586,8 +1586,10 @@ type Policy struct {
 	// The same for the copy sent to the NuviraHub developers (the project's
 	// collector): ON sends it even if the person did not agree there.
 	ErrorReportsProject ErrorReportsRule `protobuf:"varint,24,opt,name=error_reports_project,json=errorReportsProject,proto3,enum=nuvira.v1.ErrorReportsRule" json:"error_reports_project,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// No "continue as administrator" in sessions (Windows, NuviraHub not installed).
+	NoElevate     bool `protobuf:"varint,25,opt,name=no_elevate,json=noElevate,proto3" json:"no_elevate,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Policy) Reset() {
@@ -1786,6 +1788,13 @@ func (x *Policy) GetErrorReportsProject() ErrorReportsRule {
 		return x.ErrorReportsProject
 	}
 	return ErrorReportsRule_ERROR_REPORTS_USER
+}
+
+func (x *Policy) GetNoElevate() bool {
+	if x != nil {
+		return x.NoElevate
+	}
+	return false
 }
 
 type Upload struct {
@@ -8335,7 +8344,7 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\rConsoleAccess\x12\x0e\n" +
 	"\x02on\x18\x01 \x01(\bR\x02on\x12\x1d\n" +
 	"\n" +
-	"viewer_ids\x18\x02 \x03(\tR\tviewerIds\"\xef\x06\n" +
+	"viewer_ids\x18\x02 \x03(\tR\tviewerIds\"\x8e\a\n" +
 	"\x06Policy\x12%\n" +
 	"\x0econfirm_always\x18\x01 \x01(\bR\rconfirmAlways\x12\x19\n" +
 	"\bno_files\x18\x02 \x01(\bR\anoFiles\x12!\n" +
@@ -8364,7 +8373,9 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\x0eno_credentials\x18\x15 \x01(\bR\rnoCredentials\x12\x17\n" +
 	"\ano_tray\x18\x16 \x01(\bR\x06noTray\x12@\n" +
 	"\rerror_reports\x18\x17 \x01(\x0e2\x1b.nuvira.v1.ErrorReportsRuleR\ferrorReports\x12O\n" +
-	"\x15error_reports_project\x18\x18 \x01(\x0e2\x1b.nuvira.v1.ErrorReportsRuleR\x13errorReportsProject\"c\n" +
+	"\x15error_reports_project\x18\x18 \x01(\x0e2\x1b.nuvira.v1.ErrorReportsRuleR\x13errorReportsProject\x12\x1d\n" +
+	"\n" +
+	"no_elevate\x18\x19 \x01(\bR\tnoElevate\"c\n" +
 	"\x06Upload\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1d\n" +
 	"\n" +

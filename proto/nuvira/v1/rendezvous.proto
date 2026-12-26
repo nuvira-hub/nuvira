@@ -280,6 +280,8 @@ message Policy {
   // The same for the copy sent to the NuviraHub developers (the project's
   // collector): ON sends it even if the person did not agree there.
   ErrorReportsRule error_reports_project = 24;
+  // No "continue as administrator" in sessions (Windows, NuviraHub not installed).
+  bool no_elevate = 25;
 }
 
 enum ErrorReportsRule {

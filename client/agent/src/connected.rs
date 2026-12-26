@@ -343,7 +343,7 @@ pub(crate) async fn run_session(
     let reconnects = hello.auto_reconnect && hello.signin_reconnect;
     let has_input = !terminal_only && !config.view_only && !no_input;
     let elevation = gate
-        .filter(|g| reconnects && has_input && !g.request.join && g.local.is_none())
+        .filter(|g| reconnects && has_input && !policy.no_elevate && !g.request.join && g.local.is_none())
         .and_then(|g| g.ctx.elevation.clone());
     let hello = Hello {
         password_required: gate.is_some() || reverse.is_some(),
@@ -1721,7 +1721,7 @@ pub(crate) async fn run_session(
                         _ if elevating.is_some() => None,
                         (Some(e), Some(g)) => {
                             let allowed = !g.policy().no_input && off.is_on(switches::INPUT);
-                            match crate::elevate::refusal(allowed, privacy.is_some()) {
+                            match crate::elevate::refusal(allowed, g.policy().no_elevate, privacy.is_some()) {
                                 Some(refused) => Some(refused),
                                 None => {
                                     let who = crate::elevate::Asker {

@@ -24,6 +24,7 @@ pub(crate) fn set_policy(ctx: &SessionContext, policy: nuvira_proto::v1::Policy)
         no_system_tools = policy.no_system_tools,
         no_camera = policy.no_camera,
         no_credentials = policy.no_credentials,
+        no_elevate = policy.no_elevate,
         no_tray = policy.no_tray,
         error_reports = policy.error_reports,
         error_reports_project = policy.error_reports_project,
@@ -68,6 +69,7 @@ pub(crate) fn merge_limits(
         no_system_tools: a.no_system_tools || b.no_system_tools,
         no_camera: a.no_camera || b.no_camera,
         no_credentials: a.no_credentials || b.no_credentials,
+        no_elevate: a.no_elevate || b.no_elevate,
         // A rule of the computer, not of a session: the server's stays.
         no_lan_discovery: a.no_lan_discovery,
         no_lan_direct: a.no_lan_direct,
@@ -139,6 +141,7 @@ pub(crate) fn reverse_policy() -> nuvira_proto::v1::Policy {
         no_system_tools: true,
         no_camera: true,
         no_credentials: true,
+        no_elevate: true,
         ..Default::default()
     }
 }
@@ -157,6 +160,16 @@ mod tests {
         assert!(merge_limits(Policy::default(), &rule).no_system_tools);
         assert!(!merge_limits(Policy::default(), &Policy::default()).no_system_tools);
         assert!(reverse_policy().no_system_tools);
+    }
+
+    /// No "continue as administrator": the same, by the rules or the session's limits.
+    #[test]
+    fn no_elevate_merged() {
+        let rule = Policy { no_elevate: true, ..Default::default() };
+        assert!(merge_limits(rule, &Policy::default()).no_elevate);
+        assert!(merge_limits(Policy::default(), &rule).no_elevate);
+        assert!(!merge_limits(Policy::default(), &Policy::default()).no_elevate);
+        assert!(reverse_policy().no_elevate);
     }
 
     /// No remote camera: the same, by the rules or the session's limits.

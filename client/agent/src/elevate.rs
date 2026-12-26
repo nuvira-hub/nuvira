@@ -36,6 +36,8 @@ use crate::{AgentCommand, AgentConfig, AgentEvent, Kept, Permissions, Served, Se
 pub(crate) const UNAVAILABLE: &str = "@agent.elevate_unavailable";
 /// Not while the person cannot see the question.
 const PRIVACY: &str = "@agent.elevate_privacy";
+/// Forbidden by the server's rules or by the limits of the session.
+const RULES: &str = "@agent.elevate_rules";
 const NOT_ACCEPTED: &str = "@agent.elevate_not_accepted";
 const NO_ANSWER: &str = "@agent.elevate_no_answer";
 /// The Windows prompt was refused, or closed by itself.
@@ -71,11 +73,13 @@ fn phase(phase: Phase) -> ElevateState {
 }
 
 /// Why a request is refused before the person is asked, if it is: a session
-/// without keyboard and mouse now (it would gain nothing it may use), or the
-/// person's screen covered.
-pub(crate) fn refusal(input_on: bool, privacy_on: bool) -> Option<&'static str> {
+/// without keyboard and mouse now (it would gain nothing it may use), the rules (they
+/// may have changed since the session started), or the person's screen covered.
+pub(crate) fn refusal(input_on: bool, forbidden: bool, privacy_on: bool) -> Option<&'static str> {
     if !input_on {
         Some(UNAVAILABLE)
+    } else if forbidden {
+        Some(RULES)
     } else if privacy_on {
         Some(PRIVACY)
     } else {
