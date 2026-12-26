@@ -140,13 +140,17 @@ fn began_during_press(at_press: isize, now: isize, held: bool) -> bool {
     held && at_press != NO_PRESS && now != at_press
 }
 
-fn drag_pasteboard() -> objc2::rc::Retained<NSPasteboard> {
-    // SAFETY: an AppKit constant.
-    NSPasteboard::pasteboardWithName(unsafe { NSPasteboardNameDrag })
+/// `None` where there is no pasteboard server: at the sign-in screen AppKit returns
+/// NULL, although its header promises an object (the binding's own call panics, and
+/// a click there ended the session).
+fn drag_pasteboard() -> Option<objc2::rc::Retained<NSPasteboard>> {
+    // SAFETY: +[NSPasteboard pasteboardWithName:] with an AppKit constant.
+    unsafe { objc2::msg_send![objc2::class!(NSPasteboard), pasteboardWithName: NSPasteboardNameDrag] }
 }
 
+/// The drag pasteboard's count; [`NO_PRESS`] (never a drag) without a pasteboard.
 fn change_count() -> isize {
-    objc2::rc::autoreleasepool(|_| drag_pasteboard().changeCount())
+    objc2::rc::autoreleasepool(|_| drag_pasteboard().map_or(NO_PRESS, |p| p.changeCount()))
 }
 
 /// The left button is down, injected or real (`kCGEventSourceStateCombinedSessionState`,
@@ -160,8 +164,8 @@ fn left_down() -> bool {
 /// else the old list of paths.
 fn dragged_files() -> Vec<PathBuf> {
     objc2::rc::autoreleasepool(|_| {
-        let pasteboard = drag_pasteboard();
         let mut files = Vec::new();
+        let Some(pasteboard) = drag_pasteboard() else { return files };
         if let Some(items) = pasteboard.pasteboardItems() {
             for item in items.iter() {
                 // SAFETY: an AppKit constant.

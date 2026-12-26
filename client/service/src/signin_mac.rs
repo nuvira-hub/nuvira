@@ -302,6 +302,9 @@ fn start_agent(exe: &Path, settings: &Settings, hash: &str) -> Result<Child> {
 /// How often `signin-run` reads its settings again.
 const SETTINGS_CHECK: Duration = Duration::from_secs(5);
 
+/// How long someone may still look signed in when `signin-run` starts.
+const SIGN_OUT_GRACE: Duration = Duration::from_secs(15);
+
 /// The settings and password read `now` when they differ from those the
 /// running agent got (server, server key or password); `None` when they are the
 /// same or cannot be read (a write in progress: read again at the next check).
@@ -341,8 +344,16 @@ pub fn run() -> Result<()> {
     let mut next_start = Instant::now();
     let mut next_settings_check = Instant::now() + SETTINGS_CHECK;
     let replaced = nuvira_update::unix::Replaced::watch(&exe);
+    let started = Instant::now();
     loop {
         if someone_signed_in() {
+            // Started while the session that ends is still the console's: macOS starts
+            // this job once for each sign-in screen, so leaving now would leave the
+            // Mac out of reach until the next one.
+            if agent.is_none() && started.elapsed() < SIGN_OUT_GRACE {
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
             if let Some(child) = agent.take() {
                 info!("someone signed in: the sign-in screen's agent ends");
                 stop_agent(child);
