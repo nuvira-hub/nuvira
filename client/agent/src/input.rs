@@ -237,7 +237,7 @@ mod tests {
     #[tokio::test]
     async fn a_full_queue_has_no_room_until_events_are_injected() {
         let (input, log) = slow();
-        while input.tx.capacity() >= TURN {
+        while input.tx.capacity() > 0 {
             input.send(key("KeyA", true)).unwrap();
         }
         let input = Some(input);
