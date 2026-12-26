@@ -24,20 +24,26 @@ pub(crate) enum Target {
     /// The screen with this name.
     Named(String),
     Primary,
+    /// All of them in one picture.
+    All,
 }
 
 impl Target {
     /// The one that shows `display` again.
     fn of(display: &Display) -> Self {
-        Self::Named(display.name.clone())
+        match display.index {
+            ALL_DISPLAYS => Self::All,
+            _ => Self::Named(display.name.clone()),
+        }
     }
 
     /// Its index among the screens there are now; one that is not there any more
-    /// becomes the primary one.
+    /// becomes the primary one, all of them too when only one is left.
     pub(crate) fn index(&self, screens: &[Display]) -> Option<usize> {
         let named = match self {
+            Self::All if self.is_in(screens) => return Some(ALL_DISPLAYS),
             Self::Named(name) => screens.iter().find(|d| d.name == *name),
-            Self::Primary => None,
+            Self::Primary | Self::All => None,
         };
         named.or(screens.iter().find(|d| d.primary)).or(screens.first()).map(|d| d.index)
     }
@@ -104,10 +110,6 @@ impl Screens {
     }
 
     fn follow(&mut self, now: Instant, shown: &Display, layout: Vec<Display>) -> Option<Target> {
-        if shown.index == ALL_DISPLAYS {
-            self.known = layout;
-            return None;
-        }
         // Changed and back as it was: seen as a change too, the capture may be tied
         // to the monitor there was before.
         if self.other.is_none() && same(&self.known, &layout) {
@@ -117,7 +119,7 @@ impl Screens {
             Some((other, since)) if same(other, &layout) => *since,
             _ => now,
         };
-        let there = layout.iter().any(|d| d.name == shown.name);
+        let there = Target::of(shown).is_in(&layout);
         let settled = now.duration_since(since) >= if there { SETTLE } else { GONE };
         // No monitor at all: nothing to open, what is there next counts.
         if !settled || layout.is_empty() {
@@ -141,6 +143,7 @@ impl Target {
         match self {
             Self::Named(name) => screens.iter().any(|d| d.name == *name),
             Self::Primary => !screens.is_empty(),
+            Self::All => screens.len() > 1,
         }
     }
 }
@@ -161,6 +164,10 @@ mod tests {
 
     fn two() -> Vec<Display> {
         vec![screen(0, "A", 0, 1920), screen(1, "B", 1920, 1280)]
+    }
+
+    fn all() -> Display {
+        Display { index: ALL_DISPLAYS, primary: false, ..screen(0, "all screens", 0, 3200) }
     }
 
     /// The session's check, every 500 ms: what it opens, and how many checks after.
@@ -186,7 +193,10 @@ mod tests {
             for n in 1..=max {
                 if let Some(target) = self.check(layout, false) {
                     let index = target.index(layout).expect("a screen");
-                    self.shown = layout.iter().find(|d| d.index == index).expect("listed").clone();
+                    self.shown = match index {
+                        ALL_DISPLAYS => all(),
+                        _ => layout.iter().find(|d| d.index == index).expect("listed").clone(),
+                    };
                     self.screens.opened(self.now, Some(layout.to_vec()), true);
                     return Some((n, target));
                 }
@@ -248,6 +258,24 @@ mod tests {
         assert_eq!(s.shown.index, 1);
         moved[1].width = 1280;
         assert_eq!(s.opens(&moved, 20), Some((2, Target::Named("A".into()))));
+    }
+
+    /// "All screens" is laid out again at any change of the monitors; with one left
+    /// that one is shown, and all of them again when there are more.
+    #[test]
+    fn all_screens_follow_the_layout() {
+        let mut s = Session::new(two(), 0);
+        s.shown = all();
+        assert_eq!(s.opens(&two(), 100), None);
+        let mut moved = two();
+        moved[1].left = -1280;
+        assert_eq!(s.opens(&moved, 20), Some((2, Target::All)));
+        assert_eq!(s.shown.index, ALL_DISPLAYS);
+        assert_eq!(s.opens(&[moved.clone(), vec![screen(2, "C", 1920, 800)]].concat(), 20), Some((2, Target::All)));
+        assert_eq!(s.opens(&moved[..1], 20), Some((5, Target::Primary)));
+        assert_eq!(s.shown.name, "A");
+        assert_eq!(s.opens(&two(), 20), Some((2, Target::All)));
+        assert_eq!(Target::All.index(&two()[..1]), Some(0));
     }
 
     /// Never given up, never in a tight loop: every second, then every five.

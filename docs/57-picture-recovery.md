@@ -22,6 +22,8 @@ knew when it opened the capture.
   when it is back.
 - **Moved, resized, or another one added or removed**: the same screen, found by
   name, is opened again, and the input goes to its new place.
+- **"All screens"** is laid out again at any of these changes. With one monitor
+  left that one is shown, and all of them again when there are two or more.
 - **The secure desktop and the lock screen** are not a change of the monitors: the
   capture waits and resumes by itself, as before.
 - **A screen that does not open** no longer ends the session: it is tried again
