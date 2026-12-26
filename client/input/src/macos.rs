@@ -134,8 +134,12 @@ impl QuartzInjector {
 
     fn key(&mut self, code: &str, down: bool) {
         // The lock screen takes only a HID device's keys (see lockhid_mac.rs).
-        if crate::lockhid::screen_locked() && crate::lockhid::key(code, down) {
+        if down && crate::lockhid::screen_locked() && crate::lockhid::key(code, true) {
             return;
+        }
+        // Released where it was pressed, whatever the lock has done since.
+        if !down && crate::lockhid::holds(code) {
+            crate::lockhid::key(code, false);
         }
         let Some(keycode) = mac_key_code(code) else {
             debug!("key without a macOS code: {code}");
