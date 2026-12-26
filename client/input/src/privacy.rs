@@ -162,6 +162,12 @@ mod imp {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
     use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+        KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC_EX, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTUP,
+        MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON,
+        VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
         GetMessageW, GetWindowDisplayAffinity, HC_ACTION, HTTRANSPARENT, HWND_TOPMOST, KBDLLHOOKSTRUCT,
@@ -171,7 +177,7 @@ mod imp {
         UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_CLOSE,
         WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_TIMER,
         WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-        WS_POPUP,
+        WS_POPUP, XBUTTON1, XBUTTON2,
     };
     use windows::core::{BOOL, w};
 
@@ -245,6 +251,7 @@ mod imp {
                 std::thread::Builder::new().name("privacy".into()).spawn(move || run(message, ready_tx))?;
             match ready_rx.recv() {
                 Ok(Ok(thread_id)) => {
+                    release_held();
                     info!("privacy mode on");
                     Ok(Self { thread_id, thread: Some(thread) })
                 }
@@ -264,6 +271,77 @@ mod imp {
             let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
             let _ = thread.join();
             info!("privacy mode off");
+        }
+    }
+
+    /// Lets go of the keys and buttons down when the hooks came: the hooks drop the
+    /// person's own releases, and those keys would stay down for the technician.
+    /// Not before the hooks: a held key repeats and would be down again.
+    fn release_held() {
+        let inputs = releases(|vk| unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0);
+        if !inputs.is_empty() {
+            let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+            debug!(held = inputs.len(), sent, "keys held at the PC released");
+        }
+    }
+
+    /// The releases, marked as ours, of the keys and buttons that are `down`.
+    fn releases(down: impl Fn(VIRTUAL_KEY) -> bool) -> Vec<INPUT> {
+        let mut inputs = Vec::new();
+        for (vk, flags, data) in [
+            (VK_LBUTTON, MOUSEEVENTF_LEFTUP, 0),
+            (VK_RBUTTON, MOUSEEVENTF_RIGHTUP, 0),
+            (VK_MBUTTON, MOUSEEVENTF_MIDDLEUP, 0),
+            (VK_XBUTTON1, MOUSEEVENTF_XUP, u32::from(XBUTTON1)),
+            (VK_XBUTTON2, MOUSEEVENTF_XUP, u32::from(XBUTTON2)),
+        ] {
+            if down(vk) {
+                let mi = MOUSEINPUT { mouseData: data, dwFlags: flags, dwExtraInfo: INJECTED_TAG, ..Default::default() };
+                inputs.push(INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } });
+            }
+        }
+        // Shift, Ctrl and Alt have a code for each side besides the common one.
+        for vk in (0x08..=0xfe).map(VIRTUAL_KEY).filter(|vk| ![VK_SHIFT, VK_CONTROL, VK_MENU].contains(vk)) {
+            if down(vk) {
+                let scan = unsafe { MapVirtualKeyW(u32::from(vk.0), MAPVK_VK_TO_VSC_EX) } as u16;
+                let extended = if scan >> 8 == 0xe0 { KEYEVENTF_EXTENDEDKEY } else { Default::default() };
+                let ki = KEYBDINPUT {
+                    wVk: vk,
+                    wScan: scan & 0xff,
+                    dwFlags: KEYEVENTF_KEYUP | extended,
+                    time: 0,
+                    dwExtraInfo: INJECTED_TAG,
+                };
+                inputs.push(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } });
+            }
+        }
+        inputs
+    }
+
+    #[cfg(test)]
+    mod release_tests {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LCONTROL, VK_RCONTROL};
+
+        use super::*;
+
+        /// Built only, never sent.
+        #[test]
+        fn held_keys_and_buttons_are_released_as_ours() {
+            assert!(releases(|_| false).is_empty());
+            let held = [VK_XBUTTON2, VK_CONTROL, VK_LCONTROL, VK_RCONTROL];
+            let inputs = releases(|vk| held.contains(&vk));
+            assert_eq!(inputs.len(), 3, "the common code of Ctrl left out");
+            let button = unsafe { inputs[0].Anonymous.mi };
+            assert_eq!((button.dwFlags, button.mouseData), (MOUSEEVENTF_XUP, u32::from(XBUTTON2)));
+            assert_eq!(button.dwExtraInfo, INJECTED_TAG);
+            for (input, vk, flags) in [
+                (inputs[1], VK_LCONTROL, KEYEVENTF_KEYUP),
+                (inputs[2], VK_RCONTROL, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY),
+            ] {
+                let key = unsafe { input.Anonymous.ki };
+                assert_eq!((key.wVk, key.wScan, key.dwFlags), (vk, 0x1d, flags));
+                assert_eq!(key.dwExtraInfo, INJECTED_TAG);
+            }
         }
     }
 
