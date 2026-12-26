@@ -37,7 +37,20 @@ pub fn install(user_data: &Path, server: &str, server_key: Option<&str>) -> Resu
         }
     }
     let exe = std::env::current_exe().context("program path")?;
-    if let Err(e) = crate::signin::install(&exe, user_data, server, server_key) {
+    // The person's app can be replaced by them: root's jobs run a copy of root's.
+    #[cfg(target_os = "macos")]
+    let (exe, app) = match crate::signin::program_for_root(&exe) {
+        Ok(copy) => (copy, exe),
+        Err(e) => {
+            errors.push(format!("{e:#}"));
+            bail!("{}", errors.join("; "));
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let signin = crate::signin::install(&exe, &app, user_data, server, server_key);
+    #[cfg(not(target_os = "macos"))]
+    let signin = crate::signin::install(&exe, user_data, server, server_key);
+    if let Err(e) = signin {
         errors.push(format!("sign-in screen: {e:#}"));
     }
     #[cfg(target_os = "linux")]

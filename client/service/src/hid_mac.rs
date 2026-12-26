@@ -9,7 +9,8 @@
 //! `nuvira service hid-run`, a LaunchDaemon of ours (root), keeps that daemon
 //! running, opens the virtual keyboard and listens on [`SOCKET`] for the person's
 //! agent: only the program of this same bundle may connect (checked by the peer's
-//! executable path). The agent sends HID keyboard reports while the screen is
+//! executable path) or, when this daemon runs from root's copy of a person's app
+//! (`signin::program_for_root`), a program signed as NuviraHub. The agent sends HID keyboard reports while the screen is
 //! locked; they are passed on as they are, as long as that agent's person is the one
 //! in front of the Mac (fast user switching).
 //!
@@ -27,6 +28,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use core_foundation::base::TCFType;
+use core_foundation::data::CFData;
+use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode, SecRequirement};
 use tracing::{info, warn};
 
 /// Where the agent sends its reports.
@@ -207,6 +211,66 @@ fn ensure_daemon(child: &mut Option<Child>) -> Result<()> {
 
 // ---------------------------------------------------------------- the agent's side
 
+/// Which programs may connect.
+struct Allowed {
+    /// This program: installed for the whole Mac, the agents run it too.
+    exe: PathBuf,
+    /// From root's copy: the person's program is another file, which they can replace,
+    /// so what counts is its signature, the same as the copy's.
+    requirement: Option<SecRequirement>,
+    /// A test build without a signature to compare: the person's program by its path.
+    app: Option<PathBuf>,
+}
+
+impl Allowed {
+    fn new(exe: PathBuf, app: Option<PathBuf>) -> Result<Self> {
+        if exe != crate::signin::root_program() {
+            return Ok(Self { exe, requirement: None, app: None });
+        }
+        let bundle = nuvira_update::unix::bundle_of(&exe).context("app bundle")?;
+        let requirement = nuvira_update::unix::requirement(&bundle)
+            .map(|text| text.parse::<SecRequirement>())
+            .transpose()
+            .context("signature of root's copy")?;
+        let app = app.filter(|_| requirement.is_none());
+        Ok(Self { exe, requirement, app })
+    }
+
+    fn peer(&self, stream: &UnixStream, program: Option<&Path>) -> bool {
+        let app = self.app.as_ref().and_then(|app| app.canonicalize().ok());
+        program.is_some_and(|p| p == self.exe || Some(p) == app.as_deref())
+            || self.requirement.as_ref().is_some_and(|r| peer_signed(stream, r))
+    }
+}
+
+/// The process at the other end of the socket runs a program that satisfies
+/// `requirement`: known by its audit token, which no other process ever gets.
+fn peer_signed(stream: &UnixStream, requirement: &SecRequirement) -> bool {
+    use std::os::fd::AsRawFd;
+    const SOL_LOCAL: libc::c_int = 0;
+    let mut token = [0u8; 32];
+    let mut len = token.len() as libc::socklen_t;
+    // SAFETY: a valid socket and an out value of the right size (audit_token_t).
+    let ok = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            SOL_LOCAL,
+            libc::LOCAL_PEERTOKEN,
+            token.as_mut_ptr().cast(),
+            &mut len,
+        )
+    } == 0;
+    if !ok || len as usize != token.len() {
+        return false;
+    }
+    let token = CFData::from_buffer(&token);
+    let mut attributes = GuestAttributes::new();
+    attributes.set_audit_token(token.as_concrete_TypeRef());
+    SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE)
+        .and_then(|code| code.check_validity(Flags::NONE, requirement))
+        .is_ok()
+}
+
 /// The program of the process at the other end of a Unix socket.
 fn peer_program(stream: &UnixStream) -> Option<PathBuf> {
     use std::os::fd::AsRawFd;
@@ -376,7 +440,22 @@ pub fn run() -> Result<()> {
     info!("waiting for the agent on {SOCKET}");
     // Always running as root: it also puts the person's LaunchAgent back when an
     // update of the app removed it (see `user::heal`).
-    let watched = exe.clone();
+    // It is the person's program that does it: theirs, not root's copy.
+    let settings = crate::signin::load_settings().ok();
+    let app = settings.as_ref().and_then(|s| s.app.clone());
+    let watched = app.clone().unwrap_or_else(|| exe.clone());
+    // Root's copy follows the updates by itself, never through the person's app (the
+    // app installed for the whole Mac is updated by `managed-run`). The sign-in
+    // screen's job sees that its program was replaced and starts again.
+    if exe == crate::signin::root_program()
+        && let Some(settings) = &settings
+    {
+        let restarted = Box::new(|| {
+            std::process::exit(nuvira_update::unix::RESTART_EXIT);
+        });
+        crate::managed::spawn_updates(&settings.server, restarted);
+    }
+    let allowed = Allowed::new(exe, app)?;
     std::thread::spawn(move || crate::user::watch_as_root(watched));
     let keyboard = Arc::new(Mutex::new(None::<Karabiner>));
     let daemon = Arc::new(Mutex::new(None::<Child>));
@@ -397,7 +476,8 @@ pub fn run() -> Result<()> {
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let program = peer_program(&stream);
-        if program.as_deref().and_then(|p| p.canonicalize().ok()).as_deref() != Some(exe.as_path()) {
+        let path = program.as_deref().and_then(|p| p.canonicalize().ok());
+        if !allowed.peer(&stream, path.as_deref()) {
             warn!(?program, "connection refused: not NuviraHub's agent");
             continue;
         }
@@ -588,6 +668,15 @@ mod tests {
         assert!(!holds_keys(&report));
         report[1] = 0x02;
         assert!(holds_keys(&report));
+    }
+
+    /// The program at the other end is judged by its signature (here this test's own).
+    #[test]
+    fn peer_known_by_its_signature() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let requirement = |text: &str| text.parse::<SecRequirement>().unwrap();
+        assert!(peer_signed(&ours, &requirement("!identifier \"nobody.else\"")));
+        assert!(!peer_signed(&ours, &requirement("identifier \"nobody.else\"")));
     }
 
     #[test]

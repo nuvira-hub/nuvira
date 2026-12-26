@@ -4047,6 +4047,7 @@ version = "0.99.22"
 dependencies = [
  "anyhow",
  "clap",
+ "core-foundation 0.10.1",
  "libc",
  "nuvira-capture",
  "nuvira-crashlog",
@@ -4058,6 +4059,7 @@ dependencies = [
  "nuvira-transport",
  "nuvira-update",
  "ring",
+ "security-framework",
  "serde",
  "serde_json",
  "tokio",

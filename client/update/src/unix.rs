@@ -127,8 +127,7 @@ pub fn this_install(exe: &Path) -> Install {
 }
 
 /// `…/NuviraHub.app` for `…/NuviraHub.app/Contents/MacOS/nuvira`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn bundle_of(exe: &Path) -> Option<PathBuf> {
+pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let bundle = exe.parent()?.parent()?.parent()?;
     (bundle.extension().is_some_and(|e| e == "app") && exe.parent()?.ends_with("Contents/MacOS"))
         .then(|| bundle.to_path_buf())
@@ -225,6 +224,11 @@ fn apply_bundle(bundle: &Path, downloaded: &Path) -> Result<()> {
     let work = parent.join(WORK_DIR);
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
+    // SAFETY: geteuid cannot fail.
+    let root = unsafe { libc::geteuid() } == 0;
+    if root {
+        set_mode(&work, 0o700)?;
+    }
     let result = (|| {
         run("/usr/bin/ditto", &["-x", "-k"], &[downloaded, &work]).context("unpacking the update")?;
         let new = work.join(bundle.file_name().context("app name")?);
@@ -243,10 +247,12 @@ fn apply_bundle(bundle: &Path, downloaded: &Path) -> Result<()> {
         try_program(&new.join("Contents/MacOS/nuvira"))?;
         // Unpacked by root (the service of a whole-Mac installation) the files keep
         // the owner of the archive: the app must stay root's, as the .pkg left it,
-        // or the people's agents would take it for theirs.
-        // SAFETY: geteuid cannot fail.
-        if unsafe { libc::geteuid() } == 0 {
+        // or the people's agents would take it for theirs. Until then nobody else
+        // can enter the folder (that owner may be a person of this Mac, who could keep
+        // a file open for writing); afterwards the old app, moved here, still runs.
+        if root {
             run("/usr/sbin/chown", &["-R", "root:wheel"], &[&new]).context("owner of the new app")?;
+            set_mode(&work, 0o755)?;
         }
         let aside = work.join("previous.app");
         std::fs::rename(bundle, &aside).context("moving the old app aside")?;
@@ -262,6 +268,46 @@ fn apply_bundle(bundle: &Path, downloaded: &Path) -> Result<()> {
     result
 }
 
+fn set_mode(path: &Path, mode: u32) -> Result<()> {
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode))
+        .with_context(|| path.display().to_string())
+}
+
+/// macOS, as root: root's own copy `to` of the app `from`, which a person can replace,
+/// for root's jobs. The whole bundle with its signature, by which macOS knows
+/// NuviraHub (the Screen Recording and Accessibility permissions), checked once nobody
+/// else can change it. `to` is in a folder only root can write.
+pub fn copy_bundle_for_root(from: &Path, to: &Path) -> Result<()> {
+    let folder = to.parent().context("folder of root's copy")?;
+    std::fs::create_dir_all(folder)?;
+    set_mode(folder, 0o755)?;
+    // Closed to the others while the files are still the person's (see `apply_bundle`).
+    let work = folder.join(".NuviraHub-copy");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir(&work)?;
+    let result = (|| {
+        set_mode(&work, 0o700)?;
+        let new = work.join(to.file_name().context("app name")?);
+        // Without what a person may have put on the files besides their contents:
+        // permissions of their own (ACL), the quarantine, setuid bits.
+        run("/usr/bin/ditto", &["--noextattr", "--noqtn", "--noacl"], &[from, &new])?;
+        run("/usr/sbin/chown", &["-R", "root:wheel"], &[&new])?;
+        run("/bin/chmod", &["-R", "ug-s,go-w"], &[&new])?;
+        run("/usr/bin/codesign", &["--verify", "--deep", "--strict"], &[&new])
+            .context("signature of the app")?;
+        if requirement(&new) != requirement(from) {
+            bail!("the copy is not signed like the app");
+        }
+        let aside = work.join("previous.app");
+        if to.exists() {
+            std::fs::rename(to, &aside).context("moving the old copy aside")?;
+        }
+        std::fs::rename(&new, to).context("putting the copy in place")
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
 fn run(program: &str, args: &[&str], paths: &[&Path]) -> Result<()> {
     let output =
         Command::new(program).args(args).args(paths).output().with_context(|| program.to_string())?;
@@ -271,8 +317,9 @@ fn run(program: &str, args: &[&str], paths: &[&Path]) -> Result<()> {
     Ok(())
 }
 
-/// The designated requirement of a signed bundle (`None` if unsigned).
-fn requirement(bundle: &Path) -> Option<String> {
+/// The designated requirement of a signed bundle (`None` if unsigned, or signed ad
+/// hoc: a test build).
+pub fn requirement(bundle: &Path) -> Option<String> {
     let output = Command::new("/usr/bin/codesign").args(["-d", "-r-"]).arg(bundle).output().ok()?;
     let text =
         format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));

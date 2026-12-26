@@ -277,6 +277,7 @@ pub fn deploy(opts: DeployOptions) -> Result<Deployed> {
         server_key,
         managed: true,
         profile: given(opts.profile).or(previous.as_ref().and_then(|p| p.profile.clone())),
+        app: None,
     };
     apply_policy(&mut settings, &policy)?;
 
@@ -292,6 +293,9 @@ pub fn deploy(opts: DeployOptions) -> Result<Deployed> {
     }
     if let Err(e) = crate::hid::install(&exe) {
         warn!("virtual keyboard for the lock screen not installed: {e:#}");
+    } else if let Err(e) = signin::remove_program_copy() {
+        // Of a person's earlier installation: root's jobs now run this app.
+        warn!("{e:#}");
     }
     write_public(&agent_plist(), &agent_definition(&exe))?;
     // From the next login (not started now: the person may have the app open).
@@ -626,12 +630,14 @@ const UPDATE_CACHE: &str = "update";
 const OLD_UPDATE_CACHE: &str = "/Library/Caches/NuviraHub";
 
 /// Somebody has a session in progress on this Mac: the agent of the person in front
-/// keeps `busy` in their data folder; a flag left behind by an agent that is gone does
-/// not hold.
+/// keeps `busy` in their data folder, the sign-in screen's in root's; a flag left
+/// behind by an agent that is gone does not hold.
 fn session_in_progress() -> bool {
-    std::fs::read_dir("/Users").into_iter().flatten().flatten().any(|home| {
-        nuvira_update::unix::busy_file_holds(&home.path().join("Library/Application Support/nuvira/busy"))
-    })
+    let people = std::fs::read_dir("/Users").into_iter().flatten().flatten();
+    people
+        .map(|home| home.path().join("Library/Application Support/nuvira/busy"))
+        .chain([signin::busy_file()])
+        .any(|busy| nuvira_update::unix::busy_file_holds(&busy))
 }
 
 /// The app installed by the `.pkg` is root's: the people's agents cannot replace

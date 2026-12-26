@@ -6,7 +6,8 @@
 //! - It runs the program inside the app's bundle (`nuvira service signin-run`),
 //!   which starts the agent with `--signin-screen`: the same signed app, so the
 //!   Screen Recording and Accessibility permissions given to NuviraHub hold there
-//!   too. macOS asks once more at the sign-in screen ("nuvira is requesting to
+//!   too. For a person's own installation it is root's copy of the whole app
+//!   ([`program_for_root`]): the person can replace theirs. macOS asks once more at the sign-in screen ("nuvira is requesting to
 //!   bypass the system private window picker"): the technician answers it.
 //! - The agent has the same ID as the person's one: the device key, the server's
 //!   fingerprint and the permanent password's hash are copied into
@@ -45,6 +46,44 @@ pub fn plist_path() -> PathBuf {
     PathBuf::from("/Library/LaunchAgents").join(format!("{LABEL}.plist"))
 }
 
+/// Root's own copy of the app, for root's jobs (this one and `hid-run`), when the app
+/// is a person's: they, and every program of theirs, can replace it. In a folder only
+/// root can write; everybody can read it, since macOS's own services look at the
+/// bundle of a running program. Kept up to date by `hid-run`.
+fn root_app() -> PathBuf {
+    Path::new(crate::managed::PUBLIC_DIR).join("NuviraHub.app")
+}
+
+/// The program of [`root_app`].
+pub(crate) fn root_program() -> PathBuf {
+    root_app().join("Contents/MacOS/nuvira")
+}
+
+/// As root, once the person authorised it as administrator: the program root's jobs
+/// run, in a copy of the app of `exe` made now.
+pub(crate) fn program_for_root(exe: &Path) -> Result<PathBuf> {
+    ensure_root()?;
+    let exe = exe.canonicalize().with_context(|| exe.display().to_string())?;
+    let program = root_program();
+    if exe != program {
+        let app = nuvira_update::unix::bundle_of(&exe).context("the program is not inside NuviraHub.app")?;
+        nuvira_update::unix::copy_bundle_for_root(&app, &root_app()).context("root's copy of the app")?;
+        info!(copy = %root_app().display(), "root's copy of the app made");
+    }
+    Ok(program)
+}
+
+/// As root: removes root's copy of the app, if any.
+pub(crate) fn remove_program_copy() -> Result<()> {
+    match std::fs::remove_dir_all(root_app()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).context("root's copy of the app"),
+        _ => {}
+    }
+    // Only if empty: also the folder of an installation for the whole Mac.
+    let _ = std::fs::remove_dir(crate::managed::PUBLIC_DIR);
+    Ok(())
+}
+
 /// What `signin-run` starts the agent with.
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Default)]
 pub(crate) struct Settings {
@@ -56,6 +95,9 @@ pub(crate) struct Settings {
     /// Profile of a customised installer of the Pro server (managed installations).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The person's own program, when root's jobs run a copy of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<PathBuf>,
 }
 
 fn settings_path() -> PathBuf {
@@ -102,8 +144,15 @@ fn definition(exe: &Path) -> String {
 }
 
 /// As root: copies the person's ID and password from `user_data` (their data
-/// folder) and installs the job. It starts at the next sign-in screen.
-pub fn install(exe: &Path, user_data: &Path, server: &str, server_key: Option<&str>) -> Result<()> {
+/// folder) and installs the job, with root's copy `exe` of their program `app`. It
+/// starts at the next sign-in screen.
+pub fn install(
+    exe: &Path,
+    app: &Path,
+    user_data: &Path,
+    server: &str,
+    server_key: Option<&str>,
+) -> Result<()> {
     ensure_root()?;
     let dir = Path::new(SYSTEM_DIR);
     std::fs::create_dir_all(dir)?;
@@ -127,8 +176,12 @@ pub fn install(exe: &Path, user_data: &Path, server: &str, server_key: Option<&s
             Err(e) => return Err(e).with_context(|| from.display().to_string()),
         }
     }
-    let settings =
-        Settings { server: server.to_string(), server_key: server_key.map(str::to_string), ..Default::default() };
+    let settings = Settings {
+        server: server.to_string(),
+        server_key: server_key.map(str::to_string),
+        app: Some(app.to_path_buf()),
+        ..Default::default()
+    };
     install_job(exe, &settings)
 }
 
@@ -159,6 +212,7 @@ pub(crate) fn remove(keep_data: bool) -> Result<()> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).context("removing the job"),
         _ => {}
     }
+    remove_program_copy()?;
     if keep_data {
         info!("sign-in screen agent removed");
         return Ok(());
@@ -219,12 +273,18 @@ pub(crate) fn password_hash() -> Result<String> {
         .context("no password in service.env")
 }
 
+/// The sign-in screen's agent keeps this file during a session: no update meanwhile.
+pub(crate) fn busy_file() -> PathBuf {
+    Path::new(SYSTEM_DIR).join("busy")
+}
+
 fn start_agent(exe: &Path, settings: &Settings, hash: &str) -> Result<Child> {
     let mut command = Command::new(exe);
     command.args(["agent", "--signin-screen", "--server", &settings.server]);
     if let Some(key) = &settings.server_key {
         command.args(["--server-key", key]);
     }
+    command.arg("--busy-file").arg(busy_file());
     command.env("NUVIRA_PASSWORD_HASH", hash).env("NUVIRA_DATA_DIR", SYSTEM_DIR);
     // Read at every start: the profile may have changed since the job began.
     if let Some(keyboard) = crate::policy::read().keyboard {
