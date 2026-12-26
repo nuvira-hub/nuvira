@@ -30,6 +30,8 @@ pub fn cases() -> Vec<Case> {
         Case::new("xvfb/clipboard/both-ways", clipboard).group(Group::Xvfb),
         Case::new("xvfb/clipboard/alternating-kinds", clipboard_kinds).group(Group::Xvfb),
         Case::new("xvfb/input/mouse-moves-the-x-pointer", mouse).group(Group::Xvfb),
+        Case::new("xvfb/input/typing-ends-with-the-session", typing_ends).group(Group::Xvfb),
+        Case::new("xvfb/input/huge-wheel-does-not-hold-the-mouse", huge_wheel).group(Group::Xvfb),
         // The same file cases with the machine's real capture (Windows, macOS):
         // `scripts/run-real-desktop.*`, only where the screen may be used.
         Case::new("real-desktop/files/upload-download-exact", files_exact)
@@ -664,6 +666,100 @@ fn mouse(ctx: &mut Ctx) -> Result<()> {
                 format!("pointer at {at:?}")
             })?;
         }
+        s.close().await;
+        anyhow::Ok(())
+    })
+}
+
+/// Keys typed on the X display, counted by an `xev` that watches its root window
+/// (no window has the focus there: the keys go to the root).
+struct Typed {
+    xev: std::process::Child,
+    log: PathBuf,
+}
+
+impl Typed {
+    fn watch(display: &str, log: PathBuf) -> Result<Self> {
+        let out = std::fs::File::create(&log)?;
+        // Line by line, not when its buffer is full.
+        let xev = Command::new("stdbuf")
+            .args(["-oL", "xev", "-root", "-event", "keyboard"])
+            .env("DISPLAY", display)
+            .stdout(out)
+            .spawn()
+            .context("xev (apt install x11-utils)")?;
+        std::thread::sleep(Duration::from_millis(500));
+        Ok(Self { xev, log })
+    }
+
+    fn count(&self) -> usize {
+        std::fs::read_to_string(&self.log).unwrap_or_default().matches("KeyPress event").count()
+    }
+}
+
+impl Drop for Typed {
+    fn drop(&mut self) {
+        let _ = self.xev.kill();
+        let _ = self.xev.wait();
+    }
+}
+
+/// A long text still being typed when the viewer leaves: the typing ends with the
+/// session, what waited is thrown away (it went on for as long as it took).
+fn typing_ends(ctx: &mut Ctx) -> Result<()> {
+    use nuvira_proto::v1::{InputEvent, Text, input_event::Event};
+    const SENT: usize = 100 * 10_000;
+    let display = check_xvfb()?;
+    let rig = Rig::start(ctx)?;
+    let typed = Typed::watch(&display, ctx.tmp.join("xev.log"))?;
+    rig.vrt.block_on(async {
+        let mut s = rig.session().await?;
+        let text = InputEvent { event: Some(Event::Text(Text { text: "abcde fghi".repeat(1000) })) };
+        // An agent that does not read any more makes this wait: enough is on its way.
+        let send = async {
+            for _ in 0..SENT / 10_000 {
+                s.input().send(&text).await?;
+            }
+            anyhow::Ok(())
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(5), send).await;
+        let t = Instant::now();
+        while typed.count() < 100 && t.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        ensure(typed.count() >= 100, || format!("only {} keys typed", typed.count()))?;
+        s.close().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let after = typed.count();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let later = typed.count();
+        ctx.note(format!("{SENT} characters sent, {after} typed 1 s after the end, {later} 3 s later"));
+        ensure(after < SENT, || "all was typed before the end: nothing tried".into())?;
+        ensure(later == after, || format!("typing went on after the session: {after}, then {later}"))
+    })
+}
+
+/// One wheel event asking for millions of notches does not hold the control: on X11
+/// each notch is a click of its own.
+fn huge_wheel(ctx: &mut Ctx) -> Result<()> {
+    use nuvira_proto::v1::{InputEvent, Key, MouseWheel, input_event::Event};
+    let display = check_xvfb()?;
+    let rig = Rig::start(ctx)?;
+    let typed = Typed::watch(&display, ctx.tmp.join("xev.log"))?;
+    rig.vrt.block_on(async {
+        let mut s = rig.session().await?;
+        let wheel = MouseWheel { dx: i32::MIN, dy: i32::MAX };
+        s.input().send(&InputEvent { event: Some(Event::MouseWheel(wheel)) }).await?;
+        for down in [true, false] {
+            let key = Key { code: "KeyA".into(), down };
+            s.input().send(&InputEvent { event: Some(Event::Key(key)) }).await?;
+        }
+        let t = Instant::now();
+        while typed.count() == 0 && t.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        ctx.note(format!("the key after the wheel: {} in {} ms", typed.count(), t.elapsed().as_millis()));
+        ensure(typed.count() == 1, || "the key after the wheel did not come in 5 s".into())?;
         s.close().await;
         anyhow::Ok(())
     })

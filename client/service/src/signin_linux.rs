@@ -32,6 +32,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -455,16 +456,41 @@ pub(crate) fn stop_user_service(user: &str) -> Option<u32> {
     match as_user(uid, "systemctl", &["--user", "stop", "nuvira-agent.service"]) {
         Ok(()) => info!(user, "the user's agent stopped while the sign-in screen is shown"),
         // Asked, and perhaps done later: started again afterwards as if it had stopped.
-        Err(e) if e.is::<TimedOut>() => warn!(user, "stopping the user's agent: {e}"),
+        Err(e) if e.is::<TimedOut>() => {
+            warn!(user, "stopping the user's agent: {e}");
+            STOP_WANTED.store(true, Ordering::SeqCst);
+            let _ = std::thread::Builder::new().name("stop-user".into()).spawn(move || keep_stopping(uid));
+        }
         Err(_) => return None,
     }
     Some(uid)
+}
+
+/// The agent of a person whose systemd did not answer is still to be stopped.
+static STOP_WANTED: AtomicBool = AtomicBool::new(false);
+
+/// Ends the agent of a person whose systemd does not answer, and asks again until it
+/// has stopped the service: two agents with the same ID would take the connection with
+/// the server from each other, and the sign-in screen could not be reached.
+fn keep_stopping(uid: u32) {
+    let unit = format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/nuvira-agent.service");
+    while STOP_WANTED.load(Ordering::SeqCst) {
+        // Only its processes; started again by the systemd once that goes on.
+        if std::fs::write(Path::new(&unit).join("cgroup.kill"), "1").is_ok() {
+            info!(uid, "the agent of a person whose systemd does not answer ended");
+        }
+        match as_user(uid, "systemctl", &["--user", "stop", "nuvira-agent.service"]) {
+            Err(e) if e.is::<TimedOut>() => std::thread::sleep(Duration::from_secs(5)),
+            _ => return,
+        }
+    }
 }
 
 /// The person's own agent, stopped for the sign-in screen, started again when
 /// their session is the active one again without a new sign-in (switch user and
 /// back: the autostart entry that starts it at sign-in does not run then).
 fn start_user_service_again(uid: u32) {
+    STOP_WANTED.store(false, Ordering::SeqCst);
     match as_user(uid, "systemctl", &["--user", "start", "nuvira-agent.service"]) {
         Ok(()) => info!(uid, "back to the person's session: their agent started again"),
         Err(e) => warn!(uid, "the person's agent not started again: {e:#}"),
