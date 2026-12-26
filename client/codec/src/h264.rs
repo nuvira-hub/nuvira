@@ -241,6 +241,9 @@ fn scaling_matrix(r: &mut BitReader, count: usize, fallback: Option<&ScalingList
     Ok(ScalingLists { list4x4: l4, list8x8: [l8[0], l8[1]] })
 }
 
+/// The largest picture of any level, in macroblocks (MaxFS of level 6.2, table A-1).
+const MAX_FRAME_MBS: u32 = 139_264;
+
 /// Sequence parameter set (7.3.2.1.1), the fields a VA-API decoder needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Sps {
@@ -331,12 +334,19 @@ impl Sps {
         sps.gaps_allowed = r.flag()?;
         sps.width_mbs = ue_max(&mut r, 1023, "pic_width_in_mbs_minus1")? + 1;
         sps.height_mbs = ue_max(&mut r, 1023, "pic_height_in_map_units_minus1")? + 1;
+        ensure!(
+            sps.width_mbs * sps.height_mbs <= MAX_FRAME_MBS,
+            "picture too large ({}x{} macroblocks)",
+            sps.width_mbs,
+            sps.height_mbs
+        );
         ensure!(r.flag()?, "interlaced pictures are not decoded (frame_mbs_only_flag 0)");
         sps.direct_8x8_inference = r.flag()?;
         if r.flag()? {
-            // 4:2:0: crop units of two pixels.
+            // 4:2:0: crop units of two pixels. Each within the largest picture (1024
+            // macroblocks), so that the sums below cannot wrap around.
             for side in &mut sps.crop {
-                *side = r.ue()? * 2;
+                *side = ue_max(&mut r, 1024 * 8 - 1, "frame_crop_offset")? * 2;
             }
             let [left, right, top, bottom] = sps.crop;
             ensure!(
@@ -1161,6 +1171,33 @@ mod tests {
         assert_eq!(intra[1], 13); // zig-zag 1 = raster 1
         assert_eq!(intra[4], 13); // zig-zag 2 = raster 4
         assert_eq!(intra[2], 20); // zig-zag 5 = raster 2
+    }
+
+    #[test]
+    fn hostile_crop_and_size_refused() {
+        // `size` in macroblocks, `crop`: left, right, top, bottom in units of two pixels.
+        let parse = |size: (u32, u32), crop: [u32; 4]| {
+            let mut b = Bits::default();
+            b.u(8, 0x67).u(8, 66).u(8, 0xc0).u(8, 30).ue(0).ue(0).ue(2).ue(4).u(1, 0);
+            b.ue(size.0 - 1).ue(size.1 - 1).u(1, 1).u(1, 1).u(1, 1);
+            for side in crop {
+                b.ue(side);
+            }
+            Sps::parse(&b.u(1, 0).nal())
+        };
+        assert_eq!(parse((20, 15), [1, 2, 3, 4]).unwrap().visible(), (314, 226));
+        // Twice this wraps to 0, or the sum of the two sides does.
+        for big in [1 << 31, 1 << 30, u32::MAX / 2, 8192] {
+            for crop in [[big, 0, 0, 0], [big, big, 0, 0], [0, 0, big, 0], [0, 0, big, big]] {
+                assert!(parse((20, 15), crop).is_err(), "{crop:?}");
+            }
+        }
+        // The whole picture cut away.
+        assert!(parse((20, 15), [80, 80, 0, 0]).is_err());
+        assert!(parse((20, 15), [0, 0, 60, 60]).is_err());
+        // 8K is fine, the largest the fields can say is not.
+        assert_eq!(parse((480, 270), [0; 4]).unwrap().visible(), (7680, 4320));
+        assert!(parse((1024, 1024), [0; 4]).is_err());
     }
 
     #[test]
