@@ -508,7 +508,7 @@ class VideoDecoder(private val onBroken: () -> Unit) {
     @Volatile private var surfaceChanged = false
     /** The page is away (another app in front): frames are dropped, none decoded. */
     @Volatile private var hidden = false
-    /** Back from [hidden]: the next picture must be a keyframe. */
+    /** Back from [hidden], or frames thrown away: the next picture must be a keyframe. */
     @Volatile private var resync = false
     @Volatile private var width = 1920
     @Volatile private var height = 1080
@@ -519,6 +519,9 @@ class VideoDecoder(private val onBroken: () -> Unit) {
     private var waitKeyframe = true
     /** When a keyframe was last asked for: the computer takes one request a second. */
     @Volatile private var askedAt = 0L
+    /** Errors since a picture was last shown, and until when no decoder is made after them. */
+    private var failures = 0
+    private var retryAt = 0L
     @Volatile var shown = 0
         private set
     @Volatile var name = ""
@@ -578,6 +581,8 @@ class VideoDecoder(private val onBroken: () -> Unit) {
         // Far behind (the surface was away): start again from a keyframe.
         if (!queue.offer(Frame(data, sps, pps, keyframe))) {
             queue.clear()
+            // The frames after refer to those thrown away.
+            resync = true
             ask()
         }
     }
@@ -589,6 +594,9 @@ class VideoDecoder(private val onBroken: () -> Unit) {
             try {
                 if (surfaceChanged) {
                     surfaceChanged = false
+                    // Another surface may do where the last one failed.
+                    failures = 0
+                    retryAt = 0
                     release()
                 }
                 if (resync) {
@@ -600,7 +608,9 @@ class VideoDecoder(private val onBroken: () -> Unit) {
             } catch (e: Exception) {
                 Log.w(TAG, "decoder: $e")
                 release()
-                ask()
+                val pause = decoderPause(++failures)
+                retryAt = SystemClock.elapsedRealtime() + pause
+                if (pause == 0L) ask()
             }
         }
         release()
@@ -615,6 +625,7 @@ class VideoDecoder(private val onBroken: () -> Unit) {
             }
         }
         if (codec == null) {
+            if (SystemClock.elapsedRealtime() < retryAt) return
             if (!frame.keyframe) return askAgain()
             val (sps, pps) = sets ?: return
             val target = surface ?: return
@@ -644,6 +655,7 @@ class VideoDecoder(private val onBroken: () -> Unit) {
             if (index < 0) return
             c.releaseOutputBuffer(index, true)
             shown++
+            failures = 0
         }
     }
 
@@ -657,8 +669,14 @@ class VideoDecoder(private val onBroken: () -> Unit) {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         }
         val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        c.configure(format, target, null, 0)
-        c.start()
+        try {
+            c.configure(format, target, null, 0)
+            c.start()
+        } catch (e: Exception) {
+            // Not ours yet for [release]: the phone has only a few decoders.
+            c.release()
+            throw e
+        }
         name = c.name
         Log.i(TAG, "decoder ${c.name} ${width}x$height")
         return c
@@ -677,6 +695,10 @@ class VideoDecoder(private val onBroken: () -> Unit) {
 }
 
 private const val KEYFRAME_ASK_AGAIN_MS = 1500L
+
+/** How long to wait before another decoder after `failures` errors in a row: the first two at once. */
+internal fun decoderPause(failures: Int): Long =
+    if (failures < 3) 0 else minOf(1000L shl minOf(failures - 3, 4), 10_000L)
 
 /**
  * The computer's sound: 48 kHz stereo 16-bit samples, as they come, into an
