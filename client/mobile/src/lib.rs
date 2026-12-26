@@ -51,6 +51,12 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 
 /// The log file is cut back to nothing past this size, at the next start.
 const LOG_LIMIT: u64 = 1 << 20;
+/// First line of every log. Those up to 0.99.22 have none and held the text sent to the
+/// computer's clipboard: they are emptied at the first start.
+const LOG_HEADER: &str = "# NuviraHub mobile log 2\n";
+/// The logs of the iOS app and of its broadcast extension (Android: the first only):
+/// whichever starts first clears the old ones of both.
+const LOG_FILES: [&str; 2] = ["app.log", "broadcast.log"];
 
 unsafe fn text(ptr: *const c_char) -> String {
     if ptr.is_null() {
@@ -86,11 +92,45 @@ pub unsafe extern "C" fn nuvira_mobile_init(data_dir: *const c_char, log_file: *
     0
 }
 
-fn start_log(path: &Path) {
-    if std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_LIMIT) {
-        let _ = std::fs::remove_file(path);
+/// Whether the log at `path` was written by a version before [`LOG_HEADER`].
+fn old_log(path: &Path) -> bool {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(path).is_ok_and(|f| {
+        f.take(LOG_HEADER.len() as u64).read_to_end(&mut start).is_err() || start != LOG_HEADER.as_bytes()
+    })
+}
+
+/// Removes the log at `path`, or empties it when it cannot be removed.
+fn drop_log(path: &Path) {
+    if std::fs::remove_file(path).is_err() {
+        let _ = std::fs::OpenOptions::new().write(true).truncate(true).open(path);
     }
-    let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) else { return };
+}
+
+/// The log at `path` opened for writing, without what older versions left in it and
+/// in the ones next to it.
+fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::io::Write;
+    let mut logs: Vec<_> = LOG_FILES.iter().map(|name| path.with_file_name(name)).collect();
+    logs.push(path.to_path_buf());
+    for log in logs {
+        if old_log(&log) {
+            drop_log(&log);
+        }
+    }
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_LIMIT) {
+        drop_log(path);
+    }
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    if file.metadata()?.len() == 0 {
+        file.write_all(LOG_HEADER.as_bytes())?;
+    }
+    Ok(file)
+}
+
+fn start_log(path: &Path) {
+    let Ok(file) = open_log(path) else { return };
     let filter = tracing_subscriber::EnvFilter::try_from_env("NUVIRA_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt()
@@ -505,6 +545,26 @@ pub unsafe extern "C" fn nuvira_view_stop(view: *mut NuviraView) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn logs_of_older_versions_are_emptied_once() {
+        let dir = std::env::temp_dir().join(format!("nuvira-mobile-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (app, broadcast) = (dir.join("app.log"), dir.join("broadcast.log"));
+        std::fs::write(&app, "INFO menu command=Clipboard { text: \"hunter2\", paste: true }\n").unwrap();
+        std::fs::write(&broadcast, "INFO old\n").unwrap();
+        drop(open_log(&app).unwrap());
+        assert_eq!(std::fs::read_to_string(&app).unwrap(), LOG_HEADER);
+        assert!(!broadcast.exists());
+        // From now on kept from one start to the next, also by the other process.
+        std::fs::write(&app, format!("{LOG_HEADER}a line\n")).unwrap();
+        drop(open_log(&broadcast).unwrap());
+        drop(open_log(&app).unwrap());
+        assert_eq!(std::fs::read_to_string(&app).unwrap(), format!("{LOG_HEADER}a line\n"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Every C function is declared for Swift in the header, and only those.
     #[test]
     fn the_header_declares_every_function() {

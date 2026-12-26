@@ -173,7 +173,8 @@ pub struct Entry {
 }
 
 /// What the session menu asks for, as JSON from the app (`nuvira_view_command`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// Its `Debug` is what the log shows: never the clipboard's text nor the paths.
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
     /// Text to the computer's clipboard; `paste`: pasted there too.
@@ -202,6 +203,26 @@ pub enum Command {
         #[serde(default)]
         limit_s: u32,
     },
+}
+
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Command::Clipboard { text, paste } => {
+                write!(f, "clipboard, {} characters, paste {paste}", text.chars().count())
+            }
+            Command::Quality { quality } => write!(f, "quality, {} characters", quality.len()),
+            Command::Resolution { width, height } => write!(f, "resolution {width}x{height}"),
+            Command::Privacy { on } => write!(f, "privacy {on}"),
+            Command::Audio { on } => write!(f, "audio {on}"),
+            Command::RestartCheck => f.write_str("restart_check"),
+            Command::Restart => f.write_str("restart"),
+            Command::List { id, .. } => write!(f, "list {id}"),
+            Command::Download { id, .. } => write!(f, "download {id}"),
+            Command::Upload { id, .. } => write!(f, "upload {id}"),
+            Command::Away { on, limit_s } => write!(f, "away {on}, limit {limit_s} s"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -301,14 +322,15 @@ impl View {
         (Arc::new(view), Channels { input: input_rx, control: control_rx, commands: commands_rx })
     }
 
-    /// A command of the session menu (JSON, [`Command`]); unknown ones are logged.
+    /// A command of the session menu (JSON, [`Command`]); unknown ones are logged,
+    /// without what they hold (it may be the clipboard's text; serde's error quotes it).
     pub fn command(&self, json: &str) {
         match serde_json::from_str::<Command>(json) {
             Ok(Command::Away { on, limit_s }) => self.set_away(on, limit_s),
             Ok(command) => {
                 let _ = self.commands.send(command);
             }
-            Err(e) => warn!("command not understood ({e}): {json}"),
+            Err(e) => warn!("command not understood: {:?} error, {} bytes", e.classify(), json.len()),
         }
     }
 
@@ -1185,6 +1207,21 @@ mod tests {
         assert_eq!(json, r#"{"type":"pending","timeout_s":30}"#);
         let json = serde_json::to_string(&ViewEvent::Ended { reason: "@x".into() }).unwrap();
         assert_eq!(json, r#"{"type":"ended","reason":"@x"}"#);
+    }
+
+    #[test]
+    fn the_log_never_shows_what_a_command_holds() {
+        let command = |json: &str| format!("{:?}", serde_json::from_str::<Command>(json).unwrap());
+        let shown = command(r#"{"cmd":"clipboard","text":"hunter2 è","paste":true}"#);
+        assert_eq!(shown, "clipboard, 9 characters, paste true");
+        for json in [
+            r#"{"cmd":"quality","quality":"hunter2"}"#,
+            r#"{"cmd":"list","id":1,"path":"hunter2"}"#,
+            r#"{"cmd":"download","id":1,"path":"hunter2","to":"hunter2"}"#,
+            r#"{"cmd":"upload","id":1,"path":"hunter2","name":"hunter2"}"#,
+        ] {
+            assert!(!command(json).contains("hunter2"), "{json}");
+        }
     }
 
     #[test]

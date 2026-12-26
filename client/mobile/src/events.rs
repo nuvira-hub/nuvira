@@ -61,8 +61,8 @@ impl Sink {
 
     /// Hands `event` (an [`Event`] of the share, a [`crate::view::ViewEvent`] of the
     /// viewer) to the callback as JSON.
-    pub fn send<E: Serialize + std::fmt::Debug>(&self, event: E) {
-        tracing::debug!(?event, "event");
+    /// Never logged: it may be typed text, the clipboard or the chat.
+    pub fn send<E: Serialize>(&self, event: E) {
         let Some(callback) = self.callback else { return };
         let Ok(json) = serde_json::to_string(&event) else { return };
         // JSON never holds a NUL byte (escaped as \u0000).
