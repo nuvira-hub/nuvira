@@ -251,6 +251,8 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
     private var wheelY = 0f
     private var dragFinger: Pair<Float, Float>? = null
     private var dragPointer = 0f to 0f
+    /** The modifiers pressed for the drag: the bar may change [ScreenControls.held] meanwhile. */
+    private var dragModifiers = emptyList<String>()
 
     /** The hold fired: right click if the finger lifts without moving, a drag if it moves. */
     private val longPress = Runnable {
@@ -323,7 +325,8 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
             pointerY = fy
         }
         session.move(pointerX, pointerY)
-        controls.held.forEach { session.key(it, true) }
+        dragModifiers = controls.held.toList()
+        dragModifiers.forEach { session.key(it, true) }
         session.button(1, true)
     }
 
@@ -435,7 +438,8 @@ class RemoteScreenView(context: Context, private val session: ViewerSession, pri
 
     private fun endDrag() {
         session.button(1, false)
-        controls.held.reversed().forEach { session.key(it, false) }
+        dragModifiers.reversed().forEach { session.key(it, false) }
+        dragModifiers = emptyList()
         controls.held.clear()
         dragFinger = null
     }
