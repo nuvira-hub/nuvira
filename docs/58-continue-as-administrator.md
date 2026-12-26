@@ -42,6 +42,15 @@ again at the request, also for the person's own switches and the privacy mode.
 Not in a session on the local network without the server: the temporary program
 would need a firewall rule of its own.
 
+### The rule that forbids it
+
+With a Pro server the administrator can forbid it (`Policy.no_elevate`, 25), like the
+other limits of [32-session-permissions.md](32-session-permissions.md): for the whole
+server, an account, a shared book, the sessions without an account. The agent then makes
+no offer, and refuses a request if the rule arrived during the session
+(`@agent.elevate_rules`). A session already running as administrator is not ended by it.
+The open server has no rules, so nothing forbids it there but the person's answer.
+
 ### Protocol
 
 Additive. `Hello.can_elevate` (43) and `Hello.elevated` (44) from the agent;

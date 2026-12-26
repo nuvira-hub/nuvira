@@ -79,6 +79,8 @@ pub(crate) fn set_console_access(ctx: &SessionContext, access: Option<nuvira_pro
             }
         }
     }
+    // In force before it is written, as the rules (policy.rs).
+    *ctx.console_access.lock().expect("console access") = access.clone();
     if let Some(server) = ctx.lan_id.lock().expect("lan id").as_ref().map(|l| l.server.clone()) {
         let path = ctx.access_dir.join(console_access_file(&server));
         let kept = match &access {
@@ -92,7 +94,6 @@ pub(crate) fn set_console_access(ctx: &SessionContext, access: Option<nuvira_pro
             warn!("the console's list of who may connect not kept: {e}");
         }
     }
-    *ctx.console_access.lock().expect("console access") = access;
 }
 
 /// Whether the console's list (A1) lets the viewer of a direct connection in:
