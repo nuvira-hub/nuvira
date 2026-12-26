@@ -234,7 +234,8 @@ func (r *Relay) HandleControl(p []byte, from net.Addr) []byte {
 		if s.ready() {
 			r.links[s.peers[0].String()] = &link{to: s.peers[1], session: s}
 			r.links[s.peers[1].String()] = &link{to: s.peers[0], session: s}
-			r.log.Info("relay active", "viewer", s.peers[0], "agent", s.peers[1])
+			r.log.Info("relay active")
+			r.log.Debug("relay active between", "viewer", s.peers[0], "agent", s.peers[1])
 		}
 	}
 	s.locals[i] = locals

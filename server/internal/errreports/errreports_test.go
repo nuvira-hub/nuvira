@@ -163,3 +163,63 @@ func TestRetention(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+func TestMaxMB(t *testing.T) {
+	for v, want := range map[string]int{"": DefaultMaxMB, " 5 ": 5, "100000": 100000} {
+		if got, err := MaxMBFromEnv(v); err != nil || got != want {
+			t.Errorf("%q: %d %v", v, got, err)
+		}
+	}
+	for _, v := range []string{"0", "-1", "x", "100001"} {
+		if _, err := MaxMBFromEnv(v); err == nil {
+			t.Errorf("%q accepted", v)
+		}
+	}
+}
+
+// All the reports together stay below the most kept, whoever sends them; the
+// oldest go, a new one is always kept.
+func TestTotalSize(t *testing.T) {
+	s := open(t, 90)
+	s.SetMaxMB(1)
+	now := time.Unix(1796379400, 0)
+	stored := func() (n, bytes int64) {
+		t.Helper()
+		if err := s.db.QueryRow(`SELECT COUNT(*), SUM(length(CAST(text AS BLOB))) FROM error_reports`).Scan(&n, &bytes); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	for i := range 60 { // 3.75 MB from as many devices
+		r := report(fmt.Sprintf("r%d", i))
+		r.Text = strings.Repeat("x", MaxText)
+		if added, err := s.Add(fmt.Sprintf("%09d", 100000000+i), r, now.Add(time.Duration(i)*time.Second)); err != nil || !added {
+			t.Fatal(i, added, err)
+		}
+		if _, bytes := stored(); bytes > 1<<20 {
+			t.Fatalf("%d bytes kept after report %d", bytes, i+1)
+		}
+	}
+	n, _ := stored()
+	if n < 13 || n > 16 {
+		t.Fatalf("%d reports kept", n)
+	}
+	list, err := s.List("", 0)
+	if err != nil || list[0].ID != "r59" || list[len(list)-1].ID != fmt.Sprintf("r%d", 60-n) {
+		t.Fatalf("kept %v ... %v %v", list[0], list[len(list)-1], err)
+	}
+	// Reports deleted by others (Pro's console) make room.
+	if _, err := s.db.Exec(`DELETE FROM error_reports WHERE report_id <> 'r59'`); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 10 {
+		r := report(fmt.Sprintf("s%d", i))
+		r.Text = strings.Repeat("x", MaxText)
+		if _, err := s.Add("222222222", r, now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, _ := stored(); n != 11 {
+		t.Fatalf("%d reports kept, want 11: removed although there was room", n)
+	}
+}

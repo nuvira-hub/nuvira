@@ -132,6 +132,7 @@ type Server struct {
 	newDeviceLimit *limiter
 	presenceLimit  *limiter        // device IDs asked by GetPresence
 	aliasLimit     *limiter        // SetAlias
+	reportLimit    *limiter        // error reports
 	limitMode      limits.Mode     // for the messages of each connection (messageRate)
 	connections    *limits.Counter // open connections per address
 
@@ -164,6 +165,7 @@ func (s *Server) SetLimitMode(mode limits.Mode) {
 	s.newDeviceLimit = newLimiterMode(newDeviceLimit, mode)
 	s.presenceLimit = newLimiterMode(presenceLimit, mode)
 	s.aliasLimit = newLimiterMode(aliasLimit, mode)
+	s.reportLimit = newLimiterMode(reportLimit, mode)
 	s.limitMode = mode
 	s.connections = nil
 	if mode != limits.Off {
@@ -250,7 +252,7 @@ func (s *Server) handle(ctx context.Context, conn *quic.Conn) error {
 	defer s.setOffline(c)
 	// Files sent to the server, each on a stream of its own.
 	go s.streams(ctx, c)
-	s.log.Info("device connected", "id", c.device.ID, "name", c.device.Name, "from", conn.RemoteAddr())
+	s.log.Info("device connected", "id", c.device.ID, "from", conn.RemoteAddr())
 
 	if ip, ok := c.addr(); ok && s.limitMode.Applies(ip) {
 		c.pacer = &pacer{rate: messageRate, tokens: messageRate.burst, last: time.Now()}
@@ -469,25 +471,32 @@ func (s *Server) consoleAccess(deviceID string) *pb.ConsoleAccess {
 }
 
 // errorReport keeps a device's crash report and answers, also when it was kept
-// already (the client sends it again until it hears) or dropped (too many
-// today: sending it again would not help).
+// already (the client sends it again until it hears) or dropped (too many today
+// from the device or its address: sending it again would not help).
 func (s *Server) errorReport(c *client, r *pb.ErrorReport) {
 	if !s.reports.Enabled() {
 		return
 	}
-	added, err := s.reports.Add(c.device.ID, r, time.Now())
+	var added bool
+	var err error
+	// A budget per address too: devices are easily made, addresses are not.
+	if ip, ok := c.addr(); ok && !s.reportLimit.allow(ip, time.Now()) {
+		err = errreports.ErrLimit
+	} else {
+		added, err = s.reports.Add(c.device.ID, r, time.Now())
+	}
 	switch {
 	case errors.Is(err, errreports.ErrInvalid):
 		s.log.Debug("invalid error report", "id", c.device.ID)
 		return
 	case errors.Is(err, errreports.ErrLimit):
-		s.log.Warn("error report dropped: too many from this device today", "id", c.device.ID)
+		s.log.Debug("error report dropped: too many from this device or address today", "id", c.device.ID)
 	case err != nil:
 		// Not kept: no answer, the client tries again later.
 		s.log.Warn("error report not kept", "id", c.device.ID, "err", err)
 		return
 	case added:
-		s.log.Info("error report kept", "id", c.device.ID, "component", r.GetComponent(), "version", r.GetVersion(),
+		s.log.Info("error report kept", "id", c.device.ID, "component", limit(r.GetComponent(), 32), "version", limit(r.GetVersion(), 32),
 			"report", r.GetId())
 	}
 	_ = c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_ErrorReportStored{
@@ -768,7 +777,10 @@ func (s *Server) connect(viewer *client, typed, accountToken string) {
 			AgentID: agent.device.ID, AgentName: agent.device.Name, Reason: "@server.agent_too_old", ViewerToken: accountToken})
 		return
 	}
-	s.log.Info("connection request", "session", p.id, "from", viewer.device.ID, "to", target, "limited", limits != nil)
+	// Who connects to whom is not in the log unless asked for (NUVIRA_LOG=debug):
+	// a server that has to keep it has the session log (NuviraHub Pro).
+	s.log.Info("connection request", "session", p.id, "limited", limits != nil)
+	s.log.Debug("connection request between", "session", p.id, "from", viewer.device.ID, "to", target)
 	incoming := &pb.Incoming{
 		SessionId:       p.id,
 		ViewerId:        viewer.device.ID,
@@ -817,7 +829,7 @@ func (s *Server) pendingOf(old, to *client) []*pending {
 // answer them until pendingTimeout.
 func (s *Server) resendPending(c *client, moved []*pending) {
 	for _, p := range moved {
-		s.log.Info("connection request sent again: the agent's connection was replaced", "session", p.id, "to", c.device.ID)
+		s.log.Info("connection request sent again: the agent's connection was replaced", "session", p.id)
 		if err := c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_Incoming{Incoming: p.incoming}}); err != nil {
 			s.dropSession(p.id)
 			_ = p.viewer.send(errorMsg("@server.unreachable", p.id))
@@ -920,6 +932,7 @@ func (s *Server) blocksLoop(ctx context.Context) {
 			s.newDeviceLimit.prune(now)
 			s.presenceLimit.prune(now)
 			s.aliasLimit.prune(now)
+			s.reportLimit.prune(now)
 		}
 	}
 }

@@ -35,11 +35,19 @@ type routed struct {
 // event passes a step of a session to the modules that want it (session log).
 func (s *Server) event(ev ext.SessionEvent) {
 	ev.Time = time.Now()
+	for _, o := range s.observers() {
+		o.SessionEvent(ev)
+	}
+}
+
+func (s *Server) observers() []ext.SessionObserver {
+	var list []ext.SessionObserver
 	for _, m := range s.modules {
 		if o, ok := m.(ext.SessionObserver); ok {
-			o.SessionEvent(ev)
+			list = append(list, o)
 		}
 	}
+	return list
 }
 
 // report takes the end-of-session report of an agent, only for a session the
@@ -56,13 +64,16 @@ func (s *Server) report(agent *client, r *pb.SessionReport) {
 	r.ViewerId, r.ViewerName = limit(r.ViewerId, 64), limit(r.ViewerName, 200)
 	// A session on the local network, held while the server could not be reached
 	// by the viewer: the server never routed it, the modules learn of it now.
+	// A server without a session log has no use for it: not kept, not logged.
 	if r.GetLocal() {
+		if len(s.observers()) == 0 {
+			return
+		}
 		if r.GetSessionId() == "" || r.GetStarted() <= 0 {
 			s.log.Debug("local session report without id or start", "from", agent.device.ID)
 			return
 		}
-		s.log.Info("session on the local network without the server", "session", r.SessionId, "from", agent.device.ID,
-			"viewer", r.ViewerId, "duration_s", r.DurationS, "access", r.Access)
+		s.log.Info("session on the local network without the server", "session", r.SessionId)
 		s.event(ext.SessionEvent{
 			ID: r.SessionId, Kind: ext.SessionEnded, AgentID: agent.device.ID, AgentName: agent.device.Name,
 			ViewerID: r.ViewerId, ViewerName: r.ViewerName, Report: r, Local: true,
@@ -82,7 +93,7 @@ func (s *Server) report(agent *client, r *pb.SessionReport) {
 			s.log.Debug("session report not expected", "session", r.GetSessionId(), "from", agent.device.ID)
 			return
 		}
-		s.log.Info("session report of a session not routed since the start", "session", r.SessionId, "from", agent.device.ID)
+		s.log.Debug("session report of a session not routed since the start", "session", r.SessionId, "from", agent.device.ID)
 		s.event(ext.SessionEvent{ID: r.SessionId, Kind: ext.SessionEnded, AgentID: agent.device.ID, Report: r, Unrouted: true})
 		return
 	}
@@ -92,9 +103,9 @@ func (s *Server) report(agent *client, r *pb.SessionReport) {
 	if s.relay != nil {
 		s.relay.Forget(rt.relayToken)
 	}
-	s.log.Info("session ended", "session", r.SessionId, "duration_s", r.DurationS, "direct", r.Direct,
-		"access", r.Access, "files_in", r.FilesIn, "files_out", r.FilesOut, "error", r.Error,
-		"after_estimate", rt.estimated)
+	s.log.Info("session ended", "session", r.SessionId, "direct", r.Direct, "after_estimate", rt.estimated)
+	s.log.Debug("session details", "session", r.SessionId, "duration_s", r.DurationS, "access", r.Access,
+		"files_in", r.FilesIn, "files_out", r.FilesOut, "error", r.Error)
 	s.event(ext.SessionEvent{ID: r.SessionId, Kind: ext.SessionEnded, AgentID: agent.device.ID, Report: r})
 }
 

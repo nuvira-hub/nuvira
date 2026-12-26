@@ -42,6 +42,9 @@ var (
 	// computer, or a whole office at once): each writes to the database, and
 	// its answer tells whether the name is taken.
 	aliasLimit = rate{perMinute: 10, burst: 100}
+	// Error reports: 200 a day. A device has its own limit
+	// (errreports.MaxPerDay); this one holds whoever makes many devices.
+	reportLimit = rate{perMinute: 200.0 / (24 * 60), burst: 200, v6bits: 48}
 )
 
 // messageRate is how fast the messages of one connection are read, all kinds

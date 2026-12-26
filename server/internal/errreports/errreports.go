@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -38,6 +39,13 @@ const (
 	// MaxText is the longest text kept (the client sends at most 48 KB).
 	MaxText = 64 << 10
 )
+
+// DefaultMaxMB is how much all the reports together may take without
+// NUVIRA_ERROR_REPORTS_MAX_MB: thousands of reports, and never a full disk.
+const DefaultMaxMB = 100
+
+// MaxMBEnvVar sets how many MB (2^20 bytes) of reports are kept.
+const MaxMBEnvVar = "NUVIRA_ERROR_REPORTS_MAX_MB"
 
 // ErrLimit: the device sent too many reports today; the report is dropped.
 var ErrLimit = errors.New("too many error reports from this device today")
@@ -80,18 +88,31 @@ type Report struct {
 type Store struct {
 	db   *sql.DB
 	days int
+	// Most bytes kept, all reports together.
+	maxBytes int64
+
+	mu sync.Mutex
+	// Bytes kept, at most (others delete reports from the same table): -1 not
+	// measured yet. Measured again before anything is removed for it.
+	total int64
 }
+
+// rowSize is about what a report takes in the database.
+const rowSize = `octet_length(text) + octet_length(message) + octet_length(location) + 300`
 
 // Open creates the table if needed. days: how long reports are kept (0: none).
 func Open(db *sql.DB, days int) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("error reports: %w", err)
 	}
-	return &Store{db: db, days: days}, nil
+	return &Store{db: db, days: days, maxBytes: DefaultMaxMB << 20, total: -1}, nil
 }
 
 // Days is how long reports are kept (0: none).
 func (s *Store) Days() int { return s.days }
+
+// SetMaxMB sets the most all the reports together may take, before use.
+func (s *Store) SetMaxMB(mb int) { s.maxBytes = int64(mb) << 20 }
 
 // Enabled says whether reports are kept (and the feature announced).
 func (s *Store) Enabled() bool { return s != nil && s.days > 0 }
@@ -106,6 +127,20 @@ func DaysFromEnv(value string) (int, error) {
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 0 || n > 3650 {
 		return 0, fmt.Errorf("%s %q: a number of days from 0 (none kept) to 3650", EnvVar, value)
+	}
+	return n, nil
+}
+
+// MaxMBFromEnv reads NUVIRA_ERROR_REPORTS_MAX_MB: "" the default, else a whole
+// number of MB from 1 to 100000.
+func MaxMBFromEnv(value string) (int, error) {
+	v := strings.TrimSpace(value)
+	if v == "" {
+		return DefaultMaxMB, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > 100000 {
+		return 0, fmt.Errorf("%s %q: a number of MB from 1 to 100000", MaxMBEnvVar, value)
 	}
 	return n, nil
 }
@@ -135,6 +170,7 @@ func validID(id string) bool {
 
 // Add keeps a device's report; added is false when it was already there (sent
 // again: the client did not get the answer). ErrLimit past MaxPerDay a day.
+// Past the most kept in all, the oldest of every device go.
 func (s *Store) Add(deviceID string, r *pb.ErrorReport, now time.Time) (added bool, err error) {
 	if !s.Enabled() {
 		return false, nil
@@ -142,6 +178,8 @@ func (s *Store) Add(deviceID string, r *pb.ErrorReport, now time.Time) (added bo
 	if r == nil || !validID(r.GetId()) {
 		return false, ErrInvalid
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var exists int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM error_reports WHERE device_id = ? AND report_id = ?`,
 		deviceID, r.GetId()).Scan(&exists); err != nil {
@@ -175,7 +213,57 @@ func (s *Store) Add(deviceID string, r *pb.ErrorReport, now time.Time) (added bo
 		deviceID, deviceID, MaxPerDevice); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	if s.total >= 0 {
+		s.total += int64(min(len(r.GetText()), MaxText) + min(len(r.GetMessage()), 2000) + min(len(r.GetLocation()), 500) + 300)
+	}
+	if err := s.makeRoom(tx); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		s.total = -1
+		return false, err
+	}
+	return true, nil
+}
+
+// makeRoom removes the oldest reports when all together take more than
+// maxBytes, down to nine tenths of it: so that it is not done for every report
+// (s.mu held).
+func (s *Store) makeRoom(tx *sql.Tx) error {
+	if s.total >= 0 && s.total <= s.maxBytes {
+		return nil
+	}
+	s.total = -1 // measured again next time if anything fails
+	var total int64
+	if err := tx.QueryRow(`SELECT COALESCE(SUM(` + rowSize + `), 0) FROM error_reports`).Scan(&total); err != nil {
+		return err
+	}
+	if total > s.maxBytes {
+		// The last of the oldest to go.
+		var received, row int64
+		rows, err := tx.Query(`SELECT received, rowid, ` + rowSize + ` FROM error_reports ORDER BY received, rowid`)
+		if err != nil {
+			return err
+		}
+		for total > s.maxBytes/10*9 && rows.Next() {
+			var size int64
+			if err := rows.Scan(&received, &row, &size); err != nil {
+				rows.Close()
+				return err
+			}
+			total -= size
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM error_reports WHERE received < ? OR (received = ? AND rowid <= ?)`,
+			received, received, row); err != nil {
+			return err
+		}
+	}
+	s.total = total
+	return nil
 }
 
 // Prune removes the reports received more than the days ago; returns how many.

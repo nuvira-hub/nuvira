@@ -214,9 +214,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	reportMB, err := errreports.MaxMBFromEnv(os.Getenv(errreports.MaxMBEnvVar))
+	if err != nil {
+		return err
+	}
+	reports.SetMaxMB(reportMB)
 	srv.SetErrorReports(reports)
 	if reportDays > 0 {
-		log.Info("error reports of the devices kept", "days", reportDays)
+		log.Info("error reports of the devices kept", "days", reportDays, "max_mb", reportMB)
 	} else {
 		log.Info("error reports of the devices not kept (" + errreports.EnvVar + "=0)")
 	}
