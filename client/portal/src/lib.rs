@@ -81,6 +81,9 @@ pub struct Session {
     /// False once the system closed the session (the person stopped sharing, or
     /// the screen stream ended).
     open: Arc<AtomicBool>,
+    /// Another session would show the system's dialog again: the person allowed this
+    /// one only.
+    asks_again: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -117,6 +120,20 @@ pub fn forget() {
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Weak::new();
 }
 
+/// The screens changed at the computer: [`forget`]s the session, unless the next one
+/// would ask the person again, in the middle of the remote control (this one goes on
+/// then, with the sizes it had). True if the next one is new.
+pub fn renew() -> bool {
+    if let Some(session) = current()
+        && session.asks_again.load(Ordering::Relaxed)
+    {
+        warn!("the screens changed, but this permission is for one session only: the pointer may be off");
+        return false;
+    }
+    forget();
+    true
+}
+
 /// The open session, if there is one.
 pub fn current() -> Option<Arc<Session>> {
     CURRENT.lock().unwrap_or_else(|e| e.into_inner()).upgrade().filter(|s| s.is_open())
@@ -134,7 +151,12 @@ impl Session {
                 Err(e) => info!("KWin's remote control protocols not used ({e:#}): through the portal"),
             }
         }
-        Self::spawn("portal", move |ready, rx, open| run(token_file, ask, ready, rx, open))
+        let saved = Arc::new(AtomicBool::new(false));
+        let thread_saved = saved.clone();
+        let session =
+            Self::spawn("portal", move |ready, rx, open| run(token_file, ask, ready, rx, open, &thread_saved))?;
+        session.asks_again.store(!saved.load(Ordering::Relaxed), Ordering::Relaxed);
+        Ok(session)
     }
 
     fn spawn(
@@ -322,6 +344,7 @@ fn run(
     ready: std::sync::mpsc::Sender<Result<Vec<Screen>>>,
     mut cmds: mpsc::Receiver<Cmd>,
     open_flag: &AtomicBool,
+    saved: &AtomicBool,
 ) {
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
@@ -336,7 +359,7 @@ fn run(
         info!(wheel_scale, "KDE portal before Plasma 6.9: a wheel notch sent as {wheel_scale} steps");
     }
     rt.block_on(async {
-        let (remote, screencast, session, screens) = match open(&token_file, ask).await {
+        let Opened { remote, screencast, session, screens, permission_saved } = match open(&token_file, ask).await {
             Ok(v) => v,
             Err(e) => {
                 let _ = ready.send(Err(for_viewer(e)));
@@ -351,6 +374,7 @@ fn run(
             }
         };
         let nodes: Vec<u32> = screens.iter().map(|s| s.node_id).collect();
+        saved.store(permission_saved, Ordering::Relaxed);
         let _ = ready.send(Ok(screens));
         let mut failed = false;
         loop {
@@ -449,7 +473,14 @@ fn state(down: bool) -> KeyState {
     if down { KeyState::Pressed } else { KeyState::Released }
 }
 
-type Opened = (RemoteDesktop, Screencast, ashpd::desktop::Session<RemoteDesktop>, Vec<Screen>);
+struct Opened {
+    remote: RemoteDesktop,
+    screencast: Screencast,
+    session: ashpd::desktop::Session<RemoteDesktop>,
+    screens: Vec<Screen>,
+    /// The portal gave a token for the next sessions, and it is kept.
+    permission_saved: bool,
+}
 
 /// How long a session with the saved permission may take to start.
 const RESTORE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -658,7 +689,9 @@ async fn open_with(
     })
     .await?;
     match within(deadline, start(&remote, &screencast, &session, token_file, token)).await {
-        Ok(screens) => Ok((remote, screencast, session, screens)),
+        Ok((screens, permission_saved)) => {
+            Ok(Opened { remote, screencast, session, screens, permission_saved })
+        }
         Err(e) => {
             if deadline.is_some() {
                 let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
@@ -681,14 +714,15 @@ async fn within<T>(
     }
 }
 
-/// The requests of a session up to its start; the shared screens.
+/// The requests of a session up to its start; the shared screens, and whether the
+/// permission is saved for the next sessions.
 async fn start(
     remote: &RemoteDesktop,
     screencast: &Screencast,
     session: &ashpd::desktop::Session<RemoteDesktop>,
     token_file: &std::path::Path,
     token: Option<&str>,
-) -> Result<Vec<Screen>> {
+) -> Result<(Vec<Screen>, bool)> {
     remote
         .select_devices(
             session,
@@ -718,11 +752,14 @@ async fn start(
         .response()?;
     info!(restored = token.is_some(), "waiting for the remote desktop permission");
     let started = remote.start(session, None, StartOptions::default()).await?.response()?;
-    if let Some(token) = started.restore_token()
-        && let Err(e) = write_private(token_file, token)
-    {
-        warn!("cannot keep the remote desktop permission: {e}");
-    }
+    let permission_saved = match started.restore_token().map(|token| write_private(token_file, token)) {
+        Some(Ok(())) => true,
+        Some(Err(e)) => {
+            warn!("cannot keep the remote desktop permission: {e}");
+            false
+        }
+        None => false,
+    };
     let mut screens: Vec<Screen> = started
         .streams()
         .iter()
@@ -743,7 +780,7 @@ async fn start(
     }
     sort_screens(&mut screens);
     info!(?screens, "remote desktop session started");
-    Ok(screens)
+    Ok((screens, permission_saved))
 }
 
 /// The portal gives the streams in its own order, not the desktop's: KDE Plasma 6.8
