@@ -6,14 +6,19 @@ services:
     container_name: nuvira-server
     restart: unless-stopped
     ports:
-      - "21116:21116/udp"
-      - "21116:21116/tcp"
+      # IPv4 only: through a Docker network without IPv6 every IPv6 client would
+      # look local and have no limits. README.md, "IPv6", says how to add it.
+      - "0.0.0.0:21116:21116/udp"
+      - "0.0.0.0:21116:21116/tcp"
+      # Behind a reverse proxy that all your devices know (--server-ws), instead
+      # of the TCP line above: no TCP line, or "127.0.0.1:21116:21116/tcp".
     environment:
       NUVIRA_LOG: info
-      # Behind a reverse proxy that is not on this machine's loopback (another
-      # container, another host): its address or network, e.g. 172.30.0.0/24.
-      # See README.md, "Behind a reverse proxy".
-      # NUVIRA_TRUSTED_PROXIES: ""
+      # Behind a reverse proxy in another container or on another host: its own
+      # fixed address, never Docker's gateway. README.md, "Behind a reverse proxy".
+      # NUVIRA_TRUSTED_PROXIES: 172.30.0.2
+      # The server's address from outside, shown on its status page.
+      # NUVIRA_PUBLIC_URL: https://nuvira.example.com
     volumes:
       - nuvira-data:/data
 
