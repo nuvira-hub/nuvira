@@ -1412,6 +1412,14 @@ impl VideoEncoder for MfEncoder {
 mod tests {
     use super::*;
 
+    /// A test that needs a hardware MFT ends here on a computer without it; with
+    /// `NUVIRA_EXPECT_MF=1` (a computer that has it) that is a failure.
+    fn skip(why: &str) {
+        let expected = std::env::var("NUVIRA_EXPECT_MF").is_ok_and(|v| v == "1");
+        assert!(!expected, "NUVIRA_EXPECT_MF=1 but {why}");
+        eprintln!("{why}: skipped");
+    }
+
     /// The pictures refused, and the one taken ([`step_down`]).
     type Steps = (Vec<(u32, u32)>, Option<(u32, u32)>);
 
@@ -1524,13 +1532,13 @@ mod tests {
     #[test]
     fn falls_back_to_openh264_after_repeated_failures() {
         let Ok(device) = crate::gpu::create_device() else {
-            eprintln!("no D3D11 device: skipped");
+            skip("no D3D11 device");
             return;
         };
         let mut enc = match MfEncoder::with_device(EncoderSettings::default(), GpuDevice(device.clone())) {
             Ok(enc) => enc,
             Err(e) => {
-                eprintln!("no hardware encoder ({e:#}): skipped");
+                skip(&format!("no hardware encoder ({e:#})"));
                 return;
             }
         };
@@ -1570,7 +1578,7 @@ mod tests {
     #[test]
     fn texture_beyond_the_limit_gets_a_smaller_size() {
         let Ok(device) = crate::gpu::create_device() else {
-            eprintln!("no D3D11 device: skipped");
+            skip("no D3D11 device");
             return;
         };
         for (w, h) in [(2560u32, 1440u32), (3840, 2160)] {
@@ -1578,7 +1586,7 @@ mod tests {
             let mut enc = match opened {
                 Ok(enc) => enc,
                 Err(e) => {
-                    eprintln!("no hardware encoder ({e:#}): skipped");
+                    skip(&format!("no hardware encoder ({e:#})"));
                     return;
                 }
             };
@@ -1633,7 +1641,7 @@ mod tests {
             let mut enc = match MfEncoder::new(settings) {
                 Ok(enc) => enc,
                 Err(e) => {
-                    eprintln!("no hardware encoder ({e:#}): skipped");
+                    skip(&format!("no hardware encoder ({e:#})"));
                     return;
                 }
             };
@@ -2303,7 +2311,7 @@ mod tests {
             let mut enc = match MfEncoder::new(settings) {
                 Ok(enc) => enc,
                 Err(e) => {
-                    eprintln!("no hardware encoder ({e:#}): skipped");
+                    skip(&format!("no hardware encoder ({e:#})"));
                     return None;
                 }
             };
@@ -2349,7 +2357,7 @@ mod tests {
         let mut enc = match MfEncoder::new(EncoderSettings::default()) {
             Ok(enc) => enc,
             Err(e) => {
-                eprintln!("no hardware encoder ({e:#}): skipped");
+                skip(&format!("no hardware encoder ({e:#})"));
                 return;
             }
         };
