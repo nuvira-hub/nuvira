@@ -9,8 +9,8 @@
 //! wrong codes); an impostor viewer refused by the agent's certificate check;
 //! server restart; impaired relay; several agents and viewers at once and the
 //! shared session with its guest limit; abrupt kill of the viewer; the idle
-//! limit fed by the viewer's input; the baseline bugs (back-to-back sessions
-//! refused as busy, churn signalling timeouts). Since Phase 6 lot 2 (AGT-1): an
+//! limit fed by the viewer's input; back-to-back sessions; a baseline bug (churn
+//! signalling timeouts). Since Phase 6 lot 2 (AGT-1): an
 //! unauthenticated viewer does not keep the agent busy and is let go after 10 s,
 //! connections waiting for their password are capped, of two viewers connecting
 //! at once the first to authenticate gets the session, and the longer waits
@@ -53,7 +53,7 @@ pub fn cases() -> Vec<Case> {
             .timeout_s(240),
         Case::new("server/security/pending-handshakes-capped", pending_capped).needs(SRV).timeout_s(240),
         Case::new("server/auth/two-viewers-authenticate-at-once", two_at_once).needs(SRV),
-        Case::new("server/reconnect/characterises_bug_back_to_back_busy", back_to_back).needs(SRV),
+        Case::new("server/reconnect/back-to-back", back_to_back).needs(SRV),
         Case::new("server/reconnect/server-restart", server_restart).needs(SRV),
         Case::new("server/kill/viewer-process", kill_viewer).needs(SRV),
         Case::new("server/concurrent/agents-and-viewers", concurrent).needs(SRV),
@@ -741,20 +741,14 @@ fn two_factor_late(ctx: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
-/// KNOWN BUG (Phase 2, baseline B-MACRO-07 back-to-back/server): a new session
-/// asked right after the previous one closed is refused (`@agent.busy`, or the
-/// connection closes before the agent's Hello): the agent still counts the old
-/// session while it closes its endpoint (`endpoint.wait_idle()` in
-/// `relayed_session`), and lets the new viewer in as a guest of the session that
-/// is ending, whose guest session then fails. Once `SessionEnded` came, the next
-/// one works. Expected after fix: the immediate reconnection works too.
+/// A new session right after the close of the previous one (baseline B-MACRO-07):
+/// the agent may still be closing that one. It used to let the new viewer in as a
+/// guest of the session that was ending, and refuse it as busy; now it is a session
+/// of its own.
 ///
-/// Whether a reconnection lands in that window depends on how fast it is: with a
-/// new signalling connection (as the viewer does) it took about 650 ms here and
-/// missed the window on this small source, while the baseline (1080p60, bench)
-/// hit it every time. Pinned deterministically: the `Connect` sent on a
-/// signalling connection already open, right after the close. The fresh-signalling
-/// variant is recorded in the notes only.
+/// The `Connect` is sent on a signalling connection already open, right after the
+/// close: always in that window. With a new signalling connection too, as the
+/// viewer does.
 fn back_to_back(ctx: &mut Ctx) -> Result<()> {
     let rig = Rig::start(ctx, AgentSpec::default())?;
     let viewer = rig.viewer(ctx, "viewer")?;
@@ -805,7 +799,7 @@ fn back_to_back(ctx: &mut Ctx) -> Result<()> {
             let (s, _) =
                 open(&rig, &viewer, TransportMode::Udp).await.with_context(|| format!("after {i}"))?;
             rig::frames(&s, 10, Duration::from_secs(20)).await.with_context(|| format!("after {i}"))?;
-            // Fresh signalling right after the close (recorded, not asserted).
+            // Fresh signalling right after the close.
             s.close().await;
             let t = Instant::now();
             let r = async {
@@ -817,12 +811,10 @@ fn back_to_back(ctx: &mut Ctx) -> Result<()> {
             .await
             .map_err(|e| format!("{e:#}"));
             ctx.note(format!("fresh-signalling reconnection {i}: {r:?} ({} ms)", t.elapsed().as_millis()));
-            wait_ended(from, if r.is_ok() { 2 } else { 1 }).await?;
+            ensure(r.is_ok(), || format!("fresh signalling {i}: {r:?}"))?;
+            wait_ended(from, 2).await?;
         }
-        let refused = |e: &String| e.contains("@agent.busy") || e.contains("did not introduce itself");
-        ensure(immediate.iter().all(|r| r.as_ref().is_err_and(refused)), || {
-            format!("immediate {immediate:?}")
-        })?;
+        ensure(immediate.iter().all(Result::is_ok), || format!("immediate {immediate:?}"))?;
         anyhow::Ok(())
     })?;
     rig.stop();
@@ -969,9 +961,8 @@ fn elevate(ctx: &mut Ctx) -> Result<()> {
         let again = rig.agent.events.all()[from..].iter().any(|e| matches!(e, AgentEvent::Incoming { .. }));
         ensure(!again, || "asked the person again".into())?;
 
-        // The person ends it (a moment for the session to start): the app's agent is
-        // back on the server.
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // The person ends it at once (the agent may not know of the session yet): it
+        // is closed with its reason, and the app's agent is back on the server.
         rig.agent.command(AgentCommand::EndSession)?;
         let (ended, _) = a.closed().await?;
         ensure(ended.contains("@agent.ended_at_computer"), || ended.clone())?;
