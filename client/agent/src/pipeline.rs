@@ -46,6 +46,8 @@ struct Shared {
     /// Already allocated buffers to reuse (avoids 8 MB of allocations per frame at 1080p).
     spare: Mutex<Vec<Vec<u8>>>,
     stop: AtomicBool,
+    /// With `stop`: the encoding thread may be waiting for the session to take a frame.
+    stopping: tokio::sync::Notify,
     /// Capture or encoder stopped in a way trying again does not cure
     /// ([`Pipeline::failed`]).
     failed: AtomicBool,
@@ -190,6 +192,10 @@ impl Drop for Pipeline {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
         self.shared.ready.notify_all();
+        // Kept for a thread not waiting yet. Without it a session dropped while its
+        // capture was starting (ended at once at the PC) never ended: this waited for
+        // the thread, the thread for a receiver dropped only after this.
+        self.shared.stopping.notify_one();
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
@@ -384,6 +390,11 @@ fn encode_loop(
     controls: &Controls,
 ) {
     let Controls { max_fps, keyframe, bitrate, view, stats: run_stats } = controls;
+    // Only to wait on two things at once while handing a frame over.
+    let waiting = match tokio::runtime::Builder::new_current_thread().build() {
+        Ok(runtime) => runtime,
+        Err(e) => return warn!("encoding thread: {e}"),
+    };
     let mut applied_bitrate = bitrate.load(Ordering::Relaxed);
     let mut applied_view = view.load(Ordering::Relaxed);
     let mut pending_view: Option<(u64, Instant)> = None;
@@ -654,12 +665,17 @@ fn encode_loop(
         };
         // Single-frame queue: if the network is slow capture is skipped instead of building up delay.
         let t_send = Instant::now();
-        let sent = frames.blocking_send(msg);
+        let sent = waiting.block_on(async {
+            tokio::select! {
+                sent = frames.send(msg) => sent.is_ok(),
+                () = shared.stopping.notified() => false,
+            }
+        });
         if let Some(s) = run_stats {
             s.send_blocked_us.fetch_add(t_send.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
         tracing::trace!(?slept, ?waited_ready, ?waited_slot, encode = ?t.elapsed().saturating_sub(t_send.elapsed()), send = ?t_send.elapsed(), "loop");
-        if sent.is_err() {
+        if !sent {
             break;
         }
         stats.report(shared);
@@ -962,6 +978,21 @@ mod tests {
         (pipeline, rx, calls)
     }
 
+    /// The session is dropped with the receiver still there and not read.
+    #[test]
+    fn stops_while_nobody_takes_the_frames() {
+        let (pipeline, rx, _) = start_picky(u32::MAX, false, 60);
+        // One frame in the channel, the next one waiting for a place.
+        std::thread::sleep(Duration::from_millis(500));
+        let (done_tx, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(pipeline);
+            let _ = done_tx.send(());
+        });
+        assert!(done.recv_timeout(Duration::from_secs(5)).is_ok(), "waits for the receiver for ever");
+        drop(rx);
+    }
+
     /// An encoder that refuses the screen's size and reports a smaller limit:
     /// the next frames come at a size it takes (VID-2).
     #[test]
@@ -972,9 +1003,6 @@ mod tests {
         let mut decoder = nuvira_codec::OpenH264Decoder::new().unwrap();
         let yuv = nuvira_codec::VideoDecoder::decode(&mut decoder, &frame.data).unwrap().expect("picture");
         assert_eq!((yuv.width, yuv.height), (1280, 720));
-        // The receiver first: the encoding thread may be waiting to hand over the next
-        // frame (channel of 1), and joining it while nobody receives never ends.
-        drop(rx);
         drop(pipeline);
         assert!(calls.load(Ordering::Relaxed) >= 2, "the refused frame was not tried");
     }
