@@ -73,7 +73,7 @@ Web console, Settings → Rules: **Error reports** and **Error reports to the Nu
 
 ### On the server
 
-The open server keeps the reports in its database (table `error_reports`, one row per device and report ID), at most 100 per device and 50 a day per device, for `NUVIRA_ERROR_REPORTS_DAYS` days (default 90; `0` keeps none, deletes those kept and does not announce the feature, so the computers send nothing). Old ones are removed every 6 hours. The open server has no page for them; **NuviraHub Pro** shows them on the console's **Errors** page (per computer, one report with its whole text, delete one or all of a computer's) and in the REST API (`GET /api/v1/errors`, `GET`/`DELETE /api/v1/errors/{device}/{id}`, `DELETE /api/v1/errors/{device}`, tokens of administrators).
+The open server keeps the reports in its database (table `error_reports`, one row per device and report ID), at most 100 per device, 50 a day per device and 200 a day per public address, for `NUVIRA_ERROR_REPORTS_DAYS` days (default 90; `0` keeps none, deletes those kept and does not announce the feature, so the computers send nothing). All together they take at most `NUVIRA_ERROR_REPORTS_MAX_MB` MB (default 100): beyond it the oldest go. Old ones are removed every 6 hours. The open server has no page for them; **NuviraHub Pro** shows them on the console's **Errors** page (per computer, one report with its whole text, delete one or all of a computer's) and in the REST API (`GET /api/v1/errors`, `GET`/`DELETE /api/v1/errors/{device}/{id}`, `DELETE /api/v1/errors/{device}`, tokens of administrators).
 
 NuviraHub's public server: the computers never send their reports to it as "their server".
 

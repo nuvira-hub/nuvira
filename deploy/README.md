@@ -17,12 +17,13 @@ Images for `linux/amd64` and `linux/arm64`, built `FROM scratch` (only the stati
 | Port | UDP 21116 | 21116/udp | signalling (QUIC) and relay; **required** |
 | Port | TCP 21116 | 21116/tcp | WebSocket fallback for networks that block UDP; status page at `http://server:21116/` (address to enter in the apps, port to forward, what to back up) |
 | Volume | `/data` | e.g. `/mnt/user/appdata/nuvira-server` | `nuvira.db`, `cert.pem`/`key.pem` (server identity) |
-| Variable | `NUVIRA_LOG` | `info` | `debug`, `info`, `warn` |
+| Variable | `NUVIRA_LOG` | `info` | `debug`, `info`, `warn`; who connects to whom, for how long and with which kind of access is written only at `debug` |
 | Variable | `NUVIRA_LISTEN` | `:21116` | UDP address of signalling and relay; leave it in the container (change the published port instead) |
 | Variable | `NUVIRA_DATA_DIR` | `/data` in the image | folder of the database and the certificate (outside the container the default is `./data`) |
 | Variable | `NUVIRA_WS_LISTEN` | `:21116` | `off` disables the WebSocket fallback |
 | Variable | `NUVIRA_DB_SYNC` | `2s` | how often the database's log is written to the disk when it changed, i.e. about the most changes a power cut or a system crash can lose (see below); `0` leaves it to SQLite and the system (on Linux up to about half a minute) |
 | Variable | `NUVIRA_ERROR_REPORTS_DAYS` | `90` | days the crash reports the devices send are kept (error reports on in their app or by the rules, [docs/54](../docs/54-error-reports.md)); at most 100 per device; `0` keeps none, deletes those kept and the devices send none |
+| Variable | `NUVIRA_ERROR_REPORTS_MAX_MB` | `100` | the most all the crash reports together may take in the database, in MB (1 to 100000); beyond it the oldest go |
 | Variable | `NUVIRA_RATE_LIMITS` | unset (= `on`) | limits per address on public addresses only; `all` also on local addresses; `off` none (see [Limits per address](#limits-per-address)) |
 | Variable | `NUVIRA_TRUSTED_PROXIES` | unset (= this machine only) | reverse proxies whose `X-Forwarded-For` / `X-Forwarded-Proto` are believed, as IP addresses or networks separated by commas, e.g. `172.30.0.0/24` or `192.168.1.20`; needed when the proxy is not on the server's own machine (another host, another container): see [Behind a reverse proxy](#behind-a-reverse-proxy-https) |
 | Variable | `NUVIRA_PUBLIC_URL` | unset | the server's address from outside, as `https://name` (the web console's address with NuviraHub Pro): the status page shows its name as the address to use from outside; Pro also uses it for the invitation links and single sign-on |
@@ -49,6 +50,9 @@ A server open to anybody protects itself per client address (an IPv4 address, or
 | Registrations of keys never seen (each creates a device) | 10 a minute, burst 100, per IPv6 /48 | `@server.rate_limited` |
 | Connection requests | 10 a minute, burst 15 | `@server.rate_limited` |
 | Presence of devices (`GetPresence`, no sign-in) | 2,048 device IDs a minute, burst 4,096, besides one request of at most 256 IDs every 2 s per connection | "too many requests" |
+| Changes of a device's alias while connected | 10 a minute, burst 100 | `@server.rate_limited`, the alias stays as it was |
+| Error reports kept | 200 a day, per IPv6 /48 (besides 50 a day per device) | dropped |
+| Messages of one connection, all kinds | 50 a second, burst 1,000 | read later (none refused or lost) |
 | WebSocket connections at once | 64 | HTTP 429 |
 | Datagrams of one WebSocket connection | 10,000 a second | dropped (QUIC sends them again) |
 
@@ -62,7 +66,7 @@ The bursts let an office behind one address restart or install all its PCs at on
 
 WebSocket clients behind a trusted reverse proxy (on the server's machine or listed in `NUVIRA_TRUSTED_PROXIES`) are counted by the address the proxy adds last to `X-Forwarded-For`; from any other peer the header is ignored.
 
-Other protections, always active: devices **registered and never seen again** are removed from the database after 30 days (a device whose only connection lasted at most 10 minutes, with no alias, not connected, and not in an address book, history, inventory or support queue of the Pro modules); such a device coming back gets a new ID. Idle keep-alive HTTP connections are closed after 2 minutes (WebSocket tunnels are not affected). Blocks of devices, addresses and networks: `nuvira-server block ID|IP|NETWORK`, `unblock`, `blocked` (read by the running server within 30 seconds).
+Other protections, always active: a client that does not read its messages is **disconnected**, when one waits for 30 s or more than 512 (or 1 MB) are waiting, and never holds up the others. Devices **registered and never seen again** are removed from the database after 30 days (a device whose only connection lasted at most 10 minutes, with no alias, not connected in any way, and not in an address book, history, inventory or support queue of the Pro modules); such a device coming back gets a new ID. The first removal is an hour after the server starts, and the last access of the connected devices is written every hour. Idle keep-alive HTTP connections are closed after 2 minutes (WebSocket tunnels are not affected). Blocks of devices, addresses and networks: `nuvira-server block ID|IP|NETWORK`, `unblock`, `blocked` (read by the running server within 30 seconds). A block disconnects the device or everything at the address, also as a viewer, and ends its sessions through the relay; a session on a direct path between two computers does not pass through the server, which cannot end it.
 
 ## docker compose
 

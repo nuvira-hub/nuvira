@@ -7,7 +7,7 @@
 //	               (default ":21116"; "off" to disable it). Also to be published
 //	               as wss:// on 443 behind a reverse proxy.
 //	NUVIRA_DATA_DIR  folder for database and certificate (default "./data")
-//	NUVIRA_LOG       debug | info (default) | warn
+//	NUVIRA_LOG       debug | info (default) | warn (who connects to whom: only debug)
 //	NUVIRA_DB_SYNC   how often the database's log is written to the disk when
 //	               it changed, e.g. "2s" (default), "500ms", "10s"; "0" = only
 //	               when SQLite does it (checkpoints) and the system's write-back.
