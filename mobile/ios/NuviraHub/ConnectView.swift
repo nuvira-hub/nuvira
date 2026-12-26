@@ -197,6 +197,7 @@ struct ConnectView: View {
                     }
                 }
             }
+            .keyboardDismissable()
             .navigationTitle(L10n.t("mobile.tab_connect"))
             .toolbar {
                 Button { showSettings = true } label: { Image(systemName: "gearshape") }
@@ -789,6 +790,7 @@ struct ViewerChat: View {
                     }
                     .padding()
                 }
+                .scrollDismissesKeyboard(.immediately)
                 HStack {
                     TextField(L10n.t("mobile.chat_placeholder"), text: $draft)
                         .textFieldStyle(.roundedBorder)
