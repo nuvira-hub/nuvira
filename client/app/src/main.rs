@@ -493,9 +493,47 @@ fn bring_to_front(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
+        keep_on_screen(&window);
         let _ = window.set_focus();
         let _ = window.request_user_attention(Some(UserAttentionType::Critical));
     }
+}
+
+/// Moves (and, if needed, shrinks) a window whose edges are off the screen or under the
+/// taskbar: the buttons of a question have to be in view.
+fn keep_on_screen(window: &tauri::WebviewWindow) {
+    if window.is_maximized().unwrap_or(true) || window.is_fullscreen().unwrap_or(true) {
+        return;
+    }
+    let (Ok(at), Ok(outer), Ok(inner), Ok(Some(monitor))) =
+        (window.outer_position(), window.outer_size(), window.inner_size(), window.current_monitor())
+    else {
+        return;
+    };
+    let area = monitor.work_area();
+    // Windows counts an invisible border around the window: a snapped window seems to
+    // reach a few pixels out.
+    let slack = (16.0 * monitor.scale_factor()) as i32;
+    let x = fit(at.x, outer.width, area.position.x, area.size.width, slack);
+    let y = fit(at.y, outer.height, area.position.y, area.size.height, slack);
+    if (x.1, y.1) != (outer.width, outer.height) {
+        let frame = (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height));
+        let size = tauri::PhysicalSize::new(x.1.saturating_sub(frame.0), y.1.saturating_sub(frame.1));
+        let _ = window.set_size(size);
+    }
+    if (x.0, y.0) != (at.x, at.y) {
+        let _ = window.set_position(tauri::PhysicalPosition::new(x.0, y.0));
+    }
+}
+
+/// Start and length of a window side inside an area, left alone within `slack`.
+fn fit(at: i32, length: u32, from: i32, room: u32, slack: i32) -> (i32, u32) {
+    let end = from + room as i32;
+    if at >= from - slack && at + length as i32 <= end + slack {
+        return (at, length);
+    }
+    let length = length.min(room);
+    (at.clamp(from, end - length as i32), length)
 }
 
 /// Starts (or restarts, if the server changes) the agent in Tauri's runtime, or the
@@ -1696,5 +1734,23 @@ fn run_subcommand(sub: &str, rest: &[std::ffi::OsString]) -> i32 {
             print_err(&format!("error: {}\n", nuvira_i18n::message(&format!("{e:#}"))));
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn a_window_is_brought_inside_the_work_area() {
+        // Inside, or out by the invisible border only: left alone.
+        assert_eq!(fit(100, 640, 0, 752, 16), (100, 640));
+        assert_eq!(fit(-7, 766, 0, 752, 16), (-7, 766));
+        // Under the taskbar, off the top, on a second monitor to the left.
+        assert_eq!(fit(236, 640, 0, 752, 16), (112, 640));
+        assert_eq!(fit(-90, 640, 0, 752, 16), (0, 640));
+        assert_eq!(fit(-400, 900, -1280, 1280, 16), (-900, 900));
+        // Taller than the screen: as tall as the screen.
+        assert_eq!(fit(50, 900, 0, 752, 16), (0, 752));
     }
 }
