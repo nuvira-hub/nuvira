@@ -107,6 +107,14 @@ struct PasswordField {
         if !fill(computer), filledFor != nil, filledFor != computer { clear() }
     }
 
+    /// Back from a session with `id`: a password typed by hand and remembered there is
+    /// that computer's from now on (it stayed in the field at a change of ID).
+    mutating func remembered(id: String, server: String) {
+        if !text.isEmpty, Passwords.get(id: id, server: server) == text {
+            filledFor = Computer(id: id, server: server)
+        }
+    }
+
     /// A recent computer chosen; `typedFor`: the ID in the field until now.
     mutating func recent(id: String, server: String, typedFor: String) {
         // Not saved: the password typed for this same ID is kept.
@@ -209,7 +217,9 @@ struct ConnectView: View {
             }
         }
         .sessionHost($session, onDismiss: { recents = Recents.all }) { session in
-            if remember { Passwords.set(password.text, id: session.target, server: Nuvira.server) }
+            guard remember else { return }
+            Passwords.set(password.text, id: session.target, server: Nuvira.server)
+            password.remembered(id: session.target, server: Nuvira.server)
         }
     }
 

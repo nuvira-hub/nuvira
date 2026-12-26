@@ -39,6 +39,23 @@ class PasswordFieldTest {
     }
 
     @Test
+    fun aTypedPasswordRememberedInTheSessionIsThatComputers() {
+        field.computer("333", "")
+        field.type("three")
+        // The session failed, or not to be remembered: still typed.
+        field.remembered("333", "")
+        field.computer("33", "")
+        assertEquals("three", field.text)
+        field.computer("333", "")
+        saved["333" to ""] = "three"
+        field.remembered("333", "")
+        field.computer("33", "")
+        assertEquals("", field.text)
+        field.computer("333", "")
+        assertEquals("three", field.text)
+    }
+
+    @Test
     fun aRecentComputer() {
         field.type("typed")
         field.recent("333", "", typedFor = "333")

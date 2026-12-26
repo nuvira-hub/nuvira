@@ -256,6 +256,12 @@ private fun ConnectTab(app: AppState) {
     var forgetting by remember { mutableStateOf<RecentComputer?>(null) }
     val cleanID = computerID.filterNot { it.isWhitespace() }
 
+    // Back from a session, which saves the password when it ends.
+    LifecycleResumeEffect(Unit) {
+        password.remembered(computerID.filterNot { it.isWhitespace() }, Nuvira.server)
+        onPauseOrDispose {}
+    }
+
     // The fields as they are now (a recent fills them in and connects at once).
     fun connect() {
         val id = computerID.filterNot { it.isWhitespace() }
