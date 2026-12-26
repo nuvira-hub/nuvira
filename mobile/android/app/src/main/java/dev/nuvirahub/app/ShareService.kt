@@ -81,12 +81,25 @@ object ShareState {
 
     val sharing: Boolean get() = phase != Phase.IDLE && phase != Phase.LOCKED
 
-    /** The password to give the technician: kept until a new one is asked for. */
-    var password: String
-        get() = Nuvira.prefs.getString("sharePassword", null) ?: newPassword()
-        private set(value) = Nuvira.prefs.edit().putString("sharePassword", value).apply()
+    /**
+     * The password to give the technician: for one share, as on the iPhone. The share
+     * marks it as used, so there is a new one also after the system killed the app.
+     */
+    val password: String
+        get() {
+            val kept = Nuvira.prefs.getString("sharePassword", null)
+            val used = Nuvira.prefs.getBoolean("sharePasswordUsed", false)
+            return if (kept == null || (used && ShareService.running == null)) newPassword() else kept
+        }
 
-    fun newPassword(): String = Native.randomPassword().also { password = it }
+    fun newPassword(): String = Native.randomPassword().also {
+        Nuvira.prefs.edit().putString("sharePassword", it).putBoolean("sharePasswordUsed", false).apply()
+    }
+
+    /** A share started with it (written at once: the app may be killed). */
+    fun passwordUsed() {
+        Nuvira.prefs.edit().putBoolean("sharePasswordUsed", true).commit()
+    }
 }
 
 data class ShareChatLine(val text: String, val fromTechnician: Boolean)
@@ -179,6 +192,7 @@ class ShareService : Service(), ShareListener {
             return
         }
         running = this
+        ShareState.passwordUsed()
         ShareState.stopped = null
         ShareState.chat.clear()
         ShareState.phase = ShareState.Phase.OFFLINE
@@ -233,6 +247,8 @@ class ShareService : Service(), ShareListener {
         projection = null
         val old = handle
         handle = 0L
+        // Before the phase: the Share tab reads it when the share ends.
+        if (old != 0L) ShareState.newPassword()
         ControlService.instance?.reset()
         if (ShareState.phase != ShareState.Phase.LOCKED) ShareState.phase = ShareState.Phase.IDLE
         if (reason != null) ShareState.stopped = L10n.t(reason)
@@ -295,7 +311,6 @@ class ShareService : Service(), ShareListener {
             "locked" -> {
                 // Too many wrong passwords: this share takes no one any more.
                 ShareState.phase = ShareState.Phase.LOCKED
-                ShareState.newPassword()
                 stopShare(null)
                 return
             }
