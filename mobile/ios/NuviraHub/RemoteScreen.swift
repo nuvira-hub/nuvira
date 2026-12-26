@@ -69,6 +69,8 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
     /// has moved since (a drag) or not yet (a right click when it lifts).
     private var holdAt = CGPoint.zero
     private var dragging = false
+    /// The modifiers pressed for the drag: the bar may change `held` meanwhile.
+    private var dragModifiers: [String] = []
     /// The hold was made with an iPad's mouse or trackpad: a drag at once, as before.
     private var holdByMouse = false
     private weak var holdGesture: UILongPressGestureRecognizer?
@@ -439,9 +441,7 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
             session.move(pointer)
         default:
             if dragging {
-                session.button(1, down: false)
-                for m in held.reversed() { session.key(m, down: false) }
-                releaseHeld()
+                endDrag()
             } else if g.state == .ended {
                 // Held and lifted without moving: a right click where the finger
                 // touched (touch mode), at the pointer (pointer mode).
@@ -465,8 +465,16 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
             pointer = finger
         }
         session.move(pointer)
-        for m in held { session.key(m, down: true) }
+        dragModifiers = held
+        for m in dragModifiers { session.key(m, down: true) }
         session.button(1, down: true)
+    }
+
+    private func endDrag() {
+        session.button(1, down: false)
+        for m in dragModifiers.reversed() { session.key(m, down: false) }
+        dragModifiers = []
+        releaseHeld()
     }
 
     /// Pointer mode: how far the pointer goes for the finger's way across the
@@ -493,9 +501,7 @@ final class RemoteScreenController: UIViewController, UIScrollViewDelegate, UIGe
             session.move(pointer)
         default:
             guard dragging else { return }
-            session.button(1, down: false)
-            for m in held.reversed() { session.key(m, down: false) }
-            releaseHeld()
+            endDrag()
             dragging = false
         }
     }

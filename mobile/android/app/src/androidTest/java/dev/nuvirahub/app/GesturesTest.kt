@@ -271,6 +271,17 @@ class GesturesTest {
     }
 
     @Test
+    fun aModifierLetGoOnTheBarDuringADragIsReleased() {
+        inst.runOnMainSync { controls.held.add("ShiftLeft") }
+        down(a); Thread.sleep(800); slide(a, b)
+        inst.runOnMainSync { view.toggle("ShiftLeft"); view.toggle("AltLeft") }
+        up(b)
+        val e = take().filter { !it.startsWith("move") }
+        assertEquals(listOf("key ShiftLeft down", "button 1 down", "button 1 up", "key ShiftLeft up"), e)
+        assertTrue(controls.held.isEmpty())
+    }
+
+    @Test
     fun pointerModeActsAtThePointer() {
         inst.runOnMainSync { controls.setPointer(true) }
         val pointer = "move 0.500 0.500"
