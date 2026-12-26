@@ -26,7 +26,8 @@ use nuvira_update::unix::PackageKind;
 
 use crate::unix_shared::{read_user_file, read_user_file_with_meta};
 
-const CACHE: &str = "/var/cache/nuvira";
+/// Root only.
+pub(crate) const CACHE: &str = "/var/cache/nuvira";
 
 /// Home folders of the people using this computer (uid 1000 and up), from /etc/passwd.
 fn homes(passwd: &str) -> Vec<PathBuf> {
@@ -47,7 +48,7 @@ fn homes(passwd: &str) -> Vec<PathBuf> {
 /// is gone (killed, the computer switched off during a session) used to hold
 /// every update back until that user's agent started again, possibly never
 /// (Mint, 2026-12-14).
-fn session_in_progress(path: &Path) -> bool {
+pub(crate) fn session_in_progress(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
 
     let Some((text, meta)) = read_user_file_with_meta(path) else { return false };
@@ -67,6 +68,13 @@ fn server_of_unit(unit: &str) -> Option<String> {
         Some(quoted) => quoted.split('"').next()?.to_string(),
         None => rest.split_whitespace().next()?.to_string(),
     })
+}
+
+/// A person's agent has a session in progress ([`session_in_progress`]).
+pub(crate) fn busy() -> bool {
+    homes(&std::fs::read_to_string("/etc/passwd").unwrap_or_default())
+        .iter()
+        .any(|home| session_in_progress(&home.join(".config/nuvira/busy")))
 }
 
 pub fn run() -> Result<()> {

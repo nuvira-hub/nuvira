@@ -277,6 +277,7 @@ pub fn deploy(opts: DeployOptions) -> Result<Deployed> {
         server_key,
         managed: true,
         profile: given(opts.profile).or(previous.as_ref().and_then(|p| p.profile.clone())),
+        app: None,
     };
     apply_policy(&mut settings, &policy)?;
 
@@ -292,6 +293,9 @@ pub fn deploy(opts: DeployOptions) -> Result<Deployed> {
     }
     if let Err(e) = crate::hid::install(&exe) {
         warn!("virtual keyboard for the lock screen not installed: {e:#}");
+    } else if let Err(e) = signin::remove_program_copy() {
+        // Of a person's earlier installation: root's jobs now run this app.
+        warn!("{e:#}");
     }
     write_public(&agent_plist(), &agent_definition(&exe))?;
     // From the next login (not started now: the person may have the app open).
@@ -537,7 +541,7 @@ pub fn run() -> Result<()> {
     let policy = crate::policy::read();
     apply_policy(&mut settings, &policy)?;
     spawn_profile(&settings);
-    spawn_updates(&settings);
+    spawn_managed_updates(&settings);
     let hash = signin::password_hash()?;
     let keyboard = policy.keyboard.as_deref();
     let mut leftovers = leftovers();
@@ -618,22 +622,38 @@ pub fn run() -> Result<()> {
     }
 }
 
-/// Downloads of the root service's updates (root only).
-const UPDATE_CACHE: &str = "/Library/Caches/NuviraHub/update";
+/// Downloads of the root service's updates, in [`SYSTEM_DIR`]: nobody but root can put
+/// a folder or a link there first, or change a checked download before it is installed
+/// (APP-8). Not in /Library/Caches, which the admin group can write.
+const UPDATE_CACHE: &str = "update";
+/// Where they were up to 0.99.22.
+const OLD_UPDATE_CACHE: &str = "/Library/Caches/NuviraHub";
+
+/// Somebody has a session in progress on this Mac: the agent of the person in front
+/// keeps `busy` in their data folder, the sign-in screen's in root's; a flag left
+/// behind by an agent that is gone does not hold.
+fn session_in_progress() -> bool {
+    let people = std::fs::read_dir("/Users").into_iter().flatten().flatten();
+    people
+        .map(|home| home.path().join("Library/Application Support/nuvira/busy"))
+        .chain([signin::busy_file()])
+        .any(|busy| nuvira_update::unix::busy_file_holds(&busy))
+}
 
 /// The app installed by the `.pkg` is root's: the people's agents cannot replace
-/// it, so this service does (nuvira_update::unix::spawn_root_bundle_updates), from
-/// the installation's server, never during someone's session.
-fn spawn_updates(settings: &Settings) {
-    let server = nuvira_transport::signal::server_or_public(&settings.server).to_string();
-    let base = nuvira_update::update_base(&server, None);
-    // The agent of the person in front keeps `busy` in their data folder during a
-    // session; a flag left behind by an agent that is gone does not hold.
-    let busy = Box::new(|| {
-        std::fs::read_dir("/Users").into_iter().flatten().flatten().any(|home| {
-            nuvira_update::unix::busy_file_holds(&home.path().join("Library/Application Support/nuvira/busy"))
-        })
-    });
+/// it, so this service does (nuvira_update::unix::spawn_root_updates), from
+/// the installation's server, never during someone's session. Root's copy of a
+/// person's app is updated in the same way by its own service (module `hid`).
+pub(crate) fn spawn_updates(server: &str, restarted: Box<dyn Fn() + Send>) {
+    // Removed as it is, a link or a folder: never followed.
+    let _ = std::fs::remove_dir_all(OLD_UPDATE_CACHE);
+    let base = nuvira_update::update_base(nuvira_transport::signal::server_or_public(server), None);
+    let cache = Path::new(SYSTEM_DIR).join(UPDATE_CACHE);
+    nuvira_update::unix::spawn_root_updates(base, Box::new(session_in_progress), cache, restarted);
+}
+
+/// [`spawn_updates`] for the installation for the whole Mac.
+fn spawn_managed_updates(settings: &Settings) {
     let restarted = Box::new(|| {
         // The virtual keyboard's daemon runs the same program: started again too.
         let _ = launchctl(&["kickstart", "-k", &format!("system/{}", crate::hid::LABEL)]);
@@ -641,20 +661,7 @@ fn spawn_updates(settings: &Settings) {
         // hands the agent back to the person in front; their agent restarts by itself.
         std::process::exit(nuvira_update::unix::RESTART_EXIT);
     });
-    let cache = PathBuf::from(UPDATE_CACHE);
-    if let Some(parent) = cache.parent() {
-        let _ = std::fs::create_dir_all(parent);
-        // /Library/Caches is writable by the admin group: a folder made there first
-        // by someone else is taken back, so that nobody but root can change a
-        // checked download before it is installed (APP-8).
-        for dir in [parent, cache.as_path()] {
-            if dir.exists() {
-                let _ = std::os::unix::fs::chown(dir, Some(0), Some(0));
-            }
-        }
-        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-    }
-    nuvira_update::unix::spawn_root_bundle_updates(base, busy, cache, restarted);
+    spawn_updates(&settings.server, restarted);
 }
 
 fn spawn_profile(settings: &Settings) {

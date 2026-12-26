@@ -17,7 +17,8 @@
 //!
 //! The program must not be one a user can replace (it runs as root): from the
 //! packages it is `/usr/bin/nuvira`; otherwise a copy goes into
-//! `/usr/local/lib/nuvira`.
+//! `/usr/local/lib/nuvira`, which this service keeps up to date by itself: the
+//! person's program is updated by their agent, but root takes nothing from there.
 //!
 //! The same service blocks the local mouse and keyboard for privacy mode on
 //! Wayland, when the person's agent asks (`nuvira_input::local_input`).
@@ -30,7 +31,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -360,16 +361,27 @@ fn parse_session(id: String, text: &str) -> SessionInfo {
     info
 }
 
-/// The `-auth` file of the X server of `display` (":0"), from its command line.
-fn x_authority(display: &str) -> Option<PathBuf> {
+/// The `-auth` file of the X server of `display` (":0"), from its command line. Only
+/// of a server started by root or by the greeter's user: a process of anybody else can
+/// call itself Xorg.
+fn x_authority(display: &str, greeter: u32) -> Option<PathBuf> {
     for entry in std::fs::read_dir("/proc").ok()?.flatten() {
         let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else { continue };
         let args: Vec<&[u8]> = cmdline.split(|b| *b == 0).collect();
-        if let Some(found) = x_auth_of(&args, display) {
+        if let Some(found) = x_auth_of(&args, display)
+            && std::fs::read_to_string(entry.path().join("status"))
+                .is_ok_and(|status| real_uid(&status).is_some_and(|uid| uid == 0 || uid == greeter))
+        {
             return Some(found);
         }
     }
     None
+}
+
+/// The real uid in `/proc/<pid>/status`: who started the process, also a setuid one
+/// (Xorg's wrapper), whose effective uid and files in /proc are root's.
+fn real_uid(status: &str) -> Option<u32> {
+    status.lines().find_map(|l| l.strip_prefix("Uid:"))?.split_whitespace().next()?.parse().ok()
 }
 
 fn x_auth_of(args: &[&[u8]], display: &str) -> Option<PathBuf> {
@@ -440,8 +452,12 @@ pub(crate) fn user_name(uid: u32) -> Option<String> {
 /// it was stopped.
 pub(crate) fn stop_user_service(user: &str) -> Option<u32> {
     let uid = uid_of(user)?;
-    as_user(uid, "systemctl", &["--user", "stop", "nuvira-agent.service"]).ok()?;
-    info!(user, "the user's agent stopped while the sign-in screen is shown");
+    match as_user(uid, "systemctl", &["--user", "stop", "nuvira-agent.service"]) {
+        Ok(()) => info!(user, "the user's agent stopped while the sign-in screen is shown"),
+        // Asked, and perhaps done later: started again afterwards as if it had stopped.
+        Err(e) if e.is::<TimedOut>() => warn!(user, "stopping the user's agent: {e}"),
+        Err(_) => return None,
+    }
     Some(uid)
 }
 
@@ -467,14 +483,16 @@ fn uid_of(user: &str) -> Option<u32> {
 /// Runs `program` as `uid`, talking to that person's systemd and session bus (in
 /// their runtime folder): `systemctl --user --machine=<user>@.host` needs
 /// systemd-machined's bridge, which Fedora 44 refused ("Transport endpoint is
-/// not connected"). Fails when their systemd is not running.
+/// not connected"). Fails when their systemd is not running, and with [`TimedOut`]
+/// when it does not answer: root's loop goes on for the others.
 pub(crate) fn as_user(uid: u32, program: &str, args: &[&str]) -> Result<()> {
     let runtime = format!("/run/user/{uid}");
     if !Path::new(&runtime).join("systemd/private").exists() {
         bail!("the person's systemd is not running");
     }
     let home = home_of(uid).unwrap_or_else(|| "/".into());
-    let output = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")
@@ -482,13 +500,62 @@ pub(crate) fn as_user(uid: u32, program: &str, args: &[&str]) -> Result<()> {
         .env("XDG_RUNTIME_DIR", &runtime)
         .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={runtime}/bus"))
         .uid(uid)
-        .gid(primary_gid(uid))
-        .output()
-        .with_context(|| program.to_string())?;
-    if !output.status.success() {
-        bail!("{program} {}: {}", args.join(" "), String::from_utf8_lossy(&output.stderr).trim());
+        .gid(primary_gid(uid));
+    let (status, error) = run_within(&mut command, AS_USER_LIMIT).with_context(|| program.to_string())?;
+    match status {
+        Some(status) if status.success() => Ok(()),
+        Some(_) => bail!("{program} {}: {}", args.join(" "), error.trim()),
+        None => Err(TimedOut(format!("{program} {}", args.join(" "))).into()),
     }
-    Ok(())
+}
+
+/// What a command run as a person may take (starting or stopping their agent takes a
+/// few seconds at most).
+const AS_USER_LIMIT: Duration = Duration::from_secs(20);
+
+/// The person's systemd did not answer within [`AS_USER_LIMIT`] (stuck or stopped).
+#[derive(Debug)]
+struct TimedOut(String);
+
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: no answer within {} s", self.0, AS_USER_LIMIT.as_secs())
+    }
+}
+
+impl std::error::Error for TimedOut {}
+
+/// Runs `command` for at most `limit`, then kills it (no status): with its status, what
+/// it wrote to the standard error (the first 4 KB).
+fn run_within(command: &mut Command, limit: Duration) -> std::io::Result<(Option<ExitStatus>, String)> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::process::Stdio;
+
+    let mut child =
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break Some(status),
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let mut error = vec![0u8; 4096];
+    let mut len = 0;
+    if let Some(mut stderr) = child.stderr.take() {
+        // What is there now, without waiting: another process of the person may hold
+        // the other end of the pipe open.
+        // SAFETY: a valid descriptor, ours.
+        unsafe { libc::fcntl(stderr.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        len = stderr.read(&mut error).unwrap_or(0);
+    }
+    Ok((status, String::from_utf8_lossy(&error[..len]).into_owned()))
 }
 
 fn home_of(uid: u32) -> Option<String> {
@@ -744,6 +811,8 @@ fn start_agent(exe: &Path, settings: &Settings, hash: &str, session: &SessionInf
         command.args(["--server-key", key]);
     }
     command.env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin").env("NUVIRA_PASSWORD_HASH", hash);
+    // For the updates of root's copy (`session_at_greeter`).
+    command.arg("--busy-file").arg(agent_data(session).join(BUSY));
     if session.kind == "wayland" {
         let (uid, gid) = (session.uid, primary_gid(session.uid));
         let runtime = format!("/run/user/{uid}");
@@ -758,7 +827,7 @@ fn start_agent(exe: &Path, settings: &Settings, hash: &str, session: &SessionInf
             .gid(gid);
     } else {
         let display = if session.display.is_empty() { ":0".to_string() } else { session.display.clone() };
-        let authority = x_authority(&display).context("X server of the sign-in screen not found")?;
+        let authority = x_authority(&display, session.uid).context("X server of the sign-in screen not found")?;
         command
             .env("NUVIRA_DATA_DIR", SYSTEM_DIR)
             .env("HOME", "/root")
@@ -766,6 +835,52 @@ fn start_agent(exe: &Path, settings: &Settings, hash: &str, session: &SessionInf
             .env("XAUTHORITY", authority);
     }
     command.spawn().context("starting the agent")
+}
+
+/// The greeter's agent keeps this file in its data folder during a session.
+const BUSY: &str = "busy";
+
+/// The data folder of the agent at the greeter `session`.
+fn agent_data(session: &SessionInfo) -> PathBuf {
+    match session.kind.as_str() {
+        "wayland" => PathBuf::from(format!("/run/nuvira-greeter-{}", session.uid)),
+        _ => SYSTEM_DIR.into(),
+    }
+}
+
+/// A session is in progress at the sign-in screen.
+fn session_at_greeter() -> bool {
+    active_session().filter(|s| s.class == "greeter").is_some_and(|session| {
+        crate::package_update::session_in_progress(&agent_data(&session).join(BUSY))
+    })
+}
+
+/// Root's copy of the program ([`PROGRAM_COPY`]) follows the server's updates: this
+/// service downloads them itself, and installs only a newer version signed with the
+/// release key, outside sessions. The packages' program is updated by their timer.
+fn spawn_updates(exe: &Path, settings: &Settings) {
+    if exe != Path::new(PROGRAM_COPY) {
+        return;
+    }
+    let cache = Path::new(crate::package_update::CACHE);
+    if let Err(e) = std::fs::create_dir_all(cache)
+        .and_then(|()| std::fs::set_permissions(cache, std::fs::Permissions::from_mode(0o700)))
+    {
+        warn!("no automatic updates: {}: {e}", cache.display());
+        return;
+    }
+    let server = nuvira_transport::signal::server_or_public(&settings.server);
+    nuvira_update::unix::spawn_root_updates(
+        nuvira_update::update_base(server, None),
+        Box::new(|| crate::package_update::busy() || session_at_greeter()),
+        cache.to_path_buf(),
+        Box::new(|| {
+            label_as_program(Path::new(PROGRAM_COPY));
+            nuvira_input::local_input::remove_socket();
+            // systemd ends the greeter's agent and starts both again (`Restart=always`).
+            std::process::exit(nuvira_update::unix::RESTART_EXIT);
+        }),
+    );
 }
 
 fn stop(agent: &mut Option<(String, Child)>) {
@@ -809,6 +924,7 @@ pub fn run() -> Result<()> {
         crate::managed::apply_policy(&mut settings, &policy)?;
         crate::managed::spawn_profile(&settings);
     }
+    spawn_updates(&exe, &settings);
     let hash = password_hash()?;
     let mut handover = settings.managed.then(crate::managed::Handover::new);
     let mut next_policy_check = Instant::now() + Duration::from_secs(60);
@@ -935,5 +1051,49 @@ mod tests {
         assert_eq!(x_auth_of(&args, ":1"), None);
         let other: Vec<&[u8]> = vec![b"/usr/bin/bash", b":0", b"-auth", b"x"];
         assert_eq!(x_auth_of(&other, ":0"), None);
+    }
+
+    /// A false Xorg of a person: found by its command line, refused by who started it.
+    #[test]
+    fn x_server_of_another_person_refused() {
+        assert_eq!(real_uid("Name:\tXorg\nUid:\t1000\t0\t0\t0\nGid:\t1000\t1000\t1000\t1000\n"), Some(1000));
+        assert_eq!(real_uid("Name:\tXorg\n"), None);
+        // SAFETY: getuid cannot fail.
+        let me = unsafe { libc::getuid() };
+        if me == 0 {
+            return; // root's are taken
+        }
+        let mut fake = Command::new("/bin/sh")
+            .arg0("Xorg")
+            .args(["-c", "sleep 30; :", ":4242", "-auth", "/tmp/false"])
+            .spawn()
+            .unwrap();
+        // Until the child has started its program its command line is this test's.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while x_authority(":4242", me).is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (as_greeter, as_person) = (x_authority(":4242", me), x_authority(":4242", me + 1));
+        let _ = fake.kill();
+        let _ = fake.wait();
+        assert_eq!(as_greeter, Some(PathBuf::from("/tmp/false")));
+        assert_eq!(as_person, None);
+    }
+
+    /// A command that never ends is given up, also when something else keeps its
+    /// standard error open; the others give their status and what they said.
+    #[test]
+    fn commands_have_a_time_limit() {
+        let sh = |script: &str, limit: u64| {
+            run_within(Command::new("/bin/sh").args(["-c", script]), Duration::from_millis(limit)).unwrap()
+        };
+        let (status, error) = sh("echo no bus >&2; exit 3", 10_000);
+        assert_eq!((status.and_then(|s| s.code()), error.trim()), (Some(3), "no bus"));
+        let start = Instant::now();
+        assert!(sh("exec sleep 30", 300).0.is_none());
+        assert!(sh("sleep 30 & exit 0", 10_000).0.is_some_and(|s| s.success()));
+        assert!(start.elapsed() < Duration::from_secs(10));
+        let error = anyhow::Error::from(TimedOut("systemctl".into()));
+        assert!(error.is::<TimedOut>());
     }
 }

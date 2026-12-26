@@ -42,6 +42,9 @@ fn install_kind_follows_the_folder() {
     script(&exe, "echo old", 0o755);
     assert_eq!(this_install(&exe), Install::Program(exe.clone()));
     assert_eq!(this_install(&exe).channel(), Some(nuvira_update::platform()));
+    // Root's own copy is never the package's, also where a package is installed.
+    let copy = this_install(Path::new("/usr/local/lib/nuvira/nuvira"));
+    assert!(!matches!(copy, Install::Package(_)), "{copy:?}");
 
     // root can write anywhere: the read-only case is a normal user's.
     if unsafe { libc::geteuid() } != 0 {
@@ -166,4 +169,53 @@ fn unsigned_bundle_refused_on_macos() {
     assert!(std::fs::read_to_string(&exe).unwrap().contains("old"));
     assert!(!installed.join(".NuviraHub-update").exists(), "work folder removed after a failure");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Root's copy of a person's app: root's, writable by nobody else, no setuid bit kept,
+/// the signature intact; a changed app is refused and the copy in place stays. Only as
+/// root (`sudo`), otherwise it says NOT RUN.
+#[cfg(target_os = "macos")]
+#[test]
+fn roots_copy_of_an_app() {
+    use nuvira_update::unix::copy_bundle_for_root;
+    use std::os::unix::fs::MetadataExt;
+
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("NOT RUN (needs root)");
+        return;
+    }
+    let d = dir("root-copy");
+    let app = d.join("NuviraHub.app");
+    let program = app.join("Contents/MacOS/nuvira");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+    std::fs::copy("/bin/sleep", &program).unwrap();
+    let license = app.join("Contents/Resources/LICENSE");
+    std::fs::write(&license, "text").unwrap();
+    std::fs::write(
+        app.join("Contents/Info.plist"),
+        "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>test.nuvira</string>\
+         <key>CFBundleExecutable</key><string>nuvira</string>\
+         <key>CFBundlePackageType</key><string>APPL</string></dict></plist>",
+    )
+    .unwrap();
+    let ok = |program: &str, args: &[&str]| {
+        assert!(std::process::Command::new(program).args(args).arg(&app).status().unwrap().success());
+    };
+    ok("/usr/bin/codesign", &["--force", "--sign", "-"]);
+    ok("/usr/sbin/chown", &["-R", "501:20"]);
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o4777)).unwrap();
+
+    let copy = d.join("root/NuviraHub.app");
+    copy_bundle_for_root(&app, &copy).unwrap();
+    copy_bundle_for_root(&app, &copy).unwrap();
+    for path in ["", "Contents/MacOS/nuvira", "Contents/Resources/LICENSE"] {
+        let meta = std::fs::metadata(copy.join(path)).unwrap();
+        assert_eq!((meta.uid(), meta.mode() & 0o6022), (0, 0), "{path}");
+    }
+    std::fs::write(&license, "changed").unwrap();
+    assert!(copy_bundle_for_root(&app, &copy).is_err());
+    assert_eq!(std::fs::read_to_string(copy.join("Contents/Resources/LICENSE")).unwrap(), "text");
+    assert_eq!(std::fs::read_dir(d.join("root")).unwrap().count(), 1, "no work folder left");
+    std::fs::remove_dir_all(&d).unwrap();
 }

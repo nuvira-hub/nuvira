@@ -6,7 +6,8 @@
 //!   has the rights of that user, not of the system. Without a user signed in there
 //!   is no terminal (`@agent.no_user`).
 //! - Linux and macOS: `openpty` with the user's login shell (`$SHELL`, else /bin/sh),
-//!   in a session of its own (it gets SIGHUP when the terminal closes). The
+//!   in a session of its own (all of it gets SIGHUP when the terminal closes, and
+//!   SIGKILL a moment later). The
 //!   sign-in screen's agent (root, nobody signed in) has no terminal (`@agent.no_user`).
 
 use std::io::{Read, Write};
@@ -266,6 +267,7 @@ mod imp {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     use anyhow::{Context, Result};
 
@@ -297,13 +299,75 @@ mod imp {
             if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { 128 + libc::WTERMSIG(status) }
         }
 
-        /// The whole session of the shell (it is the leader): what it started too.
+        /// The whole session of the shell (it is the leader): what it started too,
+        /// also the background jobs, which have process groups of their own. They get
+        /// [`GRACE`] to end by themselves; the caller does not wait for it.
         pub fn kill(&self) {
-            unsafe {
-                libc::kill(-self.pid, libc::SIGHUP);
-                libc::kill(-self.pid, libc::SIGKILL);
+            let session = self.pid;
+            if !signal_session(session, libc::SIGHUP) {
+                return;
+            }
+            // A stopped job (Ctrl+Z) gets the SIGHUP only once it runs again.
+            signal_session(session, libc::SIGCONT);
+            let ended = std::thread::Builder::new().name("terminal-end".into()).spawn(move || {
+                let start = Instant::now();
+                while start.elapsed() < GRACE {
+                    std::thread::sleep(Duration::from_millis(50));
+                    if session_members(session).is_empty() {
+                        return;
+                    }
+                }
+                // More than once: a process may start another between the look and the signal.
+                for _ in 0..5 {
+                    if !signal_session(session, libc::SIGKILL) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
+            if ended.is_err() {
+                signal_session(session, libc::SIGKILL);
             }
         }
+    }
+
+    /// What the programs of a closed terminal have to end by themselves.
+    const GRACE: Duration = Duration::from_secs(1);
+
+    /// Sends `signal` to the processes of `session`; false when there are none.
+    fn signal_session(session: libc::pid_t, signal: libc::c_int) -> bool {
+        let members = session_members(session);
+        for &pid in &members {
+            // SAFETY: a process seen just now; at worst it is already gone.
+            unsafe { libc::kill(pid, signal) };
+        }
+        !members.is_empty()
+    }
+
+    /// The processes of `session`. Its number is not given to another process while
+    /// one of them is left, so it stays the shell's also after the shell has ended.
+    fn session_members(session: libc::pid_t) -> Vec<libc::pid_t> {
+        // SAFETY: getsid only reads.
+        processes().into_iter().filter(|&pid| pid > 0 && unsafe { libc::getsid(pid) } == session).collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn processes() -> Vec<libc::pid_t> {
+        // SAFETY: a null buffer asks for the number of processes.
+        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        // Room for the processes started in between.
+        let mut pids = vec![0 as libc::pid_t; count.max(0) as usize + 64];
+        let size = std::mem::size_of_val(pids.as_slice()) as libc::c_int;
+        // SAFETY: the buffer holds `size` bytes.
+        let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+        pids.truncate(count.max(0) as usize);
+        pids
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn processes() -> Vec<libc::pid_t> {
+        let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+        entries.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect()
     }
 
     fn winsize(cols: u16, rows: u16) -> libc::winsize {
@@ -359,6 +423,52 @@ mod imp {
                 Err(e) if e.raw_os_error() == Some(libc::EIO) => Ok(0),
                 other => other,
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::io::{BufRead, BufReader, Write};
+
+        /// Closing the terminal ends the background jobs too: one in a process group
+        /// of its own, one that ignores SIGHUP (`nohup`).
+        #[test]
+        fn background_jobs_end_with_the_terminal() {
+            let (mut shell, output) = spawn(80, 24).unwrap();
+            // `set -m`: job control, as in a person's shell, whatever `$SHELL` is.
+            let line = "/bin/sh -c 'set -m; sleep 300 & a=$!; (trap \"\" HUP; exec sleep 300) & \
+                        echo \"jobs=$a,$!;\"; wait'\n";
+            shell.writer.write_all(line.as_bytes()).unwrap();
+            let (found, jobs) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for line in BufReader::new(output).split(b'\n').map_while(Result::ok) {
+                    let line = String::from_utf8_lossy(&line).into_owned();
+                    // The echo of the command line has `$a` there, not a number.
+                    let pids: Option<Vec<libc::pid_t>> = line
+                        .split_once("jobs=")
+                        .and_then(|(_, rest)| rest.split_once(';'))
+                        .and_then(|(pids, _)| pids.split(',').map(|p| p.parse().ok()).collect());
+                    if let Some(pids) = pids {
+                        let _ = found.send(pids);
+                    }
+                }
+            });
+            let jobs = jobs.recv_timeout(Duration::from_secs(20)).expect("the jobs' numbers");
+            let session = shell.process.pid;
+            let members = session_members(session);
+            assert!(jobs.len() == 2 && jobs.iter().all(|pid| members.contains(pid)), "{jobs:?} {members:?}");
+
+            let process = shell.process.clone();
+            let waited = std::thread::spawn(move || process.wait());
+            let start = Instant::now();
+            shell.process.kill();
+            assert!(start.elapsed() < GRACE, "the caller does not wait");
+            waited.join().unwrap();
+            while !session_members(session).is_empty() && start.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(session_members(session), Vec::<libc::pid_t>::new());
         }
     }
 }

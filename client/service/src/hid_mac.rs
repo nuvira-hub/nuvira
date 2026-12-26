@@ -9,8 +9,10 @@
 //! `nuvira service hid-run`, a LaunchDaemon of ours (root), keeps that daemon
 //! running, opens the virtual keyboard and listens on [`SOCKET`] for the person's
 //! agent: only the program of this same bundle may connect (checked by the peer's
-//! executable path). The agent sends HID keyboard reports while the screen is
-//! locked; they are passed on as they are.
+//! executable path) or, when this daemon runs from root's copy of a person's app
+//! (`signin::program_for_root`), a program signed as NuviraHub. The agent sends HID keyboard reports while the screen is
+//! locked; they are passed on as they are, as long as that agent's person is the one
+//! in front of the Mac (fast user switching).
 //!
 //! Installed and removed with the rest of the system part (`nuvira service system`);
 //! the driver extension must be allowed once in System Settings (the app opens the
@@ -26,6 +28,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use core_foundation::base::TCFType;
+use core_foundation::data::CFData;
+use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode, SecRequirement};
 use tracing::{info, warn};
 
 /// Where the agent sends its reports.
@@ -206,6 +211,66 @@ fn ensure_daemon(child: &mut Option<Child>) -> Result<()> {
 
 // ---------------------------------------------------------------- the agent's side
 
+/// Which programs may connect.
+struct Allowed {
+    /// This program: installed for the whole Mac, the agents run it too.
+    exe: PathBuf,
+    /// From root's copy: the person's program is another file, which they can replace,
+    /// so what counts is its signature, the same as the copy's.
+    requirement: Option<SecRequirement>,
+    /// A test build without a signature to compare: the person's program by its path.
+    app: Option<PathBuf>,
+}
+
+impl Allowed {
+    fn new(exe: PathBuf, app: Option<PathBuf>) -> Result<Self> {
+        if exe != crate::signin::root_program() {
+            return Ok(Self { exe, requirement: None, app: None });
+        }
+        let bundle = nuvira_update::unix::bundle_of(&exe).context("app bundle")?;
+        let requirement = nuvira_update::unix::requirement(&bundle)
+            .map(|text| text.parse::<SecRequirement>())
+            .transpose()
+            .context("signature of root's copy")?;
+        let app = app.filter(|_| requirement.is_none());
+        Ok(Self { exe, requirement, app })
+    }
+
+    fn peer(&self, stream: &UnixStream, program: Option<&Path>) -> bool {
+        let app = self.app.as_ref().and_then(|app| app.canonicalize().ok());
+        program.is_some_and(|p| p == self.exe || Some(p) == app.as_deref())
+            || self.requirement.as_ref().is_some_and(|r| peer_signed(stream, r))
+    }
+}
+
+/// The process at the other end of the socket runs a program that satisfies
+/// `requirement`: known by its audit token, which no other process ever gets.
+fn peer_signed(stream: &UnixStream, requirement: &SecRequirement) -> bool {
+    use std::os::fd::AsRawFd;
+    const SOL_LOCAL: libc::c_int = 0;
+    let mut token = [0u8; 32];
+    let mut len = token.len() as libc::socklen_t;
+    // SAFETY: a valid socket and an out value of the right size (audit_token_t).
+    let ok = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            SOL_LOCAL,
+            libc::LOCAL_PEERTOKEN,
+            token.as_mut_ptr().cast(),
+            &mut len,
+        )
+    } == 0;
+    if !ok || len as usize != token.len() {
+        return false;
+    }
+    let token = CFData::from_buffer(&token);
+    let mut attributes = GuestAttributes::new();
+    attributes.set_audit_token(token.as_concrete_TypeRef());
+    SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE)
+        .and_then(|code| code.check_validity(Flags::NONE, requirement))
+        .is_ok()
+}
+
 /// The program of the process at the other end of a Unix socket.
 fn peer_program(stream: &UnixStream) -> Option<PathBuf> {
     use std::os::fd::AsRawFd;
@@ -242,7 +307,53 @@ fn open_keyboard(keyboard: &mut Option<Karabiner>, daemon: &Mutex<Option<Child>>
 /// they came out in one burst and macOS lost keys.
 const REPORT_SPACING: Duration = Duration::from_millis(12);
 
-fn serve_agent(mut stream: UnixStream, keyboard: &Mutex<Option<Karabiner>>, daemon: &Mutex<Option<Child>>) {
+/// How soon the keys an agent holds down are released once its person is no longer in
+/// front of the Mac.
+const FRONT_CHECK_MS: libc::c_int = 250;
+
+/// The user (uid) of the process at the other end of a Unix socket.
+fn peer_uid(stream: &UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: a valid socket and out pointers.
+    (unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0).then_some(uid)
+}
+
+/// The agent of `uid` types for the person in front of the Mac, `console`. The
+/// virtual keyboard types into whatever is on the screen: with fast user switching
+/// that is another person's session, or the sign-in screen (nobody: root's agent).
+fn in_front(uid: u32, console: Option<u32>) -> bool {
+    console.unwrap_or(0) == uid
+}
+
+/// A report with a modifier or a key held down.
+fn holds_keys(report: &[u8; REPORT_SIZE]) -> bool {
+    report[1..].iter().any(|b| *b != 0)
+}
+
+/// Something to read (or the end of the connection) within `ms` milliseconds.
+fn readable_within(stream: &UnixStream, ms: libc::c_int) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut fd = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid pollfd.
+    unsafe { libc::poll(&mut fd, 1, ms) != 0 }
+}
+
+/// Releases every key of the virtual keyboard.
+fn release_keys(keyboard: &Mutex<Option<Karabiner>>) {
+    let mut empty = [0u8; REPORT_SIZE];
+    empty[0] = 1;
+    if let Some(k) = keyboard.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        let _ = k.post(&empty);
+    }
+}
+
+fn serve_agent(
+    mut stream: UnixStream,
+    uid: u32,
+    keyboard: &Mutex<Option<Karabiner>>,
+    daemon: &Mutex<Option<Child>>,
+) {
     // The agent connects when the screen locks: the keyboard is opened now, so
     // that the first keys find it ready.
     if let Err(e) = open_keyboard(&mut keyboard.lock().unwrap_or_else(|e| e.into_inner()), daemon) {
@@ -253,7 +364,17 @@ fn serve_agent(mut stream: UnixStream, keyboard: &Mutex<Option<Karabiner>>, daem
     // disturbs Karabiner's daemon).
     let mut retry_at = Instant::now();
     let mut last_post = Instant::now();
+    // Keys this agent holds down; whether its person was in front at the last report.
+    let mut held = false;
+    let mut front = true;
     loop {
+        if held && !readable_within(&stream, FRONT_CHECK_MS) {
+            if !in_front(uid, crate::signin::console_uid()) {
+                release_keys(keyboard);
+                held = false;
+            }
+            continue;
+        }
         if stream.read_exact(&mut report).is_err() {
             break;
         }
@@ -279,7 +400,20 @@ fn serve_agent(mut stream: UnixStream, keyboard: &Mutex<Option<Karabiner>>, daem
         if since < REPORT_SPACING {
             std::thread::sleep(REPORT_SPACING - since);
         }
+        // Last, right before typing: somebody else may be in front by now.
+        let was_front = std::mem::replace(&mut front, in_front(uid, crate::signin::console_uid()));
+        if !front {
+            if was_front {
+                info!(uid, "keys left out: another person is in front of the Mac");
+            }
+            drop(kv);
+            if std::mem::take(&mut held) {
+                release_keys(keyboard);
+            }
+            continue;
+        }
         last_post = Instant::now();
+        held = holds_keys(&report);
         if let Some(k) = kv.as_mut()
             && let Err(e) = k.post(&report)
         {
@@ -288,11 +422,7 @@ fn serve_agent(mut stream: UnixStream, keyboard: &Mutex<Option<Karabiner>>, daem
         }
     }
     // Nothing left held down.
-    let mut empty = [0u8; REPORT_SIZE];
-    empty[0] = 1;
-    if let Some(k) = keyboard.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        let _ = k.post(&empty);
-    }
+    release_keys(keyboard);
 }
 
 /// `nuvira service hid-run` (LaunchDaemon, root).
@@ -310,7 +440,22 @@ pub fn run() -> Result<()> {
     info!("waiting for the agent on {SOCKET}");
     // Always running as root: it also puts the person's LaunchAgent back when an
     // update of the app removed it (see `user::heal`).
-    let watched = exe.clone();
+    // It is the person's program that does it: theirs, not root's copy.
+    let settings = crate::signin::load_settings().ok();
+    let app = settings.as_ref().and_then(|s| s.app.clone());
+    let watched = app.clone().unwrap_or_else(|| exe.clone());
+    // Root's copy follows the updates by itself, never through the person's app (the
+    // app installed for the whole Mac is updated by `managed-run`). The sign-in
+    // screen's job sees that its program was replaced and starts again.
+    if exe == crate::signin::root_program()
+        && let Some(settings) = &settings
+    {
+        let restarted = Box::new(|| {
+            std::process::exit(nuvira_update::unix::RESTART_EXIT);
+        });
+        crate::managed::spawn_updates(&settings.server, restarted);
+    }
+    let allowed = Allowed::new(exe, app)?;
     std::thread::spawn(move || crate::user::watch_as_root(watched));
     let keyboard = Arc::new(Mutex::new(None::<Karabiner>));
     let daemon = Arc::new(Mutex::new(None::<Child>));
@@ -331,13 +476,15 @@ pub fn run() -> Result<()> {
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let program = peer_program(&stream);
-        if program.as_deref().and_then(|p| p.canonicalize().ok()).as_deref() != Some(exe.as_path()) {
+        let path = program.as_deref().and_then(|p| p.canonicalize().ok());
+        if !allowed.peer(&stream, path.as_deref()) {
             warn!(?program, "connection refused: not NuviraHub's agent");
             continue;
         }
-        info!("agent connected");
+        let Some(uid) = peer_uid(&stream) else { continue };
+        info!(uid, "agent connected");
         let (keyboard, daemon) = (keyboard.clone(), daemon.clone());
-        std::thread::spawn(move || serve_agent(stream, &keyboard, &daemon));
+        std::thread::spawn(move || serve_agent(stream, uid, &keyboard, &daemon));
     }
     Ok(())
 }
@@ -508,6 +655,41 @@ pub fn driver_enabled() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_person_in_front_types() {
+        assert!(in_front(501, Some(501)));
+        assert!(!in_front(501, Some(502)), "another person's session on the screen");
+        assert!(!in_front(501, None), "the sign-in screen");
+        assert!(in_front(0, None), "the sign-in screen's agent");
+        assert!(!in_front(0, Some(501)));
+        let mut report = [0u8; REPORT_SIZE];
+        report[0] = 1;
+        assert!(!holds_keys(&report));
+        report[1] = 0x02;
+        assert!(holds_keys(&report));
+    }
+
+    /// The program at the other end is judged by its signature (here this test's own).
+    #[test]
+    fn peer_known_by_its_signature() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let requirement = |text: &str| text.parse::<SecRequirement>().unwrap();
+        assert!(peer_signed(&ours, &requirement("!identifier \"nobody.else\"")));
+        assert!(!peer_signed(&ours, &requirement("identifier \"nobody.else\"")));
+    }
+
+    #[test]
+    fn peer_and_waiting_on_the_socket() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        // SAFETY: getuid cannot fail.
+        assert_eq!(peer_uid(&ours), Some(unsafe { libc::getuid() }));
+        assert!(!readable_within(&ours, 10));
+        theirs.write_all(&[1]).unwrap();
+        assert!(readable_within(&ours, 1000));
+        drop(theirs);
+        assert!(readable_within(&ours, 1000), "the end of the connection wakes it too");
+    }
 
     #[test]
     fn frames_as_pqrs_writes_them() {
