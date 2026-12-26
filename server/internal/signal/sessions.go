@@ -11,6 +11,10 @@ import (
 // How long the agent may send the report of a session it accepted.
 const reportWindow = 48 * time.Hour
 
+// Longest session ID in a report: the server's have 16 characters, an agent's
+// own (local network) a few more.
+const maxSessionID = 64
+
 // routed is a session the server routed: the agent's report is accepted for it.
 type routed struct {
 	agentID  string
@@ -43,6 +47,13 @@ func (s *Server) event(ev ext.SessionEvent) {
 // (it restarted after routing it) goes to the modules marked Unrouted: the
 // session log takes it only for a session of that agent still without a report.
 func (s *Server) report(agent *client, r *pb.SessionReport) {
+	if len(r.GetSessionId()) > maxSessionID {
+		s.log.Debug("session report with an invalid id", "from", agent.device.ID)
+		return
+	}
+	// What an agent writes goes to the log and to the modules: short texts.
+	r.Access, r.Error = limit(r.Access, 64), limit(r.Error, 1000)
+	r.ViewerId, r.ViewerName = limit(r.ViewerId, 64), limit(r.ViewerName, 200)
 	// A session on the local network, held while the server could not be reached
 	// by the viewer: the server never routed it, the modules learn of it now.
 	if r.GetLocal() {

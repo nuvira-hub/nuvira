@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nuvira-hub/nuvira/server/internal/limits"
 	"github.com/nuvira-hub/nuvira/server/internal/pb"
 	"github.com/nuvira-hub/nuvira/server/internal/store"
 )
@@ -150,5 +151,91 @@ func TestBlockReachesViewersAndTheirSessions(t *testing.T) {
 	}
 	if !closedWithin(good, 5*time.Second) || !closedWithin(agent, 5*time.Second) {
 		t.Fatal("a device at the blocked address still connected")
+	}
+}
+
+// The messages of one connection are read at most at messageRate: later ones
+// wait, none is refused or lost, and the connection stays.
+func TestMessagesPaced(t *testing.T) {
+	p := pacer{rate: rate{perMinute: 60, burst: 2}, tokens: 2, last: time.Now()}
+	now := p.last
+	for i, want := range []time.Duration{0, 0, time.Second} {
+		if got := p.next(now); (got - want).Abs() > time.Millisecond {
+			t.Fatalf("message %d waits %v, want %v", i+1, got, want)
+		}
+	}
+	if got := p.next(now.Add(10 * time.Second)); got != 0 {
+		t.Fatalf("after a pause: %v", got)
+	}
+
+	defer func(r rate) { messageRate = r }(messageRate)
+	messageRate = rate{perMinute: 6000, burst: 10} // 100 a second
+	flood := func(mode limits.Mode) time.Duration {
+		t.Helper()
+		ts := startServerWith(t, func(s *Server) { s.SetLimitMode(mode) })
+		c := ts.device(t, "busy")
+		start := time.Now()
+		const n = 110
+		for i := range n {
+			if err := c.send(&pb.ClientMessage{Msg: &pb.ClientMessage_Api{Api: &pb.ApiRequest{Id: uint32(i + 1)}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range n {
+			if m, err := c.read(5 * time.Second); err != nil || m.GetApi().GetId() != uint32(i+1) {
+				t.Fatalf("answer %d: %v %v", i+1, m, err)
+			}
+		}
+		return time.Since(start)
+	}
+	if took := flood(limits.All); took < 900*time.Millisecond {
+		t.Fatalf("110 messages at 100 a second, burst 10: %v", took)
+	}
+	// The default: a local address has no limits.
+	if took := flood(limits.Public); took > 900*time.Millisecond {
+		t.Fatalf("local address paced: %v", took)
+	}
+}
+
+// Names are looked up only within the limit of the connection requests, so the
+// answer over the limit is the same for a name that exists and one that does not.
+func TestNamesNotLookedUpOverTheLimit(t *testing.T) {
+	ts := startServerWith(t, func(s *Server) {
+		s.SetLimitMode(limits.All)
+		s.connectLimit = newLimiterMode(rate{perMinute: 0.001, burst: 1}, limits.All)
+	})
+	agent := ts.device(t, "agent")
+	if _, err := ts.store.SetAlias(agent.id, "reception"); err != nil {
+		t.Fatal(err)
+	}
+	ts.waitOnline(t, agent.id, true)
+	v := ts.dial(t)
+	if err := v.register(nil, "viewer", true); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"@server.unreachable", "@server.rate_limited", "@server.rate_limited"} {
+		name := []string{"nobody", "nobody", "reception"}[i]
+		_ = v.send(&pb.ClientMessage{Msg: &pb.ClientMessage_Connect{Connect: &pb.Connect{DeviceId: name}}})
+		m, err := v.readUntil(5*time.Second, func(m *pb.ServerMessage) bool { return m.GetError() != nil })
+		if err != nil || m.GetError().Message != want {
+			t.Fatalf("%s: %v %v, want %s", name, m, err, want)
+		}
+	}
+}
+
+// Changes of alias have a budget per address; over it the device keeps the
+// alias it has, and hears why.
+func TestAliasChangesLimited(t *testing.T) {
+	ts := startServerWith(t, func(s *Server) {
+		s.SetLimitMode(limits.All)
+		s.aliasLimit = newLimiterMode(rate{perMinute: 0.001, burst: 1}, limits.All)
+	})
+	dev := ts.device(t, "dev")
+	for i, want := range []string{"", "@server.rate_limited"} {
+		_ = dev.send(&pb.ClientMessage{Msg: &pb.ClientMessage_SetAlias{SetAlias: &pb.SetAlias{Alias: []string{"first", "second"}[i]}}})
+		m, err := dev.readUntil(5*time.Second, func(m *pb.ServerMessage) bool { return m.GetAliasState() != nil })
+		if err != nil || m.GetAliasState().Alias != "first" || m.GetAliasState().Error != want {
+			t.Fatalf("change %d: %v %v", i+1, m, err)
+		}
 	}
 }

@@ -49,6 +49,9 @@ const pendingTimeout = 60 * time.Second
 
 const maxMessage = 64 * 1024
 
+// Longest reason of a refusal passed on to the viewer (keys and short texts).
+const maxReason = 500
+
 // IdleTimeout is the QUIC idle timeout of the signalling connections
 // (cmd/nuvira-server). It is also the longest a write to one client may take
 // (sendTimeout): a client that does not read for that long is disconnected.
@@ -88,6 +91,8 @@ type client struct {
 	instance []byte
 	// Longest wait for one write (Server.sendTimeout).
 	sendTimeout time.Duration
+	// How fast its messages are read (nil: no limit for its address).
+	pacer *pacer
 }
 
 type pending struct {
@@ -126,6 +131,8 @@ type Server struct {
 	connectLimit   *limiter
 	newDeviceLimit *limiter
 	presenceLimit  *limiter        // device IDs asked by GetPresence
+	aliasLimit     *limiter        // SetAlias
+	limitMode      limits.Mode     // for the messages of each connection (messageRate)
 	connections    *limits.Counter // open connections per address
 
 	// Error reports of the devices (nil or 0 days: none kept, not announced).
@@ -156,6 +163,8 @@ func (s *Server) SetLimitMode(mode limits.Mode) {
 	s.registerLimit, s.connectLimit = newLimiterMode(registerLimit, mode), newLimiterMode(connectLimit, mode)
 	s.newDeviceLimit = newLimiterMode(newDeviceLimit, mode)
 	s.presenceLimit = newLimiterMode(presenceLimit, mode)
+	s.aliasLimit = newLimiterMode(aliasLimit, mode)
+	s.limitMode = mode
 	s.connections = nil
 	if mode != limits.Off {
 		s.connections = limits.NewCounter(mode, maxConnsPerAddress)
@@ -243,8 +252,12 @@ func (s *Server) handle(ctx context.Context, conn *quic.Conn) error {
 	go s.streams(ctx, c)
 	s.log.Info("device connected", "id", c.device.ID, "name", c.device.Name, "from", conn.RemoteAddr())
 
+	if ip, ok := c.addr(); ok && s.limitMode.Applies(ip) {
+		c.pacer = &pacer{rate: messageRate, tokens: messageRate.burst, last: time.Now()}
+	}
 	for {
 		c.waitRoom()
+		c.pace()
 		msg, err := read()
 		if err != nil {
 			s.log.Info("device disconnected", "id", c.device.ID)
@@ -265,11 +278,7 @@ func (s *Server) handle(ctx context.Context, conn *quic.Conn) error {
 			s.supportRequest(c, m.SupportRequest)
 		case *pb.ClientMessage_SetAlias:
 			if !c.apiOnly {
-				alias, err := s.store.SetAlias(c.device.ID, m.SetAlias.Alias)
-				s.log.Info("alias", "device", c.device.ID, "alias", alias, "error", err)
-				_ = c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_AliasState{
-					AliasState: &pb.AliasState{Alias: alias, Error: aliasError(err)},
-				}})
+				s.setAlias(c, m.SetAlias.Alias)
 			}
 		case *pb.ClientMessage_Inventory:
 			// Only a device's own connection: an apiOnly one (a viewer or the
@@ -486,6 +495,22 @@ func (s *Server) errorReport(c *client, r *pb.ErrorReport) {
 	}})
 }
 
+// setAlias changes the device's alias and answers with the one it has now.
+func (s *Server) setAlias(c *client, wanted string) {
+	state := &pb.AliasState{}
+	if ip, ok := c.addr(); ok && !s.aliasLimit.allow(ip, time.Now()) {
+		state.Error = "@server.rate_limited"
+		if d, err := s.store.ByID(c.device.ID); err == nil && d != nil {
+			state.Alias = d.Alias
+		}
+	} else {
+		alias, err := s.store.SetAlias(c.device.ID, wanted)
+		s.log.Info("alias", "device", c.device.ID, "error", err)
+		state.Alias, state.Error = alias, aliasError(err)
+	}
+	_ = c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_AliasState{AliasState: state}})
+}
+
 // aliasError is the key the app shows for a refused alias.
 func aliasError(err error) string {
 	switch {
@@ -664,15 +689,20 @@ func (s *Server) connect(viewer *client, typed, accountToken string) {
 		_ = viewer.send(errorMsg("@server.blocked", ""))
 		return
 	}
-	// An ID, or a device's alias.
-	target := s.store.ResolveTarget(typed)
-	if target == "" {
-		_ = viewer.send(errorMsg("@server.unreachable", ""))
+	// First of all, before the name is looked up: guessing names costs as much
+	// as guessing IDs.
+	if ip, ok := relay.HostOf(viewer.conn.RemoteAddr()); ok && !s.connectLimit.allow(ip, time.Now()) {
+		s.log.Info("connection request refused: too many", "from", viewer.device.ID, "address", ip)
+		_ = viewer.send(errorMsg("@server.rate_limited", ""))
 		return
 	}
-	if ip, ok := relay.HostOf(viewer.conn.RemoteAddr()); ok && !s.connectLimit.allow(ip, time.Now()) {
-		s.log.Info("connection request refused: too many", "from", viewer.device.ID, "to", target, "address", ip)
-		_ = viewer.send(errorMsg("@server.rate_limited", ""))
+	// An ID, or a device's alias (at most 32 characters; spaces around allowed).
+	target := ""
+	if len(typed) <= 64 {
+		target = s.store.ResolveTarget(typed)
+	}
+	if target == "" {
+		_ = viewer.send(errorMsg("@server.unreachable", ""))
 		return
 	}
 	if ip, ok := relay.HostOf(viewer.conn.RemoteAddr()); ok {
@@ -859,6 +889,7 @@ func (s *Server) reject(agent *client, id, reason string) {
 	if reason == "" {
 		reason = "@agent.rejected"
 	}
+	reason = limit(reason, maxReason)
 	_ = p.viewer.send(errorMsg(reason, id))
 	s.log.Info("session rejected", "session", id, "reason", reason)
 	s.event(ext.SessionEvent{ID: id, Kind: ext.SessionRejected, AgentID: agent.device.ID, Reason: reason})
@@ -888,6 +919,7 @@ func (s *Server) blocksLoop(ctx context.Context) {
 			s.connectLimit.prune(now)
 			s.newDeviceLimit.prune(now)
 			s.presenceLimit.prune(now)
+			s.aliasLimit.prune(now)
 		}
 	}
 }

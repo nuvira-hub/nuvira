@@ -38,7 +38,51 @@ var (
 	// books ask for their entries every few seconds, at most 256 per request;
 	// enumerating the 900 million IDs must take years, not hours.
 	presenceLimit = rate{perMinute: 2048, burst: 4096}
+	// Changes of alias asked by a connected device (a person renaming a
+	// computer, or a whole office at once): each writes to the database, and
+	// its answer tells whether the name is taken.
+	aliasLimit = rate{perMinute: 10, burst: 100}
 )
+
+// messageRate is how fast the messages of one connection are read, all kinds
+// together. Beyond it they are not refused but read later, so nothing an honest
+// app sends is lost: an agent sends a few a minute (its list of programs 10 a
+// second, for some seconds), an app that imports an address book one per entry.
+var messageRate = rate{perMinute: 3000, burst: 1000}
+
+// pacer spaces the messages of one connection by messageRate.
+type pacer struct {
+	rate   rate
+	tokens float64
+	last   time.Time
+}
+
+// next is how long to wait before reading the next message.
+func (p *pacer) next(now time.Time) time.Duration {
+	p.tokens = min(p.rate.burst, p.tokens+now.Sub(p.last).Minutes()*p.rate.perMinute) - 1
+	p.last = now
+	if p.tokens >= 0 {
+		return 0
+	}
+	return time.Duration(-p.tokens / p.rate.perMinute * float64(time.Minute))
+}
+
+// pace waits until the client's next message may be read, or its connection ends.
+func (c *client) pace() {
+	if c.pacer == nil {
+		return
+	}
+	wait := c.pacer.next(time.Now())
+	if wait <= 0 {
+		return
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-c.conn.Context().Done():
+	case <-t.C:
+	}
+}
 
 // Connections open at once from one address, registered or not. Each app
 // keeps a few (agent, address book, viewer while in a session): an office of
