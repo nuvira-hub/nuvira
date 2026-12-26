@@ -407,18 +407,46 @@ func command(name string, args []string) int {
 	return 2
 }
 
-// healthcheck completes a QUIC handshake with the local server.
-func healthcheck() error {
-	_, port, err := net.SplitHostPort(env("NUVIRA_LISTEN", ":21116"))
+// healthAddr is where the healthcheck finds a server that listens on listen: the
+// same host, or 127.0.0.1 when it listens on every address.
+func healthAddr(listen string) (string, error) {
+	host, port, err := net.SplitHostPort(listen)
 	if err != nil {
-		return err
+		return "", err
+	}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+// healthcheck completes a QUIC handshake with the local server and, unless
+// NUVIRA_WS_LISTEN is "off", opens a TCP connection to the WebSocket fallback:
+// the server keeps running when that port cannot be opened.
+func healthcheck() error {
+	addr, err := healthAddr(env("NUVIRA_LISTEN", ":21116"))
+	if err != nil {
+		return fmt.Errorf("NUVIRA_LISTEN: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	conn, err := quic.DialAddr(ctx, net.JoinHostPort("127.0.0.1", port),
+	conn, err := quic.DialAddr(ctx, addr,
 		&tls.Config{InsecureSkipVerify: true, NextProtos: []string{alpn}}, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("UDP %s: %w", addr, err)
 	}
-	return conn.CloseWithError(0, "")
+	_ = conn.CloseWithError(0, "")
+
+	wsListen := env("NUVIRA_WS_LISTEN", ":21116")
+	if wsListen == "off" {
+		return nil
+	}
+	if addr, err = healthAddr(wsListen); err != nil {
+		return fmt.Errorf("NUVIRA_WS_LISTEN: %w", err)
+	}
+	tcp, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("TCP %s: %w", addr, err)
+	}
+	return tcp.Close()
 }
