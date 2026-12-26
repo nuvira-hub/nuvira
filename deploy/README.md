@@ -52,11 +52,11 @@ To restore: stop the server, put the files back into an empty `/data` with the s
 
 ### Updating the server, and going back
 
-1. Write down the version that runs (the `nuvira-server started` line of the log: `version=0.99.22`) and make a backup as above.
+1. Write down the version that runs (the `nuvira-server started` line of the log: `version=0.99.23`) and make a backup as above.
 2. `docker compose pull && docker compose up -d` (on Unraid and TrueNAS: the Update button).
 3. Check the log and that a device comes back online: the fingerprint in the `nuvira-server started` line must be the one of before.
 
-`latest` follows the main branch. To choose when and what you update, write a version in the compose file instead, `ghcr.io/nuvira-hub/nuvira-server:0.99.22` (the versions are the releases on GitHub), and change it at each update.
+`latest` follows the main branch. To choose when and what you update, write a version in the compose file instead, `ghcr.io/nuvira-hub/nuvira-server:0.99.23` (the versions are the releases on GitHub), and change it at each update.
 
 To go back: stop the server, restore the backup made before the update, write the old version as the image's tag, start it. Restore the data too: a newer server may have changed the database in a way the older one does not know. What changed after the backup is lost; devices registered in the meantime register again by themselves.
 

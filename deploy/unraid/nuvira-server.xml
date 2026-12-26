@@ -28,6 +28,8 @@ In the NuviraHub app, enter this server's address in Settings → Server. A sing
   <PostArgs/>
   <Requires>Forward port 21116 UDP (and TCP for the WebSocket fallback) from the router to Unraid, to reach the server from outside your network. Back up the Data folder: it holds the server's identity, which the apps pin.</Requires>
   <Changes>
+### 0.99.23 (2026-12-26)
+- Update recommended. Server: new limits per connection and per address, blocks take effect at once also on open connections, the log no longer says who connects to whom, a size limit for the error reports (Error reports max size). New apps 0.99.23 with many corrections found reviewing the whole program (security, recordings, several monitors, phones, macOS and Linux) and, on Windows, Continue as administrator: extract the new update zip into the updates folder.
 ### 0.99.22 (2026-12-25)
 - Server unchanged. Computer apps unchanged apart from the version number, now the same as the Android and iPhone apps (0.99.22: a remote phone's Back, Home and recent apps buttons, one-finger swipe and an orange frame around a remote phone; turning control off on Android keeps the accessibility permission; the shared Android phone stays awake during a session): extract the new update zip into the updates folder.
 ### 0.99.21 (2026-12-23)
