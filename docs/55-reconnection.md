@@ -265,7 +265,8 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   size and time of the executable), the settings, the first graphics card and
   its driver version: the next agent with the same ones takes it at once
   ("encoder as tested before on this graphics card and driver"), for at most 7
-  days; anything different runs the test again. Windows only (elsewhere there
+  days; anything different runs the test again, and so does a test in which a
+  hardware encoder failed (its result is not kept). Windows only (elsewhere there
   is no card key: the test runs, in the background, every time). The app's own
   agent and switch sides still test before they start, as before. A slow answer
   to the viewer's Hello (over 1 s up to its password) is now logged with its
