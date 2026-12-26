@@ -125,6 +125,20 @@ pub fn displays() -> anyhow::Result<Vec<Display>> {
     anyhow::bail!("screen capture is not available on this system yet");
 }
 
+/// The monitors and their places, to notice a change of them while a session goes
+/// on: cheap enough to ask twice a second. Names and places as in [`displays`],
+/// the indexes may differ. `None` where the system does not tell (Wayland, whose
+/// screens are the ones the person shared) or asking costs too much (macOS).
+pub fn layout() -> Option<Vec<Display>> {
+    // The placeholder of a session without a display is not a screen.
+    #[cfg(windows)]
+    return Some(gdi::displays().into_iter().filter(|d| d.name != gdi::NO_DISPLAY).collect());
+    #[cfg(target_os = "linux")]
+    return if wayland() { None } else { x11::displays().ok() };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    None
+}
+
 /// Opens capture of the given screen (the primary one if `None`, all of them with
 /// [`ALL_DISPLAYS`]).
 pub fn open(index: Option<usize>) -> anyhow::Result<Box<dyn Capturer>> {

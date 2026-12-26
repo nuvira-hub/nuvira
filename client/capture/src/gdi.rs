@@ -211,6 +211,9 @@ impl Capturer for GdiCapturer {
     }
 }
 
+/// The monitor Windows invents for a session without a display.
+pub const NO_DISPLAY: &str = "WinDisc";
+
 /// Screens as GDI sees them (when DXGI cannot list them).
 pub fn displays() -> Vec<Display> {
     use windows::Win32::Foundation::{LPARAM, RECT};
@@ -277,7 +280,7 @@ mod tests {
         assert!(!screens.is_empty());
         // A session without a display (session 0, as over SSH; a disconnected one) has
         // only Windows' placeholder monitor "WinDisc": no device name to check there.
-        if screens.iter().all(|s| s.name == "WinDisc") {
+        if screens.iter().all(|s| s.name == super::NO_DISPLAY) {
             eprintln!("no display in this session (only WinDisc): nothing to check");
             return;
         }

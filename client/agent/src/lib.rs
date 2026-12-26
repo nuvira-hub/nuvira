@@ -39,6 +39,7 @@ mod pipeline;
 mod policy;
 mod printer;
 mod pty;
+mod recovery;
 mod reopen;
 mod restart;
 mod resume;

@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use nuvira_codec::{EncoderPlan, EncoderSettings};
@@ -13,9 +14,10 @@ use nuvira_proto::v1::{
 };
 use nuvira_transport::FramedSend;
 use tokio::sync::mpsc;
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::pipeline::{Controls, Pipeline};
+use crate::recovery::{Screens, Target};
 use crate::{AgentConfig, MIN_BITRATE, control, session_stats, shared};
 
 /// Capture and encoding of a screen, restartable on another one during the session.
@@ -152,6 +154,16 @@ pub(crate) struct Showing<'a> {
     pub(crate) shared: Option<&'a shared::Shared>,
     /// Where the input goes.
     pub(crate) screen_tx: tokio::sync::watch::Sender<nuvira_input::ScreenRect>,
+    /// The monitors, followed while the session goes on.
+    pub(crate) screens: std::sync::Mutex<Screens>,
+}
+
+/// The monitors and their places now (`None` with the tests' synthetic image).
+pub(crate) async fn layout(config: &AgentConfig) -> Option<Vec<nuvira_capture::Display>> {
+    match config.synthetic {
+        Some(_) => None,
+        None => tokio::task::spawn_blocking(nuvira_capture::layout).await.ok().flatten(),
+    }
 }
 
 impl Showing<'_> {
@@ -163,16 +175,68 @@ impl Showing<'_> {
         index: usize,
         fallback: usize,
     ) -> Result<nuvira_capture::Display> {
+        let layout = layout(&self.source.config).await;
         let display = reopen(self.source, self.pipeline, index, fallback).await?;
-        ctrl_tx.send(&video_format(&display)).await?;
-        if let Some(shared) = self.shared {
-            shared.set_display(&display);
+        self.screens().opened(Instant::now(), layout, true);
+        self.tell(ctrl_tx, &display).await?;
+        Ok(display)
+    }
+
+    pub(crate) fn screens(&self) -> std::sync::MutexGuard<'_, Screens> {
+        self.screens.lock().expect("screens")
+    }
+
+    /// Checks the monitors while `shown` is on the viewer: when it went away, moved
+    /// or changed size, or its capture is not open, the screen to show is opened and
+    /// the viewers told. One that does not open leaves the session going, and is
+    /// tried again at a later check. Only a viewer that cannot be told is an error.
+    pub(crate) async fn follow(
+        &self,
+        ctrl_tx: &mut FramedSend,
+        shown: &nuvira_capture::Display,
+    ) -> Result<Option<nuvira_capture::Display>> {
+        // The secure desktop, for an agent that may not open it: DXGI would refuse and
+        // the capture stay on GDI afterwards. Looked at again when it is over.
+        #[cfg(windows)]
+        if nuvira_capture::desktop::input_desktop_name().is_none() {
+            return Ok(None);
         }
-        if let Some(msg) = displays_message(&self.source.config, &display) {
+        let now = layout(&self.source.config).await;
+        let closed = self.pipeline.lock().expect("pipeline").is_none();
+        let Some(target) = self.screens().step(Instant::now(), shown, now.clone(), closed) else {
+            return Ok(None);
+        };
+        let list = tokio::task::spawn_blocking(nuvira_capture::displays).await?.unwrap_or_default();
+        let index = target.index(&list).unwrap_or(shown.index);
+        let fallback = Target::Primary.index(&list).unwrap_or(index);
+        info!(shown = shown.name, ?target, index, "the screens changed: opening the one to show");
+        match reopen(self.source, self.pipeline, index, fallback).await {
+            Ok(display) => {
+                self.screens().opened(Instant::now(), now, true);
+                self.tell(ctrl_tx, &display).await?;
+                Ok(Some(display))
+            }
+            Err(e) => {
+                if !closed {
+                    warn!("no screen could be opened, trying again: {e:#}");
+                }
+                self.screens().opened(Instant::now(), now, false);
+                Ok(None)
+            }
+        }
+    }
+
+    /// Tells the viewers which screen they see, and the input where it goes.
+    async fn tell(&self, ctrl_tx: &mut FramedSend, display: &nuvira_capture::Display) -> Result<()> {
+        ctrl_tx.send(&video_format(display)).await?;
+        if let Some(shared) = self.shared {
+            shared.set_display(display);
+        }
+        if let Some(msg) = displays_message(&self.source.config, display) {
             ctrl_tx.send(&msg).await?;
         }
-        let _ = self.screen_tx.send(screen_rect(&display));
-        Ok(display)
+        let _ = self.screen_tx.send(screen_rect(display));
+        Ok(())
     }
 }
 

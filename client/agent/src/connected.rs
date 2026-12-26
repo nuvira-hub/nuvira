@@ -19,8 +19,9 @@ use crate::gate::{Gate, authorize_with_code};
 use crate::handshake::{local_hello, read_auth, read_hello, watched};
 use crate::input::{InputCmd, input_thread, paste_keys};
 use crate::policy::{lock_wanted, reverse_policy, shorter_idle};
+use crate::recovery::Screens;
 use crate::video::{
-    NEXT_SESSION, RestoreScreens, RestoreWallpaper, Showing, VideoSource, WALLPAPER_STATE, displays_message,
+    NEXT_SESSION, RestoreScreens, RestoreWallpaper, Showing, VideoSource, WALLPAPER_STATE, displays_message, layout,
     quality_limits, screen_rect, video_format,
 };
 use crate::{
@@ -620,6 +621,7 @@ pub(crate) async fn run_session(
         view: view.clone(),
         stats: stats.clone(),
     };
+    let screens = std::sync::Mutex::new(Screens::new(layout(config).await));
     let (mut display, first) = source.start(config.display).await?;
     slow.step("capture and encoder started");
     // The picture started: a reconnection token this session took is used up. A
@@ -699,7 +701,8 @@ pub(crate) async fn run_session(
         s
     });
     let _end_shared = shared::EndShared(gate.map(|g| g.ctx));
-    let showing = Showing { source: &source, pipeline: &pipeline, shared: shared.as_deref(), screen_tx };
+    let showing =
+        Showing { source: &source, pipeline: &pipeline, shared: shared.as_deref(), screen_tx, screens };
 
     // Chat: messages from the person at the PC come from the app through the context.
     let (chat_tx, mut chat_rx) = mpsc::unbounded_channel::<String>();
@@ -1089,6 +1092,14 @@ pub(crate) async fn run_session(
                     continue;
                 }
                 _ = size_tick.tick(), if config.synthetic.is_none() => {
+                    if let Some(now) = showing.follow(&mut ctrl_tx, &display).await? {
+                        display = now;
+                        new_size = None;
+                        continue;
+                    }
+                    if showing.screens().changing() {
+                        continue;
+                    }
                     // The capture goes on at the new size, but the viewer, the input
                     // and the guests still had the old one (seen on Windows,
                     // 2026-12-04: the viewer never heard of 800x600 → 1024x768).
@@ -1422,6 +1433,7 @@ pub(crate) async fn run_session(
                 }
                 Some(Msg::SelectDisplay(select)) if config.synthetic.is_none() => {
                     let index = select.index as usize;
+                    showing.screens().chosen();
                     if index == display.index {
                         continue;
                     }
