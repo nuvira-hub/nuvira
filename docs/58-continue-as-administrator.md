@@ -88,8 +88,8 @@ nuvira.exe (the person's)            helper (administrator)         temporary se
 | Registry, tasks, autostart, permanent password | nothing |
 
 After a power cut the folder may remain. It holds only a copy of the program, only
-administrators can write to it, nothing starts it; the next use of this function, or
-installing NuviraHub, removes it. The Windows event log keeps its "a service was
+administrators can write to it, nothing starts it; the next use of this function (from
+ten minutes later on), or installing NuviraHub, removes it. The Windows event log keeps its "a service was
 installed" entry, as it should.
 
 ### NuviraHub also installed on that PC
@@ -171,6 +171,12 @@ Get-Process nuvira* -IncludeUserName | Where-Object UserName -like '*SYSTEM'
 Get-ScheduledTask | Where-Object TaskName -like '*nuvira*'
 Get-NetFirewallApplicationFilter | Where-Object Program -like '*nuvira-temporary*'
 ```
+
+Tried on 2026-12-26 on a Windows 11 virtual machine, the person's screen through Remote
+Desktop: all the ends above, a restart without warning (the folder stays, the next use
+removes it), network cut for 25 s and back, "No" and no answer in the notice, "No" in the
+Windows prompt, a guest in the session, a program signed with a certificate trusted only
+there and the same program changed after signing (refused).
 
 ## Other systems
 
