@@ -214,9 +214,10 @@ fn it_lives_for_one_session() {
 
 #[test]
 fn who_can_ask() {
-    assert_eq!(refusal(true, false), None);
-    assert_eq!(refusal(false, false), Some(UNAVAILABLE));
-    assert_eq!(refusal(true, true), Some(PRIVACY));
+    assert_eq!(refusal(true, false, false), None);
+    assert_eq!(refusal(false, false, false), Some(UNAVAILABLE));
+    assert_eq!(refusal(true, false, true), Some(PRIVACY));
+    assert_eq!(refusal(true, true, false), Some(RULES));
 }
 
 /// The app while the other agent serves: settings kept for this agent, the

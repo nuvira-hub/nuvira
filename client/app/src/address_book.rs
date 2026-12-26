@@ -847,6 +847,9 @@ pub struct PolicyUi {
     /// No saved credentials typed in sessions (S6).
     #[serde(default)]
     pub no_credentials: bool,
+    /// No "continue as administrator".
+    #[serde(default)]
+    pub no_elevate: bool,
     /// No tray icon of the app (a rule of the computer; shown during a session).
     #[serde(default)]
     pub no_tray: bool,
@@ -882,6 +885,7 @@ impl From<pb::Policy> for PolicyUi {
             no_system_tools: p.no_system_tools,
             no_camera: p.no_camera,
             no_credentials: p.no_credentials,
+            no_elevate: p.no_elevate,
             no_tray: p.no_tray,
             error_reports: nuvira_reports::Rule::from_proto(p.error_reports),
             error_reports_project: nuvira_reports::Rule::from_proto(p.error_reports_project),
@@ -913,6 +917,7 @@ impl From<PolicyUi> for pb::Policy {
             no_system_tools: p.no_system_tools,
             no_camera: p.no_camera,
             no_credentials: p.no_credentials,
+            no_elevate: p.no_elevate,
             no_tray: p.no_tray,
             error_reports: p.error_reports.to_proto(),
             error_reports_project: p.error_reports_project.to_proto(),
