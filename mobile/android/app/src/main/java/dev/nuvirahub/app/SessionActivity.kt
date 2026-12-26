@@ -281,16 +281,20 @@ private fun SessionPage(session: ViewerSession, close: (String) -> Unit) {
     LaunchedEffect(session.remoteClipboard) {
         val text = session.remoteClipboard ?: return@LaunchedEffect
         session.remoteClipboard = null
-        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("NuviraHub", text))
-        // Android 13 and later say it themselves.
-        if (android.os.Build.VERSION.SDK_INT < 33) session.notice = L10n.t("mobile.clipboard_received")
+        val clip = android.content.ClipData.newPlainText("NuviraHub", text)
+        if (!setClipboard(context, clip, text.length)) {
+            session.notice = L10n.t("mobile.clipboard_too_large")
+        } else if (android.os.Build.VERSION.SDK_INT < 33) {
+            // Android 13 and later say it themselves.
+            session.notice = L10n.t("mobile.clipboard_received")
+        }
     }
-    // A download finished: into the phone's Downloads.
-    LaunchedEffect(session.downloaded) {
-        val (transfer, file) = session.downloaded ?: return@LaunchedEffect
-        session.downloaded = null
-        session.notice = SessionFiles.saveDownload(context, java.io.File(file), transfer.name)
+    // Downloads finished: into the phone's Downloads.
+    LaunchedEffect(session.downloaded.size) {
+        while (session.downloaded.isNotEmpty()) {
+            val (transfer, file) = session.downloaded.removeAt(0)
+            SessionFiles.receive(context.applicationContext, session, java.io.File(file), transfer.name)
+        }
     }
     val pick = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
@@ -708,8 +712,12 @@ private fun NoticeLine(text: String, onClick: () -> Unit) {
 private fun ClipboardDialog(session: ViewerSession, dismiss: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var text by remember {
-        val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
-        mutableStateOf(clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty())
+        // What another app copied may not be readable (too large, its file gone): empty then.
+        val copied = runCatching {
+            val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
+            clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+        }
+        mutableStateOf(copied.getOrNull().orEmpty())
     }
     // The keyboard opened for the text field goes with the dialog.
     val activity = androidx.activity.compose.LocalActivity.current

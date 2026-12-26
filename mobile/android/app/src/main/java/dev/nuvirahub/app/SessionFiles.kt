@@ -21,6 +21,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 private const val TAG = "NuviraHub"
@@ -63,9 +64,18 @@ object SessionFiles {
         }
     }
 
+    /** One file at a time, off the main thread (a large one takes long to copy). */
+    private val saver by lazy { Executors.newSingleThreadExecutor { Thread(it, "nuvira-save") } }
+
+    /** A file received into the cache: saved in Downloads, then said to the person. */
+    fun receive(context: Context, session: ViewerSession, file: File, name: String) = saver.execute {
+        val message = saveDownload(context, file, name)
+        Handler(Looper.getMainLooper()).post { session.notice = message }
+    }
+
     /** A file received into the cache, saved in Downloads: the message for the person. */
-    fun saveDownload(context: Context, file: File, name: String): String = try {
-        val where = save(context, file.inputStream(), name, null, Environment.DIRECTORY_DOWNLOADS)
+    private fun saveDownload(context: Context, file: File, name: String): String = try {
+        val where = save(context, file.inputStream(), safe(name), null, Environment.DIRECTORY_DOWNLOADS)
         file.delete()
         L10n.t("mobile.file_saved", "name" to name, "folder" to where)
     } catch (e: Exception) {
@@ -125,5 +135,7 @@ object SessionFiles {
             if (it.moveToFirst()) it.getString(0) else null
         } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
 
-    private fun safe(name: String) = name.replace(Regex("[/\\\\:*?\"<>|\u0000]"), "_").ifBlank { "file" }
+    /** A name of the computer as a file's name here: never a path out of its folder. */
+    internal fun safe(name: String) =
+        name.replace(Regex("[/\\\\:*?\"<>|\u0000]"), "_").takeUnless { it.isBlank() || it == "." || it == ".." } ?: "file"
 }

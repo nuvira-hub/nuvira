@@ -1277,6 +1277,7 @@
   "mobile.paste_on_pc": "Coller sur le PC",
   "mobile.copy_on_pc": "Copier seulement",
   "mobile.clipboard_received": "Texte copié sur le PC : il est aussi dans le presse-papiers de ton appareil",
+  "mobile.clipboard_too_large": "Le texte copié sur le PC est trop grand pour le presse-papiers de ton appareil : il n'a pas été copié",
   "mobile.send_files": "Envoyer des fichiers au PC",
   "mobile.get_files": "Fichiers du PC",
   "mobile.files_title": "Fichiers de {agent}",

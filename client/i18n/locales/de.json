@@ -1277,6 +1277,7 @@
   "mobile.paste_on_pc": "Auf dem PC einfügen",
   "mobile.copy_on_pc": "Nur kopieren",
   "mobile.clipboard_received": "Auf dem PC kopierter Text: jetzt auch in der Zwischenablage deines Geräts",
+  "mobile.clipboard_too_large": "Der auf dem PC kopierte Text ist zu groß für die Zwischenablage deines Geräts: Er wurde nicht kopiert",
   "mobile.send_files": "Dateien an den PC senden",
   "mobile.get_files": "Dateien des PCs",
   "mobile.files_title": "Dateien von {agent}",

@@ -16,7 +16,6 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipDescription
-import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -508,7 +507,7 @@ class ControlService : AccessibilityService() {
                     putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
                 }
             }
-            getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+            if (!setClipboard(this, clip, typed.length)) return
             node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             settle = SETTLE_MS
             return
