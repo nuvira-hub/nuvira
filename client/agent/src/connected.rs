@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use nuvira_proto::v1::{AuthResult, ControlMessage, Hello, InputEvent, Pong, VideoFrame, control_message::Msg};
 use nuvira_transport::{Connection, FramedRecv, FramedSend};
 use tokio::sync::mpsc;
@@ -17,7 +17,7 @@ use crate::clip_user;
 use crate::ending::stopped_then_closed;
 use crate::gate::{Gate, authorize_with_code};
 use crate::handshake::{local_hello, read_auth, read_hello, watched};
-use crate::input::{InputCmd, input_thread, paste_keys};
+use crate::input::{InputCmd, input_thread, paste_keys, room};
 use crate::policy::{lock_wanted, reverse_policy, shorter_idle};
 use crate::recovery::Screens;
 use crate::video::{
@@ -1841,17 +1841,20 @@ pub(crate) async fn run_session(
     let input = async {
         // Keyboard and mouse: while the session has them and they are not switched off.
         let open_injector = |screen| -> Result<_> { input_thread(nuvira_input::open(screen)?) };
-        let closed = || anyhow!("input thread ended");
         let input_offered = offered & switches::INPUT != 0;
         // The viewer's input stream shows only with its first event; the events of
         // viewers who joined the session may come before.
         let mut injector = None;
+        let mut input_changes = off.clone();
         let stream = loop {
             tokio::select! {
                 stream = conn.accept_uni() => break stream?,
-                Some(event) = guest_input_rx.recv() => {
+                _ = input_changes.changed() => if !input_changes.is_on(switches::INPUT) {
+                    // Dropping it stops the injection and releases the keys still pressed.
+                    injector = None;
+                },
+                Some(event) = async { room(&injector).await; guest_input_rx.recv().await } => {
                     if !(input_offered && off.is_on(switches::INPUT)) {
-                        // Ending the thread releases the keys still pressed.
                         injector = None;
                         continue;
                     }
@@ -1859,12 +1862,12 @@ pub(crate) async fn run_session(
                         injector = Some(open_injector(*screen_rx.borrow_and_update())?);
                     }
                     if let Some(injector) = &injector {
-                        injector.send(InputCmd::Event(event)).map_err(|_| closed())?;
+                        injector.send(InputCmd::Event(event))?;
                     }
                 }
-                Ok(()) = screen_rx.changed() => if let Some(injector) = &injector {
+                Ok(()) = async { room(&injector).await; screen_rx.changed().await } => if let Some(injector) = &injector {
                     let screen = *screen_rx.borrow_and_update();
-                    injector.send(InputCmd::Screen(screen)).map_err(|_| closed())?;
+                    injector.send(InputCmd::Screen(screen))?;
                 },
             }
         };
@@ -1875,21 +1878,20 @@ pub(crate) async fn run_session(
         } else if !off.is_on(switches::INPUT) {
             injector = None;
         }
-        let mut input_changes = off.clone();
         loop {
             tokio::select! {
-                event = rx.recv::<InputEvent>() => match event? {
+                event = async { room(&injector).await; rx.recv::<InputEvent>().await } => match event? {
                     Some(event) => {
                         mark_activity();
                         if let Some(injector) = &injector {
-                            injector.send(InputCmd::Event(event)).map_err(|_| closed())?;
+                            injector.send(InputCmd::Event(event))?;
                         }
                     }
                     None => break,
                 },
                 _ = input_changes.changed(), if offered & switches::INPUT != 0 => {
                     match (input_changes.is_on(switches::INPUT), injector.is_some()) {
-                        // Ending the thread releases the keys still pressed.
+                        // Dropping it stops the injection and releases the keys still pressed.
                         (false, true) => {
                             injector = None;
                             info!("keyboard and mouse off (the person at the PC, or a question they are answering)");
@@ -1902,22 +1904,22 @@ pub(crate) async fn run_session(
                     }
                 }
                 // The keyboard and mouse of viewers who joined the session.
-                Some(event) = guest_input_rx.recv() => if let Some(injector) = &injector {
-                    injector.send(InputCmd::Event(event)).map_err(|_| closed())?;
+                Some(event) = async { room(&injector).await; guest_input_rx.recv().await } => if let Some(injector) = &injector {
+                    injector.send(InputCmd::Event(event))?;
                 },
-                Ok(()) = screen_rx.changed() => if let Some(injector) = &injector {
+                Ok(()) = async { room(&injector).await; screen_rx.changed().await } => if let Some(injector) = &injector {
                     let screen = *screen_rx.borrow_and_update();
-                    injector.send(InputCmd::Screen(screen)).map_err(|_| closed())?;
+                    injector.send(InputCmd::Screen(screen))?;
                 },
                 // The text of a Clipboard.paste is in the clipboard: its keys now.
                 // The drag probe let go of the left button (B44).
-                Some(()) = drag_released_rx.recv() => if let Some(injector) = &injector {
-                    injector.send(InputCmd::Forget(nuvira_proto::v1::Button::Left)).map_err(|_| closed())?;
+                Some(()) = async { room(&injector).await; drag_released_rx.recv().await } => if let Some(injector) = &injector {
+                    injector.send(InputCmd::Forget(nuvira_proto::v1::Button::Left))?;
                 },
-                Some(paste) = paste_rx.recv() => if let Some(injector) = &injector {
+                Some(paste) = async { room(&injector).await; paste_rx.recv().await } => if let Some(injector) = &injector {
                     tracing::debug!(?paste, "clipboard written: paste keys");
                     for event in paste_keys(paste) {
-                        injector.send(InputCmd::Event(event)).map_err(|_| closed())?;
+                        injector.send(InputCmd::Event(event))?;
                     }
                 },
                 // After the input one, every unidirectional stream of the viewer is a file

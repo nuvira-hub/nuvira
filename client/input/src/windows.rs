@@ -1,6 +1,8 @@
 //! Input injection with SendInput.
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::Result;
 use nuvira_proto::v1::{Button, InputEvent, input_event::Event};
@@ -45,11 +47,13 @@ enum Held {
 pub struct SendInputInjector {
     screen: ScreenRect,
     held: HashSet<Held>,
+    /// Ends a text being typed (`InputInjector::stop_with`).
+    stop: Arc<AtomicBool>,
 }
 
 impl SendInputInjector {
     pub fn new(screen: ScreenRect) -> Self {
-        Self { screen, held: HashSet::new() }
+        Self { screen, held: HashSet::new(), stop: Arc::default() }
     }
 
     fn mouse(&self, flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) {
@@ -130,7 +134,7 @@ impl SendInputInjector {
     /// Characters as they are (`KEYEVENTF_UNICODE`: Windows gives the window a
     /// VK_PACKET, whatever the layout); control characters as their keys.
     fn text(&mut self, text: &str) {
-        for piece in crate::pieces(text) {
+        for piece in crate::pieces_until(text, &self.stop) {
             match piece {
                 Piece::Key(code) => {
                     self.key(code, true);
@@ -348,6 +352,10 @@ impl InputInjector for SendInputInjector {
 
     fn set_screen(&mut self, screen: ScreenRect) {
         self.screen = screen;
+    }
+
+    fn stop_with(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = stop;
     }
 
     fn release_all(&mut self) {

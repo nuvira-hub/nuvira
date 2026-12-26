@@ -4,6 +4,9 @@
 //!   the system service (nuvira-service).
 //! - macOS: CGEvent; Linux: RemoteDesktop portal / XTest (phase 4).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use nuvira_proto::v1::InputEvent;
 
 pub mod keys;
@@ -51,6 +54,9 @@ pub trait InputInjector: Send {
     /// that the viewer's release, when it comes, is left out like any release
     /// of a button not pressed here.
     fn forget_button(&mut self, _button: nuvira_proto::v1::Button) {}
+
+    /// Once `stop` is set, a text being typed ends at the next character.
+    fn stop_with(&mut self, _stop: Arc<AtomicBool>) {}
 }
 
 /// Most characters typed from one [`nuvira_proto::v1::Text`]: a longer one is cut.
@@ -85,6 +91,17 @@ pub fn pieces(text: &str) -> Vec<Piece> {
     out
 }
 
+/// The [`pieces`] of a text, as long as `stop` is not set: control taken away
+/// from the viewer ends a long text where it is.
+pub fn pieces_until(text: &str, stop: &Arc<AtomicBool>) -> impl Iterator<Item = Piece> + use<> {
+    let stop = stop.clone();
+    pieces(text).into_iter().take_while(move |_| !stop.load(Ordering::Relaxed))
+}
+
+/// Furthest the wheel turns in one event: 50 notches, more than any hand does.
+/// On X11 each notch is a click of its own, and one event could ask for millions.
+const MAX_WHEEL: i32 = 50 * 120;
+
 /// Whether an event may reach the system: a mouse move whose coordinate is not
 /// a finite number (NaN, infinity) points nowhere and is dropped (VWR-7; Windows
 /// and X11 turned NaN into the screen's top-left corner, Wayland and macOS passed
@@ -105,6 +122,13 @@ impl InputInjector for Checked {
             tracing::debug!("mouse move to a non-finite position dropped");
             return Ok(());
         }
+        if let Some(nuvira_proto::v1::input_event::Event::MouseWheel(w)) = &event.event {
+            let (dx, dy) = (w.dx.clamp(-MAX_WHEEL, MAX_WHEEL), w.dy.clamp(-MAX_WHEEL, MAX_WHEEL));
+            let wheel = nuvira_proto::v1::MouseWheel { dx, dy };
+            return self.0.inject(&InputEvent {
+                event: Some(nuvira_proto::v1::input_event::Event::MouseWheel(wheel)),
+            });
+        }
         self.0.inject(event)
     }
 
@@ -118,6 +142,10 @@ impl InputInjector for Checked {
 
     fn forget_button(&mut self, button: nuvira_proto::v1::Button) {
         self.0.forget_button(button);
+    }
+
+    fn stop_with(&mut self, stop: Arc<AtomicBool>) {
+        self.0.stop_with(stop);
     }
 }
 
@@ -218,9 +246,9 @@ pub(crate) fn wayland_session() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Checked, InputInjector, Piece, ScreenRect, injectable, pieces};
+    use super::{Checked, InputInjector, MAX_WHEEL, Piece, ScreenRect, injectable, pieces, pieces_until};
     use nuvira_proto::v1::input_event::Event;
-    use nuvira_proto::v1::{InputEvent, Key, MouseMove};
+    use nuvira_proto::v1::{InputEvent, Key, MouseMove, MouseWheel};
 
     fn mv(x: f32, y: f32) -> InputEvent {
         InputEvent { event: Some(Event::MouseMove(MouseMove { x, y })) }
@@ -272,6 +300,36 @@ mod tests {
         assert_eq!(log.len(), 4, "{log:?}");
         assert!(log[0].contains("x: 0.25, y: 0.75"), "{log:?}");
         assert_eq!(log[1..], ["screen 640".to_string(), "release_all".to_string(), "forget Left".to_string()]);
+    }
+
+    #[test]
+    fn a_wheel_event_turns_a_bounded_distance() {
+        struct Seen(std::sync::Arc<std::sync::Mutex<Vec<(i32, i32)>>>);
+        impl InputInjector for Seen {
+            fn inject(&mut self, event: &InputEvent) -> anyhow::Result<()> {
+                if let Some(Event::MouseWheel(w)) = &event.event {
+                    self.0.lock().unwrap().push((w.dx, w.dy));
+                }
+                Ok(())
+            }
+            fn release_all(&mut self) {}
+            fn set_screen(&mut self, _: ScreenRect) {}
+        }
+        let seen = std::sync::Arc::default();
+        let mut checked = Checked(Box::new(Seen(std::sync::Arc::clone(&seen))));
+        for (dx, dy) in [(0, -120), (i32::MIN, i32::MAX)] {
+            checked.inject(&InputEvent { event: Some(Event::MouseWheel(MouseWheel { dx, dy })) }).unwrap();
+        }
+        assert_eq!(*seen.lock().unwrap(), [(0, -120), (-MAX_WHEEL, MAX_WHEEL)]);
+    }
+
+    #[test]
+    fn a_stopped_text_ends_at_the_next_piece() {
+        let stop = std::sync::Arc::default();
+        let mut text = pieces_until("abc", &stop);
+        assert_eq!(text.next(), Some(Piece::Char('a')));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(text.next(), None);
     }
 
     #[test]

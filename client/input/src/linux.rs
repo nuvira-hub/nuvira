@@ -3,6 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use nuvira_portal::WheelAxis;
@@ -18,7 +20,14 @@ const NOTCH: i32 = 120;
 
 /// Most time IBus may take to show or commit an entry before the next character
 /// goes anyway (it takes a few milliseconds).
-const IBUS_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+const IBUS_LIMIT: Duration = Duration::from_secs(1);
+
+/// Characters in a row IBus may leave unanswered before it is taken for stuck:
+/// each one waits [`IBUS_LIMIT`], and a long text held the control for minutes.
+const IBUS_MISSES: u32 = 3;
+
+/// How long a stuck IBus is then left alone.
+const IBUS_PAUSE: Duration = Duration::from_secs(10);
 
 pub struct PortalInjector {
     session: Arc<nuvira_portal::Session>,
@@ -34,6 +43,30 @@ pub struct PortalInjector {
     /// IBus's signals (ibus_watch.rs), opened at the first character the layout
     /// lacks: `None` inside without IBus.
     ibus: Option<Option<crate::ibus_watch::IbusWatch>>,
+    misses: IbusMisses,
+    /// Ends a text being typed (`InputInjector::stop_with`).
+    stop: Arc<AtomicBool>,
+}
+
+/// The characters IBus left unanswered in a row (see [`IBUS_MISSES`]).
+#[derive(Default)]
+struct IbusMisses {
+    count: u32,
+    paused_until: Option<Instant>,
+}
+
+impl IbusMisses {
+    fn paused(&self, now: Instant) -> bool {
+        self.paused_until.is_some_and(|until| now < until)
+    }
+
+    fn note(&mut self, answered: bool, now: Instant) {
+        self.count = if answered { 0 } else { self.count + 1 };
+        if self.count >= IBUS_MISSES {
+            debug!("IBus does not answer: its characters left out for a while");
+            *self = Self { count: 0, paused_until: Some(now + IBUS_PAUSE) };
+        }
+    }
 }
 
 impl PortalInjector {
@@ -47,6 +80,8 @@ impl PortalInjector {
             wheel: (0, 0),
             layout: None,
             ibus: None,
+            misses: IbusMisses::default(),
+            stop: Arc::default(),
         })
     }
 
@@ -79,7 +114,7 @@ impl PortalInjector {
             }
         });
         let layout = layout.clone();
-        for piece in crate::pieces(text) {
+        for piece in crate::pieces_until(text, &self.stop) {
             match piece {
                 Piece::Key(code) => {
                     self.key(code, true);
@@ -116,6 +151,9 @@ impl PortalInjector {
             debug!("character not in the layout, left out (no IBus)");
             return;
         };
+        if self.misses.paused(Instant::now()) {
+            return;
+        }
         watch.drain();
         let session = &self.session;
         let key = |code: u16, down: bool| session.key(code.into(), down);
@@ -129,6 +167,7 @@ impl PortalInjector {
         key(ctrl, false);
         if !watch.wait(IBUS_LIMIT, |e| matches!(e, Ibus::Preedit(t) if t.starts_with('u'))) {
             debug!("IBus did not open the Unicode entry: {c:?} left out");
+            self.misses.note(false, Instant::now());
             return;
         }
         let tap = |keysym: u32| {
@@ -140,9 +179,11 @@ impl PortalInjector {
         }
         tap(keys::keysym(' '));
         let want = c.to_string();
-        if !watch.wait(IBUS_LIMIT, |e| matches!(e, Ibus::Commit(t) if *t == want)) {
+        let committed = watch.wait(IBUS_LIMIT, |e| matches!(e, Ibus::Commit(t) if *t == want));
+        if !committed {
             debug!("IBus did not commit {c:?}");
         }
+        self.misses.note(committed, Instant::now());
     }
 
     fn button(&mut self, button: Button, down: bool) {
@@ -223,6 +264,10 @@ impl InputInjector for PortalInjector {
         self.screen = Some(screen);
     }
 
+    fn stop_with(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = stop;
+    }
+
     fn release_all(&mut self) {
         for keycode in std::mem::take(&mut self.keys) {
             self.session.key(keycode.into(), false);
@@ -271,6 +316,22 @@ fn pick(rects: &[(i32, i32, u32, u32)], all: (i32, i32, u32, u32), x: f64, y: f6
     let fx = ((px - f64::from(r.0)) / f64::from(r.2.max(1))).clamp(0.0, 1.0);
     let fy = ((py - f64::from(r.1)) / f64::from(r.3.max(1))).clamp(0.0, 1.0);
     (index, fx, fy)
+}
+
+#[cfg(test)]
+mod ibus_tests {
+    use super::*;
+
+    #[test]
+    fn a_stuck_ibus_is_left_alone_for_a_while() {
+        let (mut misses, now) = (IbusMisses::default(), Instant::now());
+        for answered in [false, false, true, false, false] {
+            misses.note(answered, now);
+        }
+        assert!(!misses.paused(now), "never three in a row");
+        misses.note(false, now);
+        assert!(misses.paused(now) && !misses.paused(now + IBUS_PAUSE));
+    }
 }
 
 #[cfg(test)]
