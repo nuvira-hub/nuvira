@@ -79,6 +79,16 @@ From the **[latest release](https://github.com/nuvira-hub/nuvira/releases/latest
 
 With no server set, the app uses the free NuviraHub public server `connect.nuvirahub.dev` ([terms](https://nuvirahub.dev/en/terms/), [privacy](https://nuvirahub.dev/en/privacy/)).
 
+### Check what you downloaded
+
+- **Windows**: right-click the file, Properties, Digital Signatures: the signer is **Open Source Developer Alessandro Blason**, certificate by Certum. In PowerShell: `Get-AuthenticodeSignature .\nuvira-setup.exe | Format-List Status, SignerCertificate` (Status must be `Valid`).
+- **macOS**: `codesign -dv --verbose=2 /Applications/NuviraHub.app` shows `Developer ID Application: Alessandro Blason (2T2G3ULLTF)`; `spctl --assess --type execute -v /Applications/NuviraHub.app` answers `accepted`, `source=Notarized Developer ID`.
+- **Linux packages, and the macOS files** (releases after 0.99.22): `gh attestation verify nuvira-linux-x64.deb --repo nuvira-hub/nuvira` ([GitHub CLI](https://cli.github.com)) says that this repository's workflow built the file, and from which commit.
+- **apt and dnf repositories**: the key is "NuviraHub packages", fingerprint `DCC4 15B3 B0A1 7FF5 C60D  778E 6D61 4698 DDF9 000B`; see it with `gpg --show-keys --with-fingerprint /usr/share/keyrings/nuvirahub.gpg` ([docs/20-linux.md](docs/20-linux.md#package-repositories-apt-and-dnf)).
+- **Automatic updates** are checked by the app itself, with a key built into it ([docs/19-updates.md](docs/19-updates.md)).
+
+`SHA256SUMS.txt` in the release only tells whether a download is damaged, not who made it.
+
 ## Your own server
 
 ```yaml
@@ -87,8 +97,8 @@ services:
     image: ghcr.io/nuvira-hub/nuvira-server:latest
     restart: unless-stopped
     ports:
-      - "21116:21116/udp"
-      - "21116:21116/tcp"
+      - "0.0.0.0:21116:21116/udp" # IPv4; for IPv6 see deploy/README.md
+      - "0.0.0.0:21116:21116/tcp"
     volumes:
       - nuvira-data:/data
 
@@ -100,7 +110,7 @@ volumes:
 2. Open port 21116, UDP and TCP, towards the server.
 3. Enter the server's address in the app's settings. `http://<server>:21116/` in a browser shows the address to enter, the port to forward and the data to back up.
 
-Back up the `nuvira-data` volume: it holds the server's identity, which the apps pin. Details, Unraid templates and updates for your own devices are in [deploy/README.md](deploy/README.md).
+Back up the `nuvira-data` volume, with the server stopped: it holds the server's identity, which the apps pin. Backup, updating the server and going back, reverse proxies, Unraid templates and updates for your own devices are in [deploy/README.md](deploy/README.md).
 
 ## NuviraHub Pro
 
