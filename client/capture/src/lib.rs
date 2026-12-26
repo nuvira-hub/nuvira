@@ -236,6 +236,10 @@ pub fn screen_locked() -> bool {
     false
 }
 
+/// macOS, fast user switching: see [`macos::session_behind`].
+#[cfg(target_os = "macos")]
+pub use macos::session_behind;
+
 /// While [`screen_locked`], the keyboard still reaches the lock screen: on macOS
 /// through the virtual HID keyboard of `nuvira service hid-run` (the lock screen
 /// drops every synthetic event), when it is installed. GNOME closes the input with

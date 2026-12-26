@@ -181,7 +181,7 @@ impl Snapshot {
     }
 
     pub fn max_ms(&self) -> Option<f64> {
-        (self.count() > 0).then(|| self.max_us as f64 / 1000.0)
+        (self.count() > 0).then_some(self.max_us as f64 / 1000.0)
     }
 }
 

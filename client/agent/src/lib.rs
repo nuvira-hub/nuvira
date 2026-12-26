@@ -7,6 +7,8 @@
 
 mod abr;
 pub mod access;
+#[cfg(target_os = "macos")]
+mod behind;
 mod camera;
 #[cfg(windows)]
 mod camera_user;
@@ -922,6 +924,9 @@ pub(crate) enum Served {
     Over,
     /// The session was handed over to the agent that runs as administrator.
     HandedOver(elevate::Link),
+    /// macOS: another session is in front of the Mac ([`behind`]).
+    #[cfg(target_os = "macos")]
+    Behind,
 }
 
 /// What an agent keeps from the one before it, or is given by [`elevate`].
@@ -1139,8 +1144,20 @@ pub(crate) async fn serve_once(
             None => std::future::pending().await,
         }
     };
+    // Never on the other systems: their services follow the session in front.
+    #[cfg(target_os = "macos")]
+    let gone_behind = behind::gone(&ctx.config);
+    #[cfg(not(target_os = "macos"))]
+    let gone_behind = std::future::pending::<()>();
     tokio::select! {
         r = serve => r.map(|()| Served::Over),
+        () = gone_behind => {
+            leave(&ctx, ending::AGENT_RESTARTING).await;
+            #[cfg(target_os = "macos")]
+            return Ok(Served::Behind);
+            #[cfg(not(target_os = "macos"))]
+            Ok(Served::Over)
+        }
         // The app closed its side: the agent ends (signal_loop did it when connected).
         () = pump => Ok(Served::Over),
         key = LEAVE.asked() => {

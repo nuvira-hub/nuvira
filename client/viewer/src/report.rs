@@ -161,7 +161,7 @@ impl Report {
     pub fn to_json(&self, started: Instant, ended: Instant) -> String {
         let secs = ended.duration_since(started).as_secs_f64();
         let streaming_secs = secs - self.first_frame_ms.map_or(secs, |ms| ms as f64 / 1000.0);
-        let per_frame = |total: u64| (self.frames > 0).then(|| total as f64 / self.frames as f64 / 1000.0);
+        let per_frame = |total: u64| (self.frames > 0).then_some(total as f64 / self.frames as f64 / 1000.0);
         let fields = [
             ("completed", self.completed.to_string()),
             ("exit_reason", self.exit_reason.as_deref().map_or("null".into(), json_str)),

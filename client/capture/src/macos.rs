@@ -226,6 +226,17 @@ fn main_display() -> Display {
 /// The screen of the person's session is locked (`CGSSessionScreenIsLocked`).
 /// False outside a person's session, as at the sign-in screen.
 pub fn screen_locked() -> bool {
+    session_flag("CGSSessionScreenIsLocked") == Some(true)
+}
+
+/// Fast user switching: this session is open but not the one in front of the Mac
+/// (`kCGSSessionOnConsoleKey`). False outside a graphical session (SSH).
+pub fn session_behind() -> bool {
+    session_flag("kCGSSessionOnConsoleKey") == Some(false)
+}
+
+/// A flag of the graphical session this process runs in, if it has one.
+fn session_flag(name: &'static str) -> Option<bool> {
     use core_foundation::base::{CFType, TCFType};
     use core_foundation::boolean::CFBoolean;
     use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
@@ -238,13 +249,11 @@ pub fn screen_locked() -> bool {
     // SAFETY: no arguments; the result is owned (+1) or NULL.
     let dict = unsafe { CGSessionCopyCurrentDictionary() };
     if dict.is_null() {
-        return false;
+        return None;
     }
     // SAFETY: a dictionary just copied, released by the wrapper.
     let dict: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_create_rule(dict) };
-    dict.find(CFString::from_static_string("CGSSessionScreenIsLocked"))
-        .and_then(|v| v.downcast::<CFBoolean>())
-        .is_some_and(bool::from)
+    dict.find(CFString::from_static_string(name)).and_then(|v| v.downcast::<CFBoolean>()).map(bool::from)
 }
 
 struct Image {

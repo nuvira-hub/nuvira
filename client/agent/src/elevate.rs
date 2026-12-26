@@ -559,6 +559,8 @@ pub async fn serve(
     let reports = Arc::default();
     let mut later = Vec::new();
     loop {
+        #[cfg(target_os = "macos")]
+        crate::behind::back(&config).await;
         let kept = Kept {
             resume: resume.clone(),
             reports: Arc::clone(&reports),
@@ -570,6 +572,8 @@ pub async fn serve(
             serve_once(config.clone(), opts.clone(), password.clone(), events.clone(), &mut commands, kept);
         match Box::pin(served).await? {
             Served::Over => return Ok(()),
+            #[cfg(target_os = "macos")]
+            Served::Behind => {}
             Served::HandedOver(link) => {
                 info!("the session goes on as administrator");
                 if !pass_on(link, &password, &events, &mut commands, &resume, &mut later).await {

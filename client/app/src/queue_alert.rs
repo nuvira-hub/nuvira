@@ -41,6 +41,7 @@ pub(crate) fn start(app: &AppHandle) {
 }
 
 /// The name people know the app by (a customised program has its own).
+#[cfg(not(target_os = "macos"))]
 fn app_name() -> String {
     crate::branding::get()
         .map(|b| b.name.clone())
