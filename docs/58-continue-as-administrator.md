@@ -176,7 +176,8 @@ Tried on 2026-12-26 on a Windows 11 virtual machine, the person's screen through
 Desktop: all the ends above, a restart without warning (the folder stays, the next use
 removes it), network cut for 25 s and back, "No" and no answer in the notice, "No" in the
 Windows prompt, a guest in the session, a program signed with a certificate trusted only
-there and the same program changed after signing (refused).
+there and the same program changed after signing (refused), a person without administrator
+rights who types an administrator's name and password in the prompt.
 
 ## Other systems
 
