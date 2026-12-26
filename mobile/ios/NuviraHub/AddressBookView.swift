@@ -495,6 +495,8 @@ struct AddressBookView: View {
             }
         }
         .listStyle(.insetGrouped)
+        // The search field has its own way to close the keyboard.
+        .scrollDismissesKeyboard(.immediately)
         .searchable(text: $query, prompt: L10n.t("address_book.search"))
         .refreshable { await book.load() }
     }
@@ -637,6 +639,7 @@ private struct LoginForm: View {
                 }
             }
         }
+        .keyboardDismissable()
         .onChange(of: book.otpNeeded) { needed in if needed { focus = .otp } }
     }
 
@@ -774,6 +777,7 @@ private struct EntryEditor: View {
                 }
             }
             .disabled(saving)
+            .keyboardDismissable()
             .navigationTitle(L10n.t(isNew ? "entry.new" : "entry.edit"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

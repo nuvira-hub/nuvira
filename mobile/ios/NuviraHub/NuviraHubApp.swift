@@ -217,6 +217,7 @@ struct ContentView: View {
                 .frame(maxWidth: 560)
                 .frame(maxWidth: .infinity)
             }
+            .keyboardDismissable()
             .navigationTitle("NuviraHub")
             .toolbar {
                 Button { showSettings = true } label: { Image(systemName: "gearshape") }
@@ -532,5 +533,23 @@ struct SettingsView: View {
             // Swiped down: closed without the server when it is not saved (the old one stays).
             .interactiveDismissDisabled(checking)
         }
+    }
+}
+
+extension View {
+    /// Ways to close the keyboard, which covers the list below the fields: scrolling, and
+    /// a button above it (the number pad of the ID has no key for that).
+    func keyboardDismissable() -> some View {
+        scrollDismissesKeyboard(.immediately)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(L10n.t("mobile.done")) {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                    .accessibilityIdentifier("keyboardDone")
+                }
+            }
     }
 }
