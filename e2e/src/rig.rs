@@ -126,11 +126,20 @@ pub struct AgentSpec {
     pub confirm: bool,
     /// `ServerOptions::permanent_password_hash`.
     pub permanent_hash: Option<String>,
+    /// The app's own agent, that can hand its session over to one started by this
+    /// (docs/58: continue as administrator).
+    pub starter: Option<nuvira_agent::elevate::Starter>,
 }
 
 impl Default for AgentSpec {
     fn default() -> Self {
-        AgentSpec { config: config(), transport: TransportMode::Udp, confirm: false, permanent_hash: None }
+        AgentSpec {
+            config: config(),
+            transport: TransportMode::Udp,
+            confirm: false,
+            permanent_hash: None,
+            starter: None,
+        }
     }
 }
 
@@ -162,7 +171,7 @@ impl ServerAgent {
             permanent_password_hash: spec.permanent_hash,
             info_file: Some(dir.join("info.txt")),
             unattended: false,
-            app: false,
+            app: spec.starter.is_some(),
         };
         let password = Arc::new(Mutex::new(PASSWORD.to_string()));
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
@@ -175,8 +184,17 @@ impl ServerAgent {
                 log.changed.notify_waiters();
             }
         });
-        let task =
-            rt.spawn(nuvira_agent::serve_via_server(spec.config, opts, password, events_tx, commands_rx));
+        let task = rt.spawn(async move {
+            match spec.starter {
+                None => {
+                    nuvira_agent::serve_via_server(spec.config, opts, password, events_tx, commands_rx).await
+                }
+                starter => {
+                    nuvira_agent::elevate::serve(spec.config, opts, password, events_tx, commands_rx, starter)
+                        .await
+                }
+            }
+        });
         Ok(ServerAgent {
             events,
             commands: Some(commands_tx),

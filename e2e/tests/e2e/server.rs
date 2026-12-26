@@ -16,6 +16,8 @@
 //! at once the first to authenticate gets the session, and the longer waits
 //! (confirmation, two-factor code) are not cut by the 10 s deadline.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -23,7 +25,7 @@ use nuvira_agent::{AgentCommand, AgentEvent};
 use nuvira_e2e::rig::{self, AgentSpec, HeadlessViewer, LocalServer, Raw, ServerAgent, Srv};
 use nuvira_e2e::runner::{Case, Ctx, Group, Need, ensure};
 use nuvira_proto::v1::control_message::Msg;
-use nuvira_proto::v1::{ControlMessage, Hello};
+use nuvira_proto::v1::{Auth, ControlMessage, Hello};
 use nuvira_transport::identity::Identity;
 use nuvira_transport::p2p;
 use nuvira_transport::signal::TransportMode;
@@ -56,6 +58,7 @@ pub fn cases() -> Vec<Case> {
         Case::new("server/kill/viewer-process", kill_viewer).needs(SRV),
         Case::new("server/concurrent/agents-and-viewers", concurrent).needs(SRV),
         Case::new("server/concurrent/shared-session-guests", guests).needs(SRV),
+        Case::new("server/elevate/session-handed-over-and-back", elevate).needs(SRV).timeout_s(240),
         Case::new("server/auth/confirmation-no-answer", confirmation_no_answer).needs(SRV).group(Group::Long),
         Case::new("server/auth/confirmation-answered-at-29s", confirmation_late).needs(SRV).group(Group::Long),
         Case::new("server/auth/two-factor-code-after-60s", two_factor_late)
@@ -212,6 +215,8 @@ fn impaired_relay(ctx: &mut Ctx) -> Result<()> {
 struct Attempt {
     raw: Raw,
     first: Msg,
+    /// `Hello.elevated`.
+    elevated: bool,
 }
 
 async fn attempt(
@@ -226,7 +231,7 @@ async fn attempt(
     let hello = raw.hello(two_factor).await?;
     ensure(hello.password_required, || "no password asked".into())?;
     let first = raw.auth(password, code).await?;
-    Ok(Attempt { raw, first })
+    Ok(Attempt { raw, first, elevated: hello.elevated })
 }
 
 impl Attempt {
@@ -875,6 +880,167 @@ fn kill_viewer(ctx: &mut Ctx) -> Result<()> {
     session(ctx, &rig, TransportMode::Udp)?;
     rig.stop();
     Ok(())
+}
+
+/// Continue as administrator (docs/58), the other agent in this process in the
+/// place of the one started by Windows: refused by the person, the session goes on;
+/// accepted, the viewer resumes it on the other agent with its token (no password,
+/// no confirmation, same ID), nobody else gets in there, and at the end the app's
+/// agent is back.
+fn elevate(ctx: &mut Ctx) -> Result<()> {
+    use nuvira_agent::elevate::{Connect, Link, Starter, serve_handed_over};
+    use nuvira_proto::v1::elevate_state::Phase;
+
+    let started = Arc::new(AtomicUsize::new(0));
+    let (count, folder) = (started.clone(), ctx.tmp.join("elevated"));
+    std::fs::create_dir_all(&folder)?;
+    let starter: Starter = Arc::new(move || {
+        let (count, folder) = (count.clone(), folder.clone());
+        Box::pin(async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::pin(async move {
+                let (here, there) = tokio::io::duplex(1 << 16);
+                tokio::spawn(serve_handed_over(Link::new(there), folder));
+                Ok(Link::new(here))
+            }) as Connect)
+        })
+    });
+    let rig = Rig::start(ctx, AgentSpec { confirm: true, starter: Some(starter), ..Default::default() })?;
+    let viewer = rig.viewer(ctx, "viewer")?;
+    let other = rig.viewer(ctx, "other")?;
+    let wait = Duration::from_secs(30);
+    let ours = || Hello {
+        auto_reconnect: true,
+        signin_reconnect: true,
+        end_reason: true,
+        ..rig::viewer_hello(false)
+    };
+    rig.vrt.block_on(async {
+        let (conn, _) = rig::connect_via(&rig.srv, &viewer, &rig.id, TransportMode::Udp).await?;
+        let mut raw = Raw::open(conn).await?;
+        let hello = raw.hello_with(ours()).await?;
+        ensure(hello.can_elevate && !hello.elevated, || format!("{hello:?}"))?;
+        let auth = Auth { password: rig::PASSWORD.into(), ..Default::default() };
+        raw.tx.send(&rig::control(Msg::Auth(auth))).await?;
+        accept(&rig, 0).await?;
+        let (ok, message) = rig::auth_result(&until(&mut raw, |m| matches!(m, Msg::AuthResult(_))).await?)?;
+        ensure(ok, || format!("refused: {message}"))?;
+        let Msg::ResumeToken(token) = until(&mut raw, |m| matches!(m, Msg::ResumeToken(_))).await? else {
+            unreachable!()
+        };
+
+        let mut from = rig.agent.events.len();
+        for yes in [false, true] {
+            raw.tx.send(&rig::control(Msg::ElevateRequest(Default::default()))).await?;
+            ensure(phase(&mut raw).await? == Phase::Asked, || "not asked".into())?;
+            let (i, e) =
+                rig.agent.events.wait(from, wait, |e| matches!(e, AgentEvent::ElevateRequest { .. })).await?;
+            from = i + 1;
+            let AgentEvent::ElevateRequest { request_id, .. } = e else { unreachable!() };
+            ensure(started.load(Ordering::SeqCst) == 0, || "started before the answer".into())?;
+            rig.agent.command(AgentCommand::RespondElevate { request_id, accept: yes })?;
+            let next = phase(&mut raw).await?;
+            ensure(next == if yes { Phase::Prompt } else { Phase::Failed }, || format!("{next:?}"))?;
+        }
+        ensure(phase(&mut raw).await? == Phase::Starting, || "not starting".into())?;
+        let (ended, after) = rig::wait_closed(&raw.conn, wait).await?;
+        ctx.note(format!("handed over: {ended} after {} ms", after.as_millis()));
+        ensure(ended.contains("@agent.agent_restarting"), || ended.clone())?;
+
+        // Another viewer with the right password: that agent is for one session.
+        let mut a =
+            attempt_with(&rig, &other, ours(), Auth { password: rig::PASSWORD.into(), ..Default::default() })
+                .await?;
+        let (ok, message) = a.result("", None).await?;
+        ctx.note(format!("another viewer: {message}"));
+        ensure(!ok, || "another viewer got in the agent that runs as administrator".into())?;
+
+        let from_back = rig.agent.events.len();
+        let t = Instant::now();
+        let mut a =
+            attempt_with(&rig, &viewer, ours(), Auth { resume: token.token.clone(), ..Default::default() })
+                .await?;
+        let (ok, message) = a.result("", None).await?;
+        ctx.note(format!("resumed as administrator: {ok} {message} in {} ms", t.elapsed().as_millis()));
+        ensure(ok, || format!("not resumed: {message}"))?;
+        ensure(a.elevated, || "Hello without elevated".into())?;
+        let (_, e) = rig.agent.events.wait(from, wait, |e| matches!(e, AgentEvent::Elevated { .. })).await?;
+        ensure(matches!(e, AgentEvent::Elevated { on: true, .. }), || format!("{e:?}"))?;
+        let again = rig.agent.events.all()[from..].iter().any(|e| matches!(e, AgentEvent::Incoming { .. }));
+        ensure(!again, || "asked the person again".into())?;
+
+        // The person ends it (a moment for the session to start): the app's agent is
+        // back on the server.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        rig.agent.command(AgentCommand::EndSession)?;
+        let (ended, _) = a.closed().await?;
+        ensure(ended.contains("@agent.ended_at_computer"), || ended.clone())?;
+        rig.ended(from_back, wait).await?;
+        let (_, id, _) = rig.agent.online(from_back, wait).await?;
+        ensure(id == rig.id, || format!("back with another ID {id}"))?;
+
+        let from = rig.agent.events.len();
+        let (conn, _) = rig::connect_via(&rig.srv, &other, &rig.id, TransportMode::Udp).await?;
+        let mut raw = Raw::open(conn).await?;
+        let hello = raw.hello_with(ours()).await?;
+        ensure(hello.can_elevate && !hello.elevated, || format!("after the end: {hello:?}"))?;
+        let auth = Auth { password: rig::PASSWORD.into(), ..Default::default() };
+        raw.tx.send(&rig::control(Msg::Auth(auth))).await?;
+        accept(&rig, from).await?;
+        let (ok, message) = rig::auth_result(&until(&mut raw, |m| matches!(m, Msg::AuthResult(_))).await?)?;
+        ensure(ok, || format!("after the end: {message}"))?;
+        anyhow::Ok(())
+    })?;
+    ensure(started.load(Ordering::SeqCst) == 1, || "started more than once".into())?;
+    rig.stop();
+    Ok(())
+}
+
+/// The person accepts the connection request that comes from event `from` on.
+async fn accept(rig: &Rig, from: usize) -> Result<()> {
+    let wait = Duration::from_secs(20);
+    let (_, e) = rig.agent.events.wait(from, wait, |e| matches!(e, AgentEvent::Incoming { .. })).await?;
+    let AgentEvent::Incoming { session_id, .. } = e else { unreachable!() };
+    rig.agent.command(AgentCommand::Respond { session_id, accept: true })
+}
+
+/// The next control message that `wanted` takes.
+async fn until(raw: &mut Raw, wanted: impl Fn(&Msg) -> bool) -> Result<Msg> {
+    loop {
+        match raw.next(Duration::from_secs(30)).await? {
+            Some(ControlMessage { msg: Some(m) }) if wanted(&m) => return Ok(m),
+            Some(_) => {}
+            None => bail!("the control channel ended"),
+        }
+    }
+}
+
+async fn phase(raw: &mut Raw) -> Result<nuvira_proto::v1::elevate_state::Phase> {
+    match until(raw, |m| matches!(m, Msg::ElevateState(_))).await? {
+        Msg::ElevateState(s) => Ok(s.phase()),
+        _ => unreachable!(),
+    }
+}
+
+/// An attempt with this Hello and Auth, tried again while the agent is changing.
+async fn attempt_with(rig: &Rig, viewer: &Identity, hello: Hello, auth: Auth) -> Result<Attempt> {
+    let mut last = None;
+    for _ in 0..20 {
+        let tried = async {
+            let (conn, _) = rig::connect_via(&rig.srv, viewer, &rig.id, TransportMode::Udp).await?;
+            let mut raw = Raw::open(conn).await?;
+            let agent = raw.hello_with(hello.clone()).await?;
+            raw.tx.send(&rig::control(Msg::Auth(auth.clone()))).await?;
+            let first = until(&mut raw, |_| true).await?;
+            anyhow::Ok(Attempt { raw, first, elevated: agent.elevated })
+        };
+        match tried.await {
+            Ok(a) => return Ok(a),
+            Err(e) => last = Some(e),
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Err(last.context("not tried")?)
 }
 
 /// Three agents on one server and three viewers at once, one per agent, twice.
