@@ -166,6 +166,9 @@ struct Args {
     /// technician named here (started by the agent).
     #[arg(long, value_name = "NAME", env = "NUVIRA_REVERSE_OF", hide = true, hide_env_values = true)]
     reverse_of: Option<String>,
+    /// Switch sides, with `--reverse-of`: picture, keyboard and mouse only.
+    #[arg(long, hide = true)]
+    reverse_window: bool,
     /// Automated tests: hands the session over, without asking, to the first guest
     /// that can take it, as soon as there is one this many seconds after connecting.
     #[arg(long, value_name = "SECONDS", hide = true)]
@@ -293,6 +296,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         )
         .try_init();
     let args = Args::parse_from(args);
+    crate::REVERSE_WINDOW.store(args.reverse_window, std::sync::atomic::Ordering::Relaxed);
     // Language passed by the app (NUVIRA_LANG), else the system one.
     nuvira_i18n::init(None);
     // Empty: NuviraHub's public server, as for the agent.

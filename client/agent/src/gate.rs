@@ -72,6 +72,9 @@ pub(crate) struct Gate<'a> {
     pub(crate) no_screen: AtomicBool,
     /// Switches off because of the profile whose password was given ([`access`]).
     pub(crate) profile_off: AtomicU16,
+    /// Switched off by the person at the PC in the session handed over to this
+    /// viewer ([`crate::shared::Handover`]): off at the start here too.
+    pub(crate) handed_off: AtomicU16,
     /// This viewer's session is the one in progress ([`Gate::claim`]).
     pub(crate) claimed: AtomicBool,
     /// This viewer joined the session in progress as a guest (past its password
@@ -303,9 +306,11 @@ impl Gate<'_> {
                         && h.viewer_id == self.request.viewer_id
                         && same_secret(&auth.handover, &h.token)
                 });
-            if valid {
-                *slot = None;
+            if valid && let Some(h) = slot.take() {
                 drop(slot);
+                // What its own password allows, and what the person had switched off.
+                self.profile_off.store(h.profile_off, Ordering::Relaxed);
+                self.handed_off.store(h.off, Ordering::Relaxed);
                 info!("access with the token of a session handed over");
                 set("handover");
                 return self.started();
@@ -477,6 +482,16 @@ impl Gate<'_> {
             ctx.resume.adopt(&ctx.access_dir, now, std::time::SystemTime::now());
         }
         let viewer_key = self.viewer_key.as_ref();
+        // On the local network nobody gives the limits of the technician's account
+        // again: a lost session with limits this one does not have (its viewer did
+        // not say it holds a token, `LanHello.resume`) is not reopened here.
+        if self.local.is_some()
+            && let Some(lost) = viewer_key.and_then(|k| ctx.resume.lost_limits(k))
+            && merge_limits(self.request.limits, &lost) != self.request.limits
+        {
+            info!("reconnection token not taken: the lost session had limits this one has not");
+            return None;
+        }
         let back =
             match ctx.resume.take(&self.request.viewer_id, viewer_key, &auth.resume, self.session_id, now) {
                 Ok(back) => back,
@@ -767,6 +782,7 @@ pub(crate) mod gate_characterisation {
             terminal_only: AtomicBool::new(false),
             no_screen: AtomicBool::new(false),
             profile_off: AtomicU16::new(0),
+            handed_off: AtomicU16::new(0),
             claimed: AtomicBool::new(false),
             joined: AtomicBool::new(false),
             throttled: AtomicBool::new(false),
@@ -1175,6 +1191,8 @@ pub(crate) mod gate_characterisation {
                 viewer_id: viewer.into(),
                 token: token.into(),
                 at: Instant::now().checked_sub(age).unwrap(),
+                profile_off: switches::TERMINAL,
+                off: switches::FILES,
             });
         };
         let with = |t: &str| Auth { handover: t.into(), ..Default::default() };
@@ -1183,7 +1201,8 @@ pub(crate) mod gate_characterisation {
         // and only once.
         set(&f, VIEWER, Duration::ZERO);
         let v = authorize(&f.ctx, &req, &with(token)).await;
-        assert_eq!((v.result, v.access), (Ok(()), "handover"));
+        // With what the guest's own profile does not allow.
+        assert_eq!((v.result, v.access, v.profile_off), (Ok(()), "handover", switches::TERMINAL));
         assert_eq!(drain(&mut f), ["session_started"]);
         assert!(f.ctx.handover.lock().unwrap().is_none());
         assert_eq!(authorize(&f.ctx, &req, &with(token)).await.result, Err(WRONG_PASSWORD.into()));
@@ -1221,7 +1240,7 @@ pub(crate) mod gate_characterisation {
             let (switches, off) = switches::channel();
             switches.set_offered(switches::INPUT | switches::FILES);
             switches.set(switches::FILES, false);
-            let token = f.ctx.resume.issue("s0", VIEWER, VIEWER_KEY, access, profile_off, off);
+            let token = f.ctx.resume.issue("s0", VIEWER, VIEWER_KEY, access, profile_off, off, Policy::default());
             assert!(f.ctx.resume.ended("s0", true, Instant::now().checked_sub(age).unwrap()));
             token
         };
@@ -1296,6 +1315,30 @@ pub(crate) mod gate_characterisation {
         g
     }
 
+    /// A session with the limits of its technician's account is not reopened on
+    /// the local network without them; with them it is.
+    #[tokio::test]
+    async fn a_token_gives_no_session_without_its_limits() {
+        let f = fixture("resume-limits", true, false, None);
+        let limits = Policy { no_input: true, no_files: true, ..Default::default() };
+        let (_switches, off) = switches::channel();
+        let token = f.ctx.resume.issue("s0", VIEWER, VIEWER_KEY, "permanent", 0, off, limits);
+        assert!(f.ctx.resume.ended("s0", true, Instant::now()));
+        let access = std::sync::Mutex::new("");
+        let auth = Auth { resume: token, ..Default::default() };
+        let bare = request(VIEWER, false);
+        let g = lan_gate(&f.ctx, &bare, &access, VIEWER_KEY, false);
+        assert!(g.authorize(&auth, None).await.is_err());
+        assert_ne!(*access.lock().unwrap(), "reconnect");
+        drop(g);
+        let mut limited = request(VIEWER, false);
+        limited.limits = limits;
+        let g = lan_gate(&f.ctx, &limited, &access, VIEWER_KEY, false);
+        assert_eq!(g.authorize(&auth, None).await, Ok(()));
+        assert_eq!(*access.lock().unwrap(), "reconnect");
+        assert!(g.policy().no_input && g.policy().no_files);
+    }
+
     /// Reconnection tokens on the local network (owner's decision, 2026-12-18):
     /// given there as through the server, bound to the device key the TLS
     /// handshake proved; the same viewer back within 2 minutes gets its session
@@ -1327,7 +1370,7 @@ pub(crate) mod gate_characterisation {
         drop(g);
         let lost = |f: &Fixture, age: Duration| {
             let (_switches, off) = switches::channel();
-            let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off);
+            let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off, Policy::default());
             assert!(f.ctx.resume.ended("lan-0", true, Instant::now().checked_sub(age).unwrap()));
             token
         };
@@ -1383,7 +1426,7 @@ pub(crate) mod gate_characterisation {
         let access = std::sync::Mutex::new("");
         let lost = |f: &Fixture| {
             let (_switches, off) = switches::channel();
-            let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off);
+            let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off, Policy::default());
             assert!(f.ctx.resume.ended("lan-0", true, Instant::now()));
             token
         };
@@ -1430,7 +1473,7 @@ pub(crate) mod gate_characterisation {
             crate::signalling::after_session(&f.ctx, &req, id, &outcome, result, None);
         };
         let (_switches, off) = switches::channel();
-        let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off);
+        let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off, Policy::default());
         assert!(f.ctx.resume.ended("lan-0", true, Instant::now()));
         let failed = || Err(anyhow::anyhow!("starting capture and encoding: no image format from PipeWire"));
         // Reopened, then the capture did not start: given back.
@@ -1451,7 +1494,7 @@ pub(crate) mod gate_characterisation {
         // Ended by the person at the computer (or refused by the rules, or closed
         // by the viewer) before its picture: that end is final, nothing given back.
         let (_switches, off) = switches::channel();
-        let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off);
+        let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off, Policy::default());
         assert!(f.ctx.resume.ended("lan-0", true, Instant::now()));
         let g = gate_as("lan-7");
         assert_eq!(g.authorize(&with(&token), None).await, Ok(()));
@@ -1461,7 +1504,7 @@ pub(crate) mod gate_characterisation {
         end(g, Ok(()));
         // Given back once only.
         let (_switches, off) = switches::channel();
-        let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off);
+        let token = f.ctx.resume.issue("lan-0", VIEWER, VIEWER_KEY, "confirmed", 0, off, Policy::default());
         assert!(f.ctx.resume.ended("lan-0", true, Instant::now()));
         for (id, verdict) in
             [("lan-4", Ok(())), ("lan-5", Ok(())), ("lan-6", Err(resume::RECONNECT_EXPIRED.into()))]
@@ -1483,7 +1526,7 @@ pub(crate) mod gate_characterisation {
             Some(r#"{"allow":[{"id":"999888777"}],"allow_attended":true}"#),
         );
         *f.ctx.handover.lock().unwrap() =
-            Some(shared::Handover { viewer_id: VIEWER.into(), token: "t".into(), at: Instant::now() });
+            Some(shared::Handover { viewer_id: VIEWER.into(), token: "t".into(), at: Instant::now(), profile_off: 0, off: 0 });
         let req = request(VIEWER, false);
         let v = authorize(&f.ctx, &req, &Auth { handover: "t".into(), ..Default::default() }).await;
         assert_eq!((v.result, v.access), (Err(NOT_ALLOWED.into()), "not_allowed"));
@@ -1698,6 +1741,7 @@ pub(crate) mod gate_characterisation {
                 access: first,
                 profile_off: 0,
                 off: Default::default(),
+                limits: Policy::default(),
                 session_id: "s0".into(),
             });
             assert_eq!(gate.first_access(), first);

@@ -631,6 +631,9 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
     let hello = direct::receive_hello(&mut rx).await?;
     let resume = resume_secret(ctx, &key, hello.resume);
+    // The limits its lost session had (the technician's, from the server): they
+    // hold for whatever session a viewer that asks for it back gets here.
+    let lost_limits = resume.as_ref().and_then(|_| ctx.resume.lost_limits(&key));
     // A viewer with a token and no password: only the token's secret can be
     // proven, so only that is offered (or nothing, below).
     let token_only = hello.resume && hello.no_password;
@@ -699,7 +702,7 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     let request = Request {
         viewer_id: viewer_id.clone(),
         viewer_name: viewer_name.clone(),
-        limits: Default::default(),
+        limits: lost_limits.unwrap_or_default(),
         join: false,
         // No server here to vouch for an account.
         viewer_account: String::new(),
@@ -715,7 +718,19 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
         true => resume.map(AgentSecret::Resume).into_iter().collect(),
         false => secrets(ctx, resume),
     };
-    let proved = direct::agent_exchange(conn, &mut tx, &mut rx, &offered).await;
+    // Counted as a wrong password before the viewer learns whether it is right
+    // ([`crate::guesses::Guesses::attempt`]), and taken back once proven. Not a
+    // token alone (256 random bits, offered to this key only): no password is at
+    // stake. Also with a token next to the passwords (`LanHello.resume`): a
+    // viewer could say it holds one only to guess the passwords.
+    let mut attempt = None;
+    let count = || {
+        if !token_only {
+            attempt = ctx.guesses.lock().expect("guesses").attempt(&guess_key);
+        }
+        token_only || attempt.is_some()
+    };
+    let proved = direct::agent_exchange_counted(conn, &mut tx, &mut rx, &offered, count).await;
     // The part before the session's own steps (`connected`, logged when slow).
     if exchange.elapsed() >= Duration::from_millis(300) {
         info!(took_ms = exchange.elapsed().as_millis() as u64, "slow password exchange on the local network");
@@ -729,23 +744,24 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
     };
     if proved.is_none() {
         info!(viewer = viewer_id, token_only, "direct connection: no password proven");
-        // Only the token's secret was offered (256 random bits, to this key
-        // alone): no password was at stake, so none was guessed wrong. Anything
-        // else counts, also with a token (`LanHello.resume`): a viewer could say
-        // it holds one only to guess the passwords offered next to it.
-        if !token_only {
-            ctx.guesses.lock().expect("guesses").wrong(&guess_key);
-        }
         *outcome.access.lock().expect("access") = "wrong_password";
         refuse(conn, &mut tx, WRONG_PASSWORD).await;
         after_session(ctx, &request, session_id, &outcome, Ok(()), Some(local()));
         anyhow::bail!(WRONG_PASSWORD);
     }
+    if let Some(attempt) = &attempt {
+        ctx.guesses.lock().expect("guesses").proven(&guess_key, attempt);
+    }
     if resume_offered && proved == Some(offered.len() - 1) {
         // The session itself still wants the token (`Gate::resume`).
         info!(viewer = viewer_id, "direct connection: the secret of the lost session's token proven");
     }
-    direct::send_result(&mut tx, Ok(())).await?;
+    if let Err(e) = direct::send_result(&mut tx, Ok(())).await {
+        // Gone right after its proof: this attempt is over like any other (it
+        // would keep its place among the pending ones for ever).
+        after_session(ctx, &request, session_id, &outcome, Err(e), Some(local()));
+        anyhow::bail!("exchange failed");
+    }
     let exchanged = exchange.elapsed();
     let result = async {
         let t_channel = std::time::Instant::now();
@@ -772,6 +788,7 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
             no_screen: AtomicBool::new(false),
             profile_off: AtomicU16::new(0),
             claimed: AtomicBool::new(false),
+            handed_off: AtomicU16::new(0),
             joined: AtomicBool::new(false),
             throttled: AtomicBool::new(false),
             end_reason: AtomicBool::new(false),
@@ -945,7 +962,7 @@ mod direct_tests {
         let agent = listening("resume-lan", false, true);
         let (viewer, other) = (identity("viewer-resume"), identity("other-resume"));
         let (_switches, off) = crate::switches::channel();
-        let token = agent.ctx.resume.issue("lan-0", "123456789", *viewer.public_key(), "confirmed", 0, off);
+        let token = agent.ctx.resume.issue("lan-0", "123456789", *viewer.public_key(), "confirmed", 0, off, Default::default());
         let refused = dial_with(&viewer, &agent, "old-temp-1", Some(&token)).await.err();
         assert!(refused.is_some(), "not lost yet: nothing offered");
         assert!(agent.ctx.resume.ended("lan-0", true, std::time::Instant::now()));
@@ -981,7 +998,7 @@ mod direct_tests {
         assert!(agent.ctx.guesses.lock().unwrap().check(&guess_key).is_none(), "not counted");
         // Its lost session: the token's secret alone is offered, and proven.
         let (_switches, off) = crate::switches::channel();
-        let token = agent.ctx.resume.issue("lan-0", "123456789", *viewer.public_key(), "support", 0, off);
+        let token = agent.ctx.resume.issue("lan-0", "123456789", *viewer.public_key(), "support", 0, off, Default::default());
         assert!(agent.ctx.resume.ended("lan-0", true, std::time::Instant::now()));
         let other = identity("other-alone");
         let refused = dial_with(&other, &agent, "", Some(&token)).await.err();
@@ -1001,7 +1018,7 @@ mod direct_tests {
         let agent = listening("resume-guess", false, true);
         let viewer = identity("viewer-guess");
         let (_switches, off) = crate::switches::channel();
-        let token = agent.ctx.resume.issue("lan-0", "123456789", *viewer.public_key(), "confirmed", 0, off);
+        let token = agent.ctx.resume.issue("lan-0", "123456789", *viewer.public_key(), "confirmed", 0, off, Default::default());
         assert!(agent.ctx.resume.ended("lan-0", true, std::time::Instant::now()));
         // The offer to "a token alone": one secret, the token's.
         let addrs = [std::net::SocketAddr::from(([127, 0, 0, 1], agent.port))];
@@ -1030,6 +1047,67 @@ mod direct_tests {
         assert!(agent.ctx.guesses.lock().unwrap().check(&guess_key).is_some(), "counted");
         let refused = dial_with(&other, &agent, TEMPORARY, Some(&token)).await.err();
         assert_eq!(refused.as_deref(), Some(WRONG_PASSWORD), "locked");
+    }
+
+    /// A viewer that reads the agent's confirmation, learns from it whether its
+    /// password is right and leaves without a word: each one counts, also side
+    /// by side, and it is locked like one that says it is wrong.
+    #[tokio::test]
+    async fn leaving_before_the_proof_counts_as_a_wrong_password() {
+        use nuvira_proto::v1::{LanMessage, LanProof, lan_message::Msg};
+        let agent = listening("silent-guess", false, true);
+        let viewer = identity("viewer-silent");
+        let guess_key = format!("lan:{}", nuvira_secret::hex(viewer.public_key()));
+        let addrs = [std::net::SocketAddr::from(([127, 0, 0, 1], agent.port))];
+        for _ in 0..crate::guesses::MAX_WRONG {
+            let conn = direct::connect(&viewer, &addrs, agent.key).await.unwrap();
+            let (send, recv) = conn.open_bi().await.unwrap();
+            let (mut tx, mut rx) = (FramedSend::new(send), FramedRecv::new(recv));
+            let hello =
+                nuvira_proto::v1::LanHello { viewer_id: "123456789".into(), ..Default::default() };
+            direct::send_hello(&mut tx, hello).await.unwrap();
+            let offer = rx.recv::<LanMessage>().await.unwrap().unwrap();
+            let Some(Msg::Offer(offer)) = offer.msg else { panic!("no offer") };
+            // Whatever it sends, the confirmation comes: it tells it what it wants.
+            let spake = vec![Vec::new(); offer.secrets.len()];
+            tx.send(&LanMessage { msg: Some(Msg::Proof(LanProof { spake })) }).await.unwrap();
+            let confirm = rx.recv::<LanMessage>().await.unwrap().unwrap();
+            assert!(matches!(confirm.msg, Some(Msg::Confirm(_))));
+            conn.close(0u32.into(), b"");
+        }
+        assert!(agent.ctx.guesses.lock().unwrap().check(&guess_key).is_some(), "counted");
+        let refused = dial(&viewer, &agent, TEMPORARY).await.err();
+        assert_eq!(refused.as_deref(), Some(WRONG_PASSWORD), "locked");
+        // Every attempt gave its place back.
+        for _ in 0..50 {
+            if agent.ctx.attempts.load(Ordering::Relaxed) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(agent.ctx.attempts.load(Ordering::Relaxed), 0);
+        // Right passwords are never counted, however many.
+        let good = identity("viewer-good");
+        for _ in 0..crate::guesses::MAX_WRONG + 2 {
+            dial(&good, &agent, TEMPORARY).await.expect("in").close(0u32.into(), b"done");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// A session with the limits of the technician's account, lost and asked back
+    /// on the local network: the limits hold, whatever the viewer proves there.
+    #[tokio::test]
+    async fn a_lost_session_keeps_its_limits_on_the_local_network() {
+        let agent = listening("resume-limits", false, true);
+        let viewer = identity("viewer-limits");
+        let (_switches, off) = crate::switches::channel();
+        let limits = nuvira_proto::v1::Policy { no_input: true, no_files: true, ..Default::default() };
+        let key = *viewer.public_key();
+        agent.ctx.resume.issue("s0", "123456789", key, "permanent", 0, off, limits);
+        let now = std::time::Instant::now();
+        assert!(agent.ctx.resume.ended("s0", true, now));
+        assert_eq!(agent.ctx.resume.lost_limits(&key), Some(limits));
+        assert_eq!(agent.ctx.resume.lost_limits(&[9; 32]), None, "another device's");
     }
 
     /// Whether another agent can listen on `port` within `wait` (the agent that

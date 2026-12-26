@@ -72,6 +72,44 @@ pub async fn open_window(
     Ok(())
 }
 
+/// What the technician's program sent goes on a command line and into an
+/// environment block, for a program that runs as the person at the PC: the
+/// fingerprint written again from its bytes (nothing else can follow it), and
+/// nothing that ends a string early in the others.
+fn checked(open: &ReverseOpen) -> Result<String> {
+    if open.password.contains('\0') || open.name.contains('\0') {
+        anyhow::bail!("switch sides: not a name or a password");
+    }
+    let fingerprint = nuvira_transport::parse_fingerprint(&open.fingerprint).context("switch sides")?;
+    Ok(nuvira_transport::fingerprint_hex(&fingerprint))
+}
+
+/// `arg` on a Windows command line, read back as one argument whatever is in it
+/// (the rules of `CommandLineToArgvW` and of the C runtime).
+#[cfg(any(windows, test))]
+fn quoted(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\u{b}', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::from('"');
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                // Those before a quote are doubled, and the quote escaped.
+                out.extend(std::iter::repeat_n('\\', backslashes + 1));
+                backslashes = 0;
+            }
+            _ => backslashes = 0,
+        }
+        out.push(c);
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes));
+    out.push('"');
+    out
+}
+
 /// The viewer process: started as this process, or (Windows, as SYSTEM) with
 /// the token of the person signed in.
 enum Window {
@@ -85,8 +123,10 @@ impl Window {
         if !viewer_available() {
             anyhow::bail!("@agent.switch_unavailable");
         }
+        let fingerprint = checked(open)?;
         let exe = std::env::current_exe().context("program path")?;
-        let mut args = vec!["viewer".to_string(), format!("127.0.0.1:{port}"), "--fingerprint".into(), open.fingerprint.clone()];
+        let mut args = vec!["viewer".to_string(), format!("127.0.0.1:{port}"), "--fingerprint".into(), fingerprint];
+        args.push("--reverse-window".into());
         // Diagnosis and tests: more options for the window.
         if let Ok(extra) = std::env::var("NUVIRA_REVERSE_ARGS") {
             args.extend(extra.split_whitespace().map(str::to_string));
@@ -191,7 +231,7 @@ mod win {
             let mut line = format!("\"{}\"", exe.display());
             for a in args {
                 line.push(' ');
-                line.push_str(a);
+                line.push_str(&super::quoted(a));
             }
             let mut command: Vec<u16> = line.encode_utf16().chain(Some(0)).collect();
             let mut desktop: Vec<u16> = "winsta0\\default".encode_utf16().chain(Some(0)).collect();
@@ -317,6 +357,51 @@ mod win {
         fn drop(&mut self) {
             // The window goes with the session.
             self.kill();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Options after a good fingerprint do not reach the window's command line.
+    #[test]
+    fn nothing_follows_the_fingerprint() {
+        let good = "ab".repeat(32);
+        let open = |fingerprint: &str| ReverseOpen {
+            fingerprint: fingerprint.into(),
+            password: "secret".into(),
+            name: "PC-A".into(),
+        };
+        assert_eq!(checked(&open(&good)).unwrap(), good);
+        for bad in [
+            format!("{good} --download C:\\x --download-dir C:\\y"),
+            format!("{good}\t--send-file"),
+            format!("{good}\" --x"),
+            String::new(),
+            "--help".into(),
+        ] {
+            assert!(checked(&open(&bad)).is_err(), "{bad}");
+        }
+        let nul = ReverseOpen { name: "PC-A\0PATH=C:\\x".into(), ..open(&good) };
+        assert!(checked(&nul).is_err());
+        let nul = ReverseOpen { password: "a\0B=c".into(), ..open(&good) };
+        assert!(checked(&nul).is_err());
+    }
+
+    #[test]
+    fn arguments_are_quoted_as_windows_reads_them() {
+        for (arg, line) in [
+            ("viewer", "viewer"),
+            ("", r#""""#),
+            ("a b", r#""a b""#),
+            (r"C:\dir\", r"C:\dir\"),
+            (r"C:\a dir\", r#""C:\a dir\\""#),
+            (r#"a"b"#, r#""a\"b""#),
+            (r#"a\"b c"#, r#""a\\\"b c""#),
+        ] {
+            assert_eq!(quoted(arg), line, "{arg}");
         }
     }
 }

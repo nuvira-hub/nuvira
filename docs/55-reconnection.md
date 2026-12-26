@@ -135,6 +135,14 @@ as the network returns, for up to 2 minutes (owner's decision of 2026-12-04).
   until a connection opens (`LanResume::password_refused`). An agent still
   counts every failed exchange where a password was offered, also when the
   viewer says it holds a token, so the flag cannot be used for free guesses.
+  The agent counts an attempt with a password before it answers whether the
+  password is right, and takes it back once the window has proven it
+  (`agent_exchange_counted`, `Guesses::attempt`): an exchange that stops
+  halfway counts too.
+  *Limits*: the lost session's limits (the technician's account) are kept with
+  its token. On the local network, where no server gives them again, the session
+  gets them back; a window that asks for the lost session there gets them also
+  when it proves the password.
   *Who gets a token there* (finding 4): only a viewer that says it takes
   tokens on the local network (`LanHello.takes_tokens`, field 5): a 0.99.17
   window would reconnect after a reset without `Hello.reopen`, so a session the

@@ -34,6 +34,9 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
+use nuvira_proto::v1::Policy;
+use prost::Message;
+
 use crate::switches;
 
 /// How long after the loss the token reopens the session.
@@ -52,6 +55,8 @@ pub(crate) struct Resumed {
     pub profile_off: u16,
     /// What the person at the PC had switched off when the connection was lost.
     pub off: u16,
+    /// The limits the lost session had (its technician's account, `Request.limits`).
+    pub limits: Policy,
     /// The lost session (the server's ID), for the log.
     pub session_id: String,
 }
@@ -84,6 +89,7 @@ struct Entry {
     lan_secret: Option<Vec<u8>>,
     access: &'static str,
     profile_off: u16,
+    limits: Policy,
     /// What the person at the PC switches off: read at the loss.
     off: Option<switches::Off>,
     /// The connection was lost then, with these switches off.
@@ -142,6 +148,7 @@ impl Resumes {
         access: &'static str,
         profile_off: u16,
         off: switches::Off,
+        limits: Policy,
     ) -> String {
         let token = new_token();
         *self.slot.lock().expect("resume") = Some(Entry {
@@ -152,6 +159,7 @@ impl Resumes {
             lan_secret: Some(nuvira_transport::lan::resume_secret_of_token(&token)),
             access,
             profile_off,
+            limits,
             off: Some(off),
             lost: None,
             reopening: None,
@@ -218,6 +226,8 @@ impl Resumes {
             "off": off,
             "lost_unix_ms": lost_ms,
         });
+        // Added after 0.99.22 (an agent before ignores it).
+        record["limits"] = nuvira_secret::hex(&entry.limits.encode_to_vec()).into();
         // Added after 0.99.17 (an agent before ignores it).
         if let Some(secret) = &entry.lan_secret {
             record["lan_secret"] = nuvira_secret::hex(secret).into();
@@ -261,6 +271,12 @@ impl Resumes {
                 let age = wall.duration_since(lost_at).ok().filter(|age| *age < RESUME_VALID)?;
                 let key: [u8; 32] = nuvira_secret::unhex(&text("viewer_key")?)?.try_into().ok()?;
                 let access = text("access")?;
+                // Without them (an agent before 0.99.23, or a record tampered
+                // with) nothing says what the session was allowed: only through
+                // the server, which gives the limits again.
+                let limits = text("limits")
+                    .and_then(|t| nuvira_secret::unhex(&t))
+                    .and_then(|b| Policy::decode(b.as_slice()).ok());
                 Some(Entry {
                     session_id: text("session_id")?,
                     viewer_id: text("viewer_id")?,
@@ -272,9 +288,10 @@ impl Resumes {
                     // the server.
                     lan_secret: text("lan_secret")
                         .and_then(|t| nuvira_secret::unhex(&t))
-                        .filter(|s| s.len() == LAN_SECRET_LEN),
+                        .filter(|s| s.len() == LAN_SECRET_LEN && limits.is_some()),
                     access: ACCESSES.iter().copied().find(|a| *a == access)?,
                     profile_off: u16::try_from(number("profile_off")?).ok()?,
+                    limits: limits.unwrap_or_default(),
                     off: None,
                     lost: Some((now.checked_sub(age)?, u16::try_from(number("off")?).ok()?)),
                     reopening: None,
@@ -299,6 +316,12 @@ impl Resumes {
             crate::same_secret(&nuvira_secret::hex(viewer_key), &nuvira_secret::hex(&entry.viewer_key));
         let secret = entry.lan_secret.as_ref()?;
         (same_key && now.saturating_duration_since(at) < RESUME_VALID).then(|| secret.clone())
+    }
+
+    /// The limits of the session that the viewer with `viewer_key` lost here.
+    pub(crate) fn lost_limits(&self, viewer_key: &[u8; 32]) -> Option<Policy> {
+        let slot = self.slot.lock().expect("resume");
+        slot.as_ref().filter(|e| e.lost.is_some() && &e.viewer_key == viewer_key).map(|e| e.limits)
     }
 
     /// Whether `viewer_id`'s own session is the one in progress, its end not
@@ -349,6 +372,7 @@ impl Resumes {
             access: entry.access,
             profile_off: entry.profile_off,
             off,
+            limits: entry.limits,
             session_id: entry.session_id.clone(),
         })
     }
@@ -390,7 +414,7 @@ mod tests {
     fn issued(r: &Resumes) -> (String, std::sync::Arc<switches::Switches>) {
         let (switches, off) = switches::channel();
         switches.set_offered(switches::INPUT | switches::FILES);
-        let token = r.issue("s1", "111", KEY, "confirmed", 0, off);
+        let token = r.issue("s1", "111", KEY, "confirmed", 0, off, Policy::default());
         (token, switches)
     }
 
@@ -425,7 +449,7 @@ mod tests {
         let back = r.take("111", Some(&KEY), &token, "s2", t0 + Duration::from_secs(60)).expect("reopened");
         assert_eq!(
             back,
-            Resumed { access: "confirmed", profile_off: 0, off: switches::FILES, session_id: "s1".into() }
+            Resumed { access: "confirmed", profile_off: 0, off: switches::FILES, limits: Policy::default(), session_id: "s1".into() }
         );
         assert_eq!(
             r.take("111", Some(&KEY), &token, "s3", t0 + Duration::from_secs(61)),
@@ -773,7 +797,7 @@ mod tests {
         let back = next.take("111", Some(&KEY), &token, "s2", Instant::now()).expect("reopened");
         assert_eq!(
             back,
-            Resumed { access: "confirmed", profile_off: 0, off: switches::FILES, session_id: "s1".into() }
+            Resumed { access: "confirmed", profile_off: 0, off: switches::FILES, limits: Policy::default(), session_id: "s1".into() }
         );
         assert_eq!(
             Resumes::taken_over(&dir, Instant::now(), wall).take(

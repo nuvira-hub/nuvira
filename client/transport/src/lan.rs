@@ -266,6 +266,20 @@ pub async fn agent_exchange(
     rx: &mut FramedRecv,
     secrets: &[AgentSecret],
 ) -> Result<Option<usize>> {
+    agent_exchange_counted(conn, tx, rx, secrets, || true).await
+}
+
+/// [`agent_exchange`] with `count`, called right before the answer that tells
+/// the viewer whether its password is one of these: a viewer can read it and
+/// leave without a word, so the guess must be counted by then, not at the end.
+/// `false` refuses: `None` without that answer.
+pub async fn agent_exchange_counted(
+    conn: &Connection,
+    tx: &mut FramedSend,
+    rx: &mut FramedRecv,
+    secrets: &[AgentSecret],
+    count: impl FnOnce() -> bool,
+) -> Result<Option<usize>> {
     let secrets = &secrets[..secrets.len().min(MAX_SECRETS)];
     let mut states = Vec::new();
     let mut offer = Vec::new();
@@ -301,6 +315,9 @@ pub async fn agent_exchange(
             None => mac(&exporter, b"none", &exporter),
         })
         .collect();
+    if !count() {
+        return Ok(None);
+    }
     tx.send(&message(Msg::Confirm(LanConfirm { macs }))).await?;
     let Msg::Finish(LanFinish { index, mac: tag }) = receive(rx).await? else {
         bail!("expected the viewer's answer")
@@ -419,8 +436,11 @@ pub async fn viewer_exchange_with(
     let keys: Vec<Option<Vec<u8>>> =
         states.into_iter().zip(&secrets).map(|(state, s)| state.finish(&s.spake).ok()).collect();
     tx.send(&message(Msg::Proof(LanProof { spake: proof }))).await?;
-    let Msg::Confirm(LanConfirm { macs }) = receive(rx).await? else {
-        bail!("expected the computer's confirmation")
+    let macs = match receive(rx).await? {
+        Msg::Confirm(LanConfirm { macs }) => macs,
+        // Refused meanwhile: too many wrong passwords from attempts side by side.
+        Msg::Result(LanResult { message, .. }) => return Ok(Err(message)),
+        _ => bail!("expected the computer's confirmation"),
     };
     let exporter = exporter(conn)?;
     // Without a password only a token's secret counts (the inputs of the others

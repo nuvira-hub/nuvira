@@ -33,7 +33,7 @@ use nuvira_transport::{Connection, FramedRecv, FramedSend};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::{AgentEvent, Gate, SessionContext, WRONG_PASSWORD, control, local_hello, video_format};
+use crate::{AgentEvent, Gate, SessionContext, WRONG_PASSWORD, control, local_hello, switches, video_format};
 
 /// Viewers that can join a session besides the one who started it.
 pub const MAX_GUESTS: usize = 3;
@@ -52,6 +52,8 @@ struct Guest {
     viewer_id: String,
     /// It can take the session over (`Hello.handover`).
     takes_over: bool,
+    /// Not allowed by its access profile (`Gate::profile_off`).
+    profile_off: u16,
     /// Where its handover token goes.
     handover: Option<oneshot::Sender<HandedOver>>,
     tx: mpsc::Sender<ToGuest>,
@@ -65,6 +67,11 @@ pub struct Handover {
     pub viewer_id: String,
     pub token: String,
     pub at: Instant,
+    /// Not allowed by the profile whose password the guest gave
+    /// (`Gate::profile_off`): its session as first viewer does not get it either.
+    pub profile_off: u16,
+    /// What the person at the PC had switched off in the session handed over.
+    pub off: u16,
 }
 
 pub const HANDOVER_VALID: Duration = Duration::from_secs(60);
@@ -150,14 +157,17 @@ impl Shared {
     }
 
     /// Hands the session over to guest `id`, if it can take it over: its token is
-    /// sent to it. Returns the token, its device's ID and its name.
-    pub fn hand_over(&self, id: u64, from: &str) -> Option<(String, String, String)> {
+    /// sent to it. Returns what its new session is let in with (`off`: what the
+    /// person at the PC has switched off) and its name.
+    pub fn hand_over(&self, id: u64, from: &str, off: u16) -> Option<(Handover, String)> {
         let mut guests = self.guests.lock().expect("guests");
         let guest = guests.iter_mut().find(|g| g.id == id && g.takes_over)?;
         let token = crate::random_password() + &crate::random_password() + &crate::random_password();
         let given = HandedOver { token: token.clone(), from: from.to_string(), to: String::new() };
         guest.handover.take()?.send(given).ok()?;
-        Some((token, guest.viewer_id.clone(), guest.name.clone()))
+        let profile_off = guest.profile_off;
+        let viewer_id = guest.viewer_id.clone();
+        Some((Handover { viewer_id, token, at: Instant::now(), profile_off, off }, guest.name.clone()))
     }
 
     /// A frame sent to the first viewer: a copy to every guest.
@@ -207,7 +217,7 @@ impl Shared {
         }
     }
 
-    fn join(&self, name: String, viewer_id: String, takes_over: bool) -> Joined {
+    fn join(&self, name: String, viewer_id: String, takes_over: bool, profile_off: u16) -> Joined {
         let (tx, rx) = mpsc::channel(8);
         let (handover_tx, handover) = oneshot::channel();
         let lost = Arc::new(AtomicBool::new(true));
@@ -215,7 +225,7 @@ impl Shared {
         let names = {
             let mut guests = self.guests.lock().expect("guests");
             let handover = Some(handover_tx);
-            guests.push(Guest { id, name, viewer_id, takes_over, handover, tx, lost: lost.clone() });
+            guests.push(Guest { id, name, viewer_id, takes_over, profile_off, handover, tx, lost: lost.clone() });
             names(&guests)
         };
         self.tell(names);
@@ -373,7 +383,12 @@ pub async fn guest_session(
         name => name.to_string(),
     };
     let takes_over = hello.handover && !hello.terminal_only;
-    let Joined { id, mut frames, lost, handover } = shared.join(name, gate.request.viewer_id.clone(), takes_over);
+    // What the profile of the password given does not allow, as for a first viewer.
+    let profile_off = gate.profile_off.load(Ordering::Relaxed);
+    let input = input && profile_off & switches::INPUT == 0;
+    let audio = audio && profile_off & switches::AUDIO == 0;
+    let Joined { id, mut frames, lost, handover } =
+        shared.join(name, gate.request.viewer_id.clone(), takes_over, profile_off);
     gate.joined.store(true, Ordering::Relaxed);
     let mut handover = Some(handover);
     struct Leave<'a>(&'a Shared, u64);
@@ -539,18 +554,20 @@ mod tests {
         let (input, _input_rx) = mpsc::unbounded_channel();
         let (events, _events_rx) = mpsc::unbounded_channel();
         let shared = Shared::new(Arc::new(AtomicBool::new(false)), display(), input, true, events, false, false);
-        let web = shared.join("NuviraHub Web".into(), "111".into(), false);
-        let mut desk = shared.join("PC-B".into(), "222".into(), true);
+        let web = shared.join("NuviraHub Web".into(), "111".into(), false, 0);
+        let mut desk = shared.join("PC-B".into(), "222".into(), true, switches::FILES);
         let guests = shared.subscribe().borrow().clone();
         assert_eq!(guests.ids, [web.id, desk.id]);
         assert_eq!(guests.can_take_over, [false, true]);
-        assert!(shared.hand_over(web.id, "PC-A").is_none(), "a guest that cannot take it over");
-        let (token, viewer_id, name) = shared.hand_over(desk.id, "PC-A").expect("handed over");
+        assert!(shared.hand_over(web.id, "PC-A", 0).is_none(), "a guest that cannot take it over");
+        let (given, name) = shared.hand_over(desk.id, "PC-A", switches::AUDIO).expect("handed over");
+        assert_eq!((given.profile_off, given.off), (switches::FILES, switches::AUDIO));
+        let Handover { token, viewer_id, .. } = given;
         assert_eq!((viewer_id.as_str(), name.as_str()), ("222", "PC-B"));
         assert_eq!(token.len(), 24);
         let sent = desk.handover.try_recv().expect("token sent");
         assert_eq!((sent.token, sent.from), (token, "PC-A".to_string()));
-        assert!(shared.hand_over(desk.id, "PC-A").is_none(), "only once");
+        assert!(shared.hand_over(desk.id, "PC-A", 0).is_none(), "only once");
     }
 
     fn display() -> nuvira_capture::Display {
@@ -580,7 +597,7 @@ mod tests {
         let shared = Shared::new(keyframe.clone(), display(), input, true, events, true, false);
         let mut names = shared.subscribe();
 
-        let Joined { id, frames: mut rx, lost, .. } = shared.join("NuviraHub Web".into(), "1".into(), false);
+        let Joined { id, frames: mut rx, lost, .. } = shared.join("NuviraHub Web".into(), "1".into(), false, 0);
         assert!(keyframe.swap(false, Ordering::Relaxed), "a keyframe for the new guest");
         assert!(lost.load(Ordering::Relaxed), "nothing shown before a keyframe");
         assert_eq!(names.borrow_and_update().names, ["NuviraHub Web"]);
@@ -621,7 +638,7 @@ mod tests {
         shared.leave(id);
         assert!(names.borrow_and_update().names.is_empty());
         // When the first viewer's session ends the guests' queues close.
-        let Joined { frames: mut rx2, .. } = shared.join("PC-B".into(), "2".into(), false);
+        let Joined { frames: mut rx2, .. } = shared.join("PC-B".into(), "2".into(), false, 0);
         shared.end();
         assert!(rx2.try_recv().is_err() && rx2.is_closed());
     }

@@ -9,6 +9,7 @@ During a session the technician can show their own screen to the person at the c
 - **Technician**: the toolbar's "Switch sides: show your screen" button (shown when the agent offers it and this program can serve a screen). The session window goes to the taskbar (the other computer would otherwise see it showing its own screen), and the notice says "PC-B now sees your screen and can use it…". The same button, now "Take control back", ends it; the window comes back with "You took control back".
 - **At the controlled computer**: a window opens for the person signed in, titled "PC-A's screen — NuviraHub", with the technician's screen; they can use the mouse and keyboard there. Closing it ends the switch, and the technician's window comes back with "PC-B closed the window with your screen".
 - What the person at the controlled computer gets on the technician's computer: the picture, the keyboard and the mouse only. No files, clipboard, terminal, tunnels, printing, recording, privacy mode, restart, resolution or sound (`reverse_policy`).
+- The other way too: the window (`--reverse-window`) sends the keyboard and the mouse, nothing else of the controlled computer: no clipboard, files, printing or microphone.
 - When the session ends, the window closes with it.
 
 ## How

@@ -45,6 +45,15 @@ pub(crate) struct Wrong {
     pub budget_reached: bool,
 }
 
+/// A wrong password counted in advance ([`Guesses::attempt`]).
+#[derive(Debug)]
+pub(crate) struct Attempt {
+    at: Instant,
+    /// The viewer's lock as this attempt left it, and as it was before.
+    until: Option<Instant>,
+    until_before: Option<Instant>,
+}
+
 #[derive(Default)]
 pub(crate) struct Guesses {
     by_viewer: HashMap<String, Viewer>,
@@ -91,6 +100,38 @@ impl Guesses {
         Wrong { lock, budget_reached: self.recent.len() == BUDGET }
     }
 
+    /// An attempt whose answer tells the viewer whether its password is right
+    /// before it proves anything (the exchange on the local network, `lan`):
+    /// counted as a wrong password first, so that leaving without a word counts
+    /// too, and attempts side by side cannot pass the limits. `None`: refused.
+    /// [`Guesses::proven`] takes the count back.
+    pub(crate) fn attempt(&mut self, viewer: &str) -> Option<Attempt> {
+        if self.check(viewer).is_some() {
+            return None;
+        }
+        let until_before = self.by_viewer.get(viewer).and_then(|v| v.until);
+        self.wrong(viewer);
+        let (at, until) = self.by_viewer.get(viewer).map(|v| (v.last, v.until))?;
+        Some(Attempt { at, until, until_before })
+    }
+
+    /// The viewer of `attempt` proved what it knows: that attempt was not wrong.
+    /// The others stay counted.
+    pub(crate) fn proven(&mut self, viewer: &str, attempt: &Attempt) {
+        if let Some(i) = self.recent.iter().rposition(|t| *t == attempt.at) {
+            self.recent.remove(i);
+        }
+        let Some(entry) = self.by_viewer.get_mut(viewer) else { return };
+        entry.wrong = entry.wrong.saturating_sub(1);
+        // Its own lock only: one set by a later wrong password holds.
+        if entry.until == attempt.until {
+            entry.until = attempt.until_before;
+        }
+        if entry.wrong == 0 {
+            self.by_viewer.remove(viewer);
+        }
+    }
+
     /// A right password from `viewer`: its wrong ones are forgotten, and it is let in
     /// also while the computer's budget is used up.
     pub(crate) fn right(&mut self, viewer: &str) {
@@ -110,6 +151,40 @@ impl Guesses {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Attempts counted in advance: side by side they stop at the limit, and one
+    /// that proves its password takes back its own count only.
+    #[tokio::test(start_paused = true)]
+    async fn attempts_count_in_advance_and_a_proven_one_does_not() {
+        let mut g = Guesses::default();
+        let open: Vec<_> = (0..MAX_WRONG).map(|_| g.attempt("a").expect("let in")).collect();
+        assert!(g.attempt("a").is_none(), "no more side by side");
+        g.proven("a", open.last().unwrap());
+        assert_eq!(g.check("a"), None, "the last one was right");
+        assert_eq!(g.recent.len(), MAX_WRONG as usize - 1);
+        assert!(g.attempt("a").is_some());
+        assert_eq!(g.check("a"), Some(Refusal::Locked), "the other four still count");
+        // Any number of proven attempts leaves nothing behind.
+        for _ in 0..BUDGET * 2 {
+            let one = g.attempt("b").expect("let in");
+            g.proven("b", &one);
+        }
+        assert_eq!(g.recent.len(), MAX_WRONG as usize);
+        assert!(!g.by_viewer.contains_key("b"));
+        // A right one after an expired lock: not locked again by its own count.
+        tokio::time::advance(FIRST_LOCK).await;
+        let one = g.attempt("a").expect("the lock is over");
+        g.proven("a", &one);
+        assert_eq!(g.check("a"), None);
+        // An earlier attempt proven late does not lift a later lock.
+        let mut g = Guesses::default();
+        let early = g.attempt("c").unwrap();
+        for _ in 0..MAX_WRONG {
+            g.wrong("c");
+        }
+        g.proven("c", &early);
+        assert_eq!(g.check("c"), Some(Refusal::Locked));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_viewer_is_locked_after_max_wrong_and_the_lock_doubles() {

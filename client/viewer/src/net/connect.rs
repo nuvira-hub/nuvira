@@ -1544,8 +1544,13 @@ pub(super) async fn handshake(
     // Asked of the system before the Hello: said when slow, with the rest of the
     // way to the Hello (the agent waits for it, see `SLOW_TO_HELLO`).
     let t_checks = std::time::Instant::now();
-    let print = !terminal_only && crate::printing::available();
-    let microphone = !terminal_only && nuvira_audio::microphone::available();
+    // Switch sides: the window shows the technician's screen to the person whose
+    // computer is controlled. Picture, keyboard and mouse, nothing of this
+    // computer to the other one.
+    let screen_only = crate::shows_other_side();
+    let tools_too = !terminal_only && !screen_only;
+    let print = tools_too && crate::printing::available();
+    let microphone = tools_too && nuvira_audio::microphone::available();
     let checks = t_checks.elapsed();
 
     ctrl_tx
@@ -1567,11 +1572,11 @@ pub(super) async fn handshake(
             // viewer of 0.26, for tests).
             cursor_cache: std::env::var_os("NUVIRA_NO_CURSOR_CACHE").is_none(),
             // Files copied there offered on this clipboard, and the other way.
-            clipboard_files: !terminal_only,
+            clipboard_files: tools_too,
             // A session handed over to this viewer is taken over (it connects again).
             handover: !terminal_only,
             // Switch sides: this program can show its own screen (the app's).
-            switch_sides: !terminal_only && crate::REVERSE_HOST.get().is_some(),
+            switch_sides: tools_too && crate::REVERSE_HOST.get().is_some(),
             // The two-factor code is asked for (CodeRequired).
             two_factor: true,
             // The technician's microphone can be sent (SetMicrophone).
@@ -1580,12 +1585,12 @@ pub(super) async fn handshake(
             end_reason: true,
             // It can use the system tools; with terminal_only, a session without the
             // screen with all the tools (`--terminal` alone keeps the terminal session).
-            system_tools: !terminal_only || no_screen,
+            system_tools: tools_too || no_screen,
             // It can show the remote camera (S5) in a window of its own: not in the
             // sessions without the screen.
-            camera: !terminal_only,
+            camera: tools_too,
             // It has the saved credentials' window (S6): not without the screen.
-            credentials: !terminal_only,
+            credentials: tools_too,
             // When the agent at the sign-in screen ends (someone signed in) it says
             // so, and the window connects again to the desktop's agent by itself.
             signin_reconnect: !terminal_only,
@@ -1599,7 +1604,7 @@ pub(super) async fn handshake(
             // ([`crate::REOPEN`]): refused if it ended at the computer.
             reopen,
             // Files dragged out of the picture are dragged on, here (A15 b).
-            drag_out: !terminal_only && nuvira_clipboard::drag::can_start(),
+            drag_out: tools_too && nuvira_clipboard::drag::can_start(),
             ..Default::default()
         })))
         .await?;

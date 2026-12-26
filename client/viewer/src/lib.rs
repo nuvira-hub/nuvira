@@ -129,6 +129,16 @@ pub type ReverseHost =
     fn(nuvira_transport::Endpoint, String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>;
 pub static REVERSE_HOST: std::sync::OnceLock<ReverseHost> = std::sync::OnceLock::new();
 
+/// This program is the window of switched sides (`--reverse-window`), started by
+/// the agent of a controlled computer: it shows the technician's screen and
+/// sends the keyboard and the mouse, nothing else of this computer (no
+/// clipboard, files, printing, microphone: docs/40-switch-sides.md).
+static REVERSE_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn shows_other_side() -> bool {
+    REVERSE_WINDOW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// In place of the password: the token of a session handed over to this viewer.
 pub const HANDOVER_TOKEN: &str = "\u{1}handover:";
 /// Before the password: the token of a session lost with the network

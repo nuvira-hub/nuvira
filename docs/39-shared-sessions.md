@@ -18,7 +18,11 @@ The agent tells a joining viewer, in its `Hello`, that only the picture, the key
 
 **The first technician is told.** Whoever started the session sees "PC-B joined this session: they see the screen and can use the keyboard and mouse" when someone joins, and "PC-B left the session" when they leave (the app's viewer and the web client, from 0.26.0; the control message `Guests`, ignored by older viewers).
 
+**Access profiles**: a guest let in with the password of a profile ([42-access-rules.md](42-access-rules.md)) gets no keyboard and mouse, or no sound, where the profile does not allow them, whatever the first viewer has.
+
 ## Handing the session over (2026-11-15)
+
+What the guest's own profile does not allow stays off after the handover, and so does what the person at the PC had switched off (they can switch that back on).
 
 The technician who started the session can give it to a colleague who joined, and leave: the colleague carries on with everything (files, clipboard, terminal, tunnels, recording…), and the person at the computer is not asked again.
 

@@ -68,6 +68,15 @@ impl Switches {
         self.offered.store(offered, Ordering::Relaxed);
     }
 
+    /// What the access profile does not allow: off for the whole session, also
+    /// what it does not offer now (allowed on this computer later, it would
+    /// otherwise become available). [`Switches::set`] cannot bring them back
+    /// once they are no longer offered.
+    pub fn forbid(&self, bits: u16) {
+        self.offered.fetch_and(!bits, Ordering::Relaxed);
+        self.tx.send_if_modified(|off| std::mem::replace(off, *off | bits) & bits != bits);
+    }
+
     /// Sets one switch; false if the session does not offer it.
     pub fn set(&self, bit: u16, on: bool) -> bool {
         if self.offered() & bit == 0 {
@@ -129,6 +138,19 @@ pub async fn until_off<F: Future>(off: Off, bit: u16, fut: F) -> Option<F::Outpu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a profile does not allow stays off, also what was not offered when
+    /// the session started.
+    #[test]
+    fn forbidden_stays_off() {
+        let (switches, off) = channel();
+        switches.set_offered(INPUT | FILES);
+        switches.forbid(FILES | TERMINAL);
+        assert!(off.is_on(INPUT) && !off.is_on(FILES) && !off.is_on(TERMINAL));
+        assert!(!switches.set(FILES, true) && !switches.set(TERMINAL, true));
+        assert_eq!(off.mask(), FILES | TERMINAL);
+        assert!(switches.set(INPUT, false), "the person still switches the rest");
+    }
 
     #[tokio::test]
     async fn switches() {

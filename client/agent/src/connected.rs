@@ -276,6 +276,10 @@ pub(crate) async fn run_session(
     // Privacy mode allowed by the person at the PC (always without the app: LAN tests).
     let privacy_allowed = || gate.is_none_or(|g| g.ctx.allow_privacy.load(Ordering::Relaxed));
     // Restart of the computer: only where the agent comes back by itself afterwards.
+    // Without keyboard and mouse by the server's rules or the session's limits: no
+    // restart and no privacy mode either (the switch tells only what the person
+    // or a profile turned off).
+    let no_input = policy.no_input;
     let restart_available = gate.is_some_and(|g| g.ctx.unattended)
         && !policy.no_restart
         && !config.view_only
@@ -480,23 +484,17 @@ pub(crate) async fn run_session(
         gate.ctx.mic_muted.send_replace(false);
         // The profile of the password given: what it does not allow is off for the
         // whole session, and the person at the PC cannot switch it back on.
-        let profile_off = gate.profile_off.load(Ordering::Relaxed) & offered;
-        if profile_off != 0 {
-            for (bit, _) in switches::ALL {
-                if profile_off & bit != 0 {
-                    switches.set(bit, false);
-                }
-            }
-            offered &= !profile_off;
-            switches.set_offered(offered);
-        }
-        // A session reopened after a network loss: what the person at the PC had
-        // switched off stays off (they can switch it back on).
-        if let Some(back) = gate.resumed.lock().expect("resumed").clone() {
-            for (bit, _) in switches::ALL {
-                if back.off & bit != 0 {
-                    switches.set(bit, false);
-                }
+        let profile_off = gate.profile_off.load(Ordering::Relaxed);
+        switches.forbid(profile_off);
+        offered &= !profile_off;
+        // A session reopened after a network loss, or handed over to this viewer:
+        // what the person at the PC had switched off stays off (they can switch it
+        // back on).
+        let reopened = gate.resumed.lock().expect("resumed").as_ref().map_or(0, |b| b.off);
+        let was_off = reopened | gate.handed_off.load(Ordering::Relaxed);
+        for (bit, _) in switches::ALL {
+            if was_off & bit != 0 {
+                switches.set(bit, false);
             }
         }
         if no_screen {
@@ -650,7 +648,9 @@ pub(crate) async fn run_session(
         // A reopened session keeps how the first one was let in.
         let access = g.first_access();
         let profile_off = g.profile_off.load(Ordering::Relaxed);
-        let token = g.ctx.resume.issue(g.session_id, &g.request.viewer_id, key, access, profile_off, off.clone());
+        let limits = g.request.limits;
+        let token =
+            g.ctx.resume.issue(g.session_id, &g.request.viewer_id, key, access, profile_off, off.clone(), limits);
         let valid_s = crate::resume::RESUME_VALID.as_secs() as u32;
         ctrl_tx.send(&control(Msg::ResumeToken(nuvira_proto::v1::ResumeToken { token, valid_s }))).await?;
         tracing::debug!("reconnection token sent");
@@ -1660,13 +1660,17 @@ pub(crate) async fn run_session(
                         name => name.to_string(),
                     });
                     let handed = match (gate, &shared, from) {
-                        (Some(g), Some(s), Some(from)) => s.hand_over(h.guest, &from).map(|t| (g, t)),
+                        (Some(g), Some(s), Some(from)) => {
+                            // The person's switches, not what this viewer's own
+                            // profile does not allow: the guest has its own.
+                            let person = off.mask() & !g.profile_off.load(Ordering::Relaxed);
+                            s.hand_over(h.guest, &from, person).map(|t| (g, t))
+                        }
                         _ => None,
                     };
                     match handed {
-                        Some((g, (token, viewer_id, name))) => {
-                            *g.ctx.handover.lock().expect("handover") =
-                                Some(shared::Handover { viewer_id, token, at: Instant::now() });
+                        Some((g, (handover, name))) => {
+                            *g.ctx.handover.lock().expect("handover") = Some(handover);
                             info!(to = name, "session handed over");
                             let told = nuvira_proto::v1::HandedOver { to: name, ..Default::default() };
                             ctrl_tx.send(&control(Msg::HandedOver(told))).await?;
@@ -1680,7 +1684,7 @@ pub(crate) async fn run_session(
                 Some(Msg::SetPrivacy(set)) => {
                     let mut error = String::new();
                     if set.on && privacy.is_none() {
-                        if policy.no_privacy || !off.is_on(switches::INPUT) {
+                        if policy.no_privacy || no_input || !off.is_on(switches::INPUT) {
                             error = "@agent.privacy_disabled".into();
                         } else if !privacy_allowed() {
                             error = "@agent.privacy_not_allowed".into();
@@ -1745,7 +1749,7 @@ pub(crate) async fn run_session(
                     let mut state = nuvira_proto::v1::RestartState::default();
                     // Without keyboard and mouse (view only) no restart either.
                     let refused = !restart_available || (asked.safe_mode && !safe_mode_offered);
-                    if refused || !off.is_on(switches::INPUT) {
+                    if refused || no_input || !off.is_on(switches::INPUT) {
                         state.error = "@agent.restart_unavailable".into();
                     } else {
                         info!(safe_mode = asked.safe_mode, "restart of the computer asked by the viewer");

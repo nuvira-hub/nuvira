@@ -314,7 +314,9 @@ async fn run_session(
 
     // Shared clipboard: what is copied here goes to the agent, what is copied there arrives here.
     let (clip_tx, mut clip_rx) = mpsc::unbounded_channel::<nuvira_clipboard::Content>();
-    let clipboard = match terminal_only {
+    // Not in the window of switched sides: what is copied at the controlled
+    // computer would go to the technician, also where the clipboard is forbidden.
+    let clipboard = match terminal_only || crate::shows_other_side() {
         true => None,
         false => match nuvira_clipboard::spawn_sync(move |content| clip_tx.send(content).is_ok()) {
             Ok(tx) => Some(tx),
@@ -377,6 +379,9 @@ async fn run_session(
                             Err(e) => (false, format!("{e:#}")),
                         };
                         let _ = proxy.send_event(NetEvent::TransferDone { id, ok, message });
+                        return;
+                    }
+                    if first.print && crate::shows_other_side() {
                         return;
                     }
                     if first.print {
