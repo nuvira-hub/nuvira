@@ -1,6 +1,6 @@
 //! Software H.264 with OpenH264 (Cisco, BSD licence).
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use openh264::OpenH264API;
 use openh264::decoder::{Decoder, DecoderConfig};
 use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, FrameType, RateControlMode, UsageType};
@@ -111,17 +111,59 @@ impl VideoEncoder for OpenH264Encoder {
     }
 }
 
+/// The frames come from the other computer, so the C++ decoder gets only what our
+/// encoders send. A second SPS while a picture is incomplete makes it read beyond
+/// the buffers of the first size: each decoder gets one SPS, and another one starts
+/// a new decoder.
 pub struct OpenH264Decoder {
     decoder: Decoder,
+    /// The SPS this decoder was given; empty before the first.
+    sps: Vec<u8>,
+    /// The units given to the decoder, rewritten so that both split them alike.
+    stream: Vec<u8>,
     frame: YuvFrame,
 }
 
 impl OpenH264Decoder {
     pub fn new() -> Result<Self> {
-        let decoder = Decoder::with_api_config(OpenH264API::from_source(), DecoderConfig::new())
-            .context("OpenH264 decoder initialisation")?;
-        Ok(Self { decoder, frame: YuvFrame::default() })
+        Ok(Self { decoder: new_decoder()?, sps: Vec::new(), stream: Vec::new(), frame: YuvFrame::default() })
     }
+
+    /// Fills `stream` with the units of a frame, and starts a new decoder if the
+    /// frame brings another SPS.
+    fn take_units(&mut self, data: &[u8]) -> Result<()> {
+        self.stream.clear();
+        let mut frame_sps: Option<&[u8]> = None;
+        for unit in crate::h264::nal_units(data) {
+            match unit[0] & 0x1f {
+                // Slices, SEI, PPS, delimiter, ends of sequence and stream, filler.
+                1 | 5 | 6 | 8..=12 => {}
+                7 => {
+                    ensure!(frame_sps.is_none_or(|sps| sps == unit), "H.264 frame with two different SPS");
+                    frame_sps = Some(unit);
+                }
+                // Data partitions and the SVC/MVC extensions (prefix, subset SPS,
+                // their slices): a baseline decoder skips them (7.4.1).
+                _ => continue,
+            }
+            self.stream.extend_from_slice(&[0, 0, 0, 1]);
+            self.stream.extend_from_slice(unit);
+        }
+        if let Some(sps) = frame_sps
+            && self.sps != sps
+        {
+            if !self.sps.is_empty() {
+                self.decoder = new_decoder()?;
+            }
+            self.sps = sps.to_vec();
+        }
+        Ok(())
+    }
+}
+
+fn new_decoder() -> Result<Decoder> {
+    Decoder::with_api_config(OpenH264API::from_source(), DecoderConfig::new())
+        .context("OpenH264 decoder initialisation")
 }
 
 fn copy_plane(dst: &mut Vec<u8>, src: &[u8], stride: usize, width: usize, height: usize) {
@@ -137,7 +179,11 @@ impl VideoDecoder for OpenH264Decoder {
     }
 
     fn decode(&mut self, data: &[u8]) -> Result<Option<&YuvFrame>> {
-        let Some(yuv) = self.decoder.decode(data).context("OpenH264 decoding")? else {
+        self.take_units(data)?;
+        if self.stream.is_empty() {
+            return Ok(None);
+        }
+        let Some(yuv) = self.decoder.decode(&self.stream).context("OpenH264 decoding")? else {
             return Ok(None);
         };
         let (w, h) = yuv.dimensions();
@@ -213,6 +259,76 @@ mod tests {
         encode(&mut enc, 320, 240);
         encode(&mut enc, 320, 240);
         assert_eq!(rates(&mut enc), (1_000_000, 30.0));
+    }
+
+    fn picture(width: u32, height: u32, seed: u32) -> Vec<u8> {
+        (0..width * height * 4)
+            .map(|i| (i.wrapping_mul(2_654_435_761).wrapping_add(seed) >> 24) as u8)
+            .collect()
+    }
+
+    fn encoded(width: u32, height: u32) -> Vec<u8> {
+        let data = picture(width, height, 0);
+        let image = BgraImage { width, height, stride: width as usize * 4, data: &data };
+        let mut encoder = OpenH264Encoder::new(EncoderSettings::default()).unwrap();
+        encoder.encode(&image, true).unwrap().expect("first frame").data
+    }
+
+    /// The units of `data` with these types.
+    fn only(data: &[u8], types: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for unit in crate::h264::nal_units(data).into_iter().filter(|u| types.contains(&(u[0] & 0x1f))) {
+            out.extend_from_slice(&[0, 0, 0, 1]);
+            out.extend_from_slice(unit);
+        }
+        out
+    }
+
+    /// Found by fuzzing: with a picture still incomplete, the SPS of a larger size
+    /// made OpenH264 read beyond the buffers of the smaller one.
+    #[test]
+    fn another_size_starts_a_new_decoder() {
+        let (small, large) = (encoded(64, 64), encoded(640, 480));
+        // The first slice cut in half leaves the picture incomplete.
+        let cut = {
+            let slice = only(&small, &[5]);
+            let mut cut = only(&small, &[7, 8]);
+            cut.extend_from_slice(&slice[..slice.len() / 2]);
+            cut
+        };
+
+        let mut decoder = OpenH264Decoder::new().unwrap();
+        let mut both = cut.clone();
+        both.extend_from_slice(&only(&large, &[7]));
+        let error = decoder.decode(&both).err().expect("two sizes in a frame").to_string();
+        assert!(error.contains("two different SPS"), "{error}");
+
+        // In separate frames: the new size decodes, and so does the old one again.
+        let _ = decoder.decode(&cut);
+        let _ = decoder.decode(&only(&large, &[7]));
+        let frame = decoder.decode(&large).unwrap().expect("larger picture");
+        assert_eq!((frame.width, frame.height), (640, 480));
+        let frame = decoder.decode(&small).unwrap().expect("smaller picture");
+        assert_eq!((frame.width, frame.height), (64, 64));
+    }
+
+    /// The same SPS with every keyframe keeps the decoder and its reference frames.
+    #[test]
+    fn units_our_encoders_do_not_send_are_skipped() {
+        let mut encoder = OpenH264Encoder::new(EncoderSettings::default()).unwrap();
+        let mut decoder = OpenH264Decoder::new().unwrap();
+        for n in 0..6u32 {
+            let data = picture(64, 64, n << 26);
+            let image = BgraImage { width: 64, height: 64, stride: 64 * 4, data: &data };
+            let Some(frame) = encoder.encode(&image, n == 3).unwrap() else { continue };
+            // A prefix unit and an SVC slice, as some hardware encoders add.
+            let mut stream = vec![0, 0, 1, 0x6e, 0x40, 0x80, 0x07];
+            stream.extend_from_slice(&frame.data);
+            stream.extend_from_slice(&[0, 0, 1, 0x74, 0x40, 0x80, 0x07, 0xff]);
+            assert!(decoder.decode(&stream).unwrap().is_some(), "frame {n}");
+            assert!(!decoder.stream.windows(4).any(|w| matches!(w, [0, 0, 1, 0x6e | 0x74])));
+        }
+        assert!(decoder.decode(&[]).unwrap().is_none());
     }
 
     /// The `openh264` crate's own size check (0.9.9 `encoder.rs` `reinit`), which

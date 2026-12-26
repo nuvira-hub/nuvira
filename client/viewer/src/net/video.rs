@@ -126,7 +126,7 @@ pub(super) async fn receive_datagram_video(
             }
         };
         let frame = VideoFrame::decode(bytes.as_slice()).context("video frame")?;
-        if seq != last + 1 {
+        if seq != last.wrapping_add(1) {
             tracing::debug!(lost = seq - last - 1, "video frames lost");
             loss.frames_lost.fetch_add(seq - last - 1, Ordering::Relaxed);
             if let Some(s) = stats {
@@ -270,7 +270,7 @@ pub(super) fn decode_loop(
                     encode_us: frame.encode_us,
                     // Older agents: estimated from capture and encoding times.
                     encoded_us: match frame.encoded_us {
-                        0 => frame.capture_us + frame.encode_us as u64,
+                        0 => frame.capture_us.wrapping_add(frame.encode_us as u64),
                         t => t,
                     },
                     received_us,

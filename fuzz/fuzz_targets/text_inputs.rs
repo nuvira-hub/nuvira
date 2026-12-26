@@ -13,6 +13,8 @@ fuzz_target!(|data: &[u8]| {
         assert!(t.is_ascii());
     }
     let _ = nuvira_transport::parse_fingerprint(text);
+    let server = nuvira_transport::signal::server_or_public(text);
+    let _ = nuvira_transport::ws::default_url(server, "192.0.2.1:21116".parse().unwrap());
     let mid = (0..=text.len() / 2).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
     let (secret, code) = text.split_at(mid);
     let _ = nuvira_secret::totp_code(secret, 1);

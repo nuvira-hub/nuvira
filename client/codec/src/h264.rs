@@ -702,7 +702,8 @@ fn pred_weight_table(r: &mut BitReader, count: u32) -> Result<Weights> {
     Ok(w)
 }
 
-/// Picture order count state between pictures (8.2.1).
+/// Picture order count state between pictures (8.2.1). The sums wrap: a stream
+/// that goes beyond 32 bits is not valid, and comes from the other computer.
 #[derive(Default, Debug)]
 pub(crate) struct PocState {
     prev_poc_msb: i32,
@@ -720,7 +721,7 @@ impl PocState {
         let frame_num_offset = if h.idr() {
             0
         } else if self.prev_frame_num as i32 > frame_num {
-            self.prev_frame_num_offset + max_frame_num
+            self.prev_frame_num_offset.wrapping_add(max_frame_num)
         } else {
             self.prev_frame_num_offset
         };
@@ -731,44 +732,47 @@ impl PocState {
                 let max_lsb = 1i32 << sps.log2_max_poc_lsb;
                 let lsb = h.poc_lsb as i32;
                 let msb = if lsb < prev_lsb && prev_lsb - lsb >= max_lsb / 2 {
-                    prev_msb + max_lsb
+                    prev_msb.wrapping_add(max_lsb)
                 } else if lsb > prev_lsb && lsb - prev_lsb > max_lsb / 2 {
-                    prev_msb - max_lsb
+                    prev_msb.wrapping_sub(max_lsb)
                 } else {
                     prev_msb
                 };
-                let top = msb + lsb;
-                (top, top + h.delta_poc_bottom, msb)
+                let top = msb.wrapping_add(lsb);
+                (top, top.wrapping_add(h.delta_poc_bottom), msb)
             }
             1 => {
                 let cycle = sps.offset_for_ref_frame.len() as i32;
-                let mut abs_frame_num = if cycle != 0 { frame_num_offset + frame_num } else { 0 };
+                let mut abs_frame_num = if cycle != 0 { frame_num_offset.wrapping_add(frame_num) } else { 0 };
                 if h.nal_ref_idc == 0 && abs_frame_num > 0 {
                     abs_frame_num -= 1;
                 }
-                let mut expected = 0;
+                let mut expected = 0i32;
                 if abs_frame_num > 0 {
-                    let delta_cycle: i32 = sps.offset_for_ref_frame.iter().sum();
+                    let delta_cycle = sps.offset_for_ref_frame.iter().fold(0i32, |a, b| a.wrapping_add(*b));
                     let cycle_cnt = (abs_frame_num - 1) / cycle;
                     let in_cycle = (abs_frame_num - 1) % cycle;
-                    expected = cycle_cnt * delta_cycle;
+                    expected = cycle_cnt.wrapping_mul(delta_cycle);
                     for offset in &sps.offset_for_ref_frame[..=in_cycle as usize] {
-                        expected += offset;
+                        expected = expected.wrapping_add(*offset);
                     }
                 }
                 if h.nal_ref_idc == 0 {
-                    expected += sps.offset_for_non_ref_pic;
+                    expected = expected.wrapping_add(sps.offset_for_non_ref_pic);
                 }
-                let top = expected + h.delta_poc[0];
-                (top, top + sps.offset_for_top_to_bottom_field + h.delta_poc[1], frame_num_offset)
+                let top = expected.wrapping_add(h.delta_poc[0]);
+                let bottom =
+                    top.wrapping_add(sps.offset_for_top_to_bottom_field).wrapping_add(h.delta_poc[1]);
+                (top, bottom, frame_num_offset)
             }
             _ => {
+                let twice = frame_num_offset.wrapping_add(frame_num).wrapping_mul(2);
                 let temp = if h.idr() {
                     0
                 } else if h.nal_ref_idc == 0 {
-                    2 * (frame_num_offset + frame_num) - 1
+                    twice.wrapping_sub(1)
                 } else {
-                    2 * (frame_num_offset + frame_num)
+                    twice
                 };
                 (temp, temp, frame_num_offset)
             }
@@ -784,7 +788,7 @@ impl PocState {
                 if mmco5 {
                     // 8.2.1: the picture's POC becomes relative to itself.
                     self.prev_poc_msb = 0;
-                    self.prev_poc_lsb = top - top.min(bottom);
+                    self.prev_poc_lsb = top.wrapping_sub(top.min(bottom));
                 } else {
                     self.prev_poc_msb = extra;
                     self.prev_poc_lsb = h.poc_lsb as i32;
@@ -800,7 +804,7 @@ impl PocState {
     /// moves on as for a reference picture.
     pub(crate) fn skipped(&mut self, sps: &Sps, frame_num: u32) {
         if sps.poc_type != 0 && self.prev_frame_num > frame_num {
-            self.prev_frame_num_offset += sps.max_frame_num() as i32;
+            self.prev_frame_num_offset = self.prev_frame_num_offset.wrapping_add(sps.max_frame_num() as i32);
         }
         self.prev_frame_num = frame_num;
     }
@@ -846,22 +850,19 @@ impl<S: Copy + PartialEq + std::fmt::Debug> Dpb<S> {
         if r.frame_num > frame_num { r.frame_num as i32 - max_frame_num as i32 } else { r.frame_num as i32 }
     }
 
-    /// The frame_num values missing before the picture of `h` (8.2.5.2), in order.
+    /// The frame_num values missing before the picture of `h` (8.2.5.2), in order:
+    /// the last 16, all that the buffer can hold (a header may skip 65,535).
     pub(crate) fn gap(&self, sps: &Sps, h: &SliceHeader) -> Vec<u32> {
         if h.idr() || self.refs.is_empty() {
             return Vec::new();
         }
         let max = sps.max_frame_num();
-        let mut missing = Vec::new();
-        let mut n = (self.prev_ref_frame_num + 1) % max;
-        while h.frame_num != self.prev_ref_frame_num && n != h.frame_num {
-            missing.push(n);
-            n = (n + 1) % max;
-            if missing.len() > max as usize {
-                break;
-            }
+        let previous = self.prev_ref_frame_num % max;
+        if h.frame_num == previous {
+            return Vec::new();
         }
-        missing
+        let missing = (h.frame_num + max - previous - 1) % max;
+        (1..=missing.min(16)).rev().map(|back| (h.frame_num + max - back) % max).collect()
     }
 
     /// Adds a frame for a missing frame_num with `surface` (the latest
@@ -924,8 +925,8 @@ impl<S: Copy + PartialEq + std::fmt::Debug> Dpb<S> {
             ensure!(idx < n, "more reference list modifications than references");
             let pick = match *m {
                 Modification::ShortTerm { add, abs_diff_minus1 } => {
+                    ensure!(abs_diff_minus1 < max_frame_num, "abs_diff_pic_num_minus1 out of range");
                     let diff = abs_diff_minus1 as i32 + 1;
-                    ensure!(diff <= max, "abs_diff_pic_num_minus1 out of range");
                     let mut no_wrap = if add { pred + diff } else { pred - diff };
                     if no_wrap < 0 {
                         no_wrap += max;
@@ -979,18 +980,20 @@ impl<S: Copy + PartialEq + std::fmt::Debug> Dpb<S> {
                 self.max_long_term_idx = None;
             }
         } else if let Some(ops) = &marking.adaptive {
-            let curr = h.frame_num as i32;
+            // As a PicNum: below any real one for a difference out of range.
+            let pic_num_of =
+                |diff: u32| (i64::from(h.frame_num) - i64::from(diff) - 1).max(i32::MIN.into()) as i32;
             for op in ops {
                 match *op {
                     Mmco::ForgetShort(diff) => {
-                        let pic_num = curr - (diff as i32 + 1);
+                        let pic_num = pic_num_of(diff);
                         self.refs.retain(|r| {
                             r.long_term.is_some() || Self::pic_num(r, h.frame_num, max_frame_num) != pic_num
                         });
                     }
                     Mmco::ForgetLong(num) => self.refs.retain(|r| r.long_term != Some(num)),
                     Mmco::ShortToLong(diff, idx) => {
-                        let pic_num = curr - (diff as i32 + 1);
+                        let pic_num = pic_num_of(diff);
                         self.refs.retain(|r| r.long_term != Some(idx));
                         if let Some(r) = self.refs.iter_mut().find(|r| {
                             r.long_term.is_none() && Self::pic_num(r, h.frame_num, max_frame_num) == pic_num
@@ -1024,8 +1027,8 @@ impl<S: Copy + PartialEq + std::fmt::Debug> Dpb<S> {
             // 8.2.1: after operation 5 the picture counts as frame_num 0, POC
             // relative to itself.
             let temp = current.top_poc.min(current.bottom_poc);
-            current.top_poc -= temp;
-            current.bottom_poc -= temp;
+            current.top_poc = current.top_poc.wrapping_sub(temp);
+            current.bottom_poc = current.bottom_poc.wrapping_sub(temp);
             current.frame_num = 0;
         }
         if current.long_term.is_none() {
@@ -1361,6 +1364,16 @@ mod tests {
             dpb.add_non_existing(&sps, n, 1).unwrap();
         }
         assert!(dpb.gap(&sps, &h).is_empty());
+        // Around the end of the numbers (16 here), and a long gap: the last 16.
+        dpb.prev_ref_frame_num = 14;
+        assert_eq!(dpb.gap(&sps, &h), [15, 0, 1, 2]);
+        dpb.prev_ref_frame_num = 3;
+        assert!(dpb.gap(&sps, &h).is_empty());
+        let long = Sps { log2_max_frame_num: 16, ..sps.clone() };
+        dpb.prev_ref_frame_num = 4;
+        let missing = dpb.gap(&long, &h);
+        assert_eq!((missing.len(), missing[0], missing[15]), (16, 65523, 2));
+        dpb.prev_ref_frame_num = 2;
         let list = dpb.list0(&sps, &h).unwrap();
         assert_eq!(list[0].unwrap().frame_num, 2);
         assert!(list[0].unwrap().non_existing);
@@ -1421,6 +1434,47 @@ mod tests {
             }
         }
         assert!(previous.is_some());
+    }
+
+    /// Numbers no encoder sends, at the ends of what the syntax can say: errors or
+    /// wrong pictures, never a panic (fuzzing, 2026-12).
+    #[test]
+    fn hostile_numbers() {
+        let mut sps1 = sps_baseline();
+        let pps = pps(&sps1, false);
+        for big in [i32::MAX, -i32::MAX] {
+            sps1.poc_type = 1;
+            sps1.offset_for_ref_frame = vec![big; 3];
+            sps1.offset_for_non_ref_pic = big;
+            sps1.offset_for_top_to_bottom_field = big;
+            let h = |b: &mut Bits| {
+                b.se(big).u(1, 0).u(1, 0).u(1, 0).se(0).ue(0).se(0).se(0);
+            };
+            let mut state = PocState::default();
+            for n in [9, 3, 1] {
+                let h = p_slice(&sps1, &pps, n, h);
+                let poc = state.compute(&sps1, &h);
+                state.after(&sps1, &h, poc);
+            }
+        }
+        let sps = sps_baseline();
+        for big in [1u32 << 31, u32::MAX - 1, 16] {
+            let mut dpb = Dpb::<u32>::default();
+            let first = idr(&sps, &pps);
+            dpb.mark(&sps, &first, pic(1, &first)).unwrap();
+            for op in [0, 1] {
+                let h = p_slice(&sps, &pps, 1, |b| {
+                    b.u(1, 0).u(1, 1).ue(op).ue(big).ue(3).u(1, 0).se(0).ue(0).se(0).se(0);
+                });
+                assert!(dpb.list0(&sps, &h).is_err(), "{big}");
+            }
+            // Forgets a picture that is not there: the others stay.
+            let h = p_slice(&sps, &pps, 1, |b| {
+                b.u(1, 0).u(1, 0).u(1, 1).ue(1).ue(big).ue(3).ue(big).ue(0).ue(0).se(0).ue(0).se(0).se(0);
+            });
+            dpb.mark(&sps, &h, pic(2, &h)).unwrap();
+            assert_eq!(dpb.refs.len(), 2);
+        }
     }
 
     #[test]

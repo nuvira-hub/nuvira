@@ -35,6 +35,9 @@ use crate::mp4::{Mp4Writer, NAL_PPS, NAL_SPS, nal_type, nal_units, parse_sps};
 /// Events in a part at most; one more says that the next ones were dropped.
 pub const MAX_EVENTS: u32 = 10_000;
 
+/// The latest time taken from the other side (µs, about the year 4250): with it,
+/// no sum overflows.
+const MAX_US: u64 = 1 << 56;
 /// Clocks that part by more than this (µs) were corrected (or a frame was late).
 const CLOCK_JUMP: i64 = 2_000_000;
 /// Frames late by more than [`CLOCK_JUMP`] for this long (µs): not the network, the
@@ -79,7 +82,7 @@ impl Clock {
     /// `received_us`: its capture time, until the agent's clock is corrected.
     fn frame(&mut self, capture_us: u64, received_us: u64) -> u64 {
         // The other side can send any number.
-        let capture = capture_us.min(1 << 60) as i64;
+        let capture = capture_us.min(MAX_US) as i64;
         let received = received_us as i64 + self.ours;
         let mut time = capture + self.agent;
         let offset = received - time;
@@ -334,7 +337,7 @@ impl Recorder {
             sps,
             pps,
             self.silence.clone(),
-            frame.capture_us,
+            frame.capture_us.min(MAX_US),
         )?;
         self.audio_seq = None;
         info!(w = size.0, h = size.1, "recording to {}", path.display());
@@ -677,6 +680,56 @@ fn local_time() -> (u16, u16, u16, u16, u16, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrong_clock_does_not_fill_the_disk_with_silence() {
+        // The other side's clock starts at 0 in the first frame and is the real time
+        // from the second on: the sound's slot was billions of packets away, all of
+        // them written as silence (fuzzing, 2026-12).
+        let dir = std::env::temp_dir().join(format!("nuvira-rec-test-clock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut rec = Recorder::new(dir.clone(), "test".into(), None, true);
+        let now = 1_700_000_000_000_000u64;
+        let mut video = frames(320, 240, 5, 1, now);
+        video[0].capture_us = 0;
+        for (i, f) in video.iter().enumerate() {
+            rec.push(f, now + i as u64 * 33_333).unwrap();
+        }
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            rec.push_audio(1, &[0xf8, 0xff, 0xfe], now + 200_000).unwrap();
+            let _ = done.send(rec.finish().unwrap());
+        });
+        let files = wait.recv_timeout(std::time::Duration::from_secs(20)).expect("an endless silence");
+        let data = std::fs::read(&files[0]).unwrap();
+        assert!(crate::mp4::parse::samples(&data, 2).len() < 1000);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn absurd_frame_numbers_and_times_are_recorded() {
+        let dir = std::env::temp_dir().join(format!("nuvira-rec-test-absurd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut rec = Recorder::new(dir.clone(), "test".into(), None, true);
+        let now = 1_700_000_000_000_000u64;
+        let mut video = frames(320, 240, 5, 1, now);
+        for (f, (seq, at)) in video.iter_mut().zip([
+            (u64::MAX, u64::MAX),
+            (0, 1 << 63),
+            (1, 0),
+            (2, (1 << 63) - 1),
+            (3, u64::MAX),
+        ]) {
+            (f.seq, f.capture_us) = (seq, at);
+        }
+        for f in &video {
+            rec.push(f, now).unwrap();
+            rec.event(now, "{}", "x").unwrap();
+            rec.tick().unwrap();
+        }
+        rec.finish().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn frames(w: u32, h: u32, n: usize, first_seq: u64, start_us: u64) -> Vec<VideoFrame> {
         let mut encoder = nuvira_codec::OpenH264Encoder::new(Default::default()).unwrap();

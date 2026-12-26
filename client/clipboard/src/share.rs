@@ -142,8 +142,11 @@ impl Sharing {
         }
     }
 
-    /// The other side's files, for this side's clipboard.
-    pub fn remote(self: &Arc<Self>, msg: ClipboardFiles) -> RemoteFiles {
+    /// The other side's files, for this side's clipboard: at most as many as this
+    /// side would offer (a message could name millions, and on Windows each takes
+    /// 600 bytes in the clipboard's format).
+    pub fn remote(self: &Arc<Self>, mut msg: ClipboardFiles) -> RemoteFiles {
+        msg.files.truncate(crate::list::MAX_ENTRIES);
         let weak: Weak<Self> = Arc::downgrade(self);
         let list = msg.list;
         RemoteFiles::new(msg.files, move |index, offset| {
@@ -307,6 +310,14 @@ pub fn recv_timeout(rx: &mut mpsc::Receiver<Chunk>, idle: std::time::Duration) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_from_the_other_side_is_limited() {
+        let (sharing, _rx) = Sharing::new();
+        let files = vec![ClipboardFile::default(); crate::list::MAX_ENTRIES + 1];
+        let remote = sharing.remote(ClipboardFiles { list: 1, files });
+        assert_eq!(remote.files.len(), crate::list::MAX_ENTRIES);
+    }
 
     fn listed(name: &str) -> Listed {
         Listed { source: PathBuf::from(format!("/src/{name}")), path: name.into(), size: 1, dir: false, modified: 0 }
