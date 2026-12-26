@@ -9,7 +9,7 @@
 //! stay registered with theirs) and reopens by itself when it dropped or the server
 //! changed; the token the app keeps (in the Keychain) signs it in again then.
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use nuvira_proto::v1::{self as pb, api_request::Call, api_response::Result as ApiResult};
 use nuvira_transport::api::ApiClient;
 use nuvira_transport::identity::Identity;
@@ -32,7 +32,7 @@ const PRO_SSO_CONFIRM: &str = "pro.sso_confirm";
 
 /// A request of the app. Every request names the server (empty: the public one),
 /// this phone's name and the token of the sign-in when the app has one.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct Request {
     #[serde(default)]
     pub server: String,
@@ -44,7 +44,7 @@ pub struct Request {
     pub op: Op,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     /// What the server offers: `{"address_book", "sso", "sso_confirm"}`.
@@ -79,7 +79,7 @@ pub enum Op {
     },
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct EntryJson {
     #[serde(default)]
     pub id: i64,
@@ -155,7 +155,7 @@ impl From<EntryJson> for pb::Entry {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct BookJson {
     id: i64,
     name: String,
@@ -417,7 +417,8 @@ fn base64url(bytes: &[u8]) -> String {
 /// Parses a request of the app, runs it and gives the answer as JSON text, or the
 /// error.
 pub async fn handle(json_text: &str) -> Result<String> {
-    let request: Request = serde_json::from_str(json_text).context("request not understood")?;
+    // Without serde's error: it may quote the request (the password, the token).
+    let request: Request = serde_json::from_str(json_text).map_err(|_| anyhow!("request not understood"))?;
     let value = answer(request).await?;
     Ok(value.to_string())
 }
@@ -457,6 +458,15 @@ mod tests {
         let pb: pb::Entry = (*entry).into();
         assert_eq!(pb.device_id, "123456789");
         assert!(serde_json::from_str::<Request>(r#"{"op":"nonsense"}"#).is_err());
+    }
+
+    #[tokio::test]
+    async fn an_error_never_quotes_the_request() {
+        let request = r#"{"token":"t","op":"login","username":"a","password":["hunter2"]}"#;
+        let e = handle(request).await.unwrap_err();
+        assert_eq!(format!("{e:#}"), "request not understood");
+        let e = handle(r#"{"op":"hunter2"}"#).await.unwrap_err();
+        assert!(!format!("{e:#}").contains("hunter2"));
     }
 
     #[test]

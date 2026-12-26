@@ -69,10 +69,64 @@ enum Passwords {
     }
 }
 
+/// The password field of the Connect tab: a remembered password stays in it only for
+/// the computer (and the server) it was remembered for. As PasswordField.kt on Android,
+/// where its tests are.
+struct PasswordField {
+    private(set) var text = ""
+    /// The computer whose remembered password is in the field; nil: typed, or empty.
+    private var filledFor: Computer?
+
+    private struct Computer: Equatable {
+        var id: String
+        var server: String
+    }
+
+    mutating func type(_ value: String) {
+        // The field may give back the same text (focus): not typed.
+        guard value != text else { return }
+        text = value
+        filledFor = nil
+    }
+
+    private mutating func fill(_ computer: Computer) -> Bool {
+        guard let saved = Passwords.get(id: computer.id, server: computer.server) else { return false }
+        text = saved
+        filledFor = computer
+        return true
+    }
+
+    private mutating func clear() {
+        text = ""
+        filledFor = nil
+    }
+
+    /// The ID in the field changed: its remembered password; one typed by hand stays.
+    mutating func computer(id: String, server: String) {
+        let computer = Computer(id: id, server: server)
+        if !fill(computer), filledFor != nil, filledFor != computer { clear() }
+    }
+
+    /// A recent computer chosen; `typedFor`: the ID in the field until now.
+    mutating func recent(id: String, server: String, typedFor: String) {
+        // Not saved: the password typed for this same ID is kept.
+        if !fill(Computer(id: id, server: server)), typedFor != id || filledFor != nil { clear() }
+    }
+
+    /// Before connecting to `id`: false when the password was another computer's (the
+    /// server changed in the settings, a recent of another server) and there is none
+    /// for this one; the field is then empty, to be typed.
+    mutating func ready(id: String, server: String) -> Bool {
+        guard filledFor != nil, filledFor != Computer(id: id, server: server) else { return true }
+        computer(id: id, server: server)
+        return !text.isEmpty
+    }
+}
+
 struct ConnectView: View {
     @ObservedObject var model: AppModel
     @State private var computerID = ""
-    @State private var password = ""
+    @State private var password = PasswordField()
     @State private var remember = UserDefaults.standard.bool(forKey: "rememberPassword")
     @State private var recents = Recents.all
     @State private var session: ViewerSession?
@@ -91,9 +145,10 @@ struct ConnectView: View {
                         .font(.system(.title3, design: .monospaced))
                         .focused($focus, equals: .id)
                         .onChange(of: computerID) { _ in
-                            if let saved = Passwords.get(id: cleanID, server: Nuvira.server) { password = saved }
+                            password.computer(id: cleanID, server: Nuvira.server)
                         }
-                    SecureField(L10n.t("mobile.password"), text: $password)
+                    SecureField(L10n.t("mobile.password"), text: Binding(
+                        get: { password.text }, set: { password.type($0) }))
                         .accessibilityIdentifier("password")
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -115,12 +170,9 @@ struct ConnectView: View {
                     }
                     ForEach(recents) { computer in
                         Button {
-                            // Not saved: the password typed for this same ID is kept.
-                            let typedFor = cleanID
+                            password.recent(id: computer.id, server: computer.server, typedFor: cleanID)
                             computerID = computer.id
-                            password = Passwords.get(id: computer.id, server: computer.server)
-                                ?? (typedFor == computer.id ? password : "")
-                            if password.isEmpty { focus = .password } else { connect() }
+                            if password.text.isEmpty { focus = .password } else { connect() }
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(computer.name.isEmpty ? computer.id : computer.name).font(.body.weight(.semibold))
@@ -156,7 +208,7 @@ struct ConnectView: View {
             }
         }
         .sessionHost($session, onDismiss: { recents = Recents.all }) { session in
-            if remember { Passwords.set(password, id: session.target, server: Nuvira.server) }
+            if remember { Passwords.set(password.text, id: session.target, server: Nuvira.server) }
         }
     }
 
@@ -164,9 +216,14 @@ struct ConnectView: View {
 
     private func connect() {
         guard !cleanID.isEmpty else { return }
+        // The password in the field was another computer's: asked for this one.
+        guard password.ready(id: cleanID, server: Nuvira.server) else {
+            focus = .password
+            return
+        }
         focus = nil
         let session = ViewerSession(target: cleanID)
-        session.start(password: password)
+        session.start(password: password.text)
         self.session = session
     }
 

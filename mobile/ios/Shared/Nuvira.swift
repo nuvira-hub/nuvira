@@ -21,9 +21,15 @@ enum Nuvira {
     /// Starts the Rust core once per process: data in the App Group (the device key,
     /// shared by the app and the extension), log in `logName`.
     static func start(logName: String) {
-        let data = container.appendingPathComponent("nuvira", isDirectory: true)
+        var data = container.appendingPathComponent("nuvira", isDirectory: true)
         let log = container.appendingPathComponent(logName)
         _ = nuvira_mobile_init(data.path, log.path)
+        // The device key stays on this phone, never in a backup (iCloud, Finder), as
+        // on Android: a restored phone gets an ID of its own. Set at every start: the
+        // mark belongs to the folder (made by the line above), with all it holds.
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? data.setResourceValues(values)
     }
 
     /// A string the core returned, freed.
@@ -91,6 +97,8 @@ struct ShareStatus: Codable, Equatable {
     var viewer: String?
     var reason: String?
 
+    var sharing: Bool { state != .idle && state != .locked }
+
     /// Why the server is not reached while sharing (`.offline`), in words: only a
     /// mapped message key of the core ("@net.offline", "@net.tls"...), never a raw
     /// error. Gone once the server answers ("online" starts a new status).
@@ -109,6 +117,36 @@ struct ShareStatus: Codable, Equatable {
             Nuvira.defaults.set(try? JSONEncoder().encode(newValue), forKey: "status")
             Signal.status.post()
         }
+    }
+}
+
+/// The sign of life of the share: the extension can be killed at any moment (memory,
+/// the system) without a word, and its last status would stay "sharing" for ever. It
+/// writes the time here every few seconds; the app, on its own, takes a share without
+/// a recent one for over.
+enum ShareBeat {
+    static let every: TimeInterval = 3
+    /// Well over a late write (a busy phone, the up to 4 s that stopping takes).
+    static let limit: TimeInterval = 15
+    private static let key = "shareBeat"
+
+    static func post() { Nuvira.defaults.set(Date().timeIntervalSince1970, forKey: key) }
+
+    /// Never written (a version without it), too old, or in the future (the clock was
+    /// set back: the next beat, if there is one, puts it right).
+    static var missing: Bool {
+        let last = Nuvira.defaults.double(forKey: key)
+        return abs(Date().timeIntervalSince1970 - last) > limit
+    }
+
+    /// Calls `beat` now and then every few seconds, on a queue of its own, until the
+    /// timer returned is cancelled.
+    static func start(_ beat: @escaping () -> Void) -> DispatchSourceTimer {
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "dev.nuvirahub.beat"))
+        timer.schedule(deadline: .now() + every, repeating: every)
+        timer.setEventHandler(handler: beat)
+        timer.resume()
+        return timer
     }
 }
 

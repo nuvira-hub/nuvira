@@ -58,12 +58,10 @@ class ControlService : AccessibilityService() {
     // The pointer, 0 to 1 across the screen sent.
     private var x = 0.5f
     private var y = 0.5f
-    /** The finger held from the viewer (left button down), sent in pieces. */
-    private class Touch(val downAt: Long, first: PointF) {
-        /** Points not sent yet. */
-        val points = mutableListOf(first)
-        var upAt = 0L
-        val released get() = upAt != 0L
+    /** The presses of the left button, played one after the other. */
+    private val touches = TouchQueue<PointF>()
+    /** How far the first of `touches` was sent to the screen. */
+    private class Played(val touch: Touch<PointF>) {
         /** The last piece sent, its end and when it was sent; null before the first. */
         var stroke: GestureDescription.StrokeDescription? = null
         var at: PointF? = null
@@ -71,7 +69,7 @@ class ControlService : AccessibilityService() {
         /** The piece that lifts the finger is sent. */
         var lifted = false
     }
-    private var touch: Touch? = null
+    private var played: Played? = null
     private val queue = ArrayDeque<GestureDescription>()
     private var busy = false
     private var wheelX = 0
@@ -150,10 +148,12 @@ class ControlService : AccessibilityService() {
     /** Forgets what is held (the session ended, control switched off). */
     fun reset() {
         // A finger still down is lifted where it is.
-        touch?.let {
-            it.points.clear()
-            if (!it.released) it.upAt = SystemClock.uptimeMillis()
-            if (it.stroke == null) touch = null
+        if (played?.stroke != null) {
+            touches.dropWaiting()
+            touches.current?.points?.clear()
+            touches.release(SystemClock.uptimeMillis())
+        } else {
+            dropTouches()
         }
         queue.clear()
         wheelX = 0
@@ -194,10 +194,7 @@ class ControlService : AccessibilityService() {
             "pointer" -> {
                 x = event.optDouble("x", 0.5).toFloat()
                 y = event.optDouble("y", 0.5).toFloat()
-                touch?.takeIf { !it.released }?.let {
-                    it.points.add(point())
-                    if (!busy) next()
-                }
+                if (touches.move(point()) && !busy) next()
             }
             "button" -> button(event.optInt("button"), event.optBoolean("down"))
             "wheel" -> {
@@ -234,12 +231,10 @@ class ControlService : AccessibilityService() {
     private fun button(button: Int, down: Boolean) {
         when (button) {
             1 -> if (down) {
-                if (touch == null) touch = Touch(SystemClock.uptimeMillis(), point())
+                touches.press(SystemClock.uptimeMillis(), point())
                 if (!busy) next()
             } else {
-                val held = touch?.takeIf { !it.released } ?: return
-                held.upAt = SystemClock.uptimeMillis()
-                if (!busy) next()
+                if (touches.release(SystemClock.uptimeMillis()) && !busy) next()
             }
             2, 4 -> if (down) performGlobalAction(GLOBAL_ACTION_BACK)
             3 -> if (down) performGlobalAction(GLOBAL_ACTION_HOME)
@@ -254,9 +249,9 @@ class ControlService : AccessibilityService() {
 
     private fun next() {
         busy = false
-        touch?.let {
+        touches.current?.let {
             // Nothing new: the finger stays down until the viewer moves or releases it.
-            piece(it)
+            piece(played?.takeIf { p -> p.touch === it } ?: Played(it).also { p -> played = p })
             return
         }
         val gesture = queue.removeFirstOrNull()
@@ -267,49 +262,63 @@ class ControlService : AccessibilityService() {
         play(gesture, null)
     }
 
-    private fun play(gesture: GestureDescription, held: Touch?) {
+    /** Every press forgotten: the one being played and those waiting. */
+    private fun dropTouches() {
+        touches.clear()
+        played = null
+    }
+
+    private fun play(gesture: GestureDescription, held: Played?) {
         busy = true
         val done = object : GestureResultCallback() {
             override fun onCompleted(g: GestureDescription?) {
-                if (held != null && held.lifted && touch === held) touch = null
+                if (held != null && held.lifted && played === held) {
+                    touches.lifted(held.touch, SystemClock.uptimeMillis())
+                    played = null
+                }
                 next()
             }
 
             override fun onCancelled(g: GestureDescription?) {
-                // Cut by a real touch or the system: what is left of the drag is dropped.
-                if (held != null && touch === held) touch = null
+                // Cut by a real touch or the system: what is left of the drag is dropped,
+                // and the clicks waiting behind it.
+                if (held != null && played === held) dropTouches()
                 next()
             }
         }
         if (!dispatchGesture(gesture, done, null)) {
-            if (held != null && touch === held) touch = null
+            if (held != null && played === held) dropTouches()
             next()
         }
     }
 
     /** Sends the next piece of the finger held; false when there is nothing new. */
-    private fun piece(held: Touch): Boolean {
+    private fun piece(held: Played): Boolean {
+        val touch = held.touch
         val from = held.at
-        if (held.lifted || (from != null && held.points.isEmpty() && !held.released)) return false
-        val step = maxOf(1, (held.points.size + MAX_POINTS - 1) / MAX_POINTS)
-        val points = held.points.filterIndexed { i, _ -> i % step == 0 || i == held.points.lastIndex }
-        held.points.clear()
+        if (held.lifted || (from != null && touch.points.isEmpty() && !touch.released)) return false
+        val step = maxOf(1, (touch.points.size + MAX_POINTS - 1) / MAX_POINTS)
+        val points = touch.points.filterIndexed { i, _ -> i % step == 0 || i == touch.points.lastIndex }
+        touch.points.clear()
         val start = from ?: points.first()
         val path = Path().apply {
             moveTo(start.x, start.y)
             val rest = if (from == null) points.drop(1) else points
             if (rest.isEmpty()) lineTo(start.x, start.y) else for (p in rest) lineTo(p.x, p.y)
         }
-        val now = SystemClock.uptimeMillis()
+        // A new finger, right after the one before: apart enough for a double tap.
+        val pause = if (from == null) touches.pause(SystemClock.uptimeMillis()) else 0L
+        val now = SystemClock.uptimeMillis() + pause
         val millis = when {
-            // Pressed and released before anything was sent (behind a scroll): as long as it was held.
-            from == null && held.released -> held.upAt - held.downAt
+            // Pressed and released before anything was sent (behind a scroll or another
+            // click): as long as it was held.
+            from == null && touch.released -> touch.upAt - touch.downAt
             from == null -> 1L
             else -> (now - held.sentAt).coerceAtMost(PIECE_MS)
         }.coerceIn(1L, GestureDescription.getMaxGestureDuration())
-        val more = !held.released
+        val more = !touch.released
         val stroke = held.stroke?.continueStroke(path, 0, millis, more)
-            ?: GestureDescription.StrokeDescription(path, 0, millis, more)
+            ?: GestureDescription.StrokeDescription(path, pause, millis, more)
         held.stroke = stroke
         held.at = (if (from == null) points.drop(1) else points).lastOrNull() ?: start
         held.sentAt = now
@@ -320,7 +329,7 @@ class ControlService : AccessibilityService() {
 
     /** The wheel turned meanwhile: one swipe under the pointer for all of it. */
     private fun scroll() {
-        if (busy || touch != null || (wheelX == 0 && wheelY == 0)) return
+        if (busy || touches.current != null || (wheelX == 0 && wheelY == 0)) return
         val s = screen()
         val (w, h) = s.widthPixels.toFloat() to s.heightPixels.toFloat()
         // Wheel up (positive) shows what is above: the finger moves down.
