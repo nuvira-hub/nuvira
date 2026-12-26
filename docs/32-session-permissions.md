@@ -45,7 +45,7 @@ The agent does not rely on the viewer: what is not allowed is refused at the age
 With a Pro server whose licence has the address book (`ADDRESS_BOOK`, feature `pro.limits`) the administrator decides what the sessions of each technician may not do. The same list of limits is used everywhere: always confirm at the computer, no keyboard and mouse (view only), no files, no clipboard, no privacy mode, no terminal, no tunnels, no printing, no restart, no change of the screen resolution, no sound of the computer, no technician's microphone, no system tools (processes, services, system logs), no remote camera (`Policy.no_camera`, limit bit 16: the technician cannot ask to see the computer's camera), no saved credentials (`Policy.no_credentials`: the agent types none in the session), no "Continue as administrator" (`Policy.no_elevate`: the technician cannot ask for it, [58-continue-as-administrator.md](58-continue-as-administrator.md)), no recordings by the technician, record every session (with the recordings on the server), lock the computer when the session ends.
 
 - **Per account** (console → Accounts, "What the sessions of this account may not do"; app → Administration → Permissions next to the account): every session of that account.
-- **Per member of a shared address book** (console → Shared books, under the member; app → Administration, editing the book, Permissions next to the member): the sessions of that account with the computers of that book. A computer in several shared books gets the limits of all of them; the personal address book does not count, since the app adds to it every computer reached. Only administrators change these limits: whoever manages a book saves its members without touching them.
+- **Per member of a shared address book** (console → Shared books, under the member; app → Administration, editing the book, Permissions next to the member): the sessions of that account with the computers of that book. A computer in several shared books gets the limits of all of them; the personal address book does not count, since the app adds to it every computer reached. Only administrators change these limits: whoever manages a book saves its members without touching them. A member removed from the book and added again gets back the permissions it had, unless an administrator sets others.
 - **Sessions without an account** (console → Rules, "Permissions of the sessions"; app → Administration, "Sessions without an account…"): viewers not signed in to the server, for example someone given the permanent password of a computer, or a sign-in that has expired. An administrator who restricts the technicians should restrict these sessions at least as much, otherwise not signing in avoids the limits.
 
 A session gets the server's rules, the account's limits and those of the books together: the most restrictive wins. "Record every session" wins over "no recordings by the technician". Changes hold from the next session; the rules for all the devices are still sent at once to the connected ones.
@@ -60,6 +60,15 @@ A session gets the server's rules, the account's limits and those of the books t
 - The permissions protect the controlled computer from what NuviraHub does; they are not a sandbox. With keyboard and mouse a technician can open a command prompt or copy files with the tools of the computer itself.
 - Privacy mode, restart and recordings are not switches of the strip: the black screen covers it, the restart ends the session, the recordings have their own setting in the app.
 - The web client of NuviraHub Pro shows the `Permissions` notices as the desktop viewer: what is switched off stays on screen, "Allowed again" goes after 5 s; Paste, Files and Terminal are hidden when not allowed and no input is sent without keyboard and mouse.
+
+## When the licence expires
+
+Protections stay, functions stop. Without a valid licence the rules for the
+devices, the limits of accounts, members and sessions without an account, the lists
+of who may connect to a shared book's computers and the allowed addresses are still
+enforced. An administrator can sign in to the console, to one page: why the licence
+is missing and the restrictions in force, each with "Remove"; nothing can be added.
+The console warns from 7 days before the expiry.
 
 ## Tests
 

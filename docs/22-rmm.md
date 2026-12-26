@@ -19,3 +19,12 @@ With a NuviraHub Pro server that offers it (feature `pro.inventory`), the comput
 Wake-on-LAN from the server tested on 2026-12-06: Pro server in a Podman container with the host's network on a Linux PC of the LAN, PC-LABORATORIO the only computer registered. Windows shut down (fast startup on) at 09:51:55, the console's "Wake up" at 09:52:05 (`through: server`, broadcast to 192.168.178.255), Windows started at 09:52:18. A capture on PC-LABORATORIO (pktmon) saw the magic packets from the server's address on UDP ports 9 and 7. In Podman's bridge network the server answered that no computer could send the packet; in its pasta network it believed it had sent them but none reached the LAN, hence `NUVIRA_WAKE_FROM_SERVER=off`.
 
 Tested on 2026-11-06 with the Pro test server on a Linux VM: inventories of Fedora, Linux Mint and Windows 10 (PC-LABORATORIO), health, a wake request for Fedora sent by Mint, and PC-LABORATORIO shut down from Windows (fast startup on) and turned on again by a packet sent by the Fedora VM: Windows started 13 seconds after the request.
+
+## Which computers a technician sees
+
+Administrators see every computer. A technician sees those of the shared address
+books they are a member of, and those of their personal address book **that have
+accepted a session of that account at least once** (from the end of the first
+session on). Writing an ID in the personal book is not enough: until then the
+computer's inventory, software, wake-up and session history answer "not found".
+Connecting and the entry itself do not change.

@@ -94,6 +94,22 @@ The outcome goes to the server (`ClientMessage.credential_result`, for its
 audit), to the viewer (`CredentialState`: the credential's name, typed or the
 reason) and to the app at the computer.
 
+## Only on approved computers
+
+An administrator approves each computer for each credential (console → Settings →
+Saved credentials → the credential's computers, with "Approve all"), for
+everybody's use and for the credentials of "every device" too. Who edits a shared
+address book can add a computer to it, but the password is not typed there until
+an administrator has approved it. A use elsewhere is refused before the password
+is read: the technician reads why and the request waits in the console. The
+approval ends when the computer leaves the book or the credential moves to
+another one. When approving, check the computer's **ID**: its names are chosen by
+others.
+
+**After an update from a server without approvals** the computers already in the
+credential's book are approved, so that nothing stops working: look through them
+once.
+
 ## When it is refused
 
 The viewer shows the reason (keys `@agent.credential_*`):

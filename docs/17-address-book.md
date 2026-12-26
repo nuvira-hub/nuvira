@@ -54,7 +54,7 @@ Visibility: an account sees its personal book and the shared books it is a membe
 | Level of a member of a shared book | What it may do there |
 |---|---|
 | connect only (`view`) | sees the entries and connects; the app hides the passwords and offers no editing. The app still receives them to connect: it keeps them from being read off the screen, not from a determined user of that PC |
-| edit (`edit`) | creates, changes and deletes the entries |
+| edit (`edit`) | creates, changes and deletes the entries. In a book with a list of who may connect, or with session permissions set on a member, taking a computer out (deleting its entry, moving it to another book, changing its ID) needs `manage` |
 | manage (`manage`) | also name and members of the book; it does not create or delete books (administrators) |
 
 The server says, for each book, what the signed-in account may do (`Book.access`) and gives the members with their levels to whoever manages it. Accounts that existed before became technicians (administrators stayed so) and the members kept editing: nothing changed until an administrator changed it. Apps before 0.8.0 still work: they see `admin`, and every member they add gets level "edit".
