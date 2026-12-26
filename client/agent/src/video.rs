@@ -11,11 +11,12 @@ use nuvira_codec::{EncoderPlan, EncoderSettings};
 use nuvira_proto::v1::{
     Codec, ControlMessage, DisplayInfo, Displays, Quality, VideoFormat, VideoFrame, control_message::Msg,
 };
+use nuvira_transport::FramedSend;
 use tokio::sync::mpsc;
 use tracing::warn;
 
 use crate::pipeline::{Controls, Pipeline};
-use crate::{AgentConfig, MIN_BITRATE, control, session_stats};
+use crate::{AgentConfig, MIN_BITRATE, control, session_stats, shared};
 
 /// Capture and encoding of a screen, restartable on another one during the session.
 pub(crate) struct VideoSource {
@@ -142,9 +143,42 @@ impl Drop for RestoreWallpaper {
     }
 }
 
+/// What a change of the screen shown touches: the capture, the first viewer, the
+/// guests and the input.
+pub(crate) struct Showing<'a> {
+    pub(crate) source: &'a VideoSource,
+    /// Capture in progress.
+    pub(crate) pipeline: &'a std::sync::Mutex<Option<Pipeline>>,
+    pub(crate) shared: Option<&'a shared::Shared>,
+    /// Where the input goes.
+    pub(crate) screen_tx: tokio::sync::watch::Sender<nuvira_input::ScreenRect>,
+}
+
+impl Showing<'_> {
+    /// Shows screen `index` (`fallback` if it cannot be opened) from now on, also
+    /// the same one at another resolution, and tells the viewers.
+    pub(crate) async fn change(
+        &self,
+        ctrl_tx: &mut FramedSend,
+        index: usize,
+        fallback: usize,
+    ) -> Result<nuvira_capture::Display> {
+        let display = reopen(self.source, self.pipeline, index, fallback).await?;
+        ctrl_tx.send(&video_format(&display)).await?;
+        if let Some(shared) = self.shared {
+            shared.set_display(&display);
+        }
+        if let Some(msg) = displays_message(&self.source.config, &display) {
+            ctrl_tx.send(&msg).await?;
+        }
+        let _ = self.screen_tx.send(screen_rect(&display));
+        Ok(display)
+    }
+}
+
 /// Stops the capture and opens screen `index` (`fallback` if it cannot be opened):
 /// after a change of screen or of its resolution.
-pub(crate) async fn reopen(
+async fn reopen(
     source: &VideoSource,
     pipeline: &std::sync::Mutex<Option<Pipeline>>,
     index: usize,

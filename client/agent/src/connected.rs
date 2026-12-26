@@ -20,8 +20,8 @@ use crate::handshake::{local_hello, read_auth, read_hello, watched};
 use crate::input::{InputCmd, input_thread, paste_keys};
 use crate::policy::{lock_wanted, reverse_policy, shorter_idle};
 use crate::video::{
-    NEXT_SESSION, RestoreScreens, RestoreWallpaper, VideoSource, WALLPAPER_STATE, displays_message,
-    quality_limits, reopen, screen_rect, video_format,
+    NEXT_SESSION, RestoreScreens, RestoreWallpaper, Showing, VideoSource, WALLPAPER_STATE, displays_message,
+    quality_limits, screen_rect, video_format,
 };
 use crate::{
     AgentConfig, AgentEvent, FEC_MAX, FEC_MIN, FEC_START, HANDSHAKE_MESSAGE_LIMIT, MIN_BITRATE,
@@ -699,6 +699,7 @@ pub(crate) async fn run_session(
         s
     });
     let _end_shared = shared::EndShared(gate.map(|g| g.ctx));
+    let showing = Showing { source: &source, pipeline: &pipeline, shared: shared.as_deref(), screen_tx };
 
     // Chat: messages from the person at the PC come from the app through the context.
     let (chat_tx, mut chat_rx) = mpsc::unbounded_channel::<String>();
@@ -1099,15 +1100,7 @@ pub(crate) async fn run_session(
                     new_size = None;
                     let before = (display.width, display.height);
                     info!(from = ?before, to = ?now, "the screen's resolution changed");
-                    display = reopen(&source, &pipeline, display.index, display.index).await?;
-                    ctrl_tx.send(&video_format(&display)).await?;
-                    if let Some(shared) = &shared {
-                        shared.set_display(&display);
-                    }
-                    if let Some(msg) = displays_message(config, &display) {
-                        ctrl_tx.send(&msg).await?;
-                    }
-                    let _ = screen_tx.send(screen_rect(&display));
+                    display = showing.change(&mut ctrl_tx, display.index, display.index).await?;
                     continue;
                 }
                 _ = pointer_tick.tick(), if cursor_offered => {
@@ -1130,15 +1123,7 @@ pub(crate) async fn run_session(
                     if now & switches::RESOLUTION != 0 && nuvira_capture::resolution::adapted(owner, &display) {
                         let d = display.clone();
                         tokio::task::spawn_blocking(move || nuvira_capture::resolution::restore(owner, Some(&d))).await?;
-                        display = reopen(&source, &pipeline, display.index, display.index).await?;
-                        ctrl_tx.send(&video_format(&display)).await?;
-                        if let Some(shared) = &shared {
-                            shared.set_display(&display);
-                        }
-                        if let Some(msg) = displays_message(config, &display) {
-                            ctrl_tx.send(&msg).await?;
-                        }
-                        let _ = screen_tx.send(screen_rect(&display));
+                        display = showing.change(&mut ctrl_tx, display.index, display.index).await?;
                         let state = nuvira_proto::v1::ResolutionState {
                             width: display.width,
                             height: display.height,
@@ -1443,15 +1428,7 @@ pub(crate) async fn run_session(
                     // The screen left goes back to its own resolution.
                     let d = display.clone();
                     tokio::task::spawn_blocking(move || nuvira_capture::resolution::restore(owner, Some(&d))).await?;
-                    display = reopen(&source, &pipeline, index, display.index).await?;
-                    ctrl_tx.send(&video_format(&display)).await?;
-                    if let Some(shared) = &shared {
-                        shared.set_display(&display);
-                    }
-                    if let Some(msg) = displays_message(config, &display) {
-                        ctrl_tx.send(&msg).await?;
-                    }
-                    let _ = screen_tx.send(screen_rect(&display));
+                    display = showing.change(&mut ctrl_tx, index, display.index).await?;
                 }
                 Some(Msg::SetResolution(set)) => {
                     let refused = if !resolution_offered {
@@ -1476,15 +1453,7 @@ pub(crate) async fn run_session(
                         match result {
                             // The capture starts again at the new size.
                             Ok(true) => {
-                                display = reopen(&source, &pipeline, display.index, display.index).await?;
-                                ctrl_tx.send(&video_format(&display)).await?;
-                                if let Some(shared) = &shared {
-                                    shared.set_display(&display);
-                                }
-                                if let Some(msg) = displays_message(config, &display) {
-                                    ctrl_tx.send(&msg).await?;
-                                }
-                                let _ = screen_tx.send(screen_rect(&display));
+                                display = showing.change(&mut ctrl_tx, display.index, display.index).await?;
                             }
                             Ok(false) => {}
                             Err(e) => {
