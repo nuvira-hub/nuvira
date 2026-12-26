@@ -626,18 +626,22 @@ func TestNewDevicesPerAddressBudget(t *testing.T) {
 }
 
 // SRV-8 pruning: a device registered long ago whose only connection was short
-// is removed, unless it is connected now (its last access is written only at
-// the disconnection).
+// is removed, unless it is connected now (its last access may still be the
+// registration's), also as an app only (apiOnly: not listed as online).
 func TestPruneDevicesKeepsOnlineDevices(t *testing.T) {
 	ts := startServer(t)
 	old := time.Now().Add(-pruneAge - time.Hour).Unix()
 	on := ts.device(t, "connected for a month")
 	ts.waitOnline(t, on.id, true)
+	app := ts.dial(t)
+	if err := app.register(nil, "app open for a month", true); err != nil {
+		t.Fatal(err)
+	}
 	off := ts.device(t, "used once")
 	_ = off.conn.CloseWithError(0, "")
 	ts.waitOnline(t, off.id, false)
 	time.Sleep(200 * time.Millisecond) // setOffline's Touch
-	for _, id := range []string{on.id, off.id} {
+	for _, id := range []string{on.id, app.id, off.id} {
 		if _, err := ts.store.DB().Exec(`UPDATE devices SET created_at = ?, last_seen = ? WHERE id = ?`, old, old, id); err != nil {
 			t.Fatal(err)
 		}
@@ -648,8 +652,18 @@ func TestPruneDevicesKeepsOnlineDevices(t *testing.T) {
 	if d, _ := ts.store.ByID(off.id); d != nil {
 		t.Fatal("device used once kept")
 	}
-	if d, _ := ts.store.ByID(on.id); d == nil {
-		t.Fatal("connected device removed")
+	for _, id := range []string{on.id, app.id} {
+		if d, _ := ts.store.ByID(id); d == nil {
+			t.Fatal("connected device removed")
+		}
+	}
+	// Their last access is written while they are connected: a server that stops
+	// without seeing them disconnect does not make them look never used.
+	ts.srv.touchConnected()
+	for _, id := range []string{on.id, app.id} {
+		if d, _ := ts.store.ByID(id); time.Since(d.LastSeen) > time.Minute {
+			t.Fatalf("last access %v", d.LastSeen)
+		}
 	}
 }
 

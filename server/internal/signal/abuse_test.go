@@ -1,10 +1,12 @@
 package signal
 
 import (
+	"net"
 	"net/netip"
 	"testing"
 	"time"
 
+	"github.com/nuvira-hub/nuvira/server/internal/pb"
 	"github.com/nuvira-hub/nuvira/server/internal/store"
 )
 
@@ -71,5 +73,82 @@ func TestLimiter(t *testing.T) {
 	l.prune(now.Add(time.Hour))
 	if len(l.buckets) != 0 {
 		t.Fatal("full buckets not forgotten")
+	}
+}
+
+// A block reaches every connection of the device, not only the one it is
+// reached on, stops its new requests and cuts its sessions through the relay.
+func TestBlockReachesViewersAndTheirSessions(t *testing.T) {
+	ts := startServer(t)
+	agent := ts.device(t, "agent")
+	ts.waitOnline(t, agent.id, true)
+	session := func(v *testClient) *net.UDPConn {
+		t.Helper()
+		id := connectMany(t, v, agent, 1)[0]
+		_ = agent.send(&pb.ClientMessage{Msg: &pb.ClientMessage_Accept{Accept: &pb.Accept{SessionId: id}}})
+		rt, err := agent.readUntil(5*time.Second, func(m *pb.ServerMessage) bool { return m.GetRoute() != nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		var socks [2]*net.UDPConn
+		for i := range socks {
+			u, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = u.Close() })
+			relayBind(t, ts, u, rt.GetRoute().RelayToken, byte(i+1))
+			socks[i] = u
+		}
+		return socks[0]
+	}
+	viewer := func(name string) *testClient {
+		t.Helper()
+		v := ts.dial(t)
+		if err := v.register(nil, name, true); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	bad, good := viewer("bad"), viewer("good")
+	badSock := session(bad)
+	goodSock := session(good)
+
+	// Known to be blocked, not disconnected yet: no new session.
+	ts.srv.blocked.set([]store.Block{{Value: bad.id}})
+	_ = bad.send(&pb.ClientMessage{Msg: &pb.ClientMessage_Connect{Connect: &pb.Connect{DeviceId: agent.id}}})
+	m, err := bad.readUntil(5*time.Second, func(m *pb.ServerMessage) bool { return m.GetError() != nil })
+	if err != nil || m.GetError().Message != "@server.blocked" {
+		t.Fatalf("request of a blocked viewer: %v %v", m, err)
+	}
+
+	if err := ts.store.SetBlock(bad.id, ""); err != nil {
+		t.Fatal(err)
+	}
+	ts.srv.reloadBlocks()
+	m, err = bad.readUntil(5*time.Second, func(m *pb.ServerMessage) bool { return m.GetError() != nil })
+	if err != nil || m.GetError().Message != "@server.blocked" {
+		t.Fatalf("blocked viewer: %v %v", m, err)
+	}
+	if !closedWithin(bad, 5*time.Second) {
+		t.Fatal("blocked viewer still connected")
+	}
+	if ts.relay.Destination(badSock.LocalAddr(), 0) != nil {
+		t.Fatal("the session of the blocked viewer still goes through the relay")
+	}
+	if ts.relay.Destination(goodSock.LocalAddr(), 0) == nil || good.conn.Context().Err() != nil || agent.conn.Context().Err() != nil {
+		t.Fatal("somebody else was cut")
+	}
+
+	// A blocked address: everything from it goes.
+	if err := ts.store.SetBlock("127.0.0.0/8", ""); err != nil {
+		t.Fatal(err)
+	}
+	ts.srv.reloadBlocks()
+	if ts.relay.Destination(goodSock.LocalAddr(), 0) != nil {
+		t.Fatal("a session from the blocked address still goes through the relay")
+	}
+	if !closedWithin(good, 5*time.Second) || !closedWithin(agent, 5*time.Second) {
+		t.Fatal("a device at the blocked address still connected")
 	}
 }

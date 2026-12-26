@@ -31,6 +31,7 @@ import (
 	"bytes"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -130,6 +131,37 @@ func (r *Relay) Forget(token [tokenLen]byte) {
 			r.removeLocked(token, s, time.Now())
 		}
 	})
+}
+
+// Cut removes at once the sessions of tokens, and those with a side at an
+// address that address is true for (an administrator's block): nothing more is
+// forwarded. It returns how many there were.
+func (r *Relay) Cut(tokens [][tokenLen]byte, address func(netip.Addr) bool) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	n := 0
+	cut := func(token [tokenLen]byte, s *session) {
+		r.removeLocked(token, s, now)
+		n++
+	}
+	for _, token := range tokens {
+		if s := r.sessions[token]; s != nil {
+			cut(token, s)
+		}
+	}
+	for token, s := range r.sessions {
+		for _, p := range s.peers {
+			if p == nil {
+				continue
+			}
+			if ip, ok := HostOf(p); ok && address(ip) {
+				cut(token, s)
+				break
+			}
+		}
+	}
+	return n
 }
 
 // removeLocked drops a session and the address links that still point to it.

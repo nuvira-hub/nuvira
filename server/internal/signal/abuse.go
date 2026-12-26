@@ -2,13 +2,14 @@ package signal
 
 import (
 	"context"
+	"maps"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nuvira-hub/nuvira/server/internal/limits"
-	"github.com/nuvira-hub/nuvira/server/internal/relay"
 	"github.com/nuvira-hub/nuvira/server/internal/store"
 )
 
@@ -128,21 +129,36 @@ const (
 	pruneLife  = 10 * time.Minute
 	pruneEvery = 6 * time.Hour
 	pruneBatch = 500
+	// The first pass after a start leaves the devices the time to come back.
+	pruneFirst = time.Hour
+	// How often the last access of the connected devices is written: without it,
+	// it stays the time of the registration until the disconnection, which a
+	// server that stops does not see.
+	touchEvery = time.Hour
 )
 
 // Pause between two batches of pruneDevices (a variable: shorter in tests).
 var pruneYield = 100 * time.Millisecond
 
-// pruneLoop runs pruneDevices a minute after the start, then every pruneEvery.
+// pruneLoop writes the last access of the connected devices every touchEvery,
+// removes the unused ones (pruneDevices) pruneFirst after the start, then every
+// pruneEvery, and the old error reports a minute after the start, then as often.
 func (s *Server) pruneLoop(ctx context.Context) {
-	t := time.NewTimer(time.Minute)
-	defer t.Stop()
+	touch := time.NewTicker(touchEvery)
+	defer touch.Stop()
+	devices, reports := time.NewTimer(pruneFirst), time.NewTimer(time.Minute)
+	defer devices.Stop()
+	defer reports.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-t.C:
+		case <-touch.C:
+			s.touchConnected()
+		case now := <-devices.C:
 			s.pruneDevices(ctx, now)
+			devices.Reset(pruneEvery)
+		case now := <-reports.C:
 			if s.reports != nil {
 				if n, err := s.reports.Prune(now); err != nil {
 					s.log.Warn("old error reports not removed", "err", err)
@@ -150,8 +166,28 @@ func (s *Server) pruneLoop(ctx context.Context) {
 					s.log.Info("old error reports removed", "count", n)
 				}
 			}
-			t.Reset(pruneEvery)
+			reports.Reset(pruneEvery)
 		}
+	}
+}
+
+// connectedIDs is the devices with a connection of any kind: also an apiOnly
+// one (the app's address book, a viewer), whose device is not listed as online.
+func (s *Server) connectedIDs() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make(map[string]bool, len(s.conns))
+	for c := range s.conns {
+		ids[c.device.ID] = true
+	}
+	return ids
+}
+
+// touchConnected writes the last access of every connected device.
+func (s *Server) touchConnected() {
+	ids := slices.Collect(maps.Keys(s.connectedIDs()))
+	if err := s.store.TouchAll(ids, time.Now()); err != nil {
+		s.log.Warn("last access of the connected devices not written", "err", err)
 	}
 }
 
@@ -160,7 +196,9 @@ func (s *Server) pruneLoop(ctx context.Context) {
 func (s *Server) pruneDevices(ctx context.Context, now time.Time) int {
 	total, after := 0, ""
 	for ctx.Err() == nil {
-		n, next, err := s.store.PruneUnused(now.Add(-pruneAge), pruneLife, s.Online, after, pruneBatch)
+		connected := s.connectedIDs()
+		keep := func(id string) bool { return connected[id] }
+		n, next, err := s.store.PruneUnused(now.Add(-pruneAge), pruneLife, keep, after, pruneBatch)
 		if err != nil {
 			s.log.Warn("devices never seen again not removed", "err", err)
 			break
@@ -241,7 +279,10 @@ func ParseBlock(s string) (int, string) {
 	return BlockInvalid, ""
 }
 
-// reloadBlocks reads the blocks again and disconnects the devices now blocked.
+// reloadBlocks reads the blocks again, disconnects the devices now blocked,
+// viewers and address books included, and cuts their sessions through the relay.
+// A session on a direct path between the two computers does not pass through
+// the server, which cannot cut it.
 func (s *Server) reloadBlocks() {
 	blocks, err := s.store.Blocks()
 	if err != nil {
@@ -249,23 +290,39 @@ func (s *Server) reloadBlocks() {
 		return
 	}
 	s.blocked.set(blocks)
+	if len(blocks) == 0 {
+		return
+	}
 	var drop []*client
+	var tokens [][16]byte
 	s.mu.Lock()
-	for _, c := range s.online {
+	for c := range s.conns {
 		if s.isBlocked(c) {
 			drop = append(drop, c)
+		}
+	}
+	for _, rt := range s.routed {
+		if s.blocked.device(rt.agentID) || s.blocked.device(rt.viewerID) {
+			tokens = append(tokens, rt.relayToken)
 		}
 	}
 	s.mu.Unlock()
 	for _, c := range drop {
 		s.log.Info("blocked device disconnected", "id", c.device.ID, "from", c.conn.RemoteAddr())
-		_ = c.send(errorMsg("@server.blocked", ""))
-		_ = c.conn.CloseWithError(0, "blocked")
+		go func() {
+			c.refuse("@server.blocked")
+			_ = c.conn.CloseWithError(0, "blocked")
+		}()
+	}
+	if s.relay != nil {
+		if n := s.relay.Cut(tokens, s.blocked.address); n > 0 {
+			s.log.Info("relay sessions of blocked devices or addresses cut", "count", n)
+		}
 	}
 }
 
 func (s *Server) isBlocked(c *client) bool {
-	if ip, ok := relay.HostOf(c.conn.RemoteAddr()); ok && s.blocked.address(ip) {
+	if ip, ok := c.addr(); ok && s.blocked.address(ip) {
 		return true
 	}
 	return c.device != nil && s.blocked.device(c.device.ID)

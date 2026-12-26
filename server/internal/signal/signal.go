@@ -111,6 +111,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	online   map[string]*client // by device ID
+	conns    map[*client]bool   // every registered connection, the apiOnly ones too
 	sessions map[string]*pending
 	routed   map[string]*routed // accepted sessions, until the agent's report
 
@@ -134,7 +135,7 @@ type Server struct {
 func New(st *store.Store, r *relay.Relay, log *slog.Logger) *Server {
 	s := &Server{
 		store: st, relay: r, log: log, sendTimeout: IdleTimeout, registerTimeout: registerTimeout,
-		online: map[string]*client{}, sessions: map[string]*pending{}, routed: map[string]*routed{},
+		online: map[string]*client{}, conns: map[*client]bool{}, sessions: map[string]*pending{}, routed: map[string]*routed{},
 	}
 	s.SetLimitMode(limits.Public)
 	return s
@@ -173,6 +174,7 @@ func (s *Server) Serve(ctx context.Context, ln *quic.Listener) error {
 	go s.expireLoop(ctx)
 	go s.blocksLoop(ctx)
 	go s.pruneLoop(ctx)
+	defer s.touchConnected()
 	for {
 		conn, err := ln.Accept(ctx)
 		if err != nil {
@@ -227,6 +229,14 @@ func (s *Server) handle(ctx context.Context, conn *quic.Conn) error {
 	}
 	// Registered: from now on the connection may stay silent (keep-alives).
 	_ = stream.SetReadDeadline(time.Time{})
+	s.mu.Lock()
+	s.conns[c] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.conns, c)
+		s.mu.Unlock()
+	}()
 	s.setOnline(c)
 	defer s.setOffline(c)
 	// Files sent to the server, each on a stream of its own.
@@ -649,6 +659,11 @@ func randomHex(n int) string {
 }
 
 func (s *Server) connect(viewer *client, typed, accountToken string) {
+	// Blocked while connected: reloadBlocks is about to disconnect it.
+	if s.isBlocked(viewer) {
+		_ = viewer.send(errorMsg("@server.blocked", ""))
+		return
+	}
 	// An ID, or a device's alias.
 	target := s.store.ResolveTarget(typed)
 	if target == "" {
@@ -804,6 +819,11 @@ func (s *Server) accept(agent *client, id string) {
 		_ = agent.send(errorMsg("unknown or expired session", id))
 		return
 	}
+	if s.isBlocked(p.viewer) {
+		_ = agent.send(errorMsg("@server.peer_left", id))
+		s.event(ext.SessionEvent{ID: id, Kind: ext.SessionExpired, AgentID: agent.device.ID})
+		return
+	}
 	var token [16]byte
 	_, _ = rand.Read(token[:])
 	s.relay.Allow(token)
@@ -826,7 +846,7 @@ func (s *Server) accept(agent *client, id string) {
 	}
 	s.log.Info("session accepted", "session", id)
 	s.mu.Lock()
-	s.routed[id] = &routed{agentID: agent.device.ID, accepted: time.Now(), relayToken: token, instance: agent.instance}
+	s.routed[id] = &routed{agentID: agent.device.ID, viewerID: p.viewer.device.ID, accepted: time.Now(), relayToken: token, instance: agent.instance}
 	s.mu.Unlock()
 	s.event(ext.SessionEvent{ID: id, Kind: ext.SessionAccepted, AgentID: agent.device.ID})
 }

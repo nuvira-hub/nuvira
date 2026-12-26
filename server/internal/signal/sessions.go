@@ -14,6 +14,7 @@ const reportWindow = 48 * time.Hour
 // routed is a session the server routed: the agent's report is accepted for it.
 type routed struct {
 	agentID  string
+	viewerID string
 	accepted time.Time
 	// The session's relay token: the report ends the relay session (SRV-13).
 	relayToken [16]byte

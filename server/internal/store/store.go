@@ -326,6 +326,23 @@ func (s *Store) Touch(id string) error {
 	return err
 }
 
+// TouchAll updates the last access of many devices, lastSeenChunk per query (the
+// database has one connection: others get their turn in between).
+func (s *Store) TouchAll(ids []string, now time.Time) error {
+	for len(ids) > 0 {
+		chunk := ids[:min(len(ids), lastSeenChunk)]
+		ids = ids[len(chunk):]
+		args := []any{now.Unix()}
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		if _, err := s.db.Exec(`UPDATE devices SET last_seen = ? WHERE id IN (?`+strings.Repeat(`,?`, len(chunk)-1)+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Columns of other tables (the modules') that hold device IDs: a device they
 // mention is never pruned.
 var deviceColumns = map[string]bool{"device_id": true, "agent_id": true, "viewer_id": true}
