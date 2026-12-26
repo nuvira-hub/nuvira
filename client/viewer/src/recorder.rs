@@ -32,14 +32,22 @@ use crate::mp4::{Mp4Writer, NAL_PPS, NAL_SPS, nal_type, nal_units, parse_sps};
 /// Events in a part at most; one more says that the next ones were dropped.
 pub const MAX_EVENTS: u32 = 10_000;
 
+/// The latest time taken from the other side (µs, about the year 4250): with it,
+/// none of the sums below overflows.
+const MAX_US: u64 = 1 << 56;
+/// How much longer than the time passed here a part's sound may get (clocks set
+/// during the recording, frames that arrived in a bunch at its start).
+const CLOCK_SLACK_US: i64 = 10_000_000;
+
 struct Part {
     writer: Mp4Writer<BufWriter<File>>,
     /// Events written in it (`more` included).
     events: u32,
     path: PathBuf,
     size: (u32, u32),
-    /// Agent clock (µs) of the first frame.
+    /// Agent clock (µs) of the first frame, and our clock when it arrived.
     start_us: u64,
+    received_us: u64,
     /// Agent clock (µs) of the last frame written, and when it arrived here: the
     /// last picture lasts until the file is closed.
     last_us: u64,
@@ -149,27 +157,28 @@ impl Recorder {
     /// Adds a frame, received here at `received_us`. Errors (disk full, folder not
     /// writable) end the recording: the caller stops it and says why.
     pub fn push(&mut self, frame: &VideoFrame, received_us: u64) -> Result<()> {
-        let offset = received_us as i64 - frame.capture_us as i64;
+        let capture_us = frame.capture_us.min(MAX_US);
+        let offset = received_us as i64 - capture_us as i64;
         self.clock_offset = Some(match self.clock_offset {
             Some(o) if o <= offset => o + (offset - o) / 1000,
             _ => offset,
         });
-        let gap = self.last_seq.is_some_and(|last| frame.seq != last + 1);
+        let gap = self.last_seq.is_some_and(|last| frame.seq != last.wrapping_add(1));
         self.last_seq = Some(frame.seq);
         if gap && !frame.keyframe {
             self.waiting_key = true;
         }
         if frame.keyframe {
             self.waiting_key = false;
-            self.on_keyframe(frame)?;
+            self.on_keyframe(frame, capture_us, received_us)?;
         }
         if self.waiting_key {
             return Ok(());
         }
         let Some(part) = self.part.as_mut() else { return Ok(()) };
         // 90 kHz ticks from the first frame of the part.
-        let time = frame.capture_us.saturating_sub(part.start_us) * 9 / 100;
-        part.last_us = part.last_us.max(frame.capture_us);
+        let time = capture_us.saturating_sub(part.start_us) * 9 / 100;
+        part.last_us = part.last_us.max(capture_us);
         part.last_at = std::time::Instant::now();
         part.writer.push(&frame.data, time, frame.keyframe)
     }
@@ -185,6 +194,12 @@ impl Recorder {
         let follows = self.audio_seq.is_some_and(|s| seq == s.wrapping_add(1));
         self.audio_seq = Some(seq);
         let since = received_us as i64 - offset - part.start_us as i64;
+        // Never much longer than the time passed here since the part began: the
+        // times are the other side's, and the slots before this one are filled with
+        // silence, on the disk (its clock set right during the recording, or a
+        // peer that lies: billions of packets).
+        let passed = received_us.saturating_sub(part.received_us).min(MAX_US) as i64;
+        let since = since.min(passed + CLOCK_SLACK_US);
         if since < 0 {
             return Ok(());
         }
@@ -197,7 +212,7 @@ impl Recorder {
     }
 
     /// A keyframe carries the parameter sets: a new part when the size changed.
-    fn on_keyframe(&mut self, frame: &VideoFrame) -> Result<()> {
+    fn on_keyframe(&mut self, frame: &VideoFrame, capture_us: u64, received_us: u64) -> Result<()> {
         let sps = nal_units(&frame.data).find(|n| nal_type(n) == NAL_SPS);
         let pps = nal_units(&frame.data).find(|n| nal_type(n) == NAL_PPS);
         let (Some(sps), Some(pps)) = (sps, pps) else {
@@ -233,7 +248,7 @@ impl Recorder {
             sps,
             pps,
             self.silence.clone(),
-            frame.capture_us,
+            capture_us,
         )?;
         self.audio_seq = None;
         info!(w = size.0, h = size.1, "recording to {}", path.display());
@@ -243,8 +258,9 @@ impl Recorder {
             events: 0,
             path,
             size,
-            start_us: frame.capture_us,
-            last_us: frame.capture_us,
+            start_us: capture_us,
+            received_us,
+            last_us: capture_us,
             last_at: std::time::Instant::now(),
         };
         // Why this file starts: another screen, a resolution change, a reconnection.
@@ -524,6 +540,56 @@ fn local_time() -> (u16, u16, u16, u16, u16, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrong_clock_does_not_fill_the_disk_with_silence() {
+        // The other side's clock starts at 0 in the first frame and is the real time
+        // from the second on: the sound's slot was billions of packets away, all of
+        // them written as silence (fuzzing, 2026-12).
+        let dir = std::env::temp_dir().join(format!("nuvira-rec-test-clock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut rec = Recorder::new(dir.clone(), "test".into(), None, true);
+        let now = 1_700_000_000_000_000u64;
+        let mut video = frames(320, 240, 5, 1, now);
+        video[0].capture_us = 0;
+        for (i, f) in video.iter().enumerate() {
+            rec.push(f, now + i as u64 * 33_333).unwrap();
+        }
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            rec.push_audio(1, &[0xf8, 0xff, 0xfe], now + 200_000).unwrap();
+            let _ = done.send(rec.finish().unwrap());
+        });
+        let files = wait.recv_timeout(std::time::Duration::from_secs(20)).expect("an endless silence");
+        let data = std::fs::read(&files[0]).unwrap();
+        assert!(crate::mp4::parse::samples(&data, 2).len() < 1000);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn absurd_frame_numbers_and_times_are_recorded() {
+        let dir = std::env::temp_dir().join(format!("nuvira-rec-test-absurd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut rec = Recorder::new(dir.clone(), "test".into(), None, true);
+        let now = 1_700_000_000_000_000u64;
+        let mut video = frames(320, 240, 5, 1, now);
+        for (f, (seq, at)) in video.iter_mut().zip([
+            (u64::MAX, u64::MAX),
+            (0, 1 << 63),
+            (1, 0),
+            (2, (1 << 63) - 1),
+            (3, u64::MAX),
+        ]) {
+            (f.seq, f.capture_us) = (seq, at);
+        }
+        for f in &video {
+            rec.push(f, now).unwrap();
+            rec.event(now, "{}", "x").unwrap();
+            rec.tick().unwrap();
+        }
+        rec.finish().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn frames(w: u32, h: u32, n: usize, first_seq: u64, start_us: u64) -> Vec<VideoFrame> {
         let mut encoder = nuvira_codec::OpenH264Encoder::new(Default::default()).unwrap();

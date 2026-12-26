@@ -158,6 +158,15 @@ impl Bits {
         Ok(((1u64 << zeros) - 1 + u64::from(self.bits(zeros)?)) as u32)
     }
 
+    /// Unsigned Exp-Golomb, at most `max`.
+    fn ue_max(&mut self, max: u32) -> Result<u32> {
+        let v = self.ue()?;
+        if v > max {
+            bail!("SPS value {v} out of range");
+        }
+        Ok(v)
+    }
+
     /// Signed Exp-Golomb (only skipped).
     fn se(&mut self) -> Result<()> {
         self.ue().map(|_| ())
@@ -176,12 +185,12 @@ pub fn parse_sps(nal: &[u8]) -> Result<SpsInfo> {
     r.ue()?; // seq_parameter_set_id
     let (mut chroma_format, mut bit_depth_luma, mut bit_depth_chroma) = (1, 8, 8);
     if matches!(profile, 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135) {
-        chroma_format = r.ue()?;
+        chroma_format = r.ue_max(3)?;
         if chroma_format == 3 {
             r.bit()?; // separate_colour_plane_flag
         }
-        bit_depth_luma = r.ue()? + 8;
-        bit_depth_chroma = r.ue()? + 8;
+        bit_depth_luma = r.ue_max(6)? + 8;
+        bit_depth_chroma = r.ue_max(6)? + 8;
         r.bit()?; // qpprime_y_zero_transform_bypass_flag
         if r.bit()? == 1 {
             // seq_scaling_matrix_present_flag: the lists are skipped.
@@ -191,7 +200,7 @@ pub fn parse_sps(nal: &[u8]) -> Result<SpsInfo> {
                     let (mut last, mut next) = (8i32, 8i32);
                     for _ in 0..size {
                         if next != 0 {
-                            let code = r.ue()?;
+                            let code = r.ue_max(256)?;
                             let delta =
                                 if code % 2 == 1 { (code as i32 + 1) / 2 } else { -(code as i32 / 2) };
                             next = (last + delta + 256) % 256;
@@ -221,8 +230,10 @@ pub fn parse_sps(nal: &[u8]) -> Result<SpsInfo> {
     }
     r.ue()?; // max_num_ref_frames
     r.bit()?; // gaps_in_frame_num_value_allowed_flag
-    let width_mbs = r.ue()? + 1;
-    let height_units = r.ue()? + 1;
+    // The largest picture of any level is below 1024 macroblocks a side, so that
+    // nothing below can wrap around.
+    let width_mbs = r.ue_max(1023)? + 1;
+    let height_units = r.ue_max(1023)? + 1;
     let frame_mbs_only = r.bit()?;
     if frame_mbs_only == 0 {
         r.bit()?; // mb_adaptive_frame_field_flag
@@ -231,7 +242,8 @@ pub fn parse_sps(nal: &[u8]) -> Result<SpsInfo> {
     let mut width = width_mbs * 16;
     let mut height = (2 - frame_mbs_only) * height_units * 16;
     if r.bit()? == 1 {
-        let (left, right, top, bottom) = (r.ue()?, r.ue()?, r.ue()?, r.ue()?);
+        let mut side = || r.ue_max(32 * 1024);
+        let (left, right, top, bottom) = (side()?, side()?, side()?, side()?);
         let (unit_x, unit_y) = match chroma_format {
             0 | 3 => (1, 2 - frame_mbs_only),
             2 => (2, 2 - frame_mbs_only),
@@ -1245,6 +1257,53 @@ pub(crate) mod parse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An SPS (Baseline, POC type 2) of `width` x `height` macroblocks and crop sides.
+    fn hostile_sps(width: u32, height: u32, crop: Option<[u32; 4]>) -> Vec<u8> {
+        let mut bits = Vec::new();
+        let ue = |bits: &mut Vec<u8>, v: u32| {
+            let v = u64::from(v) + 1;
+            let len = 64 - v.leading_zeros();
+            bits.extend(std::iter::repeat_n(0, len as usize - 1));
+            bits.extend((0..len).rev().map(|i| ((v >> i) & 1) as u8));
+        };
+        for v in [0, 0, 2, 1] {
+            ue(&mut bits, v);
+        }
+        bits.push(0);
+        ue(&mut bits, width - 1);
+        ue(&mut bits, height - 1);
+        bits.extend([1, 1, u8::from(crop.is_some())]);
+        for v in crop.into_iter().flatten() {
+            ue(&mut bits, v);
+        }
+        bits.extend([0, 1]);
+        let mut out = vec![0x67, 66, 0xc0, 30];
+        let mut zeros = 0;
+        for c in bits.chunks(8) {
+            let byte = c.iter().enumerate().fold(0, |b, (i, &v)| b | (v << (7 - i)));
+            if zeros >= 2 && byte <= 3 {
+                out.push(3);
+                zeros = 0;
+            }
+            zeros = if byte == 0 { zeros + 1 } else { 0 };
+            out.push(byte);
+        }
+        out
+    }
+
+    #[test]
+    fn sps_with_absurd_sizes_refused() {
+        // The remote computer's bytes: the sums must not wrap around (fuzzing, 2026-12).
+        let info = parse_sps(&hostile_sps(20, 15, Some([1, 2, 3, 4]))).unwrap();
+        assert_eq!((info.width, info.height), (314, 226));
+        assert!(parse_sps(&hostile_sps(u32::MAX, 15, None)).is_err());
+        assert!(parse_sps(&hostile_sps(1 << 28, 1, None)).is_err());
+        assert!(parse_sps(&hostile_sps(20, (1 << 28) + 15, None)).is_err());
+        assert!(parse_sps(&hostile_sps(20, 15, Some([1 << 31, 1 << 31, 0, 0]))).is_err());
+        assert!(parse_sps(&hostile_sps(20, 15, Some([0, 0, 1 << 30, 1]))).is_err());
+        assert!(parse_sps(&hostile_sps(20, 15, Some([80, 80, 0, 0]))).is_err());
+    }
 
     /// Frames of a real stream: OpenH264, `count` frames of `w`x`h`, keyframe when asked.
     fn encode(w: u32, h: u32, keys: &[bool]) -> Vec<Vec<u8>> {
