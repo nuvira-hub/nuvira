@@ -106,9 +106,27 @@ mod swap;
 #[cfg(windows)]
 pub use swap::{clean_aside, move_file, put_aside};
 #[cfg(windows)]
+mod temporary;
+#[cfg(windows)]
 mod update;
 #[cfg(windows)]
 pub mod webview2;
+
+/// The commands of "Continue as administrator" ([`temporary`]).
+#[cfg(windows)]
+const TEMPORARY: [&str; 2] = ["continue-as-admin", "continue-run"];
+
+/// Whether this process was started for "Continue as administrator" (`command`: the
+/// one after `service`), made safe from the person's variables. To be asked before
+/// anything else is done in the process.
+#[cfg(windows)]
+pub fn prepare_temporary(command: Option<&str>) -> bool {
+    let ours = command.is_some_and(|c| TEMPORARY.contains(&c));
+    if ours {
+        temporary::prepare();
+    }
+    ours
+}
 
 const COPYRIGHT: &str =
     "NuviraHub © 2026 Alessandro Blason · AGPL-3.0 · https://github.com/nuvira-hub/nuvira";
@@ -119,6 +137,20 @@ const COPYRIGHT: &str =
 struct Args {
     #[command(subcommand)]
     command: Cmd,
+}
+
+#[cfg(windows)]
+#[derive(clap::Args, Debug)]
+struct TemporaryArgs {
+    /// The app that asks (process ID and creation time).
+    #[arg(long, value_name = "PID:CREATED")]
+    app: temporary::App,
+    /// Its Windows session.
+    #[arg(long)]
+    session: u32,
+    /// SHA-256 of the secret the app proves itself with.
+    #[arg(long, value_parser = temporary::parse_hash)]
+    hash: String,
 }
 
 #[cfg(windows)]
@@ -208,6 +240,13 @@ enum Cmd {
     /// by the service for automatic updates).
     #[command(hide = true)]
     Update,
+    /// Started by the app with the UAC prompt: the session in progress goes on as
+    /// administrator until it ends (docs/58).
+    #[command(hide = true)]
+    ContinueAsAdmin(TemporaryArgs),
+    /// Used by the Windows service manager for that session.
+    #[command(hide = true)]
+    ContinueRun(TemporaryArgs),
 }
 
 /// The service's command line: `args` as from `std::env::args_os()` (program name first).
@@ -273,6 +312,8 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> anyhow::Result
         Cmd::Printer { remove: true } => printer::uninstall().map(|()| println!("NuviraHub printer removed")),
         Cmd::Run => run_service(),
         Cmd::Update => install::update(),
+        Cmd::ContinueAsAdmin(a) => std::process::exit(temporary::continue_as_admin(a.app, a.session, &a.hash)),
+        Cmd::ContinueRun(a) => temporary::run(a.app, a.session, a.hash),
     }
 }
 

@@ -989,7 +989,16 @@ fn main() {
     if matches!(component, "agent" | "app") {
         nuvira_agent::fixed_allocator_thresholds();
     }
-    nuvira_crashlog::install(component, env!("CARGO_PKG_VERSION"), crash_data_dir);
+    // Windows, "Continue as administrator": no crash file, the folder would be one
+    // the person's programs choose for a program that runs as administrator.
+    #[cfg(windows)]
+    let crash_files = component != "service"
+        || !nuvira_service::prepare_temporary(std::env::args().nth(2).as_deref());
+    #[cfg(not(windows))]
+    let crash_files = true;
+    if crash_files {
+        nuvira_crashlog::install(component, env!("CARGO_PKG_VERSION"), crash_data_dir);
+    }
     // Error reports: the computer's policies decide above the person, for every
     // program inside this one (app, agent, service).
     nuvira_reports::consent::set_os_rules(|| nuvira_service::policy::read().error_rules());
