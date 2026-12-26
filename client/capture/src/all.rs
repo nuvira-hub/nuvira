@@ -18,6 +18,8 @@ pub const ALL_DISPLAYS: usize = 0xFFFF;
 
 pub struct AllCapturer {
     parts: Vec<Box<dyn Capturer>>,
+    /// Where each part goes in the picture.
+    places: Vec<(usize, usize)>,
     display: Display,
     frame: Frame,
     /// The pointer drawn into `frame.data`.
@@ -30,20 +32,22 @@ impl AllCapturer {
             bail!("only one screen");
         }
         let parts = screens.iter().map(|d| open(d.index)).collect::<Result<Vec<_>>>()?;
-        Self::from_parts(parts)
+        let rects = parts.iter().map(|p| p.display()).map(|d| (d.left, d.top, d.width, d.height)).collect();
+        Self::from_parts(parts, rects)
     }
 
-    /// From the screens' captures already open: laid out as their displays say
-    /// (their real sizes are known only once open on Wayland).
-    pub fn from_parts(parts: Vec<Box<dyn Capturer>>) -> Result<Self> {
-        if parts.len() < 2 {
+    /// From the screens' captures already open, laid out as `rects` (left, top, width,
+    /// height) says: on Wayland their real sizes, and with them the places, are known
+    /// only once all are open.
+    pub fn from_parts(parts: Vec<Box<dyn Capturer>>, rects: Vec<(i32, i32, u32, u32)>) -> Result<Self> {
+        if parts.len() < 2 || rects.len() != parts.len() {
             bail!("only one screen");
         }
-        let screens: Vec<Display> = parts.iter().map(|p| p.display().clone()).collect();
-        let left = screens.iter().map(|d| d.left).min().unwrap_or(0);
-        let top = screens.iter().map(|d| d.top).min().unwrap_or(0);
-        let right = screens.iter().map(|d| d.left + d.width as i32).max().unwrap_or(0);
-        let bottom = screens.iter().map(|d| d.top + d.height as i32).max().unwrap_or(0);
+        let left = rects.iter().map(|r| r.0).min().unwrap_or(0);
+        let top = rects.iter().map(|r| r.1).min().unwrap_or(0);
+        let right = rects.iter().map(|r| r.0 + r.2 as i32).max().unwrap_or(0);
+        let bottom = rects.iter().map(|r| r.1 + r.3 as i32).max().unwrap_or(0);
+        let places = rects.iter().map(|r| ((r.0 - left) as usize, (r.1 - top) as usize)).collect();
         // Even sizes: the encoders work on 2x2 chroma blocks.
         let (width, height) = (((right - left) as u32 + 1) & !1, ((bottom - top) as u32 + 1) & !1);
         crate::set_nested(Some((left, top)));
@@ -70,7 +74,7 @@ impl AllCapturer {
             #[cfg(target_os = "macos")]
             pixel_buffer: None,
         };
-        Ok(Self { parts, display, frame, drawn: nuvira_pointer::Drawn::default() })
+        Ok(Self { parts, places, display, frame, drawn: nuvira_pointer::Drawn::default() })
     }
 }
 
@@ -92,10 +96,8 @@ impl Capturer for AllCapturer {
         // The pointer comes out first: the screens' new pictures go under it.
         let before = self.drawn.generation();
         self.drawn.undo(&mut self.frame.data, self.frame.stride);
-        for part in &mut self.parts {
-            let (left, top) = (part.display().left, part.display().top);
+        for (part, &(x, y)) in self.parts.iter_mut().zip(&self.places) {
             let Some(image) = part.next_frame(share)? else { continue };
-            let (x, y) = ((left - self.display.left) as usize, (top - self.display.top) as usize);
             let row = (image.width as usize * 4).min(self.frame.stride - x * 4);
             let rows = (image.height as usize).min(self.frame.height as usize - y);
             for r in 0..rows {
@@ -153,5 +155,22 @@ mod tests {
         // Inside each screen something was drawn.
         assert!((0..32).any(|y| px(10, y) != [0, 0, 0, 0]));
         assert!((0..16).any(|y| px(70, y) != [0, 0, 0, 0]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn screens_of_different_scales() {
+        use nuvira_portal::{Screen, pixel_rects};
+        // 128x64 at 200% and 64x32 at 100% to its right, as a Wayland session has them.
+        let screen = |left| Screen { node_id: 0, left, top: 0, width: 64, height: 32 };
+        let rects = pixel_rects(&[screen(0), screen(64)], &[Some((128, 64)), Some((64, 32))]);
+        let part = |width, height| Box::new(SyntheticCapturer::new(width, height, 1000)) as Box<dyn Capturer>;
+        let mut all = AllCapturer::from_parts(vec![part(128, 64), part(64, 32)], rects).expect("all");
+        assert_eq!((all.display().width, all.display().height), (192, 64));
+        let frame = all.next_frame(Duration::from_millis(50)).expect("frame").expect("changed");
+        let px = |x: usize, y: usize| &frame.data[y * frame.stride + x * 4..][..4];
+        assert!((0..64).any(|y| px(100, y) != [0, 0, 0, 0]), "the first screen up to its own edge");
+        assert!((0..32).any(|y| px(140, y) != [0, 0, 0, 0]), "the second one after it");
+        assert_eq!(px(140, 60), [0, 0, 0, 0]);
     }
 }

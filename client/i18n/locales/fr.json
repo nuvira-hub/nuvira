@@ -780,6 +780,7 @@
   "agent.resolution_all_screens": "la résolution n'est pas changée tant que tous les écrans sont affichés",
   "agent.resolution_unavailable": "la résolution de cet écran ne peut pas être changée",
   "agent.resolution_several_screens": "l'ordinateur distant a plusieurs écrans allumés : la résolution n'est changée qu'avec un seul",
+  "agent.resolution_mirrored": "cet écran est dupliqué sur un autre : sa résolution ne peut pas être changée",
   "agent.resolution_busy": "une autre session a déjà changé la résolution de cet écran",
   "agent.resolution_failed": "la résolution de l'écran n'a pas pu être changée",
   "tb.adapt_resolution": "Adapter la résolution distante à cette fenêtre",

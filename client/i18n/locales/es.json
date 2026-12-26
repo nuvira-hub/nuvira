@@ -780,6 +780,7 @@
   "agent.resolution_all_screens": "la resolución no se cambia mientras se muestran todas las pantallas",
   "agent.resolution_unavailable": "la resolución de esta pantalla no se puede cambiar",
   "agent.resolution_several_screens": "el equipo remoto tiene varias pantallas encendidas: la resolución solo se cambia con una",
+  "agent.resolution_mirrored": "esta pantalla está duplicada en otra: su resolución no se puede cambiar",
   "agent.resolution_busy": "otra sesión ya cambió la resolución de esta pantalla",
   "agent.resolution_failed": "no se pudo cambiar la resolución de la pantalla",
   "tb.adapt_resolution": "Adaptar la resolución remota a esta ventana",

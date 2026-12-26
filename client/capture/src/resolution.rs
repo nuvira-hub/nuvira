@@ -11,8 +11,8 @@
 //!   macOS itself restores the screen when the agent ends, however it ends.
 //! - Linux: XRandR on X11 (the streamed monitor's output); on Wayland GNOME's
 //!   monitor configuration (`org.gnome.Mutter.DisplayConfig`, applied as
-//!   temporary). The original size is written down for recovery. Not on other
-//!   Wayland desktops.
+//!   temporary). The original size, and on GNOME the layout of all the monitors, is
+//!   written down for recovery. Not on other Wayland desktops.
 //!
 //! One session at a time changes a screen: another one is refused until it is back.
 
@@ -665,8 +665,8 @@ mod platform {
         }
     }
 
-    /// A line of the recovery file: "gnome CONNECTOR W H" for GNOME, "OUTPUT W H"
-    /// for X11.
+    /// A line of the recovery file: "gnome CONNECTOR W H | LAYOUT" for GNOME (no
+    /// layout until 0.99.22), "OUTPUT W H" for X11.
     pub fn recover(record: &str) -> Result<()> {
         match record.strip_prefix(gnome::PREFIX) {
             Some(rest) => gnome::recover(rest),
@@ -678,8 +678,10 @@ mod platform {
 /// GNOME on Wayland: the monitor of the streamed screen, through Mutter.
 #[cfg(target_os = "linux")]
 mod gnome {
+    use std::sync::{Arc, Mutex, Weak};
+
     use anyhow::{Context, Result, bail};
-    use nuvira_portal::display_config::{self as config, Monitor};
+    use nuvira_portal::display_config::{self as config, Layout, Monitor};
 
     use super::Size;
     use crate::Display;
@@ -726,6 +728,10 @@ mod gnome {
         }
 
         pub fn modes(&self) -> Result<Vec<Size>> {
+            // A mode for one would have to suit the other too.
+            if self.monitor.mirrored {
+                bail!("@agent.resolution_mirrored");
+            }
             let mut sizes: Vec<Size> =
                 self.monitor.modes.iter().map(|m| Size { width: m.width, height: m.height }).collect();
             sizes.sort_by_key(|s| (s.width, s.height));
@@ -738,19 +744,48 @@ mod gnome {
         }
 
         pub fn original(&self) -> Result<Original> {
-            let now = by_connector(&self.monitor.connector)?;
-            Ok(Original {
-                connector: self.monitor.connector.clone(),
-                size: self.current()?,
-                mode: Some(now.current.clone()),
-            })
+            let now = config::current()?;
+            let connector = self.monitor.connector.clone();
+            let mut base = BASE.lock().unwrap_or_else(|e| e.into_inner());
+            // Another screen is changed already: the layout before that change, or the
+            // last one to go back would bring the first one's change back.
+            let layout = match base.upgrade().filter(|b| connectors(b) == connectors(&now.layout)) {
+                Some(layout) if layout.mode(&connector) == now.layout.mode(&connector) => layout,
+                _ => Arc::new(now.layout),
+            };
+            *base = Arc::downgrade(&layout);
+            Ok(Original { connector, size: self.current()?, layout })
         }
     }
 
+    /// The monitors as the person had them, while some session has changed one: held
+    /// by the [`Original`]s of the changed screens.
+    static BASE: Mutex<Weak<Layout>> = Mutex::new(Weak::new());
+
+    fn connectors(layout: &Layout) -> Vec<&str> {
+        let mut list: Vec<&str> =
+            layout.logical.iter().flat_map(|l| l.monitors.iter().map(|(c, _)| c.as_str())).collect();
+        list.sort_unstable();
+        list
+    }
+
     fn set(connector: &str, to: Size) -> Result<()> {
-        let monitor = by_connector(connector)?;
-        let mode = config::mode_for(&monitor, to.width, to.height)?;
-        config::set_mode(connector, &mode)?;
+        let base = BASE.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+        set_from(base.as_deref(), connector, to)
+    }
+
+    /// `connector` at `to`, the rest as in `base` (none: as it is now). At the size it
+    /// has there, `base` itself comes back.
+    fn set_from(base: Option<&Layout>, connector: &str, to: Size) -> Result<()> {
+        let now = config::current()?;
+        let base = base.unwrap_or(&now.layout);
+        let monitor = now.monitors.iter().find(|m| m.connector == connector).context("the screen is gone")?;
+        // The mode it had there, not only its size: by size alone it took the
+        // refresh nearest the adapted mode's, 1600x1200 at 59.87 Hz instead of 60
+        // (GNOME 51, a monitor with three 1600x1200 modes, 2026-12-23).
+        let like = base.mode(connector).unwrap_or(&monitor.current);
+        let mode = config::mode_like(monitor, like, to.width, to.height)?;
+        config::set_mode(base, connector, &mode)?;
         // The session's screens keep the sizes they had: the capture opens a new
         // one, and the input follows it.
         nuvira_portal::forget();
@@ -760,10 +795,8 @@ mod gnome {
     pub struct Original {
         connector: String,
         size: Size,
-        /// The mode it had (id): putting back by size alone took the refresh
-        /// nearest the adapted mode's, 1600x1200 at 59.87 Hz instead of 60 (GNOME
-        /// 51, a monitor with three 1600x1200 modes, 2026-12-23).
-        mode: Option<String>,
+        /// All the monitors as they were: their places, scales and modes.
+        layout: Arc<Layout>,
     }
 
     impl Original {
@@ -772,32 +805,40 @@ mod gnome {
         }
 
         pub fn record(&self) -> String {
-            format!("{PREFIX}{} {} {}", self.connector, self.size.width, self.size.height)
+            record(&self.connector, self.size, &self.layout)
         }
 
         pub fn put_back(&self) -> Result<()> {
-            let monitor = by_connector(&self.connector)?;
-            match &self.mode {
-                Some(id) if monitor.modes.iter().any(|m| &m.id == id) => {
-                    config::set_mode(&self.connector, id)?;
-                    nuvira_portal::forget();
-                    Ok(())
-                }
-                _ => set(&self.connector, self.size),
-            }
+            set_from(Some(&self.layout), &self.connector, self.size)
         }
     }
 
-    pub fn recover(record: &str) -> Result<()> {
-        let mut parts = record.rsplitn(3, ' ');
+    pub(super) fn record(connector: &str, size: Size, layout: &Layout) -> String {
+        format!("{PREFIX}{connector} {} {} | {}", size.width, size.height, layout.to_line())
+    }
+
+    /// Reads a [`record`] (after the prefix); no layout in those of 0.99.22 and
+    /// before, or when it cannot be read.
+    pub(super) fn parse(record: &str) -> Result<(String, Size, Option<Layout>)> {
+        let (screen, layout) = match record.split_once(" | ") {
+            Some((screen, layout)) => (screen, Layout::from_line(layout)),
+            None => (record, None),
+        };
+        let mut parts = screen.trim().rsplitn(3, ' ');
         let (Some(h), Some(w), Some(connector)) = (parts.next(), parts.next(), parts.next()) else {
             bail!("unreadable line");
         };
-        let size = Size { width: w.parse()?, height: h.parse()? };
-        let monitor = by_connector(connector)?;
+        Ok((connector.into(), Size { width: w.parse()?, height: h.parse()? }, layout))
+    }
+
+    pub fn recover(record: &str) -> Result<()> {
+        let (connector, size, layout) = parse(record)?;
+        let monitor = by_connector(&connector)?;
         let now = monitor.mode(&monitor.current).map(|m| Size { width: m.width, height: m.height });
+        // At its size already (the person signed in again, and GNOME put its own
+        // configuration back): the layout there may be a newer one of theirs.
         if now != Some(size) {
-            set(connector, size)?;
+            set_from(layout.as_ref(), &connector, size)?;
         }
         Ok(())
     }
@@ -1132,6 +1173,25 @@ mod tests {
         assert_eq!(shifted((0, 0), s(1280, 1024), s(896, 672), (0, 0)), (0, 0));
         // One below moves up.
         assert_eq!(shifted((0, 0), s(1920, 1080), s(1280, 720), (0, 1080)), (0, 720));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gnome_records_old_and_new() {
+        use nuvira_portal::display_config::Layout;
+
+        use super::gnome::{PREFIX, parse, record};
+        let old = parse("eDP-1 1920 1080").unwrap();
+        assert_eq!(old, ("eDP-1".to_string(), s(1920, 1080), None), "written by 0.99.22 and before");
+        let line = "0,0,1.5,0,1,eDP-1=1920x1080@60.000 1280,0,1,1,0,DP-1=1280x1024@60.020";
+        let layout = Layout::from_line(line).unwrap();
+        let text = record("eDP-1", s(1920, 1080), &layout);
+        assert_eq!(text, format!("gnome eDP-1 1920 1080 | {line}"));
+        let new = parse(text.strip_prefix(PREFIX).unwrap()).unwrap();
+        assert_eq!(new, ("eDP-1".to_string(), s(1920, 1080), Some(layout)));
+        // A layout that cannot be read: the size is still put back.
+        assert_eq!(parse("eDP-1 1920 1080 | what").unwrap().2, None);
+        assert!(parse("eDP-1").is_err());
     }
 
     const MODES: [Size; 7] = [

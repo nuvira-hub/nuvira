@@ -3,8 +3,9 @@
 //! DisplayConfig).
 //!
 //! Changes the resolution of the machine it runs on and restores it (also when
-//! the test fails): only with `NUVIRA_TEST_SCREEN=1` and
-//! `NUVIRA_TEST_RESOLUTION=1`, on the test machines. Without them: `NOT RUN`.
+//! the test fails): ignored unless asked for (`-- --ignored`), and then only with
+//! `NUVIRA_TEST_SCREEN=1` and `NUVIRA_TEST_RESOLUTION=1`, on the test machines.
+//! Without them: `NOT RUN`.
 //!
 //! Pinned: `fit` takes the best mode for the area and writes the original to the
 //! state file given to `recover`; a second session is refused while the first
@@ -53,6 +54,7 @@ fn captured_size() -> (u32, u32) {
 }
 
 #[test]
+#[ignore = "changes the screen resolution: NUVIRA_TEST_SCREEN=1 and NUVIRA_TEST_RESOLUTION=1"]
 fn resolution_fitted_refused_to_others_and_put_back() {
     if !gates(&[
         ("NUVIRA_TEST_SCREEN", "a real desktop session"),
@@ -179,6 +181,7 @@ fn killed_agent_recovered(
 
 /// Pure choice of the mode with a real screen's list (no change made).
 #[test]
+#[ignore = "needs a real desktop session: NUVIRA_TEST_SCREEN=1"]
 fn real_modes_choose_the_current_one_for_its_own_size() {
     if !common::gate("NUVIRA_TEST_SCREEN", "a real desktop session") {
         return;

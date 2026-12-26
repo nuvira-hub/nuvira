@@ -10,6 +10,7 @@
 //! the session is locked the capture gives a dark placeholder once a second, and
 //! [`screen_locked`] tells the agent, which tells the viewer.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -68,6 +69,33 @@ pub fn screen_locked() -> bool {
     LOCKED.load(Ordering::Relaxed)
 }
 
+/// One capture's word in [`LOCKED`]: gone with it, or the next session would start
+/// with the placeholder and the message of a lock long over.
+struct Lock {
+    flag: &'static AtomicBool,
+    said: bool,
+}
+
+impl Lock {
+    fn is_on(&self) -> bool {
+        self.flag.load(Ordering::Relaxed)
+    }
+
+    /// Says it; true if it was otherwise.
+    fn set(&mut self, on: bool) -> bool {
+        self.said = on;
+        self.flag.swap(on, Ordering::Relaxed) != on
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        if self.said {
+            self.flag.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
 /// logind's `LockedHint` of this user's graphical session (set by GNOME's lock screen).
 fn session_locked() -> bool {
     let value = |args: &[&str]| -> Option<String> {
@@ -96,7 +124,7 @@ pub fn displays() -> Vec<Display> {
     (0..session.screens().len()).map(|i| display(&session, i)).collect()
 }
 
-/// Screen `index` of the session, in pixels (see `Session::pixel_rect`).
+/// Screen `index` of the session streamed alone (see `Session::pixel_rect`).
 fn display(session: &nuvira_portal::Session, index: usize) -> Display {
     let (left, top, width, height) = session.pixel_rect(index).unwrap_or((0, 0, 0, 0));
     let several = session.screens().len() > 1;
@@ -209,11 +237,15 @@ pub struct PipeWireCapturer {
     retry_at: Instant,
     /// Last placeholder sent while the screen is locked.
     placeholder_at: Option<Instant>,
+    lock: Lock,
 }
 
 impl PipeWireCapturer {
     pub fn new(index: usize) -> Result<Self> {
         let stream = Stream::open(true, index)?;
+        // The screen is shared: whatever an earlier capture said, it is not locked.
+        let mut lock = Lock { flag: &LOCKED, said: false };
+        lock.set(false);
         Ok(Self {
             index,
             display: stream.display.clone(),
@@ -221,6 +253,7 @@ impl PipeWireCapturer {
             frame: None,
             retry_at: Instant::now(),
             placeholder_at: None,
+            lock,
         })
     }
 
@@ -240,6 +273,11 @@ impl PipeWireCapturer {
             }
             Err(e) => {
                 self.retry_at = Instant::now() + Duration::from_secs(2);
+                if not_started(&e) {
+                    // The next try in a new session, as in [`open`]: this one would be
+                    // given again as long as the input or another screen holds it.
+                    nuvira_portal::forget();
+                }
                 Err(e.context("screen sharing stopped on this computer (screen locked?)"))
             }
         }
@@ -249,7 +287,7 @@ impl PipeWireCapturer {
 impl PipeWireCapturer {
     /// The dark image, once a second while the screen is locked.
     fn placeholder(&mut self) -> Option<&Frame> {
-        if !LOCKED.load(Ordering::Relaxed) || self.placeholder_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+        if !self.lock.is_on() || self.placeholder_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
             return None;
         }
         self.placeholder_at = Some(Instant::now());
@@ -281,17 +319,17 @@ impl Capturer for PipeWireCapturer {
             }
             match self.reopen(timeout) {
                 Ok(true) => {
-                    if LOCKED.swap(false, Ordering::Relaxed) {
+                    if self.lock.set(false) {
                         info!("screen unlocked: capture resumed");
                     }
                 }
                 Ok(false) => return Ok(self.placeholder()),
                 Err(e) => {
                     if !session_locked() {
-                        LOCKED.store(false, Ordering::Relaxed);
+                        self.lock.set(false);
                         return Err(e);
                     }
-                    if !LOCKED.swap(true, Ordering::Relaxed) {
+                    if self.lock.set(true) {
                         info!("screen locked: placeholder until it is unlocked");
                     }
                     return Ok(self.placeholder());
@@ -341,6 +379,11 @@ impl std::fmt::Display for NoStream {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("the screen's PipeWire stream did not start")
     }
+}
+
+/// The session is there but gave no stream: only a new one can help.
+fn not_started(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<NoStream>().is_some()
 }
 
 /// One PipeWire stream of the shared screen, with its thread.
@@ -428,6 +471,11 @@ struct State {
     last: Option<Image>,
     bitmap: Vec<u8>,
     serial: u32,
+    /// The compositor shows no pointer (an empty bitmap), until the next bitmap.
+    hidden: bool,
+    /// The room of each buffer's pointer metadata, by its address: what the
+    /// compositor writes there is not read past it.
+    cursor_rooms: HashMap<usize, usize>,
     drawn: u64,
     /// The screen of the session this stream shows, to place the pointer in the
     /// picture of all of them.
@@ -476,6 +524,8 @@ fn stream_loop(
         last: None,
         bitmap: Vec::new(),
         serial: 0,
+        hidden: false,
+        cursor_rooms: HashMap::new(),
         drawn: u64::MAX,
         index,
         session,
@@ -544,6 +594,16 @@ fn stream_loop(
             }
             if let Some(ready) = state.ready.take() {
                 let _ = ready.send(Ok((size.width, size.height)));
+            }
+        })
+        .add_buffer(|_, state, buffer| {
+            if let Some((at, room)) = cursor_room(buffer) {
+                state.cursor_rooms.insert(at, room);
+            }
+        })
+        .remove_buffer(|_, state, buffer| {
+            if let Some((at, _)) = cursor_room(buffer) {
+                state.cursor_rooms.remove(&at);
             }
         })
         .process(|stream, state| {
@@ -790,7 +850,7 @@ fn read_cursor(buffer: &pw::buffer::Buffer, state: &mut State) {
     // Part of all the screens: the pointer in the combined picture's coordinates,
     // said only by the screen that has it.
     let offset = crate::nested().map(|(ox, oy)| {
-        let (left, top, ..) = state.session.pixel_rect(state.index).unwrap_or_default();
+        let (left, top, ..) = state.session.pixel_rects().get(state.index).copied().unwrap_or_default();
         (left - ox, top - oy)
     });
     // id 0: no pointer on this screen (hidden, or on another one).
@@ -801,60 +861,114 @@ fn read_cursor(buffer: &pw::buffer::Buffer, state: &mut State) {
         return;
     }
     let mut shape = None;
-    if meta.bitmap_offset as usize >= std::mem::size_of::<CursorMeta>() {
-        // SAFETY: the compositor wrote the bitmap header at bitmap_offset inside the
-        // metadata it filled (room asked by cursor_meta_param), and its pixels at
-        // offset after that header.
-        unsafe {
-            let base = (meta as *const CursorMeta).cast::<u8>();
-            let bitmap = &*(base.add(meta.bitmap_offset as usize).cast::<BitmapMeta>());
-            let (w, h) = (bitmap.width.min(256), bitmap.height.min(256));
-            let stride = bitmap.stride.max(0) as usize;
-            if w > 0 && h > 0 && stride >= w as usize * 4 && bitmap.offset as usize >= std::mem::size_of::<BitmapMeta>() {
-                let pixels = std::slice::from_raw_parts(
-                    (bitmap as *const BitmapMeta).cast::<u8>().add(bitmap.offset as usize),
-                    stride * (h as usize - 1) + w as usize * 4,
-                );
-                let format = bitmap.format;
-                let mut bgra = Vec::with_capacity((w * h * 4) as usize);
-                for y in 0..h as usize {
-                    for px in pixels[y * stride..][..w as usize * 4].as_chunks::<4>().0 {
-                        let [b, g, r, a] = if format == VideoFormat::RGBA.as_raw() {
-                            [px[2], px[1], px[0], px[3]]
-                        } else if format == VideoFormat::BGRA.as_raw() {
-                            [px[0], px[1], px[2], px[3]]
-                        } else if format == VideoFormat::ARGB.as_raw() {
-                            [px[3], px[2], px[1], px[0]]
-                        } else {
-                            [px[1], px[2], px[3], px[0]] // ABGR
-                        };
-                        bgra.extend_from_slice(&[b, g, r, a]);
-                    }
-                }
-                if bgra != state.bitmap {
-                    let hot_x = meta.hot_x.clamp(0, w as i32 - 1) as u32;
-                    let hot_y = meta.hot_y.clamp(0, h as i32 - 1) as u32;
-                    // From the pixels: a shape seen again keeps its serial (viewers
-                    // that keep shapes are not sent it again).
-                    state.serial = cursor::serial_of(w, h, hot_x, hot_y, &bgra);
-                    state.bitmap.clone_from(&bgra);
-                    shape = Some(cursor::Shape {
-                        serial: state.serial,
-                        width: w,
-                        height: h,
-                        hot_x,
-                        hot_y,
-                        bgra: Arc::new(bgra),
-                    });
-                }
+    let at = std::ptr::from_ref(meta) as usize;
+    // SAFETY: the metadata starts at `at` and has that room in the buffer, ours until
+    // it goes back to the compositor.
+    let bytes =
+        state.cursor_rooms.get(&at).map(|&room| unsafe { std::slice::from_raw_parts(at as *const u8, room) });
+    match bytes.map_or(Bitmap::Same, |bytes| cursor_bitmap(bytes, meta.bitmap_offset)) {
+        Bitmap::Same => {}
+        Bitmap::Empty => state.hidden = true,
+        Bitmap::Picture { width: w, height: h, bgra } => {
+            state.hidden = false;
+            if bgra != state.bitmap {
+                let hot_x = meta.hot_x.clamp(0, w as i32 - 1) as u32;
+                let hot_y = meta.hot_y.clamp(0, h as i32 - 1) as u32;
+                // From the pixels: a shape seen again keeps its serial (viewers
+                // that keep shapes are not sent it again).
+                state.serial = cursor::serial_of(w, h, hot_x, hot_y, &bgra);
+                state.bitmap.clone_from(&bgra);
+                let bgra = Arc::new(bgra);
+                shape = Some(cursor::Shape { serial: state.serial, width: w, height: h, hot_x, hot_y, bgra });
             }
         }
     }
     let (dx, dy) = offset.unwrap_or((0, 0));
     cursor::publish(
         shape,
-        cursor::Position { x: meta.x + dx, y: meta.y + dy, visible: state.serial != 0, serial: state.serial },
+        cursor::Position {
+            x: meta.x + dx,
+            y: meta.y + dy,
+            visible: state.serial != 0 && !state.hidden,
+            serial: state.serial,
+        },
     );
+}
+
+/// Address and room of a buffer's pointer metadata.
+fn cursor_room(buffer: *mut pw::sys::pw_buffer) -> Option<(usize, usize)> {
+    // SAFETY: PipeWire gives a buffer it has just added, or is about to remove, with
+    // its metadata in place.
+    unsafe {
+        let buffer = buffer.as_ref()?.buffer;
+        if buffer.is_null() {
+            return None;
+        }
+        let meta = spa::sys::spa_buffer_find_meta(buffer, spa::sys::SPA_META_Cursor).as_ref()?;
+        (!meta.data.is_null()).then_some((meta.data as usize, meta.size as usize))
+    }
+}
+
+/// What the pointer's metadata says of its picture.
+#[derive(Debug, PartialEq)]
+enum Bitmap {
+    /// Nothing new.
+    Same,
+    /// No picture: the pointer is hidden (Mutter: 0x0 with a valid id; a program that
+    /// draws its own, a video player).
+    Empty,
+    /// BGRA, rows close together.
+    Picture { width: u32, height: u32, bgra: Vec<u8> },
+}
+
+/// Largest side of a pointer's picture; a larger one is cut.
+const CURSOR_SIDE: u32 = 256;
+
+/// The picture in the pointer's metadata `bytes` (`struct spa_meta_cursor` and all the
+/// room after it), its header at `offset`. What does not fit in there is not read, and
+/// counts as nothing new.
+fn cursor_bitmap(bytes: &[u8], offset: u32) -> Bitmap {
+    const HEADER: usize = std::mem::size_of::<BitmapMeta>();
+    if (offset as usize) < std::mem::size_of::<CursorMeta>() {
+        return Bitmap::Same;
+    }
+    let Some(bytes) = bytes.get(offset as usize..).filter(|b| b.len() >= HEADER) else {
+        return Bitmap::Same;
+    };
+    // SAFETY: HEADER bytes are there, any of them is a valid BitmapMeta.
+    let head = unsafe { bytes.as_ptr().cast::<BitmapMeta>().read_unaligned() };
+    // Format 0: "as if there is no new bitmap information"; offset 0: "no image data
+    // (invisible)" (spa/buffer/meta.h).
+    if head.format == 0 {
+        return Bitmap::Same;
+    }
+    if head.width == 0 || head.height == 0 || head.offset == 0 {
+        return Bitmap::Empty;
+    }
+    let (width, height) = (head.width.min(CURSOR_SIDE), head.height.min(CURSOR_SIDE));
+    let (stride, row) = (head.stride.max(0) as usize, width as usize * 4);
+    if stride < row || (head.offset as usize) < HEADER {
+        return Bitmap::Same;
+    }
+    let size = (stride as u64 * u64::from(height - 1)) + row as u64;
+    let Some(pixels) = bytes.get(head.offset as usize..).filter(|pixels| pixels.len() as u64 >= size) else {
+        return Bitmap::Same;
+    };
+    let mut bgra = Vec::with_capacity(row * height as usize);
+    for y in 0..height as usize {
+        for px in pixels[y * stride..][..row].as_chunks::<4>().0 {
+            bgra.extend_from_slice(&if head.format == VideoFormat::RGBA.as_raw() {
+                [px[2], px[1], px[0], px[3]]
+            } else if head.format == VideoFormat::BGRA.as_raw() {
+                *px
+            } else if head.format == VideoFormat::ARGB.as_raw() {
+                [px[3], px[2], px[1], px[0]]
+            } else {
+                [px[1], px[2], px[3], px[0]] // ABGR
+            });
+        }
+    }
+    Bitmap::Picture { width, height, bgra }
 }
 
 /// Sends a picture with the pointer drawn in (it must be in the picture).
@@ -946,7 +1060,7 @@ fn dmabuf_params(fixate: Option<u64>, cursor: bool) -> Result<Vec<Vec<u8>>> {
 /// once more in a new session, before the viewer's session ends for it.
 pub fn open(index: Option<usize>) -> Result<Box<dyn Capturer>> {
     match open_once(index) {
-        Err(e) if e.downcast_ref::<NoStream>().is_some() => {
+        Err(e) if not_started(&e) => {
             warn!("screen capture not started ({e:#}): trying once more in a new session");
             // The failed streams, and with them the session, are gone already.
             nuvira_portal::forget();
@@ -958,14 +1072,20 @@ pub fn open(index: Option<usize>) -> Result<Box<dyn Capturer>> {
 
 fn open_once(index: Option<usize>) -> Result<Box<dyn Capturer>> {
     if index == Some(crate::ALL_DISPLAYS) {
-        let count = portal_session(true)?.screens().len();
+        // Held until the parts have it: let go here it closed, and the first part
+        // opened another one (asking the person again, without a saved permission).
+        let session = portal_session(true)?;
+        let count = session.screens().len();
         if count >= 2 {
             // Marked as part of all of them before the streams open: no DMA-BUF,
             // the pointer left to the combined picture.
             crate::set_nested(Some((0, 0)));
             let parts: Result<Vec<Box<dyn Capturer>>> =
                 (0..count).map(|i| PipeWireCapturer::new(i).map(|c| Box::new(c) as Box<dyn Capturer>)).collect();
-            return match parts.and_then(crate::AllCapturer::from_parts) {
+            // Laid out once all the streams have told their pixels, with those of the
+            // session they are in (another one, if this was closed meanwhile).
+            let session = nuvira_portal::current().unwrap_or(session);
+            return match parts.and_then(|parts| crate::AllCapturer::from_parts(parts, session.pixel_rects())) {
                 Ok(all) => Ok(Box::new(all)),
                 Err(e) => {
                     crate::set_nested(None);
@@ -976,4 +1096,87 @@ fn open_once(index: Option<usize>) -> Result<Box<dyn Capturer>> {
     }
     let index = index.filter(|&i| i != crate::ALL_DISPLAYS).unwrap_or(0);
     Ok(Box::new(PipeWireCapturer::new(index)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_ends_with_its_capture() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let mut first = Lock { flag: &FLAG, said: false };
+        assert!(first.set(true) && !first.set(true), "told once");
+        assert!(first.is_on());
+        drop(first);
+        assert!(!FLAG.load(Ordering::Relaxed), "not left to the next session");
+        // One that said nothing leaves the word of another.
+        let mut locked = Lock { flag: &FLAG, said: false };
+        locked.set(true);
+        drop(Lock { flag: &FLAG, said: false });
+        assert!(locked.is_on());
+        assert!(locked.set(false) && !locked.set(false));
+    }
+
+    #[test]
+    fn a_stream_that_did_not_start_asks_for_a_new_session() {
+        let e = anyhow!("no image format from PipeWire").context(NoStream);
+        assert!(not_started(&e));
+        assert!(not_started(&e.context("screen sharing stopped")));
+        assert!(!not_started(&anyhow!("no saved remote desktop permission")));
+    }
+
+    /// The pointer's metadata with a bitmap header and `pixels` after it.
+    fn metadata(format: u32, (width, height): (u32, u32), stride: i32, offset: u32, pixels: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; std::mem::size_of::<CursorMeta>()];
+        for v in [format, width, height, stride as u32, offset] {
+            bytes.extend_from_slice(&v.to_ne_bytes());
+        }
+        bytes.extend_from_slice(pixels);
+        bytes
+    }
+
+    const CURSOR: u32 = std::mem::size_of::<CursorMeta>() as u32;
+    const HEADER: u32 = std::mem::size_of::<BitmapMeta>() as u32;
+
+    #[test]
+    fn pointer_pictures() {
+        let rgba = VideoFormat::RGBA.as_raw();
+        // 1x2, rows of 8 bytes.
+        let pixels = [1, 2, 3, 4, 9, 9, 9, 9, 5, 6, 7, 8];
+        let picture = Bitmap::Picture { width: 1, height: 2, bgra: vec![3, 2, 1, 4, 7, 6, 5, 8] };
+        assert_eq!(cursor_bitmap(&metadata(rgba, (1, 2), 8, HEADER, &pixels), CURSOR), picture);
+        // Nothing new: no header, or a format of 0.
+        assert_eq!(cursor_bitmap(&metadata(rgba, (1, 2), 8, HEADER, &pixels), 0), Bitmap::Same);
+        assert_eq!(cursor_bitmap(&metadata(0, (1, 2), 8, HEADER, &pixels), CURSOR), Bitmap::Same);
+        // Hidden: as Mutter says it, and as the header describes it.
+        assert_eq!(cursor_bitmap(&metadata(rgba, (0, 0), 0, HEADER, &[]), CURSOR), Bitmap::Empty);
+        assert_eq!(cursor_bitmap(&metadata(rgba, (1, 2), 8, 0, &pixels), CURSOR), Bitmap::Empty);
+    }
+
+    #[test]
+    fn pointer_pictures_past_their_room_not_read() {
+        let bgra = VideoFormat::BGRA.as_raw();
+        let pixels = [0u8; 16];
+        let good = metadata(bgra, (2, 2), 8, HEADER, &pixels);
+        assert!(matches!(cursor_bitmap(&good, CURSOR), Bitmap::Picture { .. }));
+        assert_eq!(cursor_bitmap(&good[..good.len() - 1], CURSOR), Bitmap::Same, "a byte short");
+        for (size, stride, offset) in [
+            ((2, 2), 9, HEADER),
+            ((2, 2), i32::MAX, HEADER),
+            ((2, 2), -8, HEADER),
+            ((2, 2), 4, HEADER),
+            ((3, 2), 12, HEADER),
+            ((u32::MAX, u32::MAX), i32::MAX, HEADER),
+            ((2, 2), 8, HEADER + 1),
+            ((2, 2), 8, u32::MAX),
+            ((2, 2), 8, 4),
+        ] {
+            let bytes = metadata(bgra, size, stride, offset, &pixels);
+            assert_eq!(cursor_bitmap(&bytes, CURSOR), Bitmap::Same, "{size:?} {stride} {offset}");
+        }
+        for offset in [CURSOR + 20, u32::MAX, 4] {
+            assert_eq!(cursor_bitmap(&good, offset), Bitmap::Same, "header at {offset}");
+        }
+    }
 }

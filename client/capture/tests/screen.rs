@@ -1,8 +1,9 @@
 //! Phase 2 characterisation: real screen capture against a known pattern.
 //!
-//! Needs a real desktop: run with `NUVIRA_TEST_SCREEN=1` in the person's
-//! session (PC-LABORATORIO through a scheduled task, MSI-UBUNTU, the Linux VMs).
-//! Without it every test prints `NOT RUN (needs ...)` and returns: that is not a
+//! Needs a real desktop: ignored unless asked for; run `cargo test -p nuvira-capture
+//! --test screen -- --ignored` with `NUVIRA_TEST_SCREEN=1` in the person's session
+//! (PC-LABORATORIO through a scheduled task, MSI-UBUNTU, the Linux VMs).
+//! Without the variable every test prints `NOT RUN (needs ...)` and returns: that is not a
 //! pass. Never on the NUC (it takes the user's screen).
 //!
 //! What is pinned (current behaviour, v0.28.0):
@@ -95,6 +96,7 @@ fn pattern_and_change(capturer: &mut dyn nuvira_capture::Capturer, set_shift: &d
 
 #[cfg(any(windows, target_os = "linux"))]
 #[test]
+#[ignore = "needs a real desktop session: NUVIRA_TEST_SCREEN=1"]
 fn default_capture_sees_the_pattern_and_its_change() {
     if !screen_gate() {
         return;
@@ -119,6 +121,7 @@ fn default_capture_sees_the_pattern_and_its_change() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "needs a real desktop session: NUVIRA_TEST_SCREEN=1"]
 fn gdi_capture_sees_the_same_pattern() {
     if !screen_gate() {
         return;
@@ -186,6 +189,7 @@ fn read_texture(
 
 #[cfg(windows)]
 #[test]
+#[ignore = "needs a real desktop session: NUVIRA_TEST_SCREEN=1"]
 fn gpu_output_texture_holds_the_pattern() {
     if !screen_gate() {
         return;
@@ -232,6 +236,7 @@ fn gpu_output_texture_holds_the_pattern() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "needs a real desktop session: NUVIRA_TEST_SCREEN=1"]
 fn all_screens_with_one_screen_is_refused_on_windows() {
     if !screen_gate() {
         return;
@@ -262,6 +267,7 @@ fn all_screens_with_one_screen_is_refused_on_windows() {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "needs a real desktop session: NUVIRA_TEST_SCREEN=1"]
 fn all_screens_with_one_screen_is_that_screen_on_linux() {
     if !screen_gate() {
         return;
@@ -294,6 +300,7 @@ fn all_screens_with_one_screen_is_that_screen_on_linux() {
 /// pattern. X11 has no DMA-BUF path.
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "needs a real desktop session: NUVIRA_TEST_SCREEN=1"]
 fn wayland_dmabuf_frames_hold_the_pattern() {
     if !screen_gate() {
         return;
@@ -361,6 +368,7 @@ fn wayland_dmabuf_frames_hold_the_pattern() {
 /// asserted; GDI with the display off and DXGI after waking are asserted.
 #[cfg(windows)]
 #[test]
+#[ignore = "needs a real desktop session: NUVIRA_TEST_SCREEN=1"]
 fn characterises_dxgi_gives_no_frame_while_the_display_is_off() {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -409,6 +417,7 @@ fn characterises_dxgi_gives_no_frame_while_the_display_is_off() {
 /// (listing would need the permission dialog).
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "needs a real desktop session: NUVIRA_TEST_SCREEN=1"]
 fn wayland_lists_no_screen_without_a_session() {
     if !screen_gate() {
         return;
@@ -434,6 +443,7 @@ fn wayland_lists_no_screen_without_a_session() {
 /// permission for the test binary's terminal. A manual entry until a Mac.
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "needs a real desktop session: NUVIRA_TEST_SCREEN=1"]
 fn macos_capture_gives_frames_of_the_screen_size() {
     if !screen_gate() {
         return;

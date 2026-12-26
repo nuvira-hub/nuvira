@@ -780,6 +780,7 @@
   "agent.resolution_all_screens": "die Auflösung wird nicht geändert, solange alle Bildschirme angezeigt werden",
   "agent.resolution_unavailable": "die Auflösung dieses Bildschirms kann nicht geändert werden",
   "agent.resolution_several_screens": "am entfernten Computer sind mehrere Bildschirme an: die Auflösung wird nur bei einem geändert",
+  "agent.resolution_mirrored": "dieser Bildschirm wird auf einem anderen gespiegelt: seine Auflösung kann nicht geändert werden",
   "agent.resolution_busy": "eine andere Sitzung hat die Auflösung dieses Bildschirms bereits geändert",
   "agent.resolution_failed": "die Bildschirmauflösung konnte nicht geändert werden",
   "tb.adapt_resolution": "Entfernte Auflösung ans Fenster anpassen",

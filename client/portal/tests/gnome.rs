@@ -3,9 +3,10 @@
 //! GNOME's own API (`set_direct(true)`, as unattended access opens it, no
 //! dialog), plus the portal path refusing to ask when told not to.
 //!
-//! Needs the person's GNOME session: only with `NUVIRA_TEST_SCREEN=1` and
-//! `WAYLAND_DISPLAY` set, on a test machine (MSI-UBUNTU, VM Ubuntu/Fedora).
-//! Without them: `NOT RUN (needs ...)`, not a pass. Nothing is changed (the
+//! Needs the person's GNOME session: ignored unless asked for (`cargo test --
+//! --ignored`), and then only with `NUVIRA_TEST_SCREEN=1` and `WAYLAND_DISPLAY` set,
+//! on a test machine (MSI-UBUNTU, VM Ubuntu/Fedora). Without them: `NOT RUN (needs
+//! ...)`, not a pass. Nothing is changed (the
 //! resolution test that changes modes is `capture/tests/resolution.rs`).
 
 #![cfg(target_os = "linux")]
@@ -34,6 +35,7 @@ fn gnome_gate() -> bool {
 }
 
 #[test]
+#[ignore = "needs a GNOME Wayland session: NUVIRA_TEST_SCREEN=1"]
 fn display_config_lists_the_monitors() {
     if !gnome_gate() {
         return;
@@ -73,6 +75,7 @@ fn display_config_lists_the_monitors() {
 }
 
 #[test]
+#[ignore = "needs a GNOME Wayland session: NUVIRA_TEST_SCREEN=1"]
 fn sessions_direct_reuse_forget_and_refuse() {
     if !gnome_gate() {
         return;
@@ -105,7 +108,12 @@ fn sessions_direct_reuse_forget_and_refuse() {
     a.set_pixels(0, s.width * 2, s.height * 2);
     assert_eq!(
         a.pixel_rect(0),
-        Some((s.left * 2, s.top * 2, s.width * 2, s.height * 2)),
+        Some((s.left, s.top, s.width * 2, s.height * 2)),
+        "its own place, the stream's pixels"
+    );
+    assert_eq!(
+        a.pixel_rects()[0],
+        (s.left * 2, s.top * 2, s.width * 2, s.height * 2),
         "scaled by pixels/logical"
     );
     a.set_pixels(0, s.width, s.height);

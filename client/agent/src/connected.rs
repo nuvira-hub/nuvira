@@ -1132,6 +1132,10 @@ pub(crate) async fn run_session(
                     new_size = None;
                     let before = (display.width, display.height);
                     info!(from = ?before, to = ?now, "the screen's resolution changed");
+                    // The session's screens keep the sizes they had, and the pointer
+                    // would go by them: a new one, as after our own change.
+                    #[cfg(target_os = "linux")]
+                    nuvira_portal::renew();
                     display = showing.change(&mut ctrl_tx, display.index, display.index).await?;
                     continue;
                 }

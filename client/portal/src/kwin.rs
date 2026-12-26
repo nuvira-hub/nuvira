@@ -12,15 +12,17 @@
 //! Only for a system user (the greeter's): in a person's session the portal asks
 //! them, and a program authorised this way must not skip that.
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
-use wayland_client::protocol::{wl_output, wl_registry};
+use wayland_client::backend::WaylandError;
+use wayland_client::protocol::{wl_callback, wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1 as XdgOutputManager;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::{
@@ -159,7 +161,14 @@ impl Dispatch<Screencast, ()> for State {
 }
 
 impl Dispatch<Stream, ()> for State {
-    fn event(state: &mut Self, _: &Stream, event: stream::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(
+        state: &mut Self,
+        _: &Stream,
+        event: stream::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
         match event {
             stream::Event::Created { node } => state.node = Some(node),
             stream::Event::Failed { error } => state.failed = Some(error),
@@ -188,6 +197,64 @@ fn system_user() -> bool {
     uid != 0 && uid < 1000
 }
 
+/// How long KWin may take to answer a round trip.
+const ROUNDTRIP: Duration = Duration::from_secs(5);
+
+impl Dispatch<wl_callback::WlCallback, Arc<AtomicBool>> for State {
+    fn event(
+        _: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        done: &Arc<AtomicBool>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            done.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// As `EventQueue::roundtrip`, which waits forever for a compositor that hangs.
+fn roundtrip(
+    conn: &Connection,
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    limit: Duration,
+) -> Result<()> {
+    let deadline = Instant::now() + limit;
+    let done = Arc::new(AtomicBool::new(false));
+    let _callback = conn.display().sync(&queue.handle(), done.clone());
+    loop {
+        queue.dispatch_pending(state)?;
+        if done.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        queue.flush()?;
+        // None: events came meanwhile, to dispatch first.
+        let Some(read) = queue.prepare_read() else { continue };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            bail!("no answer from KWin");
+        }
+        let mut fd = libc::pollfd { fd: read.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one pollfd, its descriptor open while `read` lives.
+        let ready = unsafe { libc::poll(&mut fd, 1, left.as_millis().clamp(1, i32::MAX as u128) as i32) };
+        if ready < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                return Err(e).context("Wayland socket");
+            }
+        }
+        if ready > 0
+            && let Err(e) = read.read()
+            && !matches!(&e, WaylandError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
+        {
+            return Err(e).context("Wayland connection");
+        }
+    }
+}
+
 struct Opened {
     conn: Connection,
     queue: EventQueue<State>,
@@ -204,7 +271,7 @@ fn open() -> Result<Opened> {
     // KWin reads the KDE service cache with its authorisation a few seconds after
     // the system service rebuilt it (at the start of the greeter's agent), and
     // decides for each connection when it is made: a new one until then.
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(15);
     let (conn, mut queue, mut state, screencast) = loop {
         let conn = Connection::connect_to_env().context("Wayland connection")?;
         let mut queue = conn.new_event_queue();
@@ -212,16 +279,18 @@ fn open() -> Result<Opened> {
         let _registry = conn.display().get_registry(&qh, ());
         let mut state = State { scale: 1, ..Default::default() };
         // Globals, then the output's properties.
-        queue.roundtrip(&mut state)?;
-        queue.roundtrip(&mut state)?;
+        roundtrip(&conn, &mut queue, &mut state, ROUNDTRIP)?;
+        roundtrip(&conn, &mut queue, &mut state, ROUNDTRIP)?;
         if let (Some(screencast), Some(_)) = (state.screencast.clone(), &state.fake) {
             break (conn, queue, state, screencast);
         }
         if !state.kwin {
             bail!("the compositor is not KWin");
         }
-        if std::time::Instant::now() > deadline {
-            bail!("KWin's screen cast and fake input protocols not offered (not KWin, or the program is not authorised)");
+        if Instant::now() > deadline {
+            bail!(
+                "KWin's screen cast and fake input protocols not offered (not KWin, or the program is not authorised)"
+            );
         }
         std::thread::sleep(Duration::from_secs(1));
     };
@@ -231,18 +300,22 @@ fn open() -> Result<Opened> {
     // positions use them (683x512 for 1024x768 at scale 1.5).
     let xdg_output = state.xdg_manager.as_ref().map(|manager| manager.get_xdg_output(&output, &qh, ()));
     if xdg_output.is_some() {
-        queue.roundtrip(&mut state)?;
+        roundtrip(&conn, &mut queue, &mut state, ROUNDTRIP)?;
     }
     let metadata = crate::cursor::wanted();
     crate::cursor::set_active(metadata);
-    let stream =
-        screencast.stream_output(&output, if metadata { POINTER_METADATA } else { POINTER_EMBEDDED }, &qh, ());
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let stream = screencast.stream_output(
+        &output,
+        if metadata { POINTER_METADATA } else { POINTER_EMBEDDED },
+        &qh,
+        (),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
     while state.node.is_none() && state.failed.is_none() && !state.closed {
-        if std::time::Instant::now() > deadline {
+        if Instant::now() > deadline {
             bail!("no screen stream from KWin");
         }
-        queue.roundtrip(&mut state)?;
+        roundtrip(&conn, &mut queue, &mut state, ROUNDTRIP)?;
         std::thread::sleep(Duration::from_millis(20));
     }
     if let Some(error) = &state.failed {
@@ -345,7 +418,7 @@ pub(crate) fn run(
                     let Ok(mut guard) = guard else { break };
                     if let Some(read) = queue.prepare_read()
                         && let Err(e) = read.read()
-                        && !matches!(&e, wayland_client::backend::WaylandError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
+                        && !matches!(&e, WaylandError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
                     {
                         warn!("KWin connection: {e}");
                         break;
@@ -370,4 +443,23 @@ pub(crate) fn run(
         let _ = conn.flush();
         info!("KWin remote control of the sign-in screen closed");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_compositor_that_hangs_is_given_up() {
+        // The other end of the socket: open, and nobody answers.
+        let (ours, _compositor) = std::os::unix::net::UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(ours).unwrap();
+        let mut queue = conn.new_event_queue();
+        let started = Instant::now();
+        let e = roundtrip(&conn, &mut queue, &mut State::default(), Duration::from_millis(100)).unwrap_err();
+        assert!(e.to_string().contains("no answer from KWin"), "{e:#}");
+        assert!(
+            started.elapsed() >= Duration::from_millis(100) && started.elapsed() < Duration::from_secs(3)
+        );
+    }
 }

@@ -17,14 +17,15 @@
 
 pub use nuvira_pointer as cursor;
 pub mod display_config;
-mod kde_permission;
 mod kwin;
 mod mutter;
+mod permission;
 pub mod plasma;
 
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -32,8 +33,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use ashpd::desktop::remote_desktop::{
     Axis, DeviceType, KeyState, NotifyKeyboardKeycodeOptions, NotifyKeyboardKeysymOptions,
-    NotifyPointerAxisDiscreteOptions, NotifyPointerAxisOptions, NotifyPointerButtonOptions, NotifyPointerMotionAbsoluteOptions, RemoteDesktop,
-    SelectDevicesOptions, StartOptions,
+    NotifyPointerAxisDiscreteOptions, NotifyPointerAxisOptions, NotifyPointerButtonOptions,
+    NotifyPointerMotionAbsoluteOptions, RemoteDesktop, SelectDevicesOptions, StartOptions,
 };
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{CreateSessionOptions, PersistMode};
@@ -81,10 +82,25 @@ pub struct Session {
     /// False once the system closed the session (the person stopped sharing, or
     /// the screen stream ended).
     open: Arc<AtomicBool>,
+    /// Another session would show the system's dialog again: the person allowed this
+    /// one only.
+    asks_again: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 static CURRENT: Mutex<Weak<Session>> = Mutex::new(Weak::new());
+
+/// Held while a session opens, one at a time. Not [`CURRENT`]: the dialog may be on
+/// screen for a minute, and the input and the list of the screens look there.
+static OPENING: Mutex<()> = Mutex::new(());
+
+/// Counts the calls of [`forget`]: a session that was opening then is not kept.
+static FORGOTTEN: AtomicU64 = AtomicU64::new(0);
+
+/// The most a session may take to open. Each way bounds its own steps, the longest a
+/// saved permission tried twice and then the dialog (about two minutes): this is for
+/// one that does not come back all the same.
+const OPEN_LIMIT: Duration = Duration::from_secs(180);
 
 /// Sessions through GNOME's own remote desktop API when it is there (unattended
 /// access: the agent of the user service and of GDM's sign-in screen), with the
@@ -101,20 +117,40 @@ pub fn set_direct(direct: bool) {
 /// screen was locked: GNOME refuses it while locked, and a dialog at every lock
 /// would be a nuisance).
 pub fn session(token_file: PathBuf, ask: bool) -> Result<Arc<Session>> {
-    let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(session) = current.upgrade().filter(|s| s.is_open()) {
+    let _opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(session) = current() {
         debug!("portal session reused");
         return Ok(session);
     }
+    let forgotten = FORGOTTEN.load(Ordering::SeqCst);
     let session = Arc::new(Session::start(token_file, ask)?);
-    *current = Arc::downgrade(&session);
+    let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    if FORGOTTEN.load(Ordering::SeqCst) == forgotten {
+        *current = Arc::downgrade(&session);
+    }
     Ok(session)
 }
 
 /// The screens changed (a resolution): the next capture opens a new session,
 /// whose screens have the new sizes; this one closes once its users let it go.
 pub fn forget() {
-    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Weak::new();
+    let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    FORGOTTEN.fetch_add(1, Ordering::SeqCst);
+    *current = Weak::new();
+}
+
+/// The screens changed at the computer: [`forget`]s the session, unless the next one
+/// would ask the person again, in the middle of the remote control (this one goes on
+/// then, with the sizes it had). True if the next one is new.
+pub fn renew() -> bool {
+    if let Some(session) = current()
+        && session.asks_again.load(Ordering::Relaxed)
+    {
+        warn!("the screens changed, but this permission is for one session only: the pointer may be off");
+        return false;
+    }
+    forget();
+    true
 }
 
 /// The open session, if there is one.
@@ -125,20 +161,27 @@ pub fn current() -> Option<Arc<Session>> {
 impl Session {
     fn start(token_file: PathBuf, ask: bool) -> Result<Self> {
         if DIRECT.load(Ordering::Relaxed) {
-            match Self::spawn("mutter", mutter::run) {
+            match Self::spawn("mutter", OPEN_LIMIT, mutter::run) {
                 Ok(session) => return Ok(session),
                 Err(e) => info!("GNOME's remote desktop API not used ({e:#})"),
             }
-            match Self::spawn("kwin", kwin::run) {
+            match Self::spawn("kwin", OPEN_LIMIT, kwin::run) {
                 Ok(session) => return Ok(session),
                 Err(e) => info!("KWin's remote control protocols not used ({e:#}): through the portal"),
             }
         }
-        Self::spawn("portal", move |ready, rx, open| run(token_file, ask, ready, rx, open))
+        let saved = Arc::new(AtomicBool::new(false));
+        let thread_saved = saved.clone();
+        let session = Self::spawn("portal", OPEN_LIMIT, move |ready, rx, open| {
+            run(token_file, ask, ready, rx, open, &thread_saved)
+        })?;
+        session.asks_again.store(!saved.load(Ordering::Relaxed), Ordering::Relaxed);
+        Ok(session)
     }
 
     fn spawn(
         name: &str,
+        limit: Duration,
         body: impl FnOnce(std::sync::mpsc::Sender<Result<Vec<Screen>>>, mpsc::Receiver<Cmd>, &AtomicBool)
         + Send
         + 'static,
@@ -147,9 +190,18 @@ impl Session {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let open = Arc::new(AtomicBool::new(true));
         let thread_open = open.clone();
-        let thread = std::thread::Builder::new().name(name.into()).spawn(move || body(ready_tx, rx, &thread_open))?;
-        // Not bounded here: each body bounds its own start.
-        let screens = match ready_rx.recv().map_err(|_| anyhow!("{name} thread ended")).and_then(|r| r) {
+        let thread =
+            std::thread::Builder::new().name(name.into()).spawn(move || body(ready_tx, rx, &thread_open))?;
+        let answer = match ready_rx.recv_timeout(limit) {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Disconnected) => Err(anyhow!("{name} thread ended")),
+            // Not joined: it is stuck. If it ever starts, it finds its commands closed
+            // and closes the session.
+            Err(RecvTimeoutError::Timeout) => {
+                bail!("no remote desktop session from {name} within {} s", limit.as_secs())
+            }
+        };
+        let screens = match answer {
             Ok(screens) if !screens.is_empty() => screens,
             Ok(_) => {
                 let _ = thread.join();
@@ -160,8 +212,10 @@ impl Session {
                 return Err(e);
             }
         };
-        let pixels = Mutex::new(vec![None; screens.len()]);
-        Ok(Self { cmds, screens, pixels, open, thread: Mutex::new(Some(thread)) })
+        let last = LAST_PIXELS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let pixels = Mutex::new(known_pixels(&screens, &last));
+        let thread = Mutex::new(Some(thread));
+        Ok(Self { cmds, screens, pixels, open, asks_again: AtomicBool::new(false), thread })
     }
 
     /// The first shared screen (the leftmost).
@@ -175,22 +229,28 @@ impl Session {
 
     /// The capture learnt the pixel size of a screen's stream.
     pub fn set_pixels(&self, index: usize, width: u32, height: u32) {
-        if let Some(slot) = self.pixels.lock().unwrap_or_else(|e| e.into_inner()).get_mut(index) {
+        let mut pixels = self.pixels.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = pixels.get_mut(index) {
             *slot = Some((width, height));
         }
+        let known =
+            self.screens.iter().zip(pixels.iter()).filter_map(|(s, size)| size.map(|size| (*s, size)));
+        *LAST_PIXELS.lock().unwrap_or_else(|e| e.into_inner()) = known.collect();
     }
 
-    /// Where a screen is in pixels: its logical position times its scale (pixels
-    /// over logical size), and its pixel size (the logical one until the stream
-    /// told it). The pictures of all the screens are laid out so, and the clicks
-    /// on them are found so.
-    pub fn pixel_rect(&self, index: usize) -> Option<(i32, i32, u32, u32)> {
+    /// A screen streamed alone: its logical position, which no other screen has and
+    /// no stream changes, and its pixel size (the logical one until the stream told
+    /// it). For all of them see [`Session::pixel_rects`].
+    pub fn pixel_rect(&self, index: usize) -> Option<PixelRect> {
         let screen = self.screens.get(index)?;
         let pixels = self.pixels.lock().unwrap_or_else(|e| e.into_inner()).get(index).copied().flatten();
         let (w, h) = pixels.unwrap_or((screen.width, screen.height));
-        let scale = if screen.width > 0 { f64::from(w) / f64::from(screen.width) } else { 1.0 };
-        let at = |v: i32| (f64::from(v) * scale).round() as i32;
-        Some((at(screen.left), at(screen.top), w, h))
+        Some((screen.left, screen.top, w, h))
+    }
+
+    /// Where every screen is in the picture of all of them, as [`pixel_rects`] says.
+    pub fn pixel_rects(&self) -> Vec<PixelRect> {
+        pixel_rects(&self.screens, &self.pixels.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn is_open(&self) -> bool {
@@ -206,10 +266,8 @@ impl Session {
         }
         match rx.recv_timeout(PIPEWIRE_TIMEOUT) {
             Ok(fd) => fd,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                Err(anyhow!("no PipeWire connection from the portal"))
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(closed()),
+            Err(RecvTimeoutError::Timeout) => Err(anyhow!("no PipeWire connection from the portal")),
+            Err(RecvTimeoutError::Disconnected) => Err(closed()),
         }
     }
 
@@ -259,6 +317,44 @@ impl Session {
     }
 }
 
+/// Left, top, width and height, in pixels.
+pub type PixelRect = (i32, i32, u32, u32);
+
+/// The screens side by side in one picture, each in its own pixels (`pixels`, the
+/// logical size until its stream told it): the clicks on that picture are found on
+/// the same places. The logical positions are multiplied by one factor for all, the
+/// largest scale among them (pixels over logical size): each screen's own scale put
+/// a screen at 100% to the right of one at 200% over it. Screens with a smaller
+/// scale have some black around.
+pub fn pixel_rects(screens: &[Screen], pixels: &[Option<(u32, u32)>]) -> Vec<PixelRect> {
+    let size = |i: usize| pixels.get(i).copied().flatten().unwrap_or((screens[i].width, screens[i].height));
+    // Across and down apart: a logical size is rounded, and the two may differ a
+    // little (1366x768 at 125% is 1093x614).
+    let largest = |side: fn((u32, u32)) -> u32| {
+        let scales = (0..screens.len()).filter_map(|i| {
+            let logical = side((screens[i].width, screens[i].height));
+            (logical > 0).then(|| f64::from(side(size(i))) / f64::from(logical))
+        });
+        scales.reduce(f64::max).unwrap_or(1.0)
+    };
+    let (across, down) = (largest(|s| s.0), largest(|s| s.1));
+    let at = |v: i32, factor: f64| (f64::from(v) * factor).round() as i32;
+    (0..screens.len())
+        .map(|i| (at(screens[i].left, across), at(screens[i].top, down), size(i).0, size(i).1))
+        .collect()
+}
+
+/// The pixel sizes the streams of the last session told, for the same screens in the
+/// next one (after a lock, a stream that did not start): until each stream starts,
+/// the places of the others in the picture of all would be wrong.
+static LAST_PIXELS: Mutex<Vec<(Screen, (u32, u32))>> = Mutex::new(Vec::new());
+
+/// The pixel sizes known for `screens` from the last session (see [`LAST_PIXELS`]).
+fn known_pixels(screens: &[Screen], last: &[(Screen, (u32, u32))]) -> Vec<Option<(u32, u32)>> {
+    let place = |s: &Screen| (s.left, s.top, s.width, s.height);
+    screens.iter().map(|s| last.iter().find(|(l, _)| place(l) == place(s)).map(|(_, size)| *size)).collect()
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         debug!("portal session released");
@@ -277,6 +373,7 @@ fn run(
     ready: std::sync::mpsc::Sender<Result<Vec<Screen>>>,
     mut cmds: mpsc::Receiver<Cmd>,
     open_flag: &AtomicBool,
+    saved: &AtomicBool,
 ) {
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
@@ -291,13 +388,14 @@ fn run(
         info!(wheel_scale, "KDE portal before Plasma 6.9: a wheel notch sent as {wheel_scale} steps");
     }
     rt.block_on(async {
-        let (remote, screencast, session, screens) = match open(&token_file, ask).await {
-            Ok(v) => v,
-            Err(e) => {
-                let _ = ready.send(Err(for_viewer(e)));
-                return;
-            }
-        };
+        let Opened { remote, screencast, session, screens, permission_saved } =
+            match open(&token_file, ask).await {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = ready.send(Err(for_viewer(e)));
+                    return;
+                }
+            };
         let mut closed = match bounded(REQUEST_TIMEOUT, session.receive_closed()).await {
             Ok(closed) => closed.boxed(),
             Err(e) => {
@@ -306,6 +404,7 @@ fn run(
             }
         };
         let nodes: Vec<u32> = screens.iter().map(|s| s.node_id).collect();
+        saved.store(permission_saved, Ordering::Relaxed);
         let _ = ready.send(Ok(screens));
         let mut failed = false;
         loop {
@@ -394,17 +493,29 @@ fn for_viewer(e: anyhow::Error) -> anyhow::Error {
     if e.chain().any(|c| c.to_string().starts_with('@')) {
         return e;
     }
-    let cancelled = e.chain().any(|c| {
+    let refused = refused(&e);
+    e.context(if refused { "@agent.screen_denied" } else { "@agent.screen_unavailable" })
+}
+
+/// The person said no in the dialog.
+fn refused(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
         matches!(c.downcast_ref(), Some(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)))
-    });
-    e.context(if cancelled { "@agent.screen_denied" } else { "@agent.screen_unavailable" })
+    })
 }
 
 fn state(down: bool) -> KeyState {
     if down { KeyState::Pressed } else { KeyState::Released }
 }
 
-type Opened = (RemoteDesktop, Screencast, ashpd::desktop::Session<RemoteDesktop>, Vec<Screen>);
+struct Opened {
+    remote: RemoteDesktop,
+    screencast: Screencast,
+    session: ashpd::desktop::Session<RemoteDesktop>,
+    screens: Vec<Screen>,
+    /// The portal gave a token for the next sessions, and it is kept.
+    permission_saved: bool,
+}
 
 /// How long a session with the saved permission may take to start.
 const RESTORE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -461,45 +572,26 @@ async fn open(token_file: &std::path::Path, ask: bool) -> Result<Opened> {
         // someone at the computer answered it or the agent restarted.
         return ask_again(token_file, "@agent.screen_permission_needed").await;
     };
-    if kde_permission::is_kde() {
-        return open_kde(token_file, token, ask).await;
-    }
-    // With a saved permission there is no dialog: the answer comes at once, or
-    // never (seen right after the screen locked): then it is given up, and the
-    // capture asks again later.
-    match tokio::time::timeout(RESTORE_TIMEOUT, open_with(token_file, Some(token), None)).await {
-        Err(_) => Err(anyhow!("no answer from the remote desktop portal")),
-        Ok(Err(e)) if !ask => Err(e),
-        // Not deleted: GNOME refuses it also while the screen is locked. A new
-        // permission replaces it.
-        Ok(Err(e)) => {
-            info!("saved remote desktop permission not accepted ({e:#}): asking again");
-            ask_again(token_file, "@agent.screen_unavailable").await
-        }
-        Ok(opened) => opened,
-    }
+    open_saved(token_file, token, ask).await
 }
 
-/// [`open`] on KDE Plasma, where a start with the token that does not finish
-/// loses the saved permission (see [`kde_permission`]): it is written back and
-/// the start tried again. A permission that is gone (revoked, or lost before) is
-/// not tried at all, so that no dialog nobody answers holds the session up: the
-/// token is dropped and the person asked again, or the technician told why.
-/// Every wait is bounded, and a start given up is closed (with its dialog).
-async fn open_kde(token_file: &std::path::Path, token: &str, ask: bool) -> Result<Opened> {
-    use kde_permission::Before;
-    let bus = ashpd::zbus::Connection::session().await.context("D-Bus session bus")?;
-    let found = match tokio::time::timeout(Duration::from_secs(5), kde_permission::lookup(&bus, token)).await
-    {
-        Ok(found) => found,
-        Err(_) => Err(anyhow!("no answer from the permission store")),
-    };
+/// [`open`] with the saved permission `token`. A start with it that does not finish
+/// loses the permission (see [`permission`]): it is written back, and on KDE Plasma
+/// the start tried again. A permission that is gone (revoked, or lost before) is not
+/// tried at all, so that no dialog nobody answers holds the session up: the token is
+/// dropped and the person asked again, or the technician told why. Every wait is
+/// bounded, and a start given up is closed (with its dialog).
+async fn open_saved(token_file: &std::path::Path, token: &str, ask: bool) -> Result<Opened> {
+    use permission::Before;
+    let bus =
+        bounded(REQUEST_TIMEOUT, ashpd::zbus::Connection::session()).await.context("D-Bus session bus")?;
+    let found = bounded(REQUEST_TIMEOUT, permission::lookup(&bus, token)).await;
     let entry = match found {
-        Ok(found) => match kde_permission::before(found, kde_permission::pending(token_file, token)) {
+        Ok(found) => match permission::before(found, permission::pending(token_file, token)) {
             Before::Restore(entry) => Some(entry),
             Before::Repair(entry) => {
                 info!("putting back the saved remote desktop permission that an interrupted start left out");
-                if let Err(e) = kde_permission::put_back(&bus, token, &entry).await {
+                if let Err(e) = bounded(REQUEST_TIMEOUT, permission::put_back(&bus, token, &entry)).await {
                     warn!("cannot put the remote desktop permission back: {e:#}");
                 }
                 Some(entry)
@@ -507,35 +599,39 @@ async fn open_kde(token_file: &std::path::Path, token: &str, ask: bool) -> Resul
             Before::Lost => {
                 info!(
                     ask,
-                    "the saved remote desktop permission is no longer in KDE's permission store \
+                    "the saved remote desktop permission is no longer in the permission store \
                      (revoked, or lost): forgotten"
                 );
                 let _ = std::fs::remove_file(token_file);
-                kde_permission::forget_pending(token_file);
+                permission::forget_pending(token_file);
                 if !ask {
                     bail!("@agent.screen_permission_lost");
                 }
                 return ask_again(token_file, "@agent.screen_permission_lost").await;
             }
         },
-        // As before this check: the token is tried.
+        // No store (or it does not answer): the token is tried as it is.
         Err(e) => {
             warn!(
-                "KDE's permission store not read ({e:#}): the saved remote desktop permission tried as it is"
+                "the permission store not read ({e:#}): the saved remote desktop permission tried as it is"
             );
             None
         }
     };
+    // Once more only on KDE, where a start was seen cut short with the next one good.
+    // Elsewhere what fails is a locked screen, or a dialog for screens that changed:
+    // the capture tries again later, or the person is asked.
+    let attempts = if permission::is_kde() { 2 } else { 1 };
     let mut last = anyhow!("no start");
-    for attempt in 1..=2 {
+    for attempt in 1..=attempts {
         if let Some(entry) = &entry
-            && let Err(e) = kde_permission::keep_pending(token_file, token, entry)
+            && let Err(e) = permission::keep_pending(token_file, token, entry)
         {
             warn!("cannot keep a copy of the remote desktop permission: {e:#}");
         }
-        let e = match open_with(token_file, Some(token), Some(RESTORE_TIMEOUT)).await {
+        let e = match open_with(token_file, Some(token), RESTORE_TIMEOUT).await {
             Ok(opened) => {
-                kde_permission::forget_pending(token_file);
+                permission::forget_pending(token_file);
                 return Ok(opened);
             }
             Err(e) => e,
@@ -544,17 +640,25 @@ async fn open_kde(token_file: &std::path::Path, token: &str, ask: bool) -> Resul
             last = e;
             break;
         };
-        let repaired = kde_permission::after_failure(&bus, token, entry).await;
-        kde_permission::forget_pending(token_file);
+        // The portal showed its dialog all the same (the screens are not those of the
+        // permission) and the person said no: not put back. On KDE the answer of a
+        // start cut short is not told apart from that one.
+        if refused(&e) && !permission::is_kde() {
+            info!("the person refused the remote desktop: the saved permission is gone");
+            permission::forget_pending(token_file);
+            return Err(e);
+        }
+        let repaired = bounded(REQUEST_TIMEOUT, permission::after_failure(&bus, token, entry)).await;
+        permission::forget_pending(token_file);
         match &repaired {
-            Ok(true) if attempt == 1 => {
+            Ok(true) if attempt < attempts => {
                 info!(
                     "start with the saved remote desktop permission cut short ({e:#}): permission put back, trying again"
                 )
             }
-            Ok(true) => info!(
-                "start with the saved remote desktop permission cut short again ({e:#}): permission put back"
-            ),
+            Ok(true) => {
+                info!("start with the saved remote desktop permission cut short ({e:#}): permission put back")
+            }
             Ok(false) => info!("saved remote desktop permission not accepted ({e:#})"),
             Err(r) => warn!(
                 "start with the saved remote desktop permission failed ({e:#}), permission not checked: {r:#}"
@@ -568,7 +672,8 @@ async fn open_kde(token_file: &std::path::Path, token: &str, ask: bool) -> Resul
     if !ask {
         return Err(last);
     }
-    // Not deleted: a new permission replaces it.
+    // Not deleted: GNOME refuses it also while the screen is locked. A new permission
+    // replaces it.
     info!("saved remote desktop permission not working ({last:#}): asking again");
     ask_again(token_file, "@agent.screen_unavailable").await
 }
@@ -576,7 +681,7 @@ async fn open_kde(token_file: &std::path::Path, token: &str, ask: bool) -> Resul
 /// The dialog on screen for a new permission, closed after [`ASK_AGAIN_TIMEOUT`]
 /// without an answer, with `reason` for the technician.
 async fn ask_again(token_file: &std::path::Path, reason: &'static str) -> Result<Opened> {
-    open_with(token_file, None, Some(ASK_AGAIN_TIMEOUT)).await.map_err(|e| {
+    open_with(token_file, None, ASK_AGAIN_TIMEOUT).await.map_err(|e| {
         if e.chain().any(|c| c.is::<NoAnswer>()) {
             info!(
                 "nobody answered the remote desktop dialog within {} s: closed",
@@ -589,15 +694,11 @@ async fn ask_again(token_file: &std::path::Path, reason: &'static str) -> Result
     })
 }
 
-/// Opens a session, with the saved permission `token` or asking for one. With a
-/// `limit` the whole start has that long ([`NoAnswer`] past it), and a start that
-/// fails is closed, so that a dialog it showed does not stay on screen.
-async fn open_with(
-    token_file: &std::path::Path,
-    token: Option<&str>,
-    limit: Option<Duration>,
-) -> Result<Opened> {
-    let deadline = limit.map(|limit| tokio::time::Instant::now() + limit);
+/// Opens a session, with the saved permission `token` or asking for one. The whole
+/// start has `limit` ([`NoAnswer`] past it), and a start that fails is closed, so
+/// that a dialog it showed does not stay on screen.
+async fn open_with(token_file: &std::path::Path, token: Option<&str>, limit: Duration) -> Result<Opened> {
+    let deadline = tokio::time::Instant::now() + limit;
     let (remote, screencast, session) = within(deadline, async {
         // A connection of its own: ashpd's shared one belongs to the runtime that
         // made it, the thread of the first session, and once that ended every
@@ -613,37 +714,33 @@ async fn open_with(
     })
     .await?;
     match within(deadline, start(&remote, &screencast, &session, token_file, token)).await {
-        Ok(screens) => Ok((remote, screencast, session, screens)),
+        Ok((screens, permission_saved)) => {
+            Ok(Opened { remote, screencast, session, screens, permission_saved })
+        }
         Err(e) => {
-            if deadline.is_some() {
-                let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
-            }
+            let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
             Err(e)
         }
     }
 }
 
-/// `fut`, given up at `deadline` (none: no limit).
+/// `fut`, given up at `deadline`.
 async fn within<T>(
-    deadline: Option<tokio::time::Instant>,
+    deadline: tokio::time::Instant,
     fut: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
-    match deadline {
-        None => fut.await,
-        Some(deadline) => {
-            tokio::time::timeout_at(deadline, fut).await.map_err(|_| anyhow::Error::new(NoAnswer))?
-        }
-    }
+    tokio::time::timeout_at(deadline, fut).await.map_err(|_| anyhow::Error::new(NoAnswer))?
 }
 
-/// The requests of a session up to its start; the shared screens.
+/// The requests of a session up to its start; the shared screens, and whether the
+/// permission is saved for the next sessions.
 async fn start(
     remote: &RemoteDesktop,
     screencast: &Screencast,
     session: &ashpd::desktop::Session<RemoteDesktop>,
     token_file: &std::path::Path,
     token: Option<&str>,
-) -> Result<Vec<Screen>> {
+) -> Result<(Vec<Screen>, bool)> {
     remote
         .select_devices(
             session,
@@ -673,11 +770,14 @@ async fn start(
         .response()?;
     info!(restored = token.is_some(), "waiting for the remote desktop permission");
     let started = remote.start(session, None, StartOptions::default()).await?.response()?;
-    if let Some(token) = started.restore_token()
-        && let Err(e) = write_private(token_file, token)
-    {
-        warn!("cannot keep the remote desktop permission: {e}");
-    }
+    let permission_saved = match started.restore_token().map(|token| write_private(token_file, token)) {
+        Some(Ok(())) => true,
+        Some(Err(e)) => {
+            warn!("cannot keep the remote desktop permission: {e}");
+            false
+        }
+        None => false,
+    };
     let mut screens: Vec<Screen> = started
         .streams()
         .iter()
@@ -698,7 +798,7 @@ async fn start(
     }
     sort_screens(&mut screens);
     info!(?screens, "remote desktop session started");
-    Ok(screens)
+    Ok((screens, permission_saved))
 }
 
 /// The portal gives the streams in its own order, not the desktop's: KDE Plasma 6.8
@@ -713,15 +813,29 @@ fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     write_private_bytes(path, text.as_bytes())
 }
 
+/// Written beside and put in place whole: a full disk or a power cut in the middle
+/// must not leave an empty token where a good one was.
 fn write_private_bytes(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut file =
-        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-    file.write_all(bytes)
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".new");
+    let new = path.with_file_name(name);
+    // One left by a stopped agent: made again, with our mode.
+    let _ = std::fs::remove_file(&new);
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&new, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    written
 }
 
 #[cfg(test)]
@@ -740,5 +854,89 @@ mod tests {
         let mut screens = [at(1, 0, 1200), at(2, -1280, 0), at(3, 0, 0)];
         sort_screens(&mut screens);
         assert_eq!(screens.map(|s| s.node_id), [2, 3, 1]);
+    }
+
+    fn screen(left: i32, top: i32, width: u32, height: u32) -> Screen {
+        Screen { node_id: 0, left, top, width, height }
+    }
+
+    fn overlap(rects: &[PixelRect]) -> bool {
+        let over = |a: &PixelRect, b: &PixelRect| {
+            a.0 < b.0 + b.2 as i32
+                && b.0 < a.0 + a.2 as i32
+                && a.1 < b.1 + b.3 as i32
+                && b.1 < a.1 + a.3 as i32
+        };
+        rects.iter().enumerate().any(|(i, a)| rects[i + 1..].iter().any(|b| over(a, b)))
+    }
+
+    #[test]
+    fn screens_of_different_scales_do_not_overlap() {
+        // 3840x2160 at 200% and 1920x1080 at 100% to its right: with its own scale the
+        // second one was at 1920, over the first.
+        let screens = [screen(0, 0, 1920, 1080), screen(1920, 0, 1920, 1080)];
+        let rects = pixel_rects(&screens, &[Some((3840, 2160)), Some((1920, 1080))]);
+        assert_eq!(rects, [(0, 0, 3840, 2160), (3840, 0, 1920, 1080)]);
+        // The other way round: black between them.
+        let rects = pixel_rects(&screens, &[Some((1920, 1080)), Some((3840, 2160))]);
+        assert_eq!(rects, [(0, 0, 1920, 1080), (3840, 0, 3840, 2160)]);
+        // Three, one below, one to the left, scales of 100, 125 and 150%.
+        let screens = [screen(-1024, 0, 1024, 576), screen(0, 0, 1280, 720), screen(100, 720, 1280, 1024)];
+        let rects = pixel_rects(&screens, &[Some((1280, 720)), Some((1920, 1080)), None]);
+        assert_eq!(rects, [(-1536, 0, 1280, 720), (0, 0, 1920, 1080), (150, 1080, 1280, 1024)]);
+        assert!(!overlap(&rects));
+    }
+
+    #[test]
+    fn screens_of_one_scale_touch() {
+        // 1366x768 at 125%: 1093x614, rounded differently across and down.
+        let screens = [screen(0, 0, 1093, 614), screen(1093, 0, 1093, 614), screen(0, 614, 1093, 614)];
+        let rects = pixel_rects(&screens, &[Some((1366, 768)); 3]);
+        assert_eq!(rects, [(0, 0, 1366, 768), (1366, 0, 1366, 768), (0, 768, 1366, 768)]);
+        // No stream yet: the logical sizes. No size at all: no division by zero.
+        assert_eq!(pixel_rects(&screens[1..2], &[None]), [(1093, 0, 1093, 614)]);
+        assert_eq!(pixel_rects(&[screen(5, 6, 0, 0)], &[]), [(5, 6, 0, 0)]);
+    }
+
+    #[test]
+    fn pixel_sizes_known_from_the_last_session() {
+        let last = [(at(1, 0, 0), (2560, 2048)), (at(2, 1280, 0), (1280, 1024))];
+        let next = [at(8, 0, 0), at(9, 1280, 100)];
+        assert_eq!(known_pixels(&next, &last), [Some((2560, 2048)), None], "the same place and size only");
+    }
+
+    #[test]
+    fn a_session_that_never_starts_is_given_up() {
+        let started = std::time::Instant::now();
+        let limit = Duration::from_millis(50);
+        let e = Session::spawn("stuck", limit, |ready, _, _| {
+            std::thread::sleep(Duration::from_secs(3));
+            drop(ready);
+        });
+        assert!(format!("{:#}", e.err().unwrap()).contains("no remote desktop session from stuck"));
+        assert!(started.elapsed() < Duration::from_secs(2), "not waited for");
+        let e = Session::spawn("ended", limit, |_, _, _| ()).err().unwrap();
+        assert!(format!("{e:#}").contains("ended thread ended"));
+    }
+
+    #[test]
+    fn private_files_written_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nuvira-portal-write-{}", std::process::id()));
+        let path = dir.join("token");
+        let new = dir.join("token.new");
+        write_private(&path, "one").unwrap();
+        // Left by an agent stopped halfway, readable by others.
+        std::fs::write(&new, "half").unwrap();
+        write_private(&path, "two").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!new.exists());
+        // Not put in place (a folder is there): what was there stays, nothing left over.
+        let folder = dir.join("folder");
+        std::fs::create_dir_all(folder.join("x")).unwrap();
+        assert!(write_private(&folder, "three").is_err());
+        assert!(folder.join("x").exists() && !dir.join("folder.new").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
