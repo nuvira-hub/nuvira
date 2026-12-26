@@ -272,6 +272,11 @@ impl PipeWireCapturer {
             }
             Err(e) => {
                 self.retry_at = Instant::now() + Duration::from_secs(2);
+                if not_started(&e) {
+                    // The next try in a new session, as in [`open`]: this one would be
+                    // given again as long as the input or another screen holds it.
+                    nuvira_portal::forget();
+                }
                 Err(e.context("screen sharing stopped on this computer (screen locked?)"))
             }
         }
@@ -373,6 +378,11 @@ impl std::fmt::Display for NoStream {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("the screen's PipeWire stream did not start")
     }
+}
+
+/// The session is there but gave no stream: only a new one can help.
+fn not_started(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<NoStream>().is_some()
 }
 
 /// One PipeWire stream of the shared screen, with its thread.
@@ -978,7 +988,7 @@ fn dmabuf_params(fixate: Option<u64>, cursor: bool) -> Result<Vec<Vec<u8>>> {
 /// once more in a new session, before the viewer's session ends for it.
 pub fn open(index: Option<usize>) -> Result<Box<dyn Capturer>> {
     match open_once(index) {
-        Err(e) if e.downcast_ref::<NoStream>().is_some() => {
+        Err(e) if not_started(&e) => {
             warn!("screen capture not started ({e:#}): trying once more in a new session");
             // The failed streams, and with them the session, are gone already.
             nuvira_portal::forget();
