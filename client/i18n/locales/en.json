@@ -233,6 +233,7 @@
   "settings.this_pc": "This computer",
   "settings.privacy_allowed": "Allow privacy mode",
   "settings.privacy_hint": "Whoever controls this computer can turn its screen black and block its mouse and keyboard while working. Ctrl+Alt+Del always locks the computer.",
+  "settings.privacy_hint_unix": "Whoever controls this computer can turn its screen black and block its mouse and keyboard while working.",
   "settings.terminal_allowed": "Allow the remote terminal",
   "settings.terminal_hint": "Whoever connects to this computer can open a command prompt with the rights of the user signed in, without seeing the desktop. The strip at the top says when a terminal is open.",
   "settings.tunnel_allowed": "Allow tunnels to the local network",

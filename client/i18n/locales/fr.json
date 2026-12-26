@@ -233,6 +233,7 @@
   "settings.this_pc": "Cet ordinateur",
   "settings.privacy_allowed": "Autoriser le mode confidentialité",
   "settings.privacy_hint": "Qui contrôle cet ordinateur peut rendre son écran noir et bloquer sa souris et son clavier pendant qu'il travaille. Ctrl+Alt+Suppr verrouille toujours l'ordinateur.",
+  "settings.privacy_hint_unix": "Qui contrôle cet ordinateur peut rendre son écran noir et bloquer sa souris et son clavier pendant qu'il travaille.",
   "settings.terminal_allowed": "Autoriser le terminal à distance",
   "settings.terminal_hint": "Qui se connecte à cet ordinateur peut ouvrir une invite de commandes avec les droits de l'utilisateur connecté, sans voir le bureau. La bande en haut indique quand un terminal est ouvert.",
   "settings.tunnel_allowed": "Autoriser les tunnels vers le réseau local",

@@ -233,6 +233,7 @@
   "settings.this_pc": "Este equipo",
   "settings.privacy_allowed": "Permitir el modo privacidad",
   "settings.privacy_hint": "Quien controla este equipo puede poner su pantalla en negro y bloquear su ratón y teclado mientras trabaja. Ctrl+Alt+Supr siempre bloquea el equipo.",
+  "settings.privacy_hint_unix": "Quien controla este equipo puede poner su pantalla en negro y bloquear su ratón y teclado mientras trabaja.",
   "settings.terminal_allowed": "Permitir el terminal remoto",
   "settings.terminal_hint": "Quien se conecta a este equipo puede abrir un símbolo del sistema con los derechos del usuario conectado, sin ver el escritorio. La franja de arriba avisa cuando hay un terminal abierto.",
   "settings.tunnel_allowed": "Permitir túneles hacia la red local",
