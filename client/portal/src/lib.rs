@@ -33,8 +33,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use ashpd::desktop::remote_desktop::{
     Axis, DeviceType, KeyState, NotifyKeyboardKeycodeOptions, NotifyKeyboardKeysymOptions,
-    NotifyPointerAxisDiscreteOptions, NotifyPointerAxisOptions, NotifyPointerButtonOptions, NotifyPointerMotionAbsoluteOptions, RemoteDesktop,
-    SelectDevicesOptions, StartOptions,
+    NotifyPointerAxisDiscreteOptions, NotifyPointerAxisOptions, NotifyPointerButtonOptions,
+    NotifyPointerMotionAbsoluteOptions, RemoteDesktop, SelectDevicesOptions, StartOptions,
 };
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{CreateSessionOptions, PersistMode};
@@ -190,7 +190,8 @@ impl Session {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let open = Arc::new(AtomicBool::new(true));
         let thread_open = open.clone();
-        let thread = std::thread::Builder::new().name(name.into()).spawn(move || body(ready_tx, rx, &thread_open))?;
+        let thread =
+            std::thread::Builder::new().name(name.into()).spawn(move || body(ready_tx, rx, &thread_open))?;
         let answer = match ready_rx.recv_timeout(limit) {
             Ok(answer) => answer,
             Err(RecvTimeoutError::Disconnected) => Err(anyhow!("{name} thread ended")),
@@ -232,7 +233,8 @@ impl Session {
         if let Some(slot) = pixels.get_mut(index) {
             *slot = Some((width, height));
         }
-        let known = self.screens.iter().zip(pixels.iter()).filter_map(|(s, size)| size.map(|size| (*s, size)));
+        let known =
+            self.screens.iter().zip(pixels.iter()).filter_map(|(s, size)| size.map(|size| (*s, size)));
         *LAST_PIXELS.lock().unwrap_or_else(|e| e.into_inner()) = known.collect();
     }
 
@@ -264,9 +266,7 @@ impl Session {
         }
         match rx.recv_timeout(PIPEWIRE_TIMEOUT) {
             Ok(fd) => fd,
-            Err(RecvTimeoutError::Timeout) => {
-                Err(anyhow!("no PipeWire connection from the portal"))
-            }
+            Err(RecvTimeoutError::Timeout) => Err(anyhow!("no PipeWire connection from the portal")),
             Err(RecvTimeoutError::Disconnected) => Err(closed()),
         }
     }
@@ -388,13 +388,14 @@ fn run(
         info!(wheel_scale, "KDE portal before Plasma 6.9: a wheel notch sent as {wheel_scale} steps");
     }
     rt.block_on(async {
-        let Opened { remote, screencast, session, screens, permission_saved } = match open(&token_file, ask).await {
-            Ok(v) => v,
-            Err(e) => {
-                let _ = ready.send(Err(for_viewer(e)));
-                return;
-            }
-        };
+        let Opened { remote, screencast, session, screens, permission_saved } =
+            match open(&token_file, ask).await {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = ready.send(Err(for_viewer(e)));
+                    return;
+                }
+            };
         let mut closed = match bounded(REQUEST_TIMEOUT, session.receive_closed()).await {
             Ok(closed) => closed.boxed(),
             Err(e) => {
@@ -582,7 +583,8 @@ async fn open(token_file: &std::path::Path, ask: bool) -> Result<Opened> {
 /// bounded, and a start given up is closed (with its dialog).
 async fn open_saved(token_file: &std::path::Path, token: &str, ask: bool) -> Result<Opened> {
     use permission::Before;
-    let bus = bounded(REQUEST_TIMEOUT, ashpd::zbus::Connection::session()).await.context("D-Bus session bus")?;
+    let bus =
+        bounded(REQUEST_TIMEOUT, ashpd::zbus::Connection::session()).await.context("D-Bus session bus")?;
     let found = bounded(REQUEST_TIMEOUT, permission::lookup(&bus, token)).await;
     let entry = match found {
         Ok(found) => match permission::before(found, permission::pending(token_file, token)) {
@@ -654,9 +656,9 @@ async fn open_saved(token_file: &std::path::Path, token: &str, ask: bool) -> Res
                     "start with the saved remote desktop permission cut short ({e:#}): permission put back, trying again"
                 )
             }
-            Ok(true) => info!(
-                "start with the saved remote desktop permission cut short ({e:#}): permission put back"
-            ),
+            Ok(true) => {
+                info!("start with the saved remote desktop permission cut short ({e:#}): permission put back")
+            }
             Ok(false) => info!("saved remote desktop permission not accepted ({e:#})"),
             Err(r) => warn!(
                 "start with the saved remote desktop permission failed ({e:#}), permission not checked: {r:#}"
@@ -811,15 +813,29 @@ fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     write_private_bytes(path, text.as_bytes())
 }
 
+/// Written beside and put in place whole: a full disk or a power cut in the middle
+/// must not leave an empty token where a good one was.
 fn write_private_bytes(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut file =
-        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-    file.write_all(bytes)
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".new");
+    let new = path.with_file_name(name);
+    // One left by a stopped agent: made again, with our mode.
+    let _ = std::fs::remove_file(&new);
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&new, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    written
 }
 
 #[cfg(test)]
@@ -838,5 +854,89 @@ mod tests {
         let mut screens = [at(1, 0, 1200), at(2, -1280, 0), at(3, 0, 0)];
         sort_screens(&mut screens);
         assert_eq!(screens.map(|s| s.node_id), [2, 3, 1]);
+    }
+
+    fn screen(left: i32, top: i32, width: u32, height: u32) -> Screen {
+        Screen { node_id: 0, left, top, width, height }
+    }
+
+    fn overlap(rects: &[PixelRect]) -> bool {
+        let over = |a: &PixelRect, b: &PixelRect| {
+            a.0 < b.0 + b.2 as i32
+                && b.0 < a.0 + a.2 as i32
+                && a.1 < b.1 + b.3 as i32
+                && b.1 < a.1 + a.3 as i32
+        };
+        rects.iter().enumerate().any(|(i, a)| rects[i + 1..].iter().any(|b| over(a, b)))
+    }
+
+    #[test]
+    fn screens_of_different_scales_do_not_overlap() {
+        // 3840x2160 at 200% and 1920x1080 at 100% to its right: with its own scale the
+        // second one was at 1920, over the first.
+        let screens = [screen(0, 0, 1920, 1080), screen(1920, 0, 1920, 1080)];
+        let rects = pixel_rects(&screens, &[Some((3840, 2160)), Some((1920, 1080))]);
+        assert_eq!(rects, [(0, 0, 3840, 2160), (3840, 0, 1920, 1080)]);
+        // The other way round: black between them.
+        let rects = pixel_rects(&screens, &[Some((1920, 1080)), Some((3840, 2160))]);
+        assert_eq!(rects, [(0, 0, 1920, 1080), (3840, 0, 3840, 2160)]);
+        // Three, one below, one to the left, scales of 100, 125 and 150%.
+        let screens = [screen(-1024, 0, 1024, 576), screen(0, 0, 1280, 720), screen(100, 720, 1280, 1024)];
+        let rects = pixel_rects(&screens, &[Some((1280, 720)), Some((1920, 1080)), None]);
+        assert_eq!(rects, [(-1536, 0, 1280, 720), (0, 0, 1920, 1080), (150, 1080, 1280, 1024)]);
+        assert!(!overlap(&rects));
+    }
+
+    #[test]
+    fn screens_of_one_scale_touch() {
+        // 1366x768 at 125%: 1093x614, rounded differently across and down.
+        let screens = [screen(0, 0, 1093, 614), screen(1093, 0, 1093, 614), screen(0, 614, 1093, 614)];
+        let rects = pixel_rects(&screens, &[Some((1366, 768)); 3]);
+        assert_eq!(rects, [(0, 0, 1366, 768), (1366, 0, 1366, 768), (0, 768, 1366, 768)]);
+        // No stream yet: the logical sizes. No size at all: no division by zero.
+        assert_eq!(pixel_rects(&screens[1..2], &[None]), [(1093, 0, 1093, 614)]);
+        assert_eq!(pixel_rects(&[screen(5, 6, 0, 0)], &[]), [(5, 6, 0, 0)]);
+    }
+
+    #[test]
+    fn pixel_sizes_known_from_the_last_session() {
+        let last = [(at(1, 0, 0), (2560, 2048)), (at(2, 1280, 0), (1280, 1024))];
+        let next = [at(8, 0, 0), at(9, 1280, 100)];
+        assert_eq!(known_pixels(&next, &last), [Some((2560, 2048)), None], "the same place and size only");
+    }
+
+    #[test]
+    fn a_session_that_never_starts_is_given_up() {
+        let started = std::time::Instant::now();
+        let limit = Duration::from_millis(50);
+        let e = Session::spawn("stuck", limit, |ready, _, _| {
+            std::thread::sleep(Duration::from_secs(3));
+            drop(ready);
+        });
+        assert!(format!("{:#}", e.err().unwrap()).contains("no remote desktop session from stuck"));
+        assert!(started.elapsed() < Duration::from_secs(2), "not waited for");
+        let e = Session::spawn("ended", limit, |_, _, _| ()).err().unwrap();
+        assert!(format!("{e:#}").contains("ended thread ended"));
+    }
+
+    #[test]
+    fn private_files_written_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nuvira-portal-write-{}", std::process::id()));
+        let path = dir.join("token");
+        let new = dir.join("token.new");
+        write_private(&path, "one").unwrap();
+        // Left by an agent stopped halfway, readable by others.
+        std::fs::write(&new, "half").unwrap();
+        write_private(&path, "two").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!new.exists());
+        // Not put in place (a folder is there): what was there stays, nothing left over.
+        let folder = dir.join("folder");
+        std::fs::create_dir_all(folder.join("x")).unwrap();
+        assert!(write_private(&folder, "three").is_err());
+        assert!(folder.join("x").exists() && !dir.join("folder.new").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
