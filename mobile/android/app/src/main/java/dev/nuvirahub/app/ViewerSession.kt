@@ -8,6 +8,8 @@ package dev.nuvirahub.app
 
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -701,9 +703,26 @@ internal fun decoderPause(failures: Int): Long =
     if (failures < 3) 0 else minOf(1000L shl minOf(failures - 3, 4), 10_000L)
 
 /**
+ * An alarm, a ringing phone or a call has the sound: the usages of what is playing on
+ * the phone, and [AudioManager.getMode] (a phone call plays nothing an app can see).
+ */
+internal fun holdsSound(usages: List<Int>, mode: Int): Boolean =
+    mode in listOf(
+        AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION,
+        AudioManager.MODE_CALL_SCREENING,
+    ) || usages.any {
+        it in listOf(
+            AudioAttributes.USAGE_ALARM, AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
+            AudioAttributes.USAGE_VOICE_COMMUNICATION, AudioAttributes.USAGE_ASSISTANT,
+        )
+    }
+
+/**
  * The computer's sound: 48 kHz stereo 16-bit samples, as they come, into an
  * AudioTrack (streaming, written without waiting: when it is full the samples are
- * dropped rather than letting a delay build up).
+ * dropped rather than letting a delay build up). Played with the phone's other sounds,
+ * but silent during an alarm or a call ([holdsSound]), as on the iPhone. Not with the
+ * audio focus: asking for it would stop or lower the phone's own music.
  */
 class SoundPlayer {
     private var track: AudioTrack? = null
@@ -714,9 +733,36 @@ class SoundPlayer {
     private var peak = 0
     private var since = System.nanoTime()
 
+    private val manager = Nuvira.app.getSystemService(AudioManager::class.java)
+    private val main = Handler(Looper.getMainLooper())
+    /** What else is playing changed: an alarm begins or ends. */
+    private val others = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: List<AudioPlaybackConfiguration>) = check(configs)
+    }
+    private var held = false
+    private var checkedAt = 0L
+
+    private fun check(configs: List<AudioPlaybackConfiguration>) {
+        val now = holdsSound(configs.map { it.audioAttributes.usage }, manager.mode)
+        synchronized(lock) {
+            if (now == held) return
+            held = now
+            Log.i(TAG, "sound of the computer: ${if (now) "silent (an alarm or a call)" else "back"}")
+            // What is still queued would be heard over the alarm, or late after it.
+            if (now) track?.run { pause(); flush() } else track?.play()
+        }
+    }
+
     fun play(samples: ShortArray) {
         if (muted) return
+        // A call changes the mode, not always what is playing: looked at once a second.
+        val now = System.nanoTime()
+        if (now - checkedAt > 1_000_000_000L) {
+            checkedAt = now
+            check(manager.activePlaybackConfigurations)
+        }
         synchronized(lock) {
+            if (held) return
             val t = track ?: create().also { track = it } ?: return
             t.write(samples, 0, samples.size, AudioTrack.WRITE_NON_BLOCKING)
             // For the log (and the tests): how much and how loud, every 5 s.
@@ -732,6 +778,7 @@ class SoundPlayer {
     }
 
     fun stop() {
+        manager.unregisterAudioPlaybackCallback(others)
         synchronized(lock) {
             track?.let {
                 try {
@@ -758,6 +805,7 @@ class SoundPlayer {
             .setAudioFormat(format).setBufferSizeInBytes(size).setTransferMode(AudioTrack.MODE_STREAM).build()
             .also {
                 it.play()
+                manager.registerAudioPlaybackCallback(others, main)
                 Log.i(TAG, "sound of the computer: AudioTrack of $size bytes")
             }
     } catch (e: Exception) {
