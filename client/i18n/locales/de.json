@@ -287,6 +287,7 @@
   "err.session_error": "Die Sitzung wurde mit einem Fehler beendet",
   "err.login_required": "Melde dich zuerst beim Adressbuch an",
   "err.unexpected": "Unerwartete Antwort des Servers",
+  "err.address_refused": "Der Server hat eine Adresse gesendet, die NuviraHub nicht öffnet. Sag es der Person, die den Server verwaltet.",
   "err.server_too_old": "Der Server ist älter als diese App und kennt diese Funktion nicht: Aktualisiere den Server.",
   "err.session_expired": "Anmeldung abgelaufen: Melde dich erneut beim Adressbuch an",
   "err.server_connect": "Verbindung zum Server: {e}",

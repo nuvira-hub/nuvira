@@ -287,6 +287,7 @@
   "err.session_error": "La session s'est terminée par une erreur",
   "err.login_required": "Connecte-toi d'abord au carnet d'adresses",
   "err.unexpected": "Réponse inattendue du serveur",
+  "err.address_refused": "Le serveur a envoyé une adresse que NuviraHub n'ouvre pas. Préviens la personne qui gère le serveur.",
   "err.server_too_old": "Le serveur est plus ancien que cette application et ne connaît pas cette fonction : mets le serveur à jour.",
   "err.session_expired": "Session expirée : reconnecte-toi au carnet d'adresses",
   "err.server_connect": "Connexion au serveur : {e}",
