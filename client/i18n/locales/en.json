@@ -1306,6 +1306,7 @@
   "mobile.paste_on_pc": "Paste on the PC",
   "mobile.copy_on_pc": "Copy only",
   "mobile.clipboard_received": "Text copied on the PC: now on this device's clipboard too",
+  "mobile.clipboard_too_large": "The text copied on the PC is too large for this device's clipboard: it was not copied",
   "mobile.send_files": "Send files to the PC",
   "mobile.get_files": "Files of the PC",
   "mobile.files_title": "Files of {agent}",

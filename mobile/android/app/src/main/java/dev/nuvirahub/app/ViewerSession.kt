@@ -139,8 +139,8 @@ class ViewerSession(val target: String) : ViewListener {
         private set
     var filesOpen by mutableStateOf(false)
     val transfers = mutableStateListOf<Transfer>()
-    /** Downloads done: the file here (in the app's cache), for the page to save. */
-    var downloaded by mutableStateOf<Pair<Transfer, String>?>(null)
+    /** Downloads done: the files here (in the app's cache), for the page to save. */
+    val downloaded = mutableStateListOf<Pair<Transfer, String>>()
     /** Adapted to this phone when the connection was lost: asked again once back. */
     private var resolutionWanted = false
     /** The page's way to fit the computer's resolution to the screen again. */
@@ -448,7 +448,7 @@ class ViewerSession(val target: String) : ViewListener {
                         "viewer.file_arrived", "name" to t.name,
                         "folder" to if (message.startsWith("@")) L10n.t(message) else message,
                     )
-                    else -> downloaded = t to message
+                    else -> downloaded.add(t to message)
                 }
             }
             "format" -> setSize(event.optInt("width"), event.optInt("height"))

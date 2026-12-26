@@ -1306,6 +1306,7 @@
   "mobile.paste_on_pc": "Pegar en el PC",
   "mobile.copy_on_pc": "Solo copiar",
   "mobile.clipboard_received": "Texto copiado en el PC: ahora también está en el portapapeles de tu dispositivo",
+  "mobile.clipboard_too_large": "El texto copiado en el PC es demasiado grande para el portapapeles de tu dispositivo: no se ha copiado",
   "mobile.send_files": "Enviar archivos al PC",
   "mobile.get_files": "Archivos del PC",
   "mobile.files_title": "Archivos de {agent}",
