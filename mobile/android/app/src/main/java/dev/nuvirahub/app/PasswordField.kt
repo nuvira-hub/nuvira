@@ -36,6 +36,14 @@ class PasswordField(private val saved: (id: String, server: String) -> String? =
         if (!fill(id, server) && filledFor != null && filledFor != id to server) clear()
     }
 
+    /**
+     * Back from a session with `id`: a password typed by hand and remembered there is
+     * that computer's from now on (it stayed in the field at a change of ID).
+     */
+    fun remembered(id: String, server: String) {
+        if (text.isNotEmpty() && saved(id, server) == text) filledFor = id to server
+    }
+
     /** A recent computer chosen; `typedFor`: the ID in the field until now. */
     fun recent(id: String, server: String, typedFor: String) {
         // Not saved: the password typed for this same ID is kept.
