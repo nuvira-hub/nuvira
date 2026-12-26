@@ -169,7 +169,12 @@ pub(crate) fn warm_up_with(
 /// Encoding plan in automatic mode (computed only once per process, with the
 /// first session's settings).
 pub(crate) fn auto_plan(settings: EncoderSettings) -> EncoderPlan {
-    static PLAN: OnceLock<EncoderPlan> = OnceLock::new();
+    tested_plan(settings).0
+}
+
+/// [`auto_plan`], and whether its test is worth keeping ([`conclusive`]).
+fn tested_plan(settings: EncoderSettings) -> (EncoderPlan, bool) {
+    static PLAN: OnceLock<(EncoderPlan, bool)> = OnceLock::new();
     *PLAN.get_or_init(|| {
         let (w, h) = (1920u32, 1080u32);
         let frames = test_frames(w as usize, h as usize);
@@ -214,8 +219,20 @@ pub(crate) fn auto_plan(settings: EncoderSettings) -> EncoderPlan {
             fmt(&hardware_gpu),
             plan
         );
-        plan
+        #[cfg(windows)]
+        let installed = crate::mf::hardware_encoders().map_or(true, |list| !list.is_empty());
+        #[cfg(not(windows))]
+        let installed = true;
+        (plan, conclusive(hardware.is_ok() && hardware_gpu.is_ok(), installed))
     })
+}
+
+/// Whether a test's result holds for the next processes too: not when a hardware
+/// encoder that is `installed` returned an error (`worked` false). The card may have
+/// been busy or its driver just starting, and the next processes would stay on the
+/// second best for days.
+fn conclusive(worked: bool, installed: bool) -> bool {
+    worked || !installed
 }
 
 /// The automatic choice as kept in `file` by an earlier process of the same
@@ -223,16 +240,29 @@ pub(crate) fn auto_plan(settings: EncoderSettings) -> EncoderPlan {
 /// [`KEPT_FOR`]: the agent of a Windows service starts again at every sign-in,
 /// sign-out and user switch, and the test took ~3 s each time (5.6 s at boot)
 /// before the agent registered. Without a key (other systems, no card) or an
-/// entry that matches, the test runs as before and its result is kept.
+/// entry that matches, the test runs as before and its result is kept, unless a
+/// hardware encoder failed in it ([`conclusive`]).
 pub(crate) fn kept_auto_plan(settings: EncoderSettings, file: &std::path::Path) -> EncoderPlan {
     let Some(key) = test_key(settings) else { return auto_plan(settings) };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    if let Some(plan) = std::fs::read_to_string(file).ok().and_then(|text| read_kept(&text, &key, now)) {
+    kept_plan(file, &key, now, || tested_plan(settings))
+}
+
+/// The plan kept in `file` for `key`, or that of `test`, kept if worth it.
+fn kept_plan(
+    file: &std::path::Path,
+    key: &str,
+    now: u64,
+    test: impl FnOnce() -> (EncoderPlan, bool),
+) -> EncoderPlan {
+    if let Some(plan) = std::fs::read_to_string(file).ok().and_then(|text| read_kept(&text, key, now)) {
         info!("encoder as tested before on this graphics card and driver: {plan:?}");
         return plan;
     }
-    let plan = auto_plan(settings);
-    if let Err(e) = std::fs::write(file, format!("{key}\n{plan:?}\n{now}\n")) {
+    let (plan, keep) = test();
+    if !keep {
+        info!("a hardware encoder failed in the test: its result is not kept");
+    } else if let Err(e) = std::fs::write(file, format!("{key}\n{plan:?}\n{now}\n")) {
         tracing::warn!("encoder test result not kept: {e}");
     }
     plan
@@ -321,6 +351,24 @@ mod tests {
         assert_eq!(read_kept("k1\nOther\n5\n", "k1", 6), None);
         assert_eq!(read_kept("k1\nSoftware\n", "k1", 6), None);
         assert_eq!(read_kept("", "k1", 6), None);
+    }
+
+    /// A test in which a hardware encoder failed runs again in the next process.
+    #[test]
+    fn a_result_with_a_failed_encoder_is_not_kept() {
+        let file = std::env::temp_dir().join(format!("nuvira-encoder-test-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let failed = || (EncoderPlan::Software, conclusive(false, true));
+        assert_eq!(kept_plan(&file, "k", 1000, failed), EncoderPlan::Software);
+        let worked = || (EncoderPlan::HardwareGpu, conclusive(true, true));
+        assert_eq!(kept_plan(&file, "k", 1001, worked), EncoderPlan::HardwareGpu, "tested again");
+        assert_eq!(kept_plan(&file, "k", 1002, || panic!("kept")), EncoderPlan::HardwareGpu);
+        std::fs::remove_file(&file).unwrap();
+        // No hardware encoder on this computer: nothing to try again.
+        let none = || (EncoderPlan::Software, conclusive(false, false));
+        assert_eq!(kept_plan(&file, "k", 1003, none), EncoderPlan::Software);
+        assert_eq!(kept_plan(&file, "k", 1004, || panic!("kept")), EncoderPlan::Software);
+        std::fs::remove_file(&file).unwrap();
     }
 
     /// On Windows the key names the card and its driver; it is the same twice.
