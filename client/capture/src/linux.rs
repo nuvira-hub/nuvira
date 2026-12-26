@@ -68,6 +68,33 @@ pub fn screen_locked() -> bool {
     LOCKED.load(Ordering::Relaxed)
 }
 
+/// One capture's word in [`LOCKED`]: gone with it, or the next session would start
+/// with the placeholder and the message of a lock long over.
+struct Lock {
+    flag: &'static AtomicBool,
+    said: bool,
+}
+
+impl Lock {
+    fn is_on(&self) -> bool {
+        self.flag.load(Ordering::Relaxed)
+    }
+
+    /// Says it; true if it was otherwise.
+    fn set(&mut self, on: bool) -> bool {
+        self.said = on;
+        self.flag.swap(on, Ordering::Relaxed) != on
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        if self.said {
+            self.flag.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
 /// logind's `LockedHint` of this user's graphical session (set by GNOME's lock screen).
 fn session_locked() -> bool {
     let value = |args: &[&str]| -> Option<String> {
@@ -209,11 +236,15 @@ pub struct PipeWireCapturer {
     retry_at: Instant,
     /// Last placeholder sent while the screen is locked.
     placeholder_at: Option<Instant>,
+    lock: Lock,
 }
 
 impl PipeWireCapturer {
     pub fn new(index: usize) -> Result<Self> {
         let stream = Stream::open(true, index)?;
+        // The screen is shared: whatever an earlier capture said, it is not locked.
+        let mut lock = Lock { flag: &LOCKED, said: false };
+        lock.set(false);
         Ok(Self {
             index,
             display: stream.display.clone(),
@@ -221,6 +252,7 @@ impl PipeWireCapturer {
             frame: None,
             retry_at: Instant::now(),
             placeholder_at: None,
+            lock,
         })
     }
 
@@ -249,7 +281,7 @@ impl PipeWireCapturer {
 impl PipeWireCapturer {
     /// The dark image, once a second while the screen is locked.
     fn placeholder(&mut self) -> Option<&Frame> {
-        if !LOCKED.load(Ordering::Relaxed) || self.placeholder_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+        if !self.lock.is_on() || self.placeholder_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
             return None;
         }
         self.placeholder_at = Some(Instant::now());
@@ -281,17 +313,17 @@ impl Capturer for PipeWireCapturer {
             }
             match self.reopen(timeout) {
                 Ok(true) => {
-                    if LOCKED.swap(false, Ordering::Relaxed) {
+                    if self.lock.set(false) {
                         info!("screen unlocked: capture resumed");
                     }
                 }
                 Ok(false) => return Ok(self.placeholder()),
                 Err(e) => {
                     if !session_locked() {
-                        LOCKED.store(false, Ordering::Relaxed);
+                        self.lock.set(false);
                         return Err(e);
                     }
-                    if !LOCKED.swap(true, Ordering::Relaxed) {
+                    if self.lock.set(true) {
                         info!("screen locked: placeholder until it is unlocked");
                     }
                     return Ok(self.placeholder());
