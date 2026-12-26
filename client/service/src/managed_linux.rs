@@ -42,7 +42,7 @@ use tracing::{info, warn};
 
 use crate::policy::{Key, Policy};
 use crate::signin::{self, SYSTEM_DIR, SessionInfo, Settings};
-use crate::unix_shared::write_private;
+use crate::unix_shared::{is_handed_copy, read_user_file, write_private};
 
 /// Present while NuviraHub is installed for the whole computer; what the app reads.
 pub const STATE_FILE: &str = "/etc/nuvira/managed.json";
@@ -397,17 +397,13 @@ fn session_agent_for(settings: &Settings, hash: &str) -> SessionAgent {
 /// The copy of `uid` is the one this run would hand over.
 fn up_to_date(uid: u32, settings: &Settings, hash: &str) -> bool {
     let dir = session_dir(uid);
-    let agent = std::fs::read_to_string(dir.join("agent.json"))
-        .ok()
+    // The folder is the person's by now: read with care (`read_user_file`).
+    let agent = read_user_file(&dir.join("agent.json"))
         .and_then(|t| serde_json::from_str::<SessionAgent>(&t).ok());
-    let key = |path: &Path| nuvira_transport::identity::public_key_of(path);
     agent == Some(session_agent_for(settings, hash))
         // A copy written before 0.21 (plain) is handed again, as a handed-over one,
         // before the agent protects it for itself and root can no longer compare it.
-        && nuvira_transport::keystore::protection_of(&dir.join("device.key"))
-            == Some(nuvira_transport::keystore::Protection::Handed)
-        && key(&dir.join("device.key")).is_some()
-        && key(&dir.join("device.key")) == key(&Path::new(SYSTEM_DIR).join("device.key"))
+        && is_handed_copy(&dir.join("device.key"), &Path::new(SYSTEM_DIR).join("device.key"))
 }
 
 fn hand_over(uid: u32, settings: &Settings, hash: &str) -> Result<()> {

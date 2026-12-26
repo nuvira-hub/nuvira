@@ -208,6 +208,11 @@ pub fn public_key_of(path: &Path) -> Option<PublicKey> {
     KeyPair::try_from(der.as_slice()).ok()?.public_key_raw().try_into().ok()
 }
 
+/// The public key in the bytes of a handed-over copy ([`hand_over`]).
+pub fn public_key_of_handed(data: &[u8]) -> Option<PublicKey> {
+    KeyPair::try_from(keystore::handed_der(data)?).ok()?.public_key_raw().try_into().ok()
+}
+
 /// Copies the key in `from` (opened by this account) to `to` for another account,
 /// as a plain handed-over copy.
 pub fn hand_over(from: &Path, to: &Path) -> Result<()> {
@@ -287,6 +292,12 @@ mod tests {
         hand_over(&path, &handed).unwrap();
         let c = Identity::load_or_create(&handed).unwrap();
         assert_eq!((c.public_key(), c.protection()), (a.public_key(), Protection::Handed));
+        // From its bytes; nothing else passes for a handed-over copy.
+        let bytes = std::fs::read(&handed).unwrap();
+        assert_eq!(public_key_of_handed(&bytes), Some(*a.public_key()));
+        assert_eq!(public_key_of_handed(&key.serialize_der()), None);
+        assert_eq!(public_key_of_handed(&bytes[..bytes.len() - 1]), None);
+        assert_eq!(public_key_of_handed(b"NVK1"), None);
         let imported = dir.join("imported.key");
         import(&handed, &imported).unwrap();
         assert_eq!(public_key_of(&imported), Some(*a.public_key()));
