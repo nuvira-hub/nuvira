@@ -14,8 +14,11 @@
 //!
 //! What happens in the session (files, chat, clipboard...: `events.rs`) goes into a
 //! third track, placed the same way: an event seen here at our time `v` is put at
-//! `v - clock_offset` on the agent's clock, the picture that was on the screen here
-//! at that moment.
+//! `v - offset` on the agent's clock, the picture that was on the screen here at that
+//! moment.
+//!
+//! Both clocks can be corrected during a recording (time synchronisation, a person):
+//! [`Clock`] sees it and keeps the times of the file going on as before.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -32,15 +35,95 @@ use crate::mp4::{Mp4Writer, NAL_PPS, NAL_SPS, nal_type, nal_units, parse_sps};
 /// Events in a part at most; one more says that the next ones were dropped.
 pub const MAX_EVENTS: u32 = 10_000;
 
+/// Clocks that part by more than this (µs) were corrected (or a frame was late).
+const CLOCK_JUMP: i64 = 2_000_000;
+/// Frames late by more than [`CLOCK_JUMP`] for this long (µs): not the network, the
+/// agent's clock was put back.
+const LATE_FOR: i64 = 5_000_000;
+
+/// The agent's capture times and our arrival times on one line that only goes
+/// forward, whichever of the two clocks is corrected meanwhile.
+#[derive(Default)]
+struct Clock {
+    /// Added to the capture times (µs): the corrections of the agent's clock undone.
+    agent: i64,
+    /// Added to the arrival times (µs): those of ours undone.
+    ours: i64,
+    /// Arrival here minus the capture time of the video frames (µs): the lowest
+    /// seen, slowly let up so that the two clocks drifting apart are followed.
+    offset: Option<i64>,
+    /// The last time given for a frame.
+    last: i64,
+    /// The arrival of the first of the frames late by more than [`CLOCK_JUMP`].
+    late_since: Option<i64>,
+    /// Our clock minus a steady one, when last looked at (µs).
+    skew: Option<i64>,
+}
+
+impl Clock {
+    /// Looks at our own clock: `wall_us` is it, `steady_us` one nobody corrects.
+    fn look(&mut self, wall_us: u64, steady_us: u64) {
+        let skew = wall_us as i64 - steady_us as i64;
+        if let Some(old) = self.skew.replace(skew)
+            && (skew - old).abs() > CLOCK_JUMP
+        {
+            info!(
+                seconds = (skew - old) / 1_000_000,
+                "this computer's clock was changed during the recording"
+            );
+            self.ours -= skew - old;
+        }
+    }
+
+    /// The time (µs) of a frame captured at `capture_us` and received here at
+    /// `received_us`: its capture time, until the agent's clock is corrected.
+    fn frame(&mut self, capture_us: u64, received_us: u64) -> u64 {
+        // The other side can send any number.
+        let capture = capture_us.min(1 << 60) as i64;
+        let received = received_us as i64 + self.ours;
+        let mut time = capture + self.agent;
+        let offset = received - time;
+        let usual = *self.offset.get_or_insert(offset);
+        let late = offset > usual + CLOCK_JUMP;
+        if !late {
+            self.late_since = None;
+        }
+        // Put forward: no frame arrives before it was captured. Put back: the
+        // capture times go back, or (after a still screen) stay behind.
+        let forward = offset < usual - CLOCK_JUMP;
+        let back = late
+            && (time < self.last - CLOCK_JUMP / 2
+                || received - *self.late_since.get_or_insert(received) >= LATE_FOR);
+        if forward || back {
+            let kept = (received - usual).max(self.last);
+            info!(seconds = (time - kept) / 1_000_000, "the remote clock was changed during the recording");
+            time = kept;
+            self.agent = time - capture;
+            self.late_since = None;
+        } else if !late {
+            self.offset = Some(if offset < usual { offset } else { usual + (offset - usual) / 1000 });
+        }
+        let time = time.max(0);
+        self.last = self.last.max(time);
+        time as u64
+    }
+
+    /// The time (µs) of something that arrived or happened here at `at_us`: that of
+    /// the picture shown here at that moment. `None` before the first frame.
+    fn here(&self, at_us: u64) -> Option<i64> {
+        self.offset.map(|offset| at_us as i64 + self.ours - offset)
+    }
+}
+
 struct Part {
     writer: Mp4Writer<BufWriter<File>>,
     /// Events written in it (`more` included).
     events: u32,
     path: PathBuf,
     size: (u32, u32),
-    /// Agent clock (µs) of the first frame.
+    /// Time ([`Clock`], µs) of the first frame.
     start_us: u64,
-    /// Agent clock (µs) of the last frame written, and when it arrived here: the
+    /// Time (µs) of the last frame written, and when it arrived here: the
     /// last picture lasts until the file is closed.
     last_us: u64,
     last_at: std::time::Instant,
@@ -51,9 +134,9 @@ pub struct Recorder {
     upload: Option<crate::upload::Target>,
     /// An Opus packet of silence when the session has sound: the files get a sound track.
     silence: Option<Vec<u8>>,
-    /// Arrival here minus the agent's capture time of the video frames (µs): the
-    /// lowest seen, slowly let up so that the two clocks drifting apart are followed.
-    clock_offset: Option<i64>,
+    clock: Clock,
+    /// When the recorder was made: the steady clock of [`Clock::look`].
+    made_at: std::time::Instant,
     /// The last audio packet written.
     audio_seq: Option<u32>,
     dir: PathBuf,
@@ -98,7 +181,8 @@ impl Recorder {
         Self {
             upload,
             silence,
-            clock_offset: None,
+            clock: Clock::default(),
+            made_at: std::time::Instant::now(),
             audio_seq: None,
             dir,
             stem,
@@ -118,65 +202,72 @@ impl Recorder {
     /// start of the first part; after [`MAX_EVENTS`] in a part, one `more` and then
     /// nothing.
     pub fn event(&mut self, viewer_us: u64, json: &str, text: &str) -> Result<()> {
-        let (Some(offset), Some(part)) = (self.clock_offset, self.part.as_mut()) else {
+        self.look_at_our_clock();
+        let (Some(at), Some(part)) = (self.clock.here(viewer_us), self.part.as_mut()) else {
             if self.pending.len() <= MAX_EVENTS as usize {
                 self.pending.push((viewer_us, json.to_string(), text.to_string()));
             }
             return Ok(());
         };
-        // `clock_offset` is our arrival time minus the agent's capture time of the
-        // frames (the lowest seen): `viewer_us - offset` is the agent's capture time
-        // of the picture shown here at that moment.
-        let agent_us = viewer_us as i64 - offset;
-        let ms = (agent_us - part.start_us as i64).max(0) as u64 / 1000;
-        if self.parts == 1 && part.writer.duration() < FIRST_MOMENT {
+        // Never far ahead of now (a clock corrected meanwhile): the next events
+        // would all have to follow it.
+        let at = at.min(part.now_us() as i64 + CLOCK_JUMP);
+        let ms = (at - part.start_us as i64).max(0) as u64 / 1000;
+        if self.parts == 1 && part.lasted_us() < FIRST_MOMENT_US {
             self.early.push((viewer_us, json.to_string(), text.to_string()));
         }
         part.event(ms, json, text)
     }
 
     /// Lets the events track go on with the time (a cue ends after 4 s, what is
-    /// decided is written within a second), also while the picture is still.
+    /// decided is written within a second), also while the picture is still, and
+    /// writes that picture.
     pub fn tick(&mut self) -> Result<()> {
+        self.look_at_our_clock();
         let Some(part) = self.part.as_mut() else { return Ok(()) };
-        if !self.early.is_empty() && (self.parts != 1 || part.writer.duration() >= FIRST_MOMENT) {
+        let lasted = part.lasted_us();
+        if !self.early.is_empty() && (self.parts != 1 || lasted >= FIRST_MOMENT_US) {
             self.early.clear();
         }
-        let now_us = part.last_us + part.last_at.elapsed().as_micros() as u64;
-        part.writer.text_tick(now_us.saturating_sub(part.start_us) / 1000)
+        part.writer.video_tick(lasted * 9 / 100)?;
+        part.writer.text_tick(lasted / 1000)
+    }
+
+    fn look_at_our_clock(&mut self) {
+        self.clock.look(nuvira_proto::now_us(), self.made_at.elapsed().as_micros() as u64);
     }
 
     /// Adds a frame, received here at `received_us`. Errors (disk full, folder not
     /// writable) end the recording: the caller stops it and says why.
     pub fn push(&mut self, frame: &VideoFrame, received_us: u64) -> Result<()> {
-        let offset = received_us as i64 - frame.capture_us as i64;
-        self.clock_offset = Some(match self.clock_offset {
-            Some(o) if o <= offset => o + (offset - o) / 1000,
-            _ => offset,
-        });
-        let gap = self.last_seq.is_some_and(|last| frame.seq != last + 1);
+        self.look_at_our_clock();
+        let time = self.clock.frame(frame.capture_us, received_us);
+        let gap = self.last_seq.is_some_and(|last| frame.seq != last.wrapping_add(1));
         self.last_seq = Some(frame.seq);
         if gap && !frame.keyframe {
             self.waiting_key = true;
         }
         if frame.keyframe {
             self.waiting_key = false;
-            self.on_keyframe(frame)?;
+            self.on_keyframe(frame, time)?;
         }
         if self.waiting_key {
             return Ok(());
         }
         let Some(part) = self.part.as_mut() else { return Ok(()) };
         // 90 kHz ticks from the first frame of the part.
-        let time = frame.capture_us.saturating_sub(part.start_us) * 9 / 100;
-        part.last_us = part.last_us.max(frame.capture_us);
+        let ticks = time.saturating_sub(part.start_us) * 9 / 100;
+        part.last_us = part.last_us.max(time);
         part.last_at = std::time::Instant::now();
-        part.writer.push(&frame.data, time, frame.keyframe)
+        part.writer.push(&frame.data, ticks, frame.keyframe)
     }
 
     /// Adds a packet of the remote computer's sound, received here at `received_us`.
     pub fn push_audio(&mut self, seq: u32, packet: &[u8], received_us: u64) -> Result<()> {
-        let (Some(offset), Some(part)) = (self.clock_offset, self.part.as_mut()) else { return Ok(()) };
+        self.look_at_our_clock();
+        let (Some(at), Some(part)) = (self.clock.here(received_us), self.part.as_mut()) else {
+            return Ok(());
+        };
         let Some(next) = part.writer.next_audio_slot() else { return Ok(()) };
         // Late or repeated.
         if self.audio_seq.is_some_and(|s| seq.wrapping_sub(s).wrapping_sub(1) > u32::MAX / 2) {
@@ -184,20 +275,27 @@ impl Recorder {
         }
         let follows = self.audio_seq.is_some_and(|s| seq == s.wrapping_add(1));
         self.audio_seq = Some(seq);
-        let since = received_us as i64 - offset - part.start_us as i64;
+        let since = at - part.start_us as i64;
         if since < 0 {
             return Ok(());
         }
         let estimate = since as u64 / 20_000;
         // One packet after the other: the next slot, unless the time says otherwise by
         // more than 200 ms (the sound stopped and started again, the clocks moved).
-        let slot = if follows && estimate.abs_diff(next) <= 10 { next } else { estimate.max(next) };
+        // Never far ahead of now: all the slots before it are filled with silence.
+        let now = (part.lasted_us() + CLOCK_JUMP as u64) / 20_000;
+        let slot = if follows && (estimate.abs_diff(next) <= 10 || estimate > now) {
+            next
+        } else {
+            estimate.min(now).max(next)
+        };
         part.writer.push_audio(packet, slot)?;
         Ok(())
     }
 
     /// A keyframe carries the parameter sets: a new part when the size changed.
-    fn on_keyframe(&mut self, frame: &VideoFrame) -> Result<()> {
+    /// `time`: that of the frame ([`Clock::frame`]).
+    fn on_keyframe(&mut self, frame: &VideoFrame, time: u64) -> Result<()> {
         let sps = nal_units(&frame.data).find(|n| nal_type(n) == NAL_SPS);
         let pps = nal_units(&frame.data).find(|n| nal_type(n) == NAL_PPS);
         let (Some(sps), Some(pps)) = (sps, pps) else {
@@ -213,8 +311,12 @@ impl Recorder {
         // A recording started during the session begins with the keyframe asked for,
         // still at the reduced size of the window, and the full-size one follows a
         // moment later: that first bit is dropped instead of becoming a file of its own.
-        let first_moment =
-            self.parts == 1 && self.part.as_ref().is_some_and(|p| p.writer.duration() < FIRST_MOMENT);
+        // By the time gone by, not by its frames: a still screen sends only one.
+        let first_moment = self.parts == 1
+            && self
+                .part
+                .as_ref()
+                .is_some_and(|p| p.lasted_us().max(time.saturating_sub(p.start_us)) < FIRST_MOMENT_US);
         let early = if first_moment { std::mem::take(&mut self.early) } else { Vec::new() };
         if first_moment && let Some(part) = self.part.take() {
             drop(part.writer);
@@ -242,8 +344,8 @@ impl Recorder {
             events: 0,
             path,
             size,
-            start_us: frame.capture_us,
-            last_us: frame.capture_us,
+            start_us: time,
+            last_us: time,
             last_at: std::time::Instant::now(),
         };
         // Why this file starts: another screen, a resolution change, a reconnection.
@@ -258,21 +360,39 @@ impl Recorder {
         Ok(())
     }
 
-    fn close_part(&mut self) -> Result<()> {
-        if let Some(part) = self.part.take() {
-            // Now, on the agent's clock: the still picture since the last frame counts.
-            let now_us = part.last_us + part.last_at.elapsed().as_micros() as u64;
-            let end = now_us.saturating_sub(part.start_us) * 9 / 100;
-            let seconds = part.writer.duration().max(end) / u64::from(crate::mp4::TIMESCALE);
-            part.writer.finish_at(end).with_context(|| format!("closing {}", part.path.display()))?;
-            info!(seconds, "recording saved: {}", part.path.display());
-            // For the NuviraHub app, which reads the output (also while the window closes).
-            out!("@recorded\t{}", part.path.display());
-            if let Some(target) = &self.upload {
-                crate::upload::spawn(target, &part.path);
+    /// Closes the file being written, tells the app and sends it to the server. Also
+    /// when the closing fails (a full disk): what was written until then plays.
+    pub fn close_part(&mut self) -> Result<()> {
+        let Some(part) = self.part.take() else { return Ok(()) };
+        // The still picture since the last frame counts.
+        let end = part.lasted_us() * 9 / 100;
+        let Part { mut writer, path, .. } = part;
+        let seconds = writer.duration().max(end) / u64::from(crate::mp4::TIMESCALE);
+        let result = writer.close(end).with_context(|| format!("closing {}", path.display()));
+        let plays = writer.written();
+        // Closed before anyone reads it.
+        drop(writer);
+        match &result {
+            Ok(()) => info!(seconds, "recording saved: {}", path.display()),
+            Err(e) if plays => warn!("recording saved without its end: {e:#}"),
+            Err(_) => {
+                // Not even the first picture.
+                let _ = std::fs::remove_file(&path);
+                self.files.retain(|f| *f != path);
+                return result;
             }
         }
-        Ok(())
+        // For the NuviraHub app, which reads the output (also while the window closes).
+        out!("@recorded\t{}", path.display());
+        if let Some(target) = &self.upload {
+            crate::upload::spawn(target, &path);
+        }
+        result
+    }
+
+    /// The files of the recording.
+    pub fn into_files(self) -> Vec<PathBuf> {
+        self.files
     }
 
     /// A file was written (closed ones included).
@@ -281,6 +401,7 @@ impl Recorder {
     }
 
     /// Closes the file being written; returns all the files of the recording.
+    #[cfg(test)]
     pub fn finish(mut self) -> Result<Vec<PathBuf>> {
         self.close_part()?;
         Ok(self.files)
@@ -288,10 +409,20 @@ impl Recorder {
 }
 
 /// A part shorter than this when the next keyframe has another size is the first
-/// moment of a recording started during the session (90 kHz ticks).
-const FIRST_MOMENT: u64 = crate::mp4::TIMESCALE as u64 * 3 / 2;
+/// moment of a recording started during the session (µs).
+const FIRST_MOMENT_US: u64 = 1_500_000;
 
 impl Part {
+    /// The time now ([`Clock`], µs): that of the last frame and what has passed since.
+    fn now_us(&self) -> u64 {
+        self.last_us + self.last_at.elapsed().as_micros() as u64
+    }
+
+    /// How long the part has lasted so far (µs).
+    fn lasted_us(&self) -> u64 {
+        self.now_us().saturating_sub(self.start_us)
+    }
+
     /// An event at `ms` from the start of the part, within the limit.
     fn event(&mut self, ms: u64, json: &str, text: &str) -> Result<()> {
         match self.events {
@@ -467,7 +598,9 @@ enum Folder {
 
 #[cfg(windows)]
 fn user_dir(folder: Folder) -> PathBuf {
-    use windows::Win32::UI::Shell::{FOLDERID_Pictures, FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    use windows::Win32::UI::Shell::{
+        FOLDERID_Pictures, FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    };
     let (id, fallback) = match folder {
         Folder::Videos => (&FOLDERID_Videos, "Videos"),
         Folder::Pictures => (&FOLDERID_Pictures, "Pictures"),
@@ -575,23 +708,42 @@ mod tests {
         let mut first = frames(320, 240, 20, 1, 0);
         first.remove(0);
         // 2 s, then another size.
-        let mut later = frames(320, 240, 60, 100, 1_000_000);
+        let later = frames(320, 240, 60, 100, 1_000_000);
         let other = frames(640, 360, 20, 160, 3_100_000);
         for f in first.iter().chain(&later).chain(&other) {
             rec.push(f, f.capture_us + 20_000).unwrap();
         }
         // A lost frame (datagrams): nothing until the next keyframe.
-        later = frames(640, 360, 5, 250, 4_000_000);
-        for f in &later[1..] {
+        let lost = frames(640, 360, 5, 250, 4_000_000);
+        for f in &lost[1..] {
+            rec.push(f, f.capture_us + 20_000).unwrap();
+        }
+        let again = frames(640, 360, 5, 260, 5_000_000);
+        for f in &again {
             rec.push(f, f.capture_us + 20_000).unwrap();
         }
         let files = rec.finish().unwrap();
         assert_eq!(files, [dir.join("test.mp4"), dir.join("test (2).mp4")]);
-        for f in &files {
+        let ticks = |us: u64| us * 9 / 100;
+        let wanted: [Vec<u64>; 2] = [
+            later.iter().map(|f| ticks(f.capture_us - 1_000_000)).collect(),
+            other.iter().chain(&again).map(|f| ticks(f.capture_us - 3_100_000)).collect(),
+        ];
+        for ((f, wanted), size) in files.iter().zip(wanted).zip([(320, 240), (640, 360)]) {
             let data = std::fs::read(f).unwrap();
             assert!(data.windows(4).any(|w| w == b"mfra"), "{} not closed", f.display());
+            let times: Vec<u64> = video(&data).iter().map(|s| s.0).collect();
+            assert_eq!(times, wanted, "{}", f.display());
+            let sps = data.windows(4).position(|w| w == b"avcC").expect("avcC") + 12;
+            let info = parse_sps(&data[sps..sps + usize::from(data[sps - 1])]).unwrap();
+            assert_eq!((info.width, info.height), size);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The video samples of a file: start and duration (90 kHz), data.
+    fn video(data: &[u8]) -> Vec<(u64, u64, Vec<u8>)> {
+        crate::mp4::parse::samples(data, 1)
     }
 
     /// A folder of its own for a test.
@@ -599,6 +751,123 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nuvira-rec-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    /// 3 s of video with sound, the remote clock corrected by `step` µs after 1 s:
+    /// the file goes on as if nothing happened.
+    fn clock_step(name: &str, step: i64) {
+        const START: u64 = 1_700_000_000_000_000;
+        let dir = test_dir(name);
+        let mut rec = Recorder::new(dir.clone(), "test".into(), None, true);
+        let video_in = frames(320, 240, 90, 1, START);
+        let mut slot = 0;
+        for (i, f) in video_in.iter().enumerate() {
+            let received = f.capture_us + 20_000;
+            let mut f = f.clone();
+            if i >= 30 {
+                f.capture_us = f.capture_us.saturating_add_signed(step);
+            }
+            rec.push(&f, received).unwrap();
+            while START + u64::from(slot) * 20_000 <= received - 20_000 {
+                rec.push_audio(slot, &[0xf8, 0xff, 0xfe], START + u64::from(slot) * 20_000 + 20_000).unwrap();
+                slot += 1;
+            }
+            rec.tick().unwrap();
+        }
+        let last = video_in.last().unwrap().capture_us + 20_000;
+        rec.event(last, r#"{"k":"end"}"#, "end").unwrap();
+        let files = rec.finish().unwrap();
+        assert_eq!(files.len(), 1);
+        let data = std::fs::read(&files[0]).unwrap();
+        let samples = video(&data);
+        assert_eq!(samples.len(), 90);
+        for (s, f) in samples.iter().zip(&video_in) {
+            let wanted = (f.capture_us - START) * 9 / 100;
+            assert!(s.0.abs_diff(wanted) <= 900, "a frame at {} instead of {wanted}", s.0);
+        }
+        let sound = crate::mp4::parse::samples(&data, 2);
+        assert!((145..=152).contains(&sound.len()), "{} packets of sound", sound.len());
+        let cues = crate::mp4::parse::cues(&data);
+        assert!(cues[0].0.abs_diff((last - 20_000 - START) / 1000) <= 10, "the event at {} ms", cues[0].0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_remote_clock_put_forward_leaves_no_hole() {
+        clock_step("clock-forward", 60_000_000);
+    }
+
+    #[test]
+    fn a_remote_clock_put_back_does_not_crush_the_video() {
+        clock_step("clock-back", -60_000_000);
+    }
+
+    #[test]
+    fn the_clock_follows_corrections_not_delays() {
+        const S: u64 = 1_000_000;
+        // A frame that arrives 3 s late, then the others in time: nothing changes.
+        let mut clock = Clock::default();
+        assert_eq!(clock.frame(100 * S, 200 * S), 100 * S);
+        assert_eq!(clock.frame(101 * S, 204 * S), 101 * S);
+        assert_eq!(clock.frame(104 * S, 204 * S), 104 * S);
+        assert_eq!(clock.here(205 * S), Some(105 * S as i64));
+        // Put back by 5 s while the screen was still for 20 s: seen after a while.
+        assert_eq!(clock.frame(119 * S, 224 * S), 119 * S);
+        assert_eq!(clock.frame(125 * S, 230 * S), 130 * S);
+        assert_eq!(clock.frame(126 * S, 231 * S), 131 * S);
+        // Put forward by an hour.
+        assert_eq!(clock.frame((127 + 3600) * S, 232 * S), 132 * S);
+        // Our own clock put forward by an hour, then back.
+        clock.look(232 * S, 32 * S);
+        clock.look((233 + 3600) * S, 33 * S);
+        assert_eq!(clock.frame((128 + 3600) * S, (233 + 3600) * S), 133 * S);
+        assert_eq!(clock.here((234 + 3600) * S), Some(134 * S as i64));
+        clock.look(235 * S, 35 * S);
+        assert_eq!(clock.frame((130 + 3600) * S, 235 * S), 135 * S);
+    }
+
+    #[test]
+    fn numbers_without_sense_are_recorded() {
+        let dir = test_dir("absurd");
+        let mut rec = Recorder::new(dir.clone(), "test".into(), None, true);
+        let now = 1_700_000_000_000_000u64;
+        let mut video = frames(320, 240, 5, 1, now);
+        let numbers = [(u64::MAX, u64::MAX), (0, 1 << 63), (1, 0), (2, (1 << 63) - 1), (3, 5)];
+        for (f, (seq, at)) in video.iter_mut().zip(numbers) {
+            (f.seq, f.capture_us) = (seq, at);
+        }
+        for (i, f) in video.iter().enumerate() {
+            rec.push(f, now).unwrap();
+            rec.push_audio(i as u32, &[0xf8, 0xff, 0xfe], now + i as u64 * 1_000_000_000_000).unwrap();
+            rec.event(now, "{}", "x").unwrap();
+            rec.tick().unwrap();
+        }
+        let files = rec.finish().unwrap();
+        let data = std::fs::read(&files[0]).unwrap();
+        assert!(crate::mp4::parse::samples(&data, 2).len() < 1000, "an endless silence");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_closed_is_kept_and_told() {
+        let dir = test_dir("full");
+        let mut rec = Recorder::new(dir.clone(), "test".into(), None, false);
+        for f in &frames(320, 240, 60, 1, 0) {
+            rec.push(f, f.capture_us + 20_000).unwrap();
+        }
+        // The disk refuses everything from now on.
+        let path = dir.join("test.mp4");
+        *rec.part.as_mut().unwrap().writer.output() = BufWriter::new(File::open(&path).unwrap());
+        assert!(rec.close_part().is_err());
+        assert_eq!(rec.into_files(), [path]);
+        // Nothing written: no file to tell.
+        let mut rec = Recorder::new(dir.clone(), "none".into(), None, false);
+        rec.push(&frames(320, 240, 1, 1, 0)[0], 20_000).unwrap();
+        let path = dir.join("none.mp4");
+        *rec.part.as_mut().unwrap().writer.output() = BufWriter::new(File::open(&path).unwrap());
+        assert!(rec.close_part().is_err());
+        assert!(!rec.has_files() && !path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -626,6 +895,40 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(paths[0].metadata().unwrap().permissions().mode() & 0o777, 0o600);
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_still_first_part_is_kept() {
+        // One keyframe, 10 s of still screen, then another screen.
+        let dir = test_dir("still");
+        let mut rec = Recorder::new(dir.clone(), "test".into(), None, false);
+        for f in frames(320, 240, 1, 1, 0).iter().chain(&frames(640, 480, 20, 2, 10_000_000)) {
+            rec.push(f, f.capture_us + 20_000).unwrap();
+        }
+        assert_eq!(rec.finish().unwrap(), [dir.join("test.mp4"), dir.join("test (2).mp4")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_still_keyframe_is_written_within_a_moment() {
+        let dir = test_dir("crash");
+        let mut rec = Recorder::new(dir.clone(), "test".into(), None, false);
+        let first = frames(320, 240, 2, 1, 0);
+        rec.push(&first[0], 20_000).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        rec.tick().unwrap();
+        // As a crash would leave it.
+        let file = dir.join("test.mp4");
+        assert_eq!(video(&std::fs::read(&file).unwrap()).len(), 1, "the keyframe is not in the file");
+        // The picture lasts until the next one, 5 s later.
+        let mut next = first[1].clone();
+        next.capture_us = 5_000_000;
+        rec.push(&next, 5_020_000).unwrap();
+        rec.finish().unwrap();
+        let samples = video(&std::fs::read(&file).unwrap());
+        assert_eq!(samples.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 450_000]);
+        assert_eq!(samples[0].1, 450_000);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

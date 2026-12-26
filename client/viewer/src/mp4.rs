@@ -6,6 +6,8 @@
 //! second, each starting at a keyframe when there is one), so that a crash or a full
 //! disk loses at most the last second. At the end the total duration is written
 //! into `mehd` and an `mfra` index of the keyframes is appended for seeking.
+//! A picture still on the screen is written after a second too, with the time it
+//! has lasted so far; that time is corrected when the next picture comes.
 //!
 //! With the remote computer's sound, a second track holds its Opus packets as they
 //! arrived (48 kHz, 20 ms each), in fragments of their own of about a second. The
@@ -294,6 +296,13 @@ pub struct Mp4Writer<W: Write + Seek> {
     /// Parameter sets other than the header's were written in the samples: from
     /// then on all of them are, also the header's when they come back.
     sets_in_band: bool,
+    /// The last sample was written while still shown ([`video_tick`](Self::video_tick)):
+    /// its time and the position of its duration, set again when its end is known.
+    open_sample: Option<(u64, u64)>,
+    /// Position of the end of the last video `moof`.
+    last_moof_end: u64,
+    /// A video fragment reached the file.
+    written: bool,
     /// Duration of the last sample written, for the very last one.
     last_duration: u32,
     sequence: u32,
@@ -354,6 +363,9 @@ impl<W: Write + Seek> Mp4Writer<W> {
             pps: pps.to_vec(),
             pending: Vec::new(),
             sets_in_band: false,
+            open_sample: None,
+            last_moof_end: 0,
+            written: false,
             last_duration: LAST_SAMPLE_TICKS,
             sequence: 0,
             mehd_at: moov_at + mehd as u64 + 12,
@@ -538,15 +550,47 @@ impl<W: Write + Seek> Mp4Writer<W> {
             return Ok(());
         }
         // Times only go forward.
-        let time = match self.pending.last() {
-            Some(prev) if time <= prev.time => prev.time + 1,
-            _ => time,
-        };
+        let time = self.last_time().map_or(time, |last| time.max(last + 1));
+        self.end_open_sample(time)?;
         let first = self.pending.first().map(|s| s.time);
         if first.is_some_and(|f| key || time - f >= FRAGMENT_TICKS) {
             self.flush(time)?;
         }
         self.pending.push(Sample { data, time, key });
+        Ok(())
+    }
+
+    /// The time of the last sample, if its end is not known yet.
+    fn last_time(&self) -> Option<u64> {
+        self.pending.last().map(|s| s.time).or(self.open_sample.map(|(start, _)| start))
+    }
+
+    /// The time is now `now` ticks from the start of the file: frames pending for a
+    /// second are written (a still screen sends no other to push them out), so that
+    /// a crash does not lose them.
+    pub fn video_tick(&mut self, now: u64) -> Result<()> {
+        let (Some(first), Some(last)) = (self.pending.first(), self.pending.last()) else { return Ok(()) };
+        if now < first.time + FRAGMENT_TICKS {
+            return Ok(());
+        }
+        let (start, usual) = (last.time, self.last_duration);
+        self.flush(now.max(start + 1))?;
+        // The duration of the fragment's last sample: 12 bytes (duration, size,
+        // flags) for each at the end of the `moof`.
+        self.open_sample = Some((start, self.last_moof_end - 12));
+        self.last_duration = usual;
+        Ok(())
+    }
+
+    /// The sample written while still shown ends at `end`: its duration is set.
+    fn end_open_sample(&mut self, end: u64) -> Result<()> {
+        let Some((start, at)) = self.open_sample.take() else { return Ok(()) };
+        let duration = end.saturating_sub(start).clamp(1, u64::from(u32::MAX)) as u32;
+        let back = self.out.stream_position()?;
+        self.out.seek(SeekFrom::Start(at))?;
+        put32_to(&mut self.out, duration)?;
+        self.out.seek(SeekFrom::Start(back))?;
+        self.end_time = end;
         Ok(())
     }
 
@@ -577,6 +621,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
             self.keyframes.push((base, position));
         }
         self.out.write_all(&moof)?;
+        self.last_moof_end = position + moof.len() as u64;
         let size: usize = samples.iter().map(|s| s.data.len()).sum();
         put32_to(&mut self.out, (size + 8) as u32)?;
         self.out.write_all(b"mdat")?;
@@ -584,8 +629,14 @@ impl<W: Write + Seek> Mp4Writer<W> {
             self.out.write_all(&s.data)?;
         }
         self.out.flush()?;
+        self.written = true;
         self.end_time = next;
         Ok(())
+    }
+
+    /// Whether the file holds video already: it plays, also without its end.
+    pub fn written(&self) -> bool {
+        self.written
     }
 
     /// Duration written so far, in ticks.
@@ -599,12 +650,21 @@ impl<W: Write + Seek> Mp4Writer<W> {
         self.finish_at(0)
     }
 
-    /// As [`finish`](Self::finish), the last picture lasting until `end` (ticks):
-    /// a still screen sends no frames, and without this the time from the last
-    /// change to the end of the recording was missing from the file.
+    /// [`close`](Self::close), and what was written to.
+    #[cfg(test)]
     pub fn finish_at(mut self, end: u64) -> Result<W> {
-        if let Some(last) = self.pending.last() {
-            let next = (last.time + u64::from(self.last_duration.max(1))).max(end);
+        self.close(end)?;
+        Ok(self.out)
+    }
+
+    /// Writes what is left, the total duration and the keyframe index, the last
+    /// picture lasting until `end` (ticks): a still screen sends no frames, and
+    /// without this the time from the last change to the end of the recording was
+    /// missing from the file. Nothing is written after it.
+    pub fn close(&mut self, end: u64) -> Result<()> {
+        if let Some(last) = self.last_time() {
+            let next = (last + u64::from(self.last_duration.max(1))).max(end);
+            self.end_open_sample(next)?;
             self.flush(next)?;
         }
         self.flush_audio()?;
@@ -624,7 +684,13 @@ impl<W: Write + Seek> Mp4Writer<W> {
         self.out.write_all(&ms.to_be_bytes())?;
         self.out.seek(SeekFrom::Start(end))?;
         self.out.flush()?;
-        Ok(self.out)
+        Ok(())
+    }
+
+    /// Where it writes, to make the disk fail in the tests.
+    #[cfg(test)]
+    pub fn output(&mut self) -> &mut W {
+        &mut self.out
     }
 }
 
