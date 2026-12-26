@@ -7,7 +7,9 @@
 #
 # OUT_DIR defaults to dist/winget; the files land in
 # OUT_DIR/manifests/n/NuviraHub/NuviraHub/VERSION, the layout of winget-pkgs. The
-# setup's SHA-256 is read from the release's SHA256SUMS.txt (gh release download).
+# setup's SHA-256 is that of the copy on this computer that was uploaded to the
+# release (tools/release-check.sh: dist/rel, dist or NUVIRA_RELEASE_DIR), and the
+# release's SHA256SUMS.txt must say the same.
 # Check them with `winget validate --manifest DIR` and `winget install --manifest DIR`.
 set -euo pipefail
 VERSION="${1:?usage: tools/winget-manifests.sh VERSION [OUT_DIR]}"
@@ -17,9 +19,7 @@ REPO="nuvira-hub/nuvira"
 ID="NuviraHub.NuviraHub"
 URL="https://github.com/$REPO/releases/download/v$VERSION/nuvira-setup.exe"
 
-SUMS="$(gh release download "v$VERSION" -R "$REPO" -p SHA256SUMS.txt -O -)"
-SHA="$(printf '%s\n' "$SUMS" | awk '$2 == "nuvira-setup.exe" || $2 == "*nuvira-setup.exe" { print toupper($1) }')"
-[ -n "$SHA" ] || { echo "nuvira-setup.exe not in the SHA256SUMS.txt of v$VERSION" >&2; exit 1; }
+SHA="$("$ROOT/tools/release-check.sh" local "$VERSION" nuvira-setup.exe | tr a-f A-F)"
 DATE="$(gh release view "v$VERSION" -R "$REPO" --json publishedAt --jq '.publishedAt[:10]')"
 
 DIR="$OUT/manifests/n/NuviraHub/NuviraHub/$VERSION"

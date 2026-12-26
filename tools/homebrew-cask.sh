@@ -7,7 +7,9 @@
 #   tools/homebrew-cask.sh VERSION [TAP_DIR]
 #
 # TAP_DIR defaults to dist/homebrew-tap; the cask lands in TAP_DIR/Casks. The
-# .dmg's SHA-256 is read from the release's SHA256SUMS.txt (gh release download).
+# .dmg's SHA-256 is that of the copy on this computer that was uploaded to the
+# release (tools/release-check.sh: dist/rel, dist/ci or NUVIRA_RELEASE_DIR), and the
+# release's SHA256SUMS.txt must say the same.
 # Check it with `brew style` and `brew audit --cask nuvira-hub/tap/nuvirahub`.
 set -euo pipefail
 VERSION="${1:?usage: tools/homebrew-cask.sh VERSION [TAP_DIR]}"
@@ -15,9 +17,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${2:-$ROOT/dist/homebrew-tap}"
 REPO="nuvira-hub/nuvira"
 
-SUMS="$(gh release download "v$VERSION" -R "$REPO" -p SHA256SUMS.txt -O -)"
-SHA="$(printf '%s\n' "$SUMS" | awk '$2 == "nuvira-macos.dmg" || $2 == "*nuvira-macos.dmg" { print $1 }')"
-[ -n "$SHA" ] || { echo "nuvira-macos.dmg not in the SHA256SUMS.txt of v$VERSION" >&2; exit 1; }
+SHA="$("$ROOT/tools/release-check.sh" local "$VERSION" nuvira-macos.dmg)"
 mkdir -p "$OUT/Casks"
 
 # The app updates itself (from its server) when the person can write it, as in
