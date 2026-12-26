@@ -1200,6 +1200,7 @@
   "mobile.share_screen": "Bildschirm teilen",
   "mobile.stop_sharing": "Teilen beenden",
   "mobile.share_hint": "Tippe auf Bildschirm teilen und bestätige im Fenster, das sich öffnet. Gib dem Techniker deine ID und dein Passwort.",
+  "mobile.ios_share_not_started": "iOS hat die Freigabe nicht gestartet. Tippe auf „Teilen beenden“, beende sie im Fenster, das sich öffnet, und versuche es erneut.",
   "mobile.status_idle": "Kein Teilen aktiv",
   "mobile.status_offline": "Teilen: noch keine Verbindung zum Server",
   "mobile.status_waiting": "Teilen: wartet auf den Techniker",

@@ -1200,6 +1200,7 @@
   "mobile.share_screen": "Compartir pantalla",
   "mobile.stop_sharing": "Dejar de compartir",
   "mobile.share_hint": "Toca Compartir pantalla y confirma en la ventana que se abre. Dale tu ID y tu contraseña al técnico.",
+  "mobile.ios_share_not_started": "iOS no ha iniciado la compartición. Toca Dejar de compartir, detenla en la ventana que se abre e inténtalo de nuevo.",
   "mobile.status_idle": "Sin compartir",
   "mobile.status_offline": "Compartiendo: aún sin conexión con el servidor",
   "mobile.status_waiting": "Compartiendo: esperando al técnico",
