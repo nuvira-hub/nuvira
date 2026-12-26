@@ -291,6 +291,9 @@ pub struct Mp4Writer<W: Write + Seek> {
     sps: Vec<u8>,
     pps: Vec<u8>,
     pending: Vec<Sample>,
+    /// Parameter sets other than the header's were written in the samples: from
+    /// then on all of them are, also the header's when they come back.
+    sets_in_band: bool,
     /// Duration of the last sample written, for the very last one.
     last_duration: u32,
     sequence: u32,
@@ -350,6 +353,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
             sps: sps.to_vec(),
             pps: pps.to_vec(),
             pending: Vec::new(),
+            sets_in_band: false,
             last_duration: LAST_SAMPLE_TICKS,
             sequence: 0,
             mehd_at: moov_at + mehd as u64 + 12,
@@ -510,14 +514,19 @@ impl<W: Write + Seek> Mp4Writer<W> {
     }
 
     /// Adds a frame (Annex B) shown at `time` ticks from the start of the file.
-    /// Parameter sets equal to those of the header are left out of the sample.
+    /// Parameter sets equal to those of the header are left out of the sample, until
+    /// others were written in band: a decoder has those then, not the header's.
     pub fn push(&mut self, frame: &[u8], time: u64, key: bool) -> Result<()> {
+        self.sets_in_band |= nal_units(frame).any(|nal| match nal_type(nal) {
+            NAL_SPS => nal != self.sps.as_slice(),
+            NAL_PPS => nal != self.pps.as_slice(),
+            _ => false,
+        });
         let mut data = Vec::with_capacity(frame.len());
         for nal in nal_units(frame) {
             let skip = match nal_type(nal) {
                 NAL_AUD => true,
-                NAL_SPS => nal == self.sps.as_slice(),
-                NAL_PPS => nal == self.pps.as_slice(),
+                NAL_SPS | NAL_PPS => !self.sets_in_band,
                 _ => false,
             };
             if !skip {
@@ -556,7 +565,8 @@ impl<W: Write + Seek> Mp4Writer<W> {
                 (next.saturating_sub(samples[samples.len() - 1].time)).clamp(1, u32::MAX as u64) as u32,
             ))
             .collect();
-        self.last_duration = durations[durations.len() - 1];
+        // After a long still picture the very last one does not last as long.
+        self.last_duration = durations[durations.len() - 1].min(TIMESCALE);
         let base = samples[0].time;
         let mut moof = moof(self.sequence, base, &samples, &durations, 0);
         // The data offset points just past the mdat header, after the moof.
@@ -1326,6 +1336,45 @@ mod tests {
         // mfra size in mfro.
         let size = u32::from_be_bytes(file[file.len() - 4..].try_into().unwrap()) as usize;
         assert_eq!(&file[file.len() - size + 4..file.len() - size + 8], b"mfra");
+    }
+
+    #[test]
+    fn the_last_picture_does_not_last_as_a_still_one_before() {
+        // A picture for a minute, another one, then the end 0.1 s later.
+        let frames = encode(320, 240, &[true, false]);
+        let (sps, pps) = param_sets(&frames[0]);
+        let mut w = Mp4Writer::create(std::io::Cursor::new(Vec::new()), &sps, &pps, None, 0).unwrap();
+        w.push(&frames[0], 0, true).unwrap();
+        w.push(&frames[1], 60 * u64::from(TIMESCALE), false).unwrap();
+        let file = w.finish_at(60 * u64::from(TIMESCALE) + 9000).unwrap().into_inner();
+        let mehd = find(&file, b"mehd").unwrap();
+        assert!(u64::from_be_bytes(file[mehd + 12..mehd + 20].try_into().unwrap()) <= 61_000);
+    }
+
+    #[test]
+    fn parameter_sets_changed_back_stay_in_band() {
+        // Sets A (the header's), then B in band, then A again: a player that read B
+        // needs A again.
+        let frames = encode(320, 240, &[true, true, true]);
+        let (sps, pps) = param_sets(&frames[0]);
+        let mut other = pps.clone();
+        *other.last_mut().unwrap() ^= 0x40;
+        let changed: Vec<u8> = nal_units(&frames[1])
+            .flat_map(|n| {
+                let nal = if nal_type(n) == NAL_PPS { other.as_slice() } else { n };
+                [&[0, 0, 0, 1], nal].concat()
+            })
+            .collect();
+        let mut w = Mp4Writer::create(std::io::Cursor::new(Vec::new()), &sps, &pps, None, 0).unwrap();
+        for (i, frame) in [&frames[0], &changed, &frames[2]].into_iter().enumerate() {
+            w.push(frame, i as u64 * 9000, true).unwrap();
+        }
+        let file = w.finish().unwrap().into_inner();
+        let has = |s: &[u8], nal: &[u8]| s.windows(nal.len()).any(|w| w == nal);
+        let samples = parse::samples(&file, VIDEO_TRACK);
+        assert!(!has(&samples[0].2, &pps) && !has(&samples[0].2, &sps));
+        assert!(has(&samples[1].2, &other));
+        assert!(has(&samples[2].2, &pps) && has(&samples[2].2, &sps), "A is missing after B");
     }
 
     type TestWriter = Mp4Writer<std::io::Cursor<Vec<u8>>>;
