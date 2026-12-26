@@ -1171,6 +1171,7 @@
   "mobile.share_screen": "Partager l'écran",
   "mobile.stop_sharing": "Arrêter le partage",
   "mobile.share_hint": "Touche Partager l'écran et confirme dans la fenêtre qui s'ouvre. Donne ton identifiant et ton mot de passe au technicien.",
+  "mobile.ios_share_not_started": "iOS n'a pas démarré le partage. Touche « Arrêter le partage », arrête-le dans la fenêtre qui s'ouvre et réessaie.",
   "mobile.status_idle": "Aucun partage",
   "mobile.status_offline": "Partage : serveur pas encore joint",
   "mobile.status_waiting": "Partage : en attente du technicien",

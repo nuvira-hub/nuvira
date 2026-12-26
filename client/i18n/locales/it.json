@@ -1171,6 +1171,7 @@
   "mobile.share_screen": "Condividi lo schermo",
   "mobile.stop_sharing": "Smetti di condividere",
   "mobile.share_hint": "Tocca Condividi lo schermo e conferma nella finestra che si apre. Comunica ID e password al tecnico.",
+  "mobile.ios_share_not_started": "iOS non ha avviato la condivisione. Tocca Smetti di condividere, fermala nella finestra che si apre e riprova.",
   "mobile.status_idle": "Nessuna condivisione",
   "mobile.status_offline": "Condivisione: server non ancora raggiunto",
   "mobile.status_waiting": "Condivisione: in attesa del tecnico",

@@ -1171,6 +1171,7 @@
   "mobile.share_screen": "Share screen",
   "mobile.stop_sharing": "Stop sharing",
   "mobile.share_hint": "Tap Share screen and confirm in the window that opens. Give your ID and password to the technician.",
+  "mobile.ios_share_not_started": "iOS did not start the share. Tap Stop sharing, stop it in the window that opens and try again.",
   "mobile.status_idle": "Not sharing",
   "mobile.status_offline": "Sharing: no connection to the server yet",
   "mobile.status_waiting": "Sharing: waiting for the technician",

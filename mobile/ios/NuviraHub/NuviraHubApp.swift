@@ -57,6 +57,10 @@ final class AppModel: ObservableObject {
     @Published var chat = ChatStore.lines
     @Published var registering = false
     @Published var registerError: String?
+    /// iOS says the screen is shared, but never started NuviraHub's extension.
+    @Published var shareNotStarted = false
+    private var pickerOpened = false
+    private var waitingSince: Date?
     private var observer: SignalObserver?
 
     init() {
@@ -76,6 +80,45 @@ final class AppModel: ObservableObject {
     /// While sharing: the extension may be gone without a word.
     func check() {
         if sharing { refresh() }
+        checkStarted()
+    }
+
+    /// The system's picker is about to open to start a share. With the screen already
+    /// captured (a recording, AirPlay) nothing can be told apart later.
+    func willOpenPicker() {
+        guard !shareNotStarted else { return }
+        pickerOpened = !Self.captured
+        waitingSince = nil
+    }
+
+    /// Now and then iOS shows the share as active without having started the extension
+    /// ("Launch failed" in its log, seen on iOS 27.2 on 2026-12-26, right after an
+    /// update of the app): the app would go on saying "not sharing" without a word. So:
+    /// the picker was opened, the screen is captured, and there is no share after a while.
+    private func checkStarted() {
+        guard pickerOpened else { return }
+        if status.state != .idle {
+            pickerOpened = false
+            waitingSince = nil
+            shareNotStarted = false
+        } else if !Self.captured {
+            // Not confirmed yet, or stopped.
+            if shareNotStarted { pickerOpened = false }
+            waitingSince = nil
+            shareNotStarted = false
+        } else if let since = waitingSince {
+            if Date().timeIntervalSince(since) > 4 { shareNotStarted = true }
+        } else {
+            waitingSince = Date()
+        }
+    }
+
+    private static var captured: Bool {
+        UIApplication.shared.connectedScenes.contains { scene in
+            guard let scene = scene as? UIWindowScene else { return false }
+            if #available(iOS 17.0, *) { return scene.traitCollection.sceneCaptureState == .active }
+            return scene.screen.isCaptured
+        }
     }
 
     func refresh() {
@@ -86,8 +129,11 @@ final class AppModel: ObservableObject {
             // both back).
             Nuvira.password = Nuvira.newPassword()
             ShareStatus.current = ShareStatus(state: .idle, id: last.id)
+            pickerOpened = false
         }
         status = ShareStatus.current
+        // Started (also when it ends before the next check).
+        if status.state != .idle { checkStarted() }
         chat = ChatStore.lines
         password = Nuvira.password
         if let id = status.id { self.id = id }
@@ -244,9 +290,15 @@ struct ContentView: View {
     private var shareButton: some View {
         VStack(spacing: 8) {
             Button {
-                if model.sharing { model.stopSharing(fallback: launcher.open) } else { launcher.open() }
+                if model.sharing {
+                    model.stopSharing(fallback: launcher.open)
+                } else {
+                    // After a start that failed the same window stops the share.
+                    model.willOpenPicker()
+                    launcher.open()
+                }
             } label: {
-                Text(model.sharing ? L10n.t("mobile.stop_sharing") : L10n.t("mobile.share_screen"))
+                Text(model.sharing || model.shareNotStarted ? L10n.t("mobile.stop_sharing") : L10n.t("mobile.share_screen"))
                     .font(.headline).foregroundStyle(.white)
                     .frame(maxWidth: .infinity, minHeight: 54)
                     .background(RoundedRectangle(cornerRadius: 14).fill(Color(red: 0.075, green: 0.43, blue: 0.55)))
@@ -255,7 +307,11 @@ struct ContentView: View {
             // not seen: the button above presses its own button.
             BroadcastPicker(launcher: launcher).frame(width: 1, height: 1).opacity(0.01)
                 .accessibilityHidden(true)
-            if !model.sharing {
+            if model.shareNotStarted {
+                Label(L10n.t("mobile.ios_share_not_started"), systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.red)
+                    .accessibilityIdentifier("shareNotStarted")
+            } else if !model.sharing {
                 Text(L10n.t("mobile.share_hint"))
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
