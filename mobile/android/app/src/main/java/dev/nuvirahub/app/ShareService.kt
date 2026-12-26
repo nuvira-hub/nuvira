@@ -424,6 +424,8 @@ private class Encoder(private val width: Int, private val height: Int, private v
     val name: String get() = codec.name
     val surface: Surface
     @Volatile private var running = true
+    /** Held during the calls to the core: after [release] none is made with the handle, freed then. */
+    private val core = Any()
     private val output: Thread
 
     init {
@@ -445,9 +447,18 @@ private class Encoder(private val width: Int, private val height: Int, private v
             }
             if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LATENCY, 1)
         }
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        surface = codec.createInputSurface()
-        codec.start()
+        var input: Surface? = null
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            input = codec.createInputSurface()
+            codec.start()
+        } catch (e: Exception) {
+            // No encoder made: nobody else would release it.
+            codec.release()
+            input?.release()
+            throw e
+        }
+        surface = input
         output = thread(name = "nuvira-encoder") { drain() }
     }
 
@@ -462,7 +473,8 @@ private class Encoder(private val width: Int, private val height: Int, private v
             if (index < 0) continue
             try {
                 val buffer = codec.getOutputBuffer(index)
-                if (buffer != null && info.size > 0) {
+                if (buffer != null && info.size > 0) synchronized(core) {
+                    if (!running) return
                     if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
                         val config = ByteArray(info.size)
                         buffer.position(info.offset)
@@ -494,7 +506,7 @@ private class Encoder(private val width: Int, private val height: Int, private v
     }
 
     fun release() {
-        running = false
+        synchronized(core) { running = false }
         output.join(500)
         try { codec.stop() } catch (e: Exception) {}
         codec.release()
