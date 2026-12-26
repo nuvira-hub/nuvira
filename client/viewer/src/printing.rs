@@ -89,6 +89,10 @@ struct Job {
 impl Drop for Job {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+        // Its own folder (`save_temporary`): only if empty.
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
     }
 }
 
@@ -127,7 +131,7 @@ impl Printing {
         proxy: &EventLoopProxy<NetEvent>,
     ) -> Option<String> {
         self.next_id += 1;
-        let path = match save_temporary(self.next_id, &name, &data) {
+        let path = match save_temporary(&std::env::temp_dir(), &name, &data) {
             Ok(path) => path,
             Err(e) => {
                 warn!("printed document not kept: {e:#}");
@@ -314,19 +318,40 @@ fn start_printing(job: Job, printer: String, proxy: &EventLoopProxy<NetEvent>) -
     text
 }
 
-fn save_temporary(id: u32, name: &str, data: &[u8]) -> Result<PathBuf> {
-    let dir = std::env::temp_dir().join("nuvira-print");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{}-{id}-{}", std::process::id(), file_name(name)));
-    std::fs::write(&path, data).with_context(|| path.display().to_string())?;
+/// The document in a new folder of its own in `parent`. On Linux `parent` is /tmp,
+/// which everyone on the computer shares: the folder is only this person's (mode 0700),
+/// with a random name, and made here (never one, or a link, already there).
+fn save_temporary(parent: &Path, name: &str, data: &[u8]) -> Result<PathBuf> {
+    use std::hash::{BuildHasher, Hasher};
+
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let mut tries = 0;
+    let dir = loop {
+        // A new random key each time.
+        let random = std::hash::RandomState::new().build_hasher().finish();
+        let dir = parent.join(format!("nuvira-print-{random:016x}"));
+        // Not recursive: fails if anything (also a link) has that name.
+        match builder.create(&dir) {
+            Ok(()) => break dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 8 => tries += 1,
+            Err(e) => return Err(e).with_context(|| dir.display().to_string()),
+        }
+    };
+    let path = dir.join(file_name(name));
+    if let Err(e) = std::fs::write(&path, data) {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+        return Err(e).with_context(|| path.display().to_string());
+    }
     Ok(path)
 }
 
-/// `name` as a file name ending in .pdf, without the characters a system refuses.
+/// `name` as a clean file name ending in .pdf.
 fn file_name(name: &str) -> String {
-    let clean: String =
-        name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
-    let clean = clean.trim().trim_end_matches('.').chars().take(120).collect::<String>();
+    let clean = nuvira_clipboard::list::clean_name(name).chars().take(120).collect::<String>();
     let clean = if clean.is_empty() { "document".to_string() } else { clean };
     if clean.to_ascii_lowercase().ends_with(".pdf") { clean } else { format!("{clean}.pdf") }
 }
@@ -677,6 +702,32 @@ mod tests {
         assert_eq!(file_name("invoice.PDF"), "invoice.PDF");
         assert_eq!(file_name("  "), "document.pdf");
         assert_eq!(file_name("notes."), "notes.pdf");
+        assert_eq!(file_name("a\u{202e}fdp.exe"), "afdp.exe.pdf");
+    }
+
+    /// Each document in a folder of its own, gone with it.
+    #[test]
+    fn documents_wait_in_a_private_folder() {
+        let parent = std::env::temp_dir().join(format!("nuvira-print-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        std::fs::create_dir_all(&parent).unwrap();
+        let job = |id| {
+            let path = save_temporary(&parent, "a/b", b"%PDF").unwrap();
+            Job { id, name: "a/b".into(), path, size: 4 }
+        };
+        let (one, two) = (job(1), job(2));
+        assert_ne!(one.path, two.path);
+        assert_eq!(std::fs::read(&one.path).unwrap(), b"%PDF");
+        assert_eq!(one.path.parent().and_then(Path::parent), Some(parent.as_path()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(one.path.parent().unwrap()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        drop((one, two));
+        assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 0);
+        std::fs::remove_dir(&parent).unwrap();
     }
 
     #[test]

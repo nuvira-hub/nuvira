@@ -159,6 +159,9 @@ pub struct InstallOptions {
     pub msi_product: Option<String>,
     /// Profile of a customised installer of the Pro server; `None` keeps the one in place.
     pub profile: Option<String>,
+    /// The installer's choice about error reports: to the server, to the project
+    /// (`1`/`on` or `0`/`off`); `None` keeps the one in place.
+    pub error_reports: (Option<String>, Option<String>),
 }
 
 /// Outcome of an installation.
@@ -203,22 +206,26 @@ pub fn install(opts: InstallOptions) -> Result<Installed> {
     }
 
     // Data readable only by SYSTEM and administrators: it holds the key and the password.
+    // A folder that was not made by an installation is not used, nor read (`datadir`).
     let data_dir = config::data_dir();
-    std::fs::create_dir_all(&data_dir).with_context(|| format!("creating {}", data_dir.display()))?;
-    // The rules are set on the folder and the files inherit them: with /T applied to the
-    // files too, (OI)(CI) is not valid for a file and on reinstall the files lost all permissions.
-    run(hidden("icacls").arg(&data_dir).args([
-        "/inheritance:r",
-        "/grant:r",
-        "*S-1-5-18:(OI)(CI)F",
-        "*S-1-5-32-544:(OI)(CI)F",
-        "/Q",
-    ]))
-    .context("protecting the data folder")?;
-    if std::fs::read_dir(&data_dir)?.next().is_some() {
-        run(hidden("icacls").arg(data_dir.join("*")).args(["/reset", "/T", "/Q"]))
-            .context("permissions of the files in the data folder")?;
+    match crate::datadir::prepare(&data_dir) {
+        Ok(None) => {}
+        Ok(Some(aside)) => step(&format!(
+            "warning: {} did not belong to the administrators or was a link: moved to {}, starting from a new one (new ID)",
+            data_dir.display(),
+            aside.display()
+        )),
+        Err(e) => {
+            // The service stopped above keeps running as it was.
+            if let Some(service) = &existing {
+                let _ = start_service(service);
+            }
+            return Err(e).context("protecting the data folder");
+        }
     }
+    // Before the service starts: its agent reads the choice when it starts.
+    let (send, project) = opts.error_reports;
+    crate::set_error_reports(&data_dir, send, project);
 
     // Reinstalling without --password keeps the one already set.
     let previous = ServiceConfig::load().ok();
@@ -641,7 +648,13 @@ fn start_service(service: &Sc) -> Result<()> {
 /// through stopped it every 3 minutes for 22 hours). Before the service is stopped a
 /// system task is registered that starts it again if this process dies halfway; if
 /// the installation fails, the service is started again at once and the task removed.
+///
+/// The data folder comes first: the settings, the rescue task's file and this program
+/// itself are in it.
 pub fn update() -> Result<()> {
+    if crate::datadir::take_back(&config::data_dir()).context("protecting the data folder")? {
+        step("warning: the data folder did not belong to the administrators: it does now");
+    }
     let current = ServiceConfig::load()?;
     step(&format!("updating to {}", env!("CARGO_PKG_VERSION")));
     run_update(&mut SystemUpdate(Some(current)))
@@ -709,6 +722,7 @@ impl UpdateSteps for SystemUpdate {
             server_ws: current.server_ws,
             msi_product: current.msi_product,
             profile: None,
+            error_reports: (None, None),
         })
         .map(|_| ())
     }

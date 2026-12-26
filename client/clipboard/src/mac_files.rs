@@ -225,7 +225,8 @@ impl MacOffer {
             }
             set_mark(&path, &format!("{token}/{index}"))?;
             top.push(path);
-            names.push((nfc(&file.path), file.dir, index));
+            // The placeholder's name (cleaned), which the pasted copy has.
+            names.push((nfc(&rel.to_string_lossy()), file.dir, index));
         }
         debug!(entries = files.files.len(), top = top.len(), "files of the other side on the pasteboard");
         let mut shared = self.shared.lock().expect("paste state");

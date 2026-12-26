@@ -339,8 +339,11 @@ function render(state) {
   $("viewer-only").classList.toggle("hidden", state.controllable);
   $("unattended").classList.toggle("hidden", !state.unattended);
   $("this-pc-settings").classList.toggle("hidden", !state.controllable);
-  // Privacy mode exists only on Windows for now.
-  $("privacy-settings").classList.toggle("hidden", state.platform !== "windows");
+  // On every system (Linux: where the session allows it, the agent checks); the
+  // choice counts also before it can be used. Ctrl+Alt+Del is Windows' only.
+  const privacyKey = state.platform === "windows" ? "settings.privacy_hint" : "settings.privacy_hint_unix";
+  $("privacy-hint").dataset.i18n = privacyKey;
+  $("privacy-hint").textContent = t(privacyKey);
   $("privacy-allowed").checked = state.privacy_allowed;
   $("terminal-allowed").checked = state.terminal_allowed;
   $("system-tools-allowed").checked = state.system_tools_allowed;

@@ -28,6 +28,7 @@ mod queue_alert;
 mod settings;
 mod settings_ui;
 mod tray;
+mod web_links;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

@@ -155,6 +155,14 @@ pub fn protection_of(path: &Path) -> Option<Protection> {
     }
 }
 
+/// The key in the bytes of a handed-over copy ([`write_handed`]), nothing else.
+pub fn handed_der(data: &[u8]) -> Option<&[u8]> {
+    match data.strip_prefix(MAGIC)?.split_first()? {
+        (&tag, der) if Protection::from_tag(tag) == Some(Protection::Handed) => Some(der),
+        _ => None,
+    }
+}
+
 /// What the system offers in this context for new or plain keys.
 pub fn preferred() -> Protection {
     let forced = std::env::var("NUVIRA_KEY_STORE").unwrap_or_default();

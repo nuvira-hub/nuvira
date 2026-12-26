@@ -579,9 +579,8 @@ async fn sso_wait(
     url: &str,
     verifier: &str,
 ) -> Result<pb::Session, String> {
-    use tauri_plugin_opener::OpenerExt;
-
-    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())?;
+    let server = app.state::<NuviraApp>().ui.lock().expect("state").server.clone();
+    crate::web_links::open_sign_in(app, url, &server)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -1349,14 +1348,12 @@ pub async fn notify_save(
 /// Opens the server's Telegram bot with a one-time code that links this chat.
 #[tauri::command]
 pub async fn notify_telegram_link(app: AppHandle) -> Result<(), String> {
-    use tauri_plugin_opener::OpenerExt;
-
     let Some(ApiResult::NotifyLink(link)) =
         call(&app, Call::NotifyTelegramLink(pb::NotifyTelegramLink {})).await?
     else {
         return Err(t("err.server_too_old"));
     };
-    app.opener().open_url(&link.url, None::<&str>).map_err(|e| e.to_string())
+    crate::web_links::open(&app, &link.url)
 }
 
 /// Sends a test on every channel set: the channels that took it and those that failed.

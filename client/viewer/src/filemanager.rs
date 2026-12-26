@@ -264,9 +264,9 @@ impl FileManager {
                     if old.upload {
                         self.upload_file(old.local, old.remote, true, old.create_dir);
                     } else {
-                        let dir = old.local.parent().map(Path::to_path_buf).unwrap_or_default();
-                        // A failed transfer's total of 0 may be an unknown size.
-                        self.download(old.remote, (old.total > 0).then_some(old.total), dir, true);
+                        // Into the same file, whose `.part` is there. A failed transfer's
+                        // total of 0 may be an unknown size.
+                        self.download_to(old.remote, (old.total > 0).then_some(old.total), old.local, true);
                     }
                 }
             }
@@ -355,10 +355,30 @@ impl FileManager {
     /// when known (a folder's listing gives it; a single file asked for by path does
     /// not: there 0 would also mean "unknown").
     pub fn download(&mut self, remote: String, size: Option<u64>, dir: PathBuf, resume: bool) {
+        let name = safe_local_name(remote_name(&remote));
+        // Two remote names can become the same local one ("a:b" and "a?b"): never two
+        // files written into the same `.part`.
+        let taken = |name: &str| {
+            self.transfers.iter().any(|t| {
+                !t.upload
+                    && t.state != "failed"
+                    && t.name.eq_ignore_ascii_case(name)
+                    && t.remote != remote
+                    && t.local.parent() == Some(&dir)
+            })
+        };
+        let name = match taken(&name) {
+            false => name,
+            true => (1..).map(|n| numbered(&name, n)).find(|n| !taken(n)).expect("a free name"),
+        };
+        self.download_to(remote, size, dir.join(name), resume);
+    }
+
+    /// Downloads the remote file `remote` as `local` (see [`Self::download`]).
+    fn download_to(&mut self, remote: String, size: Option<u64>, local: PathBuf, resume: bool) {
         let total = size.unwrap_or(0);
         let id = self.next();
-        let name = remote.rsplit(['\\', '/']).next().unwrap_or_default().to_string();
-        let local = dir.join(&name);
+        let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let offset =
             if resume { std::fs::metadata(part_path(&local)).map(|m| m.len()).unwrap_or(0) } else { 0 };
         // Resuming a folder: a file the interrupted download had finished (no
@@ -664,26 +684,29 @@ fn remote_join(base: &str, parts: &[String]) -> String {
 /// The local folder a remote folder is downloaded into: its name, or for a
 /// drive ("C:") or the root a folder named after the computer side.
 fn local_folder_name(remote: &str) -> String {
-    let name = remote.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or_default();
+    let name = remote_name(remote.trim_end_matches(['\\', '/']));
     if name.is_empty() || name.ends_with(':') { "remote".to_string() } else { safe_local_name(name) }
 }
 
-/// A remote name as a local one: no separator or character this system refuses (a
-/// Linux name may hold `:` or `\`).
+/// The last part of a remote path; on Linux and macOS (a path from "/") a `\` is an
+/// ordinary character of the name.
+fn remote_name(remote: &str) -> &str {
+    let separators: &[char] = if remote.starts_with('/') { &['/'] } else { &['\\', '/'] };
+    remote.rsplit(separators).next().unwrap_or_default()
+}
+
+/// A remote name as a local one ([`nuvira_clipboard::list::clean_name`]: a Linux name
+/// may hold `:` or `\`).
 fn safe_local_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    match cleaned.trim() {
-        "" | "." | ".." => "_".to_string(),
-        _ => cleaned,
+    let clean = nuvira_clipboard::list::clean_name(name);
+    if clean.is_empty() { "_".to_string() } else { clean }
+}
+
+/// `name (n).ext`.
+fn numbered(name: &str, n: u32) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem} ({n}).{ext}"),
+        _ => format!("{name} ({n})"),
     }
 }
 
@@ -837,6 +860,49 @@ mod tests {
         assert_eq!(safe_local_name("a:b"), "a_b");
         assert_eq!(safe_local_name(".."), "_");
         assert_eq!(safe_local_name("ok name"), "ok name");
+        assert_eq!(safe_local_name("evil\u{202e}txt.exe"), "eviltxt.exe");
+        assert_eq!(remote_name(r"/home/me/a\b.txt"), r"a\b.txt");
+        assert_eq!(remote_name(r"C:\Users\me\a.txt"), "a.txt");
+    }
+
+    /// The local files of the downloads, whatever the names on the other side.
+    #[test]
+    fn downloaded_files_get_clean_names_and_resume() {
+        let dir = std::env::temp_dir().join(format!("nuvira-fm-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut fm = FileManager::default();
+        fm.download("/var/log/log 10:15.txt".into(), Some(100), dir.clone(), false);
+        assert_eq!(fm.transfers[0].local, dir.join("log 10_15.txt"));
+        // Neither an alternate stream, nor another folder, nor a hidden extension.
+        for (remote, local) in [
+            ("/srv/readme.txt:hidden", "readme.txt_hidden"),
+            (r"/srv/..\..\Startup\x.exe", ".._.._Startup_x.exe"),
+            ("/srv/evil\u{202e}txt.exe", "eviltxt.exe"),
+            ("/srv/..", "_"),
+            ("C:\\x\\nul.txt", "_nul.txt"),
+        ] {
+            fm.download(remote.into(), None, dir.clone(), false);
+            assert_eq!(fm.transfers.last().unwrap().local, dir.join(local), "{remote}");
+        }
+        // The same name after the cleaning, at the same time: a file of its own.
+        fm.download("/var/log/log 10?15.txt".into(), Some(100), dir.clone(), false);
+        assert_eq!(fm.transfers.last().unwrap().local, dir.join("log 10_15 (1).txt"));
+
+        // Interrupted: "Resume" and `--resume` find the `.part`.
+        std::fs::write(dir.join("log 10_15.txt.part"), [0u8; 40]).unwrap();
+        std::fs::write(dir.join("log 10_15 (1).txt.part"), [0u8; 30]).unwrap();
+        let ids = [fm.transfers[0].id, fm.transfers.last().unwrap().id];
+        for id in ids {
+            fm.finished(id, false, "interrupted".into());
+            fm.message(&json!({ "op": "resume", "id": id }).to_string());
+        }
+        let resumed: Vec<_> = fm.transfers.iter().rev().take(2).map(|t| (t.local.clone(), t.done)).collect();
+        assert_eq!(resumed, [(dir.join("log 10_15 (1).txt"), 30), (dir.join("log 10_15.txt"), 40)]);
+        let mut again = FileManager::default();
+        again.download("/var/log/log 10:15.txt".into(), Some(100), dir.clone(), true);
+        assert_eq!(again.transfers[0].done, 40);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

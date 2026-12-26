@@ -61,6 +61,8 @@ pub use user::{ServiceState, installed_version, service_state};
 #[cfg(windows)]
 mod config;
 #[cfg(windows)]
+mod datadir;
+#[cfg(windows)]
 mod install;
 #[cfg(windows)]
 pub use install::{ServiceState, installed_version, run_elevated, service_state};
@@ -241,8 +243,6 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> anyhow::Result
             let given = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
             let (password, server_key, server_ws) = (given(password), given(server_key), given(server_ws));
             let server = server.trim().to_string();
-            // Before the service starts: its agent reads the choice when it starts.
-            set_error_reports(&config::data_dir(), given(error_reports), given(error_reports_project));
             let result = install::install(install::InstallOptions {
                 server,
                 server_key,
@@ -251,6 +251,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> anyhow::Result
                 server_ws,
                 msi_product: given(msi_product),
                 profile: given(profile),
+                error_reports: (given(error_reports), given(error_reports_project)),
             });
             // The password only when generated: shown once, then only its hash exists.
             write_report(

@@ -24,6 +24,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use nuvira_update::unix::PackageKind;
 
+use crate::unix_shared::{read_user_file, read_user_file_with_meta};
+
 const CACHE: &str = "/var/cache/nuvira";
 
 /// Home folders of the people using this computer (uid 1000 and up), from /etc/passwd.
@@ -37,36 +39,6 @@ fn homes(passwd: &str) -> Vec<PathBuf> {
             ((1000..65534).contains(&uid) && home.starts_with('/')).then(|| PathBuf::from(home))
         })
         .collect()
-}
-
-/// The largest user file read here (a unit is a few hundred bytes).
-const USER_FILE_MAX: u64 = 64 * 1024;
-
-/// A file in a user's home folder, read as root: only if it is a regular file
-/// (not a link, a FIFO that would hang the timer, a device such as /dev/zero)
-/// of at most [`USER_FILE_MAX`] bytes.
-fn read_user_file(path: &Path) -> Option<String> {
-    read_user_file_with_meta(path).map(|(text, _)| text)
-}
-
-/// [`read_user_file`], with the file's metadata (its owner, when it was written).
-fn read_user_file_with_meta(path: &Path) -> Option<(String, std::fs::Metadata)> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    // O_NONBLOCK: opening a FIFO does not wait for a writer.
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > USER_FILE_MAX {
-        return None;
-    }
-    let mut text = String::new();
-    file.take(USER_FILE_MAX).read_to_string(&mut text).ok()?;
-    Some((text, meta))
 }
 
 /// A user's `busy` flag that holds the update back: a regular file (not a link
@@ -164,6 +136,7 @@ pub fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::unix_shared::USER_FILE_MAX;
 
     #[test]
     fn people_and_servers() {
