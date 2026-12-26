@@ -18,6 +18,25 @@
 
 use anyhow::Result;
 
+/// What `ask` returns, on a thread of its own: `None` past `limit` (or if it
+/// panicked), and the thread goes on by itself. For a compositor or an X server
+/// that may not answer: it must not hold the session, or the agent's start.
+#[cfg(target_os = "linux")]
+fn within<T: Send + 'static>(
+    limit: std::time::Duration,
+    ask: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(ask());
+    });
+    rx.recv_timeout(limit).ok()
+}
+
+/// See [`within`].
+#[cfg(target_os = "linux")]
+const ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// `dwExtraInfo` of the events injected by NuviraHub: the only ones privacy mode lets through.
 #[cfg(windows)]
 pub(crate) const INJECTED_TAG: usize = 0x4e55_5652; // "NUVR"
@@ -133,6 +152,15 @@ pub fn recover() {
 }
 
 impl Privacy {
+    /// False once it ended by itself. Linux: its process gave up (root's service
+    /// gone, the desktop closed); elsewhere it never does.
+    pub fn alive(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.inner.alive();
+        #[cfg(not(target_os = "linux"))]
+        true
+    }
+
     /// Ends privacy mode (as dropping it does).
     pub fn stop(self) {}
 }
@@ -605,6 +633,18 @@ mod imp {
             }
         }
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod within_tests {
+    use std::time::Duration;
+
+    #[test]
+    fn an_answer_that_does_not_come_is_given_up() {
+        assert_eq!(super::within(Duration::from_secs(5), || 7), Some(7));
+        let (_held, never) = std::sync::mpsc::channel::<()>();
+        assert_eq!(super::within(Duration::from_millis(50), move || never.recv().is_ok()), None);
     }
 }
 

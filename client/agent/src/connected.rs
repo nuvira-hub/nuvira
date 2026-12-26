@@ -1301,6 +1301,15 @@ pub(crate) async fn run_session(
                         let state = nuvira_proto::v1::PrivacyState { on: false, error: "@agent.privacy_not_allowed".into(), ..Default::default() };
                         ctrl_tx.send(&control(Msg::PrivacyState(state))).await?;
                     }
+                    // Ended by itself (Linux: root's service gone, the desktop closed).
+                    if privacy.as_mut().is_some_and(|p| !p.alive()) {
+                        warn!("privacy mode ended by itself");
+                        if let Some(on) = privacy.take() {
+                            tokio::task::spawn_blocking(move || on.stop()).await?;
+                        }
+                        let state = nuvira_proto::v1::PrivacyState::default();
+                        ctrl_tx.send(&control(Msg::PrivacyState(state))).await?;
+                    }
                     // Required by the rules: the viewer has a few seconds to start.
                     if recording_required && !recording && session_start.elapsed() > RECORDING_START {
                         warn!("session ended: not recorded as the server's rules want");
