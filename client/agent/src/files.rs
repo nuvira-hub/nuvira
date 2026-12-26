@@ -94,69 +94,12 @@ async fn write(
     Ok(size)
 }
 
-/// Longest name kept, in bytes (UTF-8; so also at most this many UTF-16 units):
-/// with ".part" it stays within the 255 of every usual file system.
-const MAX_NAME_BYTES: usize = 200;
-
-/// Only the file name, without folders or characters Windows does not accept;
-/// without the invisible characters that change the direction of the text (a
-/// right-to-left override can make "evil\u{202e}txt.exe" look like "evilexe.txt");
-/// a name Windows reserves for a device (`CON`, `NUL.txt`, `com1.tar.gz`…) gets
-/// a "_" in front; at most [`MAX_NAME_BYTES`], keeping a short extension.
+/// Only the file name, without folders, cleaned as every name from the other side
+/// ([`nuvira_clipboard::list::clean_name`]); "file" when nothing is left.
 pub(crate) fn safe_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let clean: String = base
-        .chars()
-        .filter(|c| !is_bidi_format(*c))
-        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
-        .collect();
-    let clean = unreserved(trim_name(&clean).to_string());
-    // Cut after the prefix (which can make it one byte longer); a cut and trimmed
-    // name can be reserved again only when it became short, hence the last check.
-    let clean = unreserved(trim_name(&shorten(&clean)).to_string());
-    if clean.is_empty() || clean == "." || clean == ".." { "file".into() } else { clean }
-}
-
-/// Without white space around and dots at the end (Windows drops those).
-fn trim_name(name: &str) -> &str {
-    name.trim_start().trim_end_matches(|c: char| c.is_whitespace() || c == '.')
-}
-
-/// Directional formatting characters (Unicode "bidi controls").
-fn is_bidi_format(c: char) -> bool {
-    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
-/// `_CON` for `CON`: Windows maps these names, with any extension, to devices.
-fn unreserved(name: String) -> String {
-    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-    let numbered = (stem.starts_with("COM") || stem.starts_with("LPT"))
-        && matches!(
-            &stem[3..],
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}"
-        );
-    if numbered || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
-        format!("_{name}")
-    } else {
-        name
-    }
-}
-
-/// At most [`MAX_NAME_BYTES`], cut on a character boundary; an extension shorter
-/// than 16 bytes is kept.
-fn shorten(name: &str) -> String {
-    if name.len() <= MAX_NAME_BYTES {
-        return name.to_string();
-    }
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() && ext.len() < 16 => (stem, &name[stem.len()..]),
-        _ => (name, ""),
-    };
-    let mut end = MAX_NAME_BYTES - ext.len();
-    while !stem.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}{ext}", trim_name(&stem[..end]))
+    let clean = nuvira_clipboard::list::clean_name(base);
+    if clean.is_empty() { "file".into() } else { clean }
 }
 
 /// `name.ext`, or `name (1).ext`, `name (2).ext`… if it already exists.
@@ -315,6 +258,7 @@ impl Drop for RemoveOnDrop {
 #[cfg(test)]
 mod characterisation {
     use super::*;
+    use nuvira_clipboard::list::{MAX_NAME_BYTES, is_bidi_format, unreserved};
     use proptest::prelude::*;
 
     #[test]
