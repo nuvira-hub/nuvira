@@ -167,7 +167,7 @@ mod tests {
     /// kept for the local network cannot be written yet.
     #[test]
     fn in_force_before_written() {
-        let f = crate::gate::tests::fixture("policy-first", true, false, None);
+        let f = crate::gate::::fixture("policy-first", true, false, None);
         let ctx = &f.ctx;
         std::thread::scope(|s| {
             // Both ask which server the files are for: held up here.
