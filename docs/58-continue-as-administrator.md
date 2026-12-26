@@ -117,7 +117,9 @@ get past UAC. This function must not give it a way:
   (Downloads). The helper opens its own file so that nobody can write, rename or
   delete it, then asks Windows whether **that open file** is the image it is running
   (`NtQueryInformationProcess`, `ProcessImageFileMapping`); it copies from that
-  handle, into a folder only administrators can write. No path is read twice.
+  handle, into a folder only administrators can write. No path is read twice. When the
+  running program is signed, the copy must have a valid signature too: this is for a
+  program that kept a writable mapping of the file from before.
 - *Planting a DLL.* The program is linked to load its DLLs from System32 only
   (`/DEPENDENTLOADFLAG:0x800`), the helper sets the same for the ones loaded later,
   and the service runs from the protected folder. Folders come from
@@ -151,6 +153,24 @@ RustDesk and AnyDesk can send it. Here it would pass through the normal process,
 the person's other programs can read it, and stay useful after the session; UAC would
 still have to be accepted. The person, or an administrator at the PC, types it in the
 Windows prompt instead.
+
+## Tests
+
+Without Windows' part, the whole handover runs through a real local server in
+`e2e` (`server/elevate/session-handed-over-and-back`). The locked file, the image check
+after a swap and the protected folder are unit tests of `client/service/src/temporary.rs`.
+UAC, the service and what remains afterwards need a Windows PC **without** NuviraHub
+installed. After each way of ending (from either side, app closed, sign-out, restart,
+network cut, agent or service killed) this must print nothing, in an administrator's
+PowerShell, a few seconds later:
+
+```powershell
+Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' | Where-Object PSChildName -like 'nuvira*'
+Get-ChildItem $env:ProgramFiles -Filter 'nuvira-temporary-*'
+Get-Process nuvira* -IncludeUserName | Where-Object UserName -like '*SYSTEM'
+Get-ScheduledTask | Where-Object TaskName -like '*nuvira*'
+Get-NetFirewallApplicationFilter | Where-Object Program -like '*nuvira-temporary*'
+```
 
 ## Other systems
 
