@@ -24,7 +24,8 @@ pub mod plasma;
 
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -89,6 +90,18 @@ pub struct Session {
 
 static CURRENT: Mutex<Weak<Session>> = Mutex::new(Weak::new());
 
+/// Held while a session opens, one at a time. Not [`CURRENT`]: the dialog may be on
+/// screen for a minute, and the input and the list of the screens look there.
+static OPENING: Mutex<()> = Mutex::new(());
+
+/// Counts the calls of [`forget`]: a session that was opening then is not kept.
+static FORGOTTEN: AtomicU64 = AtomicU64::new(0);
+
+/// The most a session may take to open. Each way bounds its own steps, the longest a
+/// saved permission tried twice and then the dialog (about two minutes): this is for
+/// one that does not come back all the same.
+const OPEN_LIMIT: Duration = Duration::from_secs(180);
+
 /// Sessions through GNOME's own remote desktop API when it is there (unattended
 /// access: the agent of the user service and of GDM's sign-in screen), with the
 /// portal as the fallback on other desktops.
@@ -104,20 +117,26 @@ pub fn set_direct(direct: bool) {
 /// screen was locked: GNOME refuses it while locked, and a dialog at every lock
 /// would be a nuisance).
 pub fn session(token_file: PathBuf, ask: bool) -> Result<Arc<Session>> {
-    let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(session) = current.upgrade().filter(|s| s.is_open()) {
+    let _opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(session) = current() {
         debug!("portal session reused");
         return Ok(session);
     }
+    let forgotten = FORGOTTEN.load(Ordering::SeqCst);
     let session = Arc::new(Session::start(token_file, ask)?);
-    *current = Arc::downgrade(&session);
+    let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    if FORGOTTEN.load(Ordering::SeqCst) == forgotten {
+        *current = Arc::downgrade(&session);
+    }
     Ok(session)
 }
 
 /// The screens changed (a resolution): the next capture opens a new session,
 /// whose screens have the new sizes; this one closes once its users let it go.
 pub fn forget() {
-    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Weak::new();
+    let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    FORGOTTEN.fetch_add(1, Ordering::SeqCst);
+    *current = Weak::new();
 }
 
 /// The screens changed at the computer: [`forget`]s the session, unless the next one
@@ -142,25 +161,27 @@ pub fn current() -> Option<Arc<Session>> {
 impl Session {
     fn start(token_file: PathBuf, ask: bool) -> Result<Self> {
         if DIRECT.load(Ordering::Relaxed) {
-            match Self::spawn("mutter", mutter::run) {
+            match Self::spawn("mutter", OPEN_LIMIT, mutter::run) {
                 Ok(session) => return Ok(session),
                 Err(e) => info!("GNOME's remote desktop API not used ({e:#})"),
             }
-            match Self::spawn("kwin", kwin::run) {
+            match Self::spawn("kwin", OPEN_LIMIT, kwin::run) {
                 Ok(session) => return Ok(session),
                 Err(e) => info!("KWin's remote control protocols not used ({e:#}): through the portal"),
             }
         }
         let saved = Arc::new(AtomicBool::new(false));
         let thread_saved = saved.clone();
-        let session =
-            Self::spawn("portal", move |ready, rx, open| run(token_file, ask, ready, rx, open, &thread_saved))?;
+        let session = Self::spawn("portal", OPEN_LIMIT, move |ready, rx, open| {
+            run(token_file, ask, ready, rx, open, &thread_saved)
+        })?;
         session.asks_again.store(!saved.load(Ordering::Relaxed), Ordering::Relaxed);
         Ok(session)
     }
 
     fn spawn(
         name: &str,
+        limit: Duration,
         body: impl FnOnce(std::sync::mpsc::Sender<Result<Vec<Screen>>>, mpsc::Receiver<Cmd>, &AtomicBool)
         + Send
         + 'static,
@@ -170,8 +191,16 @@ impl Session {
         let open = Arc::new(AtomicBool::new(true));
         let thread_open = open.clone();
         let thread = std::thread::Builder::new().name(name.into()).spawn(move || body(ready_tx, rx, &thread_open))?;
-        // Not bounded here: each body bounds its own start.
-        let screens = match ready_rx.recv().map_err(|_| anyhow!("{name} thread ended")).and_then(|r| r) {
+        let answer = match ready_rx.recv_timeout(limit) {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Disconnected) => Err(anyhow!("{name} thread ended")),
+            // Not joined: it is stuck. If it ever starts, it finds its commands closed
+            // and closes the session.
+            Err(RecvTimeoutError::Timeout) => {
+                bail!("no remote desktop session from {name} within {} s", limit.as_secs())
+            }
+        };
+        let screens = match answer {
             Ok(screens) if !screens.is_empty() => screens,
             Ok(_) => {
                 let _ = thread.join();
@@ -235,10 +264,10 @@ impl Session {
         }
         match rx.recv_timeout(PIPEWIRE_TIMEOUT) {
             Ok(fd) => fd,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err(RecvTimeoutError::Timeout) => {
                 Err(anyhow!("no PipeWire connection from the portal"))
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(closed()),
+            Err(RecvTimeoutError::Disconnected) => Err(closed()),
         }
     }
 
