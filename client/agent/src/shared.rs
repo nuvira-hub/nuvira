@@ -326,7 +326,16 @@ pub async fn guest_session(
     // picture (for everyone, while it stays).
     let cursor = shared.cursor_offered && hello.cursor;
     let cursor_cache = cursor && hello.cursor_cache;
-    let answer = Hello { password_required: true, text: input, audio, cursor, cursor_cache, ..local_hello() };
+    let answer = Hello {
+        password_required: true,
+        text: input,
+        audio,
+        cursor,
+        cursor_cache,
+        // As for the first viewer: no Ctrl+Alt+Del button where it can do nothing.
+        no_secure_attention: cfg!(windows) && !nuvira_input::secure_attention_available(),
+        ..local_hello()
+    };
     ctrl_tx.send(&control(Msg::Hello(answer))).await?;
     let given = crate::read_auth(&mut ctrl_rx).await?;
     // The first viewer reconnecting after a loss its agent has not seen yet (its
