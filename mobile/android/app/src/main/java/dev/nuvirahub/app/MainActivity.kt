@@ -65,6 +65,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -248,7 +250,8 @@ private fun ConnectTab(app: AppState) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     var computerID by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    val password = remember { PasswordField() }
+    val passwordFocus = remember { FocusRequester() }
     var remember by remember { mutableStateOf(Nuvira.prefs.getBoolean("rememberPassword", false)) }
     var forgetting by remember { mutableStateOf<RecentComputer?>(null) }
     val cleanID = computerID.filterNot { it.isWhitespace() }
@@ -257,8 +260,13 @@ private fun ConnectTab(app: AppState) {
     fun connect() {
         val id = computerID.filterNot { it.isWhitespace() }
         if (id.isEmpty()) return
+        // The password in the field was another computer's: asked for this one.
+        if (!password.ready(id, Nuvira.server)) {
+            passwordFocus.requestFocus()
+            return
+        }
         focus.clearFocus()
-        SessionActivity.start(context, id, password, remember)
+        SessionActivity.start(context, id, password.text, remember)
     }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
@@ -268,7 +276,7 @@ private fun ConnectTab(app: AppState) {
                     value = computerID,
                     onValueChange = { value ->
                         computerID = value
-                        Passwords.get(value.filterNot { it.isWhitespace() }, Nuvira.server)?.let { password = it }
+                        password.computer(value.filterNot { it.isWhitespace() }, Nuvira.server)
                     },
                     label = { Text(L10n.t("mobile.remote_id")) },
                     singleLine = true,
@@ -277,13 +285,13 @@ private fun ConnectTab(app: AppState) {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
-                    value = password, onValueChange = { password = it },
+                    value = password.text, onValueChange = { password.type(it) },
                     label = { Text(L10n.t("mobile.password")) },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { connect() }),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(passwordFocus),
                 )
                 // The whole line switches (the switch alone is a small target).
                 Row(
@@ -331,12 +339,9 @@ private fun ConnectTab(app: AppState) {
                     Modifier.fillMaxWidth()
                         .combinedClickable(
                             onClick = {
-                                // Not saved: the password typed for this same ID is kept.
-                                val typedFor = cleanID
+                                password.recent(computer.id, computer.server, typedFor = cleanID)
                                 computerID = computer.id
-                                password = Passwords.get(computer.id, computer.server)
-                                    ?: if (typedFor == computer.id) password else ""
-                                if (password.isNotEmpty() && computer.server == Nuvira.server) connect()
+                                if (password.text.isNotEmpty() && computer.server == Nuvira.server) connect()
                             },
                             onLongClick = { forgetting = computer },
                         )

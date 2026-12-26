@@ -150,6 +150,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
     implementation("androidx.browser:browser:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    // The tests on the computer (src/test): testDebugUnitTest.
+    testImplementation("junit:junit:4.13.2")
     // The gesture tests (src/androidTest): on the emulator or a phone, connectedDebugAndroidTest.
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     androidTestImplementation(composeBom)
