@@ -30,7 +30,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use crate::elevate::{self, Connect, FAILED, INSTALLED, Link, PROMPT_OPEN, PROMPT_REFUSED, Starter, ToElevated};
+use crate::elevate::{
+    self, Connect, FAILED, INSTALLED, Link, PROMPT_OPEN, PROMPT_REFUSED, Starter, ToElevated,
+};
 use crate::ipc;
 
 /// How long the program started as administrator has to bring the pipe up.
@@ -79,9 +81,7 @@ fn elevated() -> Result<bool> {
     let token = Owned(token);
     let mut info = TOKEN_ELEVATION::default();
     let mut size = size_of::<TOKEN_ELEVATION>() as u32;
-    unsafe {
-        GetTokenInformation(token.0, TokenElevation, Some((&raw mut info).cast()), size, &mut size)
-    }?;
+    unsafe { GetTokenInformation(token.0, TokenElevation, Some((&raw mut info).cast()), size, &mut size) }?;
     Ok(info.TokenIsElevated != 0)
 }
 
@@ -127,7 +127,9 @@ async fn prompt() -> Result<Connect, String> {
         let pid = std::process::id();
         let session = ipc::current_session();
         let created = created(unsafe { GetCurrentProcess() })?;
-        anyhow::Ok(format!("service continue-as-admin --app {pid}:{created} --session {session} --hash {hash}"))
+        anyhow::Ok(format!(
+            "service continue-as-admin --app {pid}:{created} --session {session} --hash {hash}"
+        ))
     })();
     // On a thread of its own: it waits for the person, also past the session's end.
     let answered = tokio::task::spawn_blocking(move || {

@@ -41,6 +41,8 @@
       <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
       <span id="session-text"></span>
       <span id="session-rec" class="rec hidden" data-i18n="session.recording">Recorded</span>
+      <!-- The technician has an administrator's rights for this session (docs/58) -->
+      <span id="session-elevated" class="admin hidden" data-i18n="session.elevated" data-i18n-title="session.elevated_hint">Administrator</span>
       <!-- The technician sees the camera (agent_link.rs Camera): Stop switches it off -->
       <span id="session-camera" class="camera hidden"></span>
       <button id="session-camera-stop" class="on-accent hidden" data-i18n="session.camera_stop" data-i18n-title="session.camera_stop_hint">Stop</button>
@@ -633,6 +635,22 @@
       <div class="actions">
         <button id="camera-deny" class="danger" data-i18n="camera_request.deny">Don't allow</button>
         <button id="camera-allow" class="primary" data-i18n="camera_request.allow">Allow</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- No button is the default: the person has to choose (docs/58) -->
+  <div id="elevate-request" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="elevate-request-title">
+    <div class="dialog" id="elevate-request-box" tabindex="-1">
+      <h2 id="elevate-request-title" data-i18n="elevate_request.title">Continue as administrator?</h2>
+      <p id="elevate-request-text"></p>
+      <p data-i18n="elevate_request.allows">Until the session ends they can also answer the Windows permission prompts, use programs that run as administrator and change any setting, file or program. Nothing stays installed afterwards.</p>
+      <p class="hint" data-i18n="elevate_request.windows">If you accept, Windows asks you to confirm: check that the program is NuviraHub and its publisher is verified. If an administrator's password is needed, type it yourself and never tell it to anyone.</p>
+      <p class="hint" data-i18n="incoming.warning">Accept only if you know who is helping you.</p>
+      <p id="elevate-request-countdown" class="hint"></p>
+      <div class="actions">
+        <button id="elevate-deny" class="danger" data-i18n="elevate_request.deny">No</button>
+        <button id="elevate-allow" class="primary" data-i18n="elevate_request.allow">Continue</button>
       </div>
     </div>
   </div>

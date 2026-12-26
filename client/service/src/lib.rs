@@ -312,7 +312,9 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> anyhow::Result
         Cmd::Printer { remove: true } => printer::uninstall().map(|()| println!("NuviraHub printer removed")),
         Cmd::Run => run_service(),
         Cmd::Update => install::update(),
-        Cmd::ContinueAsAdmin(a) => std::process::exit(temporary::continue_as_admin(a.app, a.session, &a.hash)),
+        Cmd::ContinueAsAdmin(a) => {
+            std::process::exit(temporary::continue_as_admin(a.app, a.session, &a.hash))
+        }
         Cmd::ContinueRun(a) => temporary::run(a.app, a.session, a.hash),
     }
 }

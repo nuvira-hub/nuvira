@@ -22,7 +22,9 @@ use nuvira_transport::identity::Identity;
 use nuvira_transport::signal::{TransportMode, known_server};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines, ReadHalf, WriteHalf};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines, ReadHalf, WriteHalf,
+};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tracing::{info, warn};
 
@@ -121,11 +123,19 @@ impl Link {
 pub(crate) enum ToElevated {
     /// First: proves that this is the app the person accepted in.
     #[cfg_attr(not(windows), allow(dead_code))]
-    Secret { secret: String },
-    HandOff { hand_off: Box<HandOff> },
+    Secret {
+        secret: String,
+    },
+    HandOff {
+        hand_off: Box<HandOff>,
+    },
     /// The session to go on with (`Resumes::record`).
-    Resume { record: String },
-    Command { command: AgentCommand },
+    Resume {
+        record: String,
+    },
+    Command {
+        command: AgentCommand,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -134,9 +144,15 @@ pub(crate) enum FromElevated {
     /// Registered on the server in the place of the app's agent.
     Online,
     /// The answer to [`ToElevated::Resume`].
-    Resumed { ok: bool },
-    Event { event: AgentEvent },
-    Failed { error: String },
+    Resumed {
+        ok: bool,
+    },
+    Event {
+        event: AgentEvent,
+    },
+    Failed {
+        error: String,
+    },
 }
 
 /// What the other agent needs to be this same computer.

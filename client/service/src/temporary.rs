@@ -25,8 +25,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result, bail};
 use tracing::{error, info, warn};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_CALL_NOT_IMPLEMENTED, FILETIME, HANDLE, HLOCAL, LocalFree, NO_ERROR,
-    WAIT_OBJECT_0,
+    CloseHandle, ERROR_CALL_NOT_IMPLEMENTED, FILETIME, HANDLE, HLOCAL, LocalFree, NO_ERROR, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
@@ -40,10 +39,10 @@ use windows::Win32::System::Services::{
     QueryServiceStatusEx, RegisterServiceCtrlHandlerExW, SC_HANDLE, SC_MANAGER_ALL_ACCESS,
     SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
     SERVICE_ALL_ACCESS, SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP,
-    SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
-    SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE,
-    SERVICE_STATUS_PROCESS, SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW,
-    SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW,
+    SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_PENDING,
+    SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE, SERVICE_STATUS_PROCESS,
+    SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus,
+    StartServiceCtrlDispatcherW, StartServiceW,
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION,
@@ -202,7 +201,11 @@ fn created(process: HANDLE) -> Result<u64> {
 
 /// The app's process, if it is still the one that asked and in that Windows session.
 /// Held open, its ID cannot go to another one.
-fn open_app(app: App, session: u32, access: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS) -> Result<Owned> {
+fn open_app(
+    app: App,
+    session: u32,
+    access: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS,
+) -> Result<Owned> {
     let process = Owned(unsafe { OpenProcess(access, false, app.pid) }.context("the app is gone")?);
     if created(process.0)? != app.created {
         bail!("the app is gone");
@@ -319,12 +322,14 @@ fn copy_program(mut program: &File, dir: &Path) -> Result<PathBuf> {
 fn new_name() -> String {
     // The secret of nobody: only a name not taken yet.
     let random = nuvira_secret::random_password() + &nuvira_secret::random_password();
-    format!("{PREFIX}{}", nuvira_secret::hex(random.as_bytes()).chars().rev().take(RANDOM).collect::<String>())
+    format!(
+        "{PREFIX}{}",
+        nuvira_secret::hex(random.as_bytes()).chars().rev().take(RANDOM).collect::<String>()
+    )
 }
 
 fn is_ours(name: &str) -> bool {
-    name.strip_prefix(PREFIX)
-        .is_some_and(|r| r.len() == RANDOM && r.chars().all(|c| c.is_ascii_hexdigit()))
+    name.strip_prefix(PREFIX).is_some_and(|r| r.len() == RANDOM && r.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// Removes a folder of ours (links inside are removed, not followed), trying for
@@ -440,8 +445,8 @@ fn start_service(name: &str, command: &str) -> Result<Owned> {
 /// another account's process when an administrator answered the prompt for them.
 fn enable_debug_privilege() {
     use windows::Win32::Security::{
-        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED,
-        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME,
+        SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
     };
     use windows::Win32::System::Threading::OpenProcessToken;
     let mut token = HANDLE::default();
@@ -764,7 +769,9 @@ mod tests {
         let name = new_name();
         assert!(is_ours(&name), "{name}");
         assert_ne!(name, new_name());
-        for other in ["nuvira", "nuvira-temporary-", "nuvira-temporary-1", "nuvira-temporary-0123456789abcdeg"] {
+        for other in
+            ["nuvira", "nuvira-temporary-", "nuvira-temporary-1", "nuvira-temporary-0123456789abcdeg"]
+        {
             assert!(!is_ours(other), "{other}");
         }
         assert!(program_files().unwrap().is_dir());
