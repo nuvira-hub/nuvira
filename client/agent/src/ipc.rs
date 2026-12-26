@@ -226,6 +226,10 @@ impl Snapshot {
             | AgentEvent::FileReceived { .. }
             | AgentEvent::SystemAction { .. }
             | AgentEvent::CredentialTyped { .. }
+            // Never from a service's agent: it is the administrator already.
+            | AgentEvent::ElevateRequest { .. }
+            | AgentEvent::ElevateRequestClosed { .. }
+            | AgentEvent::Elevated { .. }
             | AgentEvent::ErrorReportStored { .. } => return,
             // Repeated with the session (an app opened during it still shows the notice).
             AgentEvent::Recording { .. } => &mut self.recording,
@@ -580,7 +584,7 @@ fn sid_text(sid: windows::Win32::Security::PSID) -> Option<String> {
 /// SID of the owner of a pipe, from one of its ends: the account that made its first
 /// instance, which no other account can put as an owner.
 #[cfg(windows)]
-fn pipe_owner(pipe: HANDLE) -> Option<String> {
+pub(crate) fn pipe_owner(pipe: HANDLE) -> Option<String> {
     use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
     use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSID};
 
@@ -608,7 +612,7 @@ fn pipe_owner(pipe: HANDLE) -> Option<String> {
 /// What the app must find at the other end before it looks at the process: a pipe of
 /// its own session, made by SYSTEM (whose objects belong to the administrators).
 #[cfg(windows)]
-fn check_origin(server_session: u32, own_session: u32, owner: Option<&str>) -> Result<()> {
+pub(crate) fn check_origin(server_session: u32, own_session: u32, owner: Option<&str>) -> Result<()> {
     if server_session != own_session {
         anyhow::bail!("the local channel is held by a program of another Windows session ({server_session})");
     }
@@ -624,6 +628,12 @@ fn check_origin(server_session: u32, own_session: u32, owner: Option<&str>) -> R
 /// Pipe with the access rules of `sddl` (see [`create_pipe`]).
 #[cfg(windows)]
 pub(crate) fn create_pipe_with(name: &str, first: bool, sddl: &str) -> Result<NamedPipeServer> {
+    create_pipe_of(name, ServerOptions::new().first_pipe_instance(first), sddl)
+}
+
+/// [`create_pipe_with`] and `options` of the pipe.
+#[cfg(windows)]
+pub(crate) fn create_pipe_of(name: &str, options: &ServerOptions, sddl: &str) -> Result<NamedPipeServer> {
     let sddl = HSTRING::from(sddl);
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, 1, &mut descriptor, None) }
@@ -635,9 +645,7 @@ pub(crate) fn create_pipe_with(name: &str, first: bool, sddl: &str) -> Result<Na
     };
     // SAFETY: the attributes are valid for the whole call.
     let pipe = unsafe {
-        ServerOptions::new()
-            .first_pipe_instance(first)
-            .create_with_security_attributes_raw(name, (&raw mut attributes).cast())
+        options.create_with_security_attributes_raw(name, (&raw mut attributes).cast())
     };
     unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
     Ok(pipe?)

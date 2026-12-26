@@ -181,6 +181,7 @@ pub fn install(opts: InstallOptions) -> Result<Installed> {
         stop(service)?;
         step("service stopped");
     }
+    crate::temporary::sweep();
 
     // The program in Program Files: the service (SYSTEM) must not run files a user can replace.
     let src = source_program()?;
@@ -985,7 +986,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// bare name up first in the folder of this program, and the copy the app starts as
 /// administrator may be the one downloaded into the user's Downloads: a `reg.exe`
 /// put there would run elevated (APP-3).
-fn system32(name: &str) -> std::path::PathBuf {
+pub(crate) fn system32(name: &str) -> std::path::PathBuf {
     use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
     let mut buffer = [0u16; 260];
     // SAFETY: the buffer is valid for its length; the result is the length written.

@@ -18,6 +18,10 @@ mod credentials_win;
 mod diagnostics;
 #[cfg(any(windows, test))]
 mod display_awake;
+#[doc(hidden)]
+pub mod elevate;
+#[cfg(windows)]
+mod elevate_win;
 #[cfg(windows)]
 pub mod clip_user;
 mod encoder_plan;
@@ -377,6 +381,25 @@ pub enum AgentEvent {
         #[serde(default)]
         viewer_name: String,
     },
+    /// The technician asks to continue as administrator ([`elevate`]): ask the
+    /// person and answer with [`AgentCommand::RespondElevate`] within
+    /// [`CONFIRM_TIMEOUT`]. The remote keyboard and mouse are off meanwhile.
+    ElevateRequest {
+        request_id: String,
+        viewer_id: String,
+        viewer_name: String,
+    },
+    /// The question is no longer pending (answered, expired, the technician gave up).
+    ElevateRequestClosed {
+        request_id: String,
+    },
+    /// The session goes on as administrator (`on`), or could not (`error`, "@key":
+    /// it goes on as it was).
+    Elevated {
+        on: bool,
+        #[serde(default)]
+        error: String,
+    },
     /// A saved credential (S6) was typed here for the technician (`ok`), or the
     /// attempt stopped (checked and refused at the field, the desktop changed):
     /// for the strip, never with the user name nor the password. `account` is the
@@ -405,6 +428,11 @@ pub enum AgentCommand {
         accept: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         no_app: bool,
+    },
+    /// The answer of the person at the PC to [`AgentEvent::ElevateRequest`].
+    RespondElevate {
+        request_id: String,
+        accept: bool,
     },
     EndSession,
     /// Generates a new temporary password (answer: [`AgentEvent::Password`]).
@@ -531,7 +559,7 @@ pub struct ErrorReportItem {
 /// Choices of the person at the PC kept by the agent (`permissions.json` in its
 /// data folder): with the service it is the service's protected folder.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
-struct Permissions {
+pub(crate) struct Permissions {
     #[serde(default = "yes")]
     privacy: bool,
     #[serde(default = "yes")]
@@ -874,13 +902,55 @@ const LAN_CLOSE_WAIT: Duration = Duration::from_millis(800);
 
 /// Registers the device with nuvira-server and accepts the incoming sessions.
 /// If the server goes away, it reconnects. It ends only when `commands` is closed.
+///
+/// The app's own agent on Windows may hand a session over to an agent that runs
+/// as administrator ([`elevate`]): meanwhile this passes events and commands on,
+/// then the agent here takes its place again.
 pub async fn serve_via_server(
     config: AgentConfig,
     opts: ServerOptions,
     password: Arc<Mutex<String>>,
     events: mpsc::UnboundedSender<AgentEvent>,
-    mut commands: mpsc::UnboundedReceiver<AgentCommand>,
+    commands: mpsc::UnboundedReceiver<AgentCommand>,
 ) -> Result<()> {
+    elevate::serve(config, opts, password, events, commands, elevate::system_starter()).await
+}
+
+/// How [`serve_once`] ended.
+pub(crate) enum Served {
+    /// The commands were closed, or the agent left ([`LEAVE`]).
+    Over,
+    /// The session was handed over to the agent that runs as administrator.
+    HandedOver(elevate::Link),
+}
+
+/// What an agent keeps from the one before it, or is given by [`elevate`].
+#[derive(Default)]
+pub(crate) struct Kept {
+    /// The device key, when it is not read from [`ServerOptions::identity_path`].
+    pub(crate) identity: Option<Arc<nuvira_transport::identity::Identity>>,
+    /// The person's settings, when they are not read from the data folder.
+    pub(crate) permissions: Option<Permissions>,
+    pub(crate) resume: Arc<resume::Resumes>,
+    pub(crate) reports: Arc<Reports>,
+    /// Commands the person gave meanwhile, applied first.
+    pub(crate) commands: Vec<AgentCommand>,
+    /// This is the agent that runs as administrator: it serves the session handed
+    /// over to it and nothing else.
+    pub(crate) only_resumed: bool,
+    /// How to start one.
+    pub(crate) starter: Option<elevate::Starter>,
+}
+
+/// One agent registered on the server, until it is over or replaced.
+pub(crate) async fn serve_once(
+    config: AgentConfig,
+    opts: ServerOptions,
+    password: Arc<Mutex<String>>,
+    events: mpsc::UnboundedSender<AgentEvent>,
+    commands: &mut mpsc::UnboundedReceiver<AgentCommand>,
+    kept: Kept,
+) -> Result<Served> {
     let t0 = Instant::now();
     // A privacy mode left on by a killed agent (Linux: local devices still off).
     nuvira_input::privacy::recover();
@@ -892,22 +962,29 @@ pub async fn serve_via_server(
     // On a blocking thread: it waits while the system keeps the key locked (a
     // keyring not opened yet at boot), which must not hold a runtime worker
     // (review NET-14).
-    let identity_path = opts.identity_path.clone();
-    let identity = tokio::task::spawn_blocking(move || {
-        nuvira_transport::identity::Identity::load_or_create(&identity_path)
-    })
-    .await??;
+    let identity = match kept.identity {
+        Some(identity) => identity,
+        None => {
+            let identity_path = opts.identity_path.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                nuvira_transport::identity::Identity::load_or_create(&identity_path)
+            });
+            Arc::new(read.await??)
+        }
+    };
     // A slow start said with its steps (OBS-1, see `cli::run`).
     if t0.elapsed() >= Duration::from_secs(1) {
         info!(?recovered, ?resolved, total = ?t0.elapsed(), "slow start: screens recovered, server resolved, device key read");
     }
-    let identity = Arc::new(identity);
-    let permissions = Permissions::load();
+    let permissions = kept.permissions.unwrap_or_else(Permissions::load);
     let access_dir = opts
         .identity_path
         .parent()
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(nuvira_transport::identity::data_dir);
+    let elevation = kept.starter.map(|starter| {
+        Arc::new(elevate::Elevation::new(starter, &config, &opts, identity.clone(), password.clone()))
+    });
     let ctx = Arc::new(SessionContext {
         config,
         password,
@@ -929,8 +1006,12 @@ pub async fn serve_via_server(
         // Windows: the session of the service's agent that left a moment ago (a
         // sign-out, a sign-in at the sign-in screen), for its viewer (`resume`).
         resume: match cfg!(windows) && opts.unattended {
-            true => resume::Resumes::taken_over(&access_dir, Instant::now(), std::time::SystemTime::now()),
-            false => Default::default(),
+            true => Arc::new(resume::Resumes::taken_over(
+                &access_dir,
+                Instant::now(),
+                std::time::SystemTime::now(),
+            )),
+            false => kept.resume,
         },
         policy: Default::default(),
         console_access: Mutex::new(None),
@@ -955,7 +1036,9 @@ pub async fn serve_via_server(
         last_code_step: AtomicU64::new(0),
         wrong_codes: Mutex::new(Vec::new()),
         guesses: Mutex::new(Default::default()),
-        reports: Default::default(),
+        reports: kept.reports,
+        only_resumed: kept.only_resumed,
+        elevation,
         usage: Default::default(),
         features: Mutex::new(Vec::new()),
         unattended: opts.unattended,
@@ -1001,6 +1084,11 @@ pub async fn serve_via_server(
     // in only by the person's answer was never accepted with the server down (live
     // test on macOS, 2026-12-23).
     let (server_tx, mut server_commands) = mpsc::unbounded_channel::<AgentCommand>();
+    for command in kept.commands {
+        if let Some(command) = signalling::local_command(&ctx, command) {
+            let _ = server_tx.send(command);
+        }
+    }
     let pump = {
         let ctx = ctx.clone();
         async move {
@@ -1022,6 +1110,13 @@ pub async fn serve_via_server(
                 opts.server_key.or_else(|| nuvira_transport::signal::known_server::get(&opts.server_name));
             match signal_loop(&ctx, &opts, &identity, server, expected, &mut server_commands).await {
                 Ok(()) => return Ok(()),
+                Err(_) if ctx.elevation.as_ref().is_some_and(|e| e.replaced()) => {
+                    info!("the agent that runs as administrator took the ID on the server");
+                    if let Some(e) = &ctx.elevation {
+                        e.not_replaced().await;
+                    }
+                    continue;
+                }
                 Err(_) if SUCCEEDED.load(Ordering::Relaxed) => {
                     info!("the next agent took the ID on the server: no registration again");
                     std::future::pending::<()>().await;
@@ -1038,14 +1133,24 @@ pub async fn serve_via_server(
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     };
+    let handed_over = async {
+        match &ctx.elevation {
+            Some(e) => e.handed_over().await,
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
-        r = serve => r,
+        r = serve => r.map(|()| Served::Over),
         // The app closed its side: the agent ends (signal_loop did it when connected).
-        () = pump => Ok(()),
+        () = pump => Ok(Served::Over),
         key = LEAVE.asked() => {
             leave(&ctx, key).await;
             LEAVE.done.notify_one();
-            Ok(())
+            Ok(Served::Over)
+        }
+        link = handed_over => {
+            leave(&ctx, ending::AGENT_RESTARTING).await;
+            Ok(Served::HandedOver(link))
         }
     }
 }
@@ -1175,7 +1280,7 @@ struct SessionContext {
     handover: Mutex<Option<shared::Handover>>,
     /// The token of the session in progress, then of a session whose connection
     /// was lost, for reconnecting without asking again ([`resume`]).
-    resume: resume::Resumes,
+    resume: Arc<resume::Resumes>,
     /// The person at the PC wants it locked when a session ends ([`AgentCommand::LockOnEnd`]).
     lock_on_end: AtomicBool,
     /// The viewer of the session in progress asked for the lock at the end (`SetLockOnEnd`).
@@ -1194,7 +1299,11 @@ struct SessionContext {
     /// Wrong passwords, by viewer and in all ([`guesses`]).
     guesses: Mutex<guesses::Guesses>,
     /// End-of-session reports not given to the server yet ([`Reports`]).
-    reports: Reports,
+    reports: Arc<Reports>,
+    /// See [`Kept::only_resumed`].
+    only_resumed: bool,
+    /// Continuing as administrator, where this agent can ([`elevate`]).
+    elevation: Option<Arc<elevate::Elevation>>,
     /// What the session in progress used besides the screen, for its report.
     usage: Arc<stats::Usage>,
     /// The ID on the server and the server's tag, for the local network ([`lan`]).
@@ -1213,7 +1322,7 @@ struct SessionContext {
 /// outlive it: a session goes on while the server is unreachable (a network cut,
 /// the server restarted), and its report is sent once the agent is registered
 /// again; the server takes it for 48 hours.
-struct Reports {
+pub(crate) struct Reports {
     tx: mpsc::UnboundedSender<nuvira_proto::v1::SessionReport>,
     /// Taken by the one connection to the server in use.
     rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<nuvira_proto::v1::SessionReport>>,
@@ -1228,6 +1337,11 @@ impl Default for Reports {
 
 impl SessionContext {
     fn save_permissions(&self) {
+        self.permissions().save();
+    }
+
+    /// The person's settings now.
+    pub(crate) fn permissions(&self) -> Permissions {
         Permissions {
             privacy: self.allow_privacy.load(Ordering::Relaxed),
             terminal: self.allow_terminal.load(Ordering::Relaxed),
@@ -1240,7 +1354,6 @@ impl SessionContext {
             idle_minutes: self.idle_minutes.load(Ordering::Relaxed),
             lan: self.allow_lan.load(Ordering::Relaxed),
         }
-        .save();
     }
 }
 

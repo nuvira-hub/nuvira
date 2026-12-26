@@ -125,6 +125,16 @@ struct Args {
     #[arg(long, hide = true)]
     signin_screen: bool,
 
+    /// Windows: the agent that goes on as administrator for the app's session
+    /// (`pid:created` of the app), started by the temporary service (see
+    /// `elevate_win`), and the hash of the secret the app proves itself with.
+    #[cfg(windows)]
+    #[arg(long, hide = true, value_name = "APP", requires = "continue_hash")]
+    continue_for: Option<crate::elevate_win::App>,
+    #[cfg(windows)]
+    #[arg(long, hide = true, value_name = "HASH", value_parser = crate::elevate_win::parse_hash)]
+    continue_hash: Option<String>,
+
     /// File with the device key (default: device.key in the data folder).
     #[arg(long, value_name = "FILE")]
     identity: Option<std::path::PathBuf>,
@@ -265,6 +275,17 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
     // As the service's agent (SYSTEM): Explorer may read files pasted from the viewer.
     #[cfg(windows)]
     nuvira_clipboard::allow_session_user_calls();
+
+    #[cfg(windows)]
+    if let (Some(app), Some(hash)) = (args.continue_for, args.continue_hash.clone()) {
+        let rt = tokio::runtime::Runtime::new()?;
+        let served = rt.block_on(crate::elevate_win::serve(app, hash));
+        if let Err(e) = &served {
+            tracing::error!("{e:#}");
+        }
+        // At once: the runtime's shutdown would wait for the blocking threads.
+        std::process::exit(served.is_err().into());
+    }
 
     if args.list_displays {
         for d in nuvira_capture::displays()? {

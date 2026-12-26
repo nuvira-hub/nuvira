@@ -134,6 +134,8 @@ struct UiState {
     incoming: Option<IncomingUi>,
     /// A technician asks to see the camera: the person answers (remote camera).
     camera_request: Option<CameraRequestUi>,
+    /// A technician asks to continue as administrator (docs/58): the person answers.
+    elevate_request: Option<ElevateRequestUi>,
     session: Option<SessionUi>,
     /// Message of the last session towards another device.
     viewer_message: Option<String>,
@@ -280,6 +282,16 @@ struct CameraRequestUi {
     deadline_ms: u64,
 }
 
+/// The question about continuing as administrator, then the Windows prompt.
+#[derive(Debug, Clone, Serialize)]
+struct ElevateRequestUi {
+    request_id: String,
+    viewer_id: String,
+    viewer_name: String,
+    /// Deadline (ms since 1970): the interface shows the countdown.
+    deadline_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct SessionUi {
     viewer_id: String,
@@ -292,6 +304,8 @@ struct SessionUi {
     /// What the system tools changed on this PC (process ended, service started...),
     /// the latest last: the strip shows each one as it happens and keeps a few.
     actions: Vec<SystemActionUi>,
+    /// The session goes on as administrator (docs/58): the strip says it.
+    elevated: bool,
     /// Whoever controls this PC is recording the session: the strip says it.
     recording: bool,
     /// The technician's microphone is played here: the strip says it.
@@ -769,6 +783,19 @@ fn respond_camera(app: AppHandle, state: State<NuviraApp>, request_id: String, a
     });
 }
 
+/// The person's answer to a technician asking to continue as administrator: with a
+/// yes Windows asks its own question next.
+#[tauri::command]
+fn respond_elevate(app: AppHandle, state: State<NuviraApp>, request_id: String, accept: bool) {
+    info!(accept, "continuing as administrator: question answered");
+    state.send(AgentCommand::RespondElevate { request_id: request_id.clone(), accept });
+    state.update(&app, |ui| {
+        if ui.elevate_request.as_ref().is_some_and(|r| r.request_id == request_id) {
+            ui.elevate_request = None;
+        }
+    });
+}
+
 #[tauri::command]
 fn send_chat(app: AppHandle, state: State<NuviraApp>, text: String) {
     let text = text.trim().to_string();
@@ -989,7 +1016,16 @@ fn main() {
     if matches!(component, "agent" | "app") {
         nuvira_agent::fixed_allocator_thresholds();
     }
-    nuvira_crashlog::install(component, env!("CARGO_PKG_VERSION"), crash_data_dir);
+    // Windows, "Continue as administrator": no crash file, the folder would be one
+    // the person's programs choose for a program that runs as administrator.
+    #[cfg(windows)]
+    let crash_files =
+        component != "service" || !nuvira_service::prepare_temporary(std::env::args().nth(2).as_deref());
+    #[cfg(not(windows))]
+    let crash_files = true;
+    if crash_files {
+        nuvira_crashlog::install(component, env!("CARGO_PKG_VERSION"), crash_data_dir);
+    }
     // Error reports: the computer's policies decide above the person, for every
     // program inside this one (app, agent, service).
     nuvira_reports::consent::set_os_rules(|| nuvira_service::policy::read().error_rules());
@@ -1177,6 +1213,7 @@ fn main() {
             settings_ui::print_ask_again,
             respond,
             respond_camera,
+            respond_elevate,
             send_chat,
             outgoing::connect_entry,
             install_service,

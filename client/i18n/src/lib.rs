@@ -108,7 +108,12 @@ pub fn tf(key: &str, args: &[(&str, &str)]) -> String {
 pub fn message(text: &str) -> String {
     match text.strip_prefix('@') {
         Some(key) if tables()["en"].contains_key(key) => t(key),
-        _ => text.to_string(),
+        // "@key: detail": the text, then the technical (English) detail.
+        Some(rest) => match rest.split_once(": ") {
+            Some((key, detail)) if tables()["en"].contains_key(key) => format!("{}: {detail}", t(key)),
+            _ => text.to_string(),
+        },
+        None => text.to_string(),
     }
 }
 
@@ -149,6 +154,14 @@ mod tests {
                 assert_eq!(names(text), names(&en[key]), "{lang}: placeholders of {key}");
             }
         }
+    }
+
+    #[test]
+    fn a_message_with_its_detail() {
+        assert_eq!(message("plain: text"), "plain: text");
+        assert_eq!(message("@agent.busy"), t("agent.busy"));
+        assert_eq!(message("@agent.busy: why"), format!("{}: why", t("agent.busy")));
+        assert_eq!(message("@not.a_key: why"), "@not.a_key: why");
     }
 
     #[test]

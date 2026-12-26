@@ -26,6 +26,7 @@
 - **Fast.** The two devices connect directly whenever the network allows it, over IPv4 or IPv6, and through the server's relay otherwise; on networks that block UDP, over WebSocket. Capture and H.264 encoding stay on the graphics card. On a local network at 1920×1080: 16 ms median latency from capture to display with an NVIDIA RTX 4060 Ti, 27 ms with Intel Quick Sync ([how it was measured](https://nuvirahub.dev/en/features/)).
 - **Windows, Linux and macOS.**
   - Attended support, with the person at the computer confirming.
+  - Continue as administrator, on Windows, without installing: the person accepts and answers UAC, and the technician sees and controls permission prompts and administrators' windows until the session ends.
   - Unattended access on all three, also at the sign-in screen after a restart; on Windows including administrator prompts (UAC), the lock screen and Ctrl+Alt+Del, and sign-out, user switch and sign-in during the session (the window follows to the sign-in screen and into the next desktop); the locked screen on GNOME, and on macOS by typing the password.
   - Signed program (Certum on Windows, Developer ID and notarization on macOS) and signed automatic updates.
   - Installation on many computers: MSI and Group Policy or Intune on Windows, a package and an MDM profile on macOS, `.deb`/`.rpm` and one command on Linux.

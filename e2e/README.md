@@ -56,7 +56,7 @@ never reported as passed.
   without lockout, confirmation accepted / refused / unanswered, permanent password
   with two-factor code (replay, earlier step, lockout), impostor viewer key and
   wrong agent key, an unauthenticated viewer keeping the agent busy, back-to-back
-  sessions refused as busy, server restart, viewer killed, three agents and
+  sessions, server restart, viewer killed, three agents and
   viewers at once, shared session with three guests and the fourth refused, idle
   limit fed by input, churn.
 - `xvfb/...`: see above.

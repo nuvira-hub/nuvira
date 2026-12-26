@@ -145,6 +145,12 @@ impl Identity {
         Self::new(key, protection)
     }
 
+    /// The device key given by the program that has it ([`Identity::export_der`]):
+    /// in memory only, nothing is read nor written.
+    pub fn from_der(der: &[u8]) -> Result<Self> {
+        Self::new(KeyPair::try_from(der).context("invalid device key")?, Protection::File)
+    }
+
     fn new(key: KeyPair, protection: Protection) -> Result<Self> {
         let public_key: PublicKey =
             key.public_key_raw().try_into().map_err(|_| anyhow!("the device key is not Ed25519"))?;

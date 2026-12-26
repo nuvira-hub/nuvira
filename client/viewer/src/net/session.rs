@@ -682,6 +682,9 @@ async fn run_session(
                     Some(ControlMessage { msg: Some(Msg::RestartUsers(u)) }) => {
                         let _ = proxy.send_event(NetEvent::RestartUsers { others: u.others });
                     }
+                    Some(ControlMessage { msg: Some(Msg::ElevateState(e)) }) => {
+                        let _ = proxy.send_event(NetEvent::Elevate { phase: e.phase(), error: e.error });
+                    }
                     Some(ControlMessage { msg: Some(Msg::RestartState(r)) }) => {
                         let _ = proxy.send_event(NetEvent::Restart { ok: r.ok, error: r.error, reconnect: r.reconnect });
                     }

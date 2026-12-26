@@ -403,6 +403,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<()> {
         restart_check_at_start: args.restart_check,
         restart_users: false,
         restart_check_pending: false,
+        elevate: Default::default(),
         terminal_only: args.terminal || args.no_screen,
         no_screen: args.no_screen,
         tools: Default::default(),

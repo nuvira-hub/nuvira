@@ -193,6 +193,7 @@ pub(crate) fn start_auto_restart(app: &AppHandle) {
             let busy = ui.session.is_some()
                 || ui.incoming.is_some()
                 || ui.camera_request.is_some()
+                || ui.elevate_request.is_some()
                 || ui.note_request.is_some()
                 || crate::outgoing::VIEWERS_OPEN.load(std::sync::atomic::Ordering::SeqCst) > 0;
             let restarted = RESTARTED.lock().expect("restarted").clone();

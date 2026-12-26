@@ -146,6 +146,10 @@ p { margin: 0 0 8px; }
 .strip span.rec::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: #e53935; box-shadow: 0 0 0 2px var(--accent-text); animation: rec-blink 1.6s ease-in-out infinite; }
 @keyframes rec-blink { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .strip span.rec::before { animation: none; } }
+/* the technician has an administrator's rights for this session */
+.strip span.admin { flex: none; font-weight: 600; padding: 2px 10px; border-radius: 999px;
+  background: var(--accent-text); color: var(--accent); }
+#elevate-request-box:focus { outline: none; }
 /* the technician sees the camera: a badge like the recording's, never clipped at its edges */
 /* the session's text keeps a few words (the badges never squeeze it to nothing: the strip wraps instead) */
 .strip span#session-text { min-width: 7em; }

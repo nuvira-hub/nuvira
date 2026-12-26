@@ -528,6 +528,11 @@ pub(crate) fn local_command(ctx: &Arc<SessionContext>, command: AgentCommand) ->
                 info!(request_id, "answer to a camera question no longer pending");
             }
         }
+        AgentCommand::RespondElevate { request_id, accept } => {
+            if !ctx.elevation.as_ref().is_some_and(|e| e.respond(&request_id, accept)) {
+                info!(request_id, "answer to continue as administrator no longer pending");
+            }
+        }
         AgentCommand::Chat { text } => {
             if let Some(chat) = ctx.chat.lock().expect("chat").as_ref() {
                 let _ = chat.send(text);

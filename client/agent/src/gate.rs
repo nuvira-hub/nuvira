@@ -266,6 +266,11 @@ impl Gate<'_> {
                 return reopened;
             }
         }
+        if ctx.only_resumed {
+            // The agent that runs as administrator: the session handed over to it,
+            // no password and nobody else (`elevate`).
+            return Err(if reconnecting { resume::RECONNECT_EXPIRED } else { "@agent.busy" }.into());
+        }
         let rules = access::AccessRules::load(&ctx.access_dir);
         if let Err(e) = &rules {
             warn!("rules of unattended access not read: {e}");
@@ -731,6 +736,8 @@ pub(crate) mod gate_characterisation {
             wrong_codes: Mutex::new(Vec::new()),
             guesses: Mutex::new(Default::default()),
             reports: Default::default(),
+            only_resumed: false,
+            elevation: None,
             usage: Default::default(),
             features: Mutex::new(Vec::new()),
             unattended: permanent,
@@ -1227,6 +1234,34 @@ pub(crate) mod gate_characterisation {
         set(&f, VIEWER, Duration::ZERO);
         let auth = Auth { password: TEMPORARY.into(), handover: "bad".into(), ..Default::default() };
         assert_eq!(authorize(&f.ctx, &req, &auth).await.result, Err(WRONG_PASSWORD.into()));
+    }
+
+    /// The agent that runs as administrator lets in the session handed over to it
+    /// and nothing else: no password, no guest, no other device, no second time.
+    #[tokio::test]
+    async fn only_the_session_handed_over() {
+        let mut f = fixture("only-resumed", false, false, None);
+        f.ctx.only_resumed = true;
+        let app = resume::Resumes::default();
+        let (_switches, off) = switches::channel();
+        let token = app.issue("s0", VIEWER, VIEWER_KEY, "confirmed", 0, off, Policy::default());
+        let now = (Instant::now(), std::time::SystemTime::now());
+        let record = app.record(true, now.0, now.1).expect("in progress");
+        assert!(app.record(false, now.0, now.1).is_none(), "not lost");
+        assert!(f.ctx.resume.put(&record, now.0, now.1));
+        let back = Auth { resume: token.clone(), ..Default::default() };
+        let busy = Err("@agent.busy".to_string());
+
+        assert_eq!(authorize(&f.ctx, &request(VIEWER, false), &password(TEMPORARY)).await.result, busy);
+        assert_eq!(authorize(&f.ctx, &request(VIEWER, true), &password(TEMPORARY)).await.result, busy);
+        assert_eq!(authorize(&f.ctx, &request(VIEWER, true), &back).await.result, busy);
+        let expired = Err(resume::RECONNECT_EXPIRED.to_string());
+        let wrong = Auth { resume: "x".into(), password: TEMPORARY.into(), ..Default::default() };
+        assert_eq!(authorize(&f.ctx, &request(VIEWER, false), &wrong).await.result, expired);
+        assert_eq!(authorize(&f.ctx, &request("999 999 999", false), &back).await.result, expired);
+        let v = authorize(&f.ctx, &request(VIEWER, false), &back).await;
+        assert_eq!((v.result, v.access), (Ok(()), "reconnect"));
+        assert_eq!(authorize(&f.ctx, &request(VIEWER, false), &back).await.result, expired, "once");
     }
 
     /// After a network loss (2026-12-04): the token of the lost session lets the

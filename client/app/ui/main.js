@@ -463,6 +463,7 @@ function render(state) {
     $("session-text").textContent = t(key, { who, path, others: guests.join(", ") });
   }
   $("session-rec").classList.toggle("hidden", !session?.recording);
+  $("session-elevated").classList.toggle("hidden", !session?.elevated);
   // The technician sees the camera: said, with Stop (the camera's switch).
   const camera = session?.camera;
   $("session-camera").classList.toggle("hidden", !camera);
@@ -487,6 +488,7 @@ function render(state) {
   renderChat(state);
   renderIncoming(state.incoming);
   renderCameraRequest(state.incoming ? null : state.camera_request);
+  renderElevateRequest(state.incoming || state.camera_request ? null : state.elevate_request);
   // Defined in address-book.js, loaded after this file.
   if (typeof renderAddressBook === "function") renderAddressBook(state);
   if (typeof renderSupport === "function") renderSupport(state);
@@ -630,6 +632,34 @@ async function respondCamera(accept) {
   await invoke("respond_camera", { requestId: request.request_id, accept });
 }
 
+// A technician asks to continue as administrator (docs/58): refused after 30 s.
+// Neither button has the focus: a key pressed meanwhile must not answer.
+let elevateTimer = null;
+let elevateShown = null;
+function renderElevateRequest(request) {
+  $("elevate-request").classList.toggle("hidden", !request);
+  if ((request?.request_id ?? null) === elevateShown) return;
+  elevateShown = request?.request_id ?? null;
+  clearInterval(elevateTimer);
+  if (!request) return;
+  const who = peerLabel(request.viewer_id, request.viewer_name) || t("incoming.unknown");
+  $("elevate-request-text").textContent = t("elevate_request.text", { who });
+  const tick = () => {
+    const left = Math.max(0, Math.round((request.deadline_ms - Date.now()) / 1000));
+    $("elevate-request-countdown").textContent = t("incoming.countdown", { s: left });
+  };
+  tick();
+  elevateTimer = setInterval(tick, 500);
+  $("elevate-request-box").focus();
+}
+
+async function respondElevate(accept) {
+  const request = current?.elevate_request;
+  if (!request) return;
+  $("elevate-request").classList.add("hidden");
+  await invoke("respond_elevate", { requestId: request.request_id, accept });
+}
+
 async function respond(accept) {
   const incoming = current?.incoming;
   if (!incoming) return;
@@ -655,6 +685,8 @@ async function copy(text, button) {
 $("accept").addEventListener("click", () => respond(true));
 $("camera-allow").addEventListener("click", () => respondCamera(true));
 $("camera-deny").addEventListener("click", () => respondCamera(false));
+$("elevate-allow").addEventListener("click", () => respondElevate(true));
+$("elevate-deny").addEventListener("click", () => respondElevate(false));
 $("session-camera-stop").addEventListener("click", () => invoke("switch_permission", { name: "camera", on: false }));
 $("reject").addEventListener("click", () => respond(false));
 $("end-session").addEventListener("click", () => invoke("end_session"));
@@ -884,6 +916,7 @@ $("chat-form").addEventListener("submit", async (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && current?.incoming) respond(false);
   else if (e.key === "Escape" && current?.camera_request) respondCamera(false);
+  else if (e.key === "Escape" && current?.elevate_request) respondElevate(false);
 });
 
 (async () => {

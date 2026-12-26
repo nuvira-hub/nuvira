@@ -1690,6 +1690,8 @@ pub(super) async fn handshake(
             system_tools: tools,
             camera: false,
             credentials: false,
+            can_elevate: false,
+            elevated: agent.elevated,
         });
         return Ok((ctrl_tx, ctrl_rx, None, None, false, (false, false)));
     }
@@ -1738,6 +1740,8 @@ pub(super) async fn handshake(
         system_tools: agent.system_tools,
         camera: agent.camera && !terminal_only,
         credentials: agent.credentials && !terminal_only,
+        can_elevate: agent.can_elevate,
+        elevated: agent.elevated,
     });
 
     let input_tx = FramedSend::new(conn.open_uni().await?);

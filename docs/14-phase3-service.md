@@ -6,6 +6,8 @@
 
 An agent started by the user cannot see Windows' **secure desktop**: administrator prompts (UAC), the lock screen, Ctrl+Alt+Del. During the test of 2026-10-27 the FileZilla update froze the image until someone answered at the PC. The service solves this and allows access to a PC with nobody in front of it.
 
+Without installing anything, the person at the PC can give a technician the same for one session: [Continue as administrator](58-continue-as-administrator.md).
+
 ## How it works (Windows)
 
 - The service is `nuvira.exe service run`: the app contains agent, viewer and service (one program to download, copy and sign). It runs as **LocalSystem** with automatic start, in session 0, which has no screen. `nuvira-service.exe` and `nuvira-agent.exe` are still built for development and tests.

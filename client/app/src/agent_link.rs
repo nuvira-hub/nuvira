@@ -12,8 +12,8 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use crate::{
-    CameraRequestUi, ChatLine, IncomingUi, NuviraApp, SessionUi, SupportUi, SystemActionUi, bring_to_front,
-    invite, load_settings, save_settings,
+    CameraRequestUi, ChatLine, ElevateRequestUi, IncomingUi, NuviraApp, SessionUi, SupportUi, SystemActionUi,
+    bring_to_front, invite, load_settings, save_settings,
 };
 
 fn now_ms() -> u64 {
@@ -85,6 +85,7 @@ pub(crate) fn start_service_link(app: &AppHandle) {
                         ui.incoming = None;
                         ui.session = None;
                         ui.camera_request = None;
+                        ui.elevate_request = None;
                         ui.error = Some("@status.service_lost".into());
                     });
                 }
@@ -190,6 +191,7 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
                     terminal,
                     no_screen,
                     actions,
+                    elevated: false,
                     recording: false,
                     microphone: false,
                     microphone_muted: false,
@@ -245,6 +247,41 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
                 ui.camera_request = None;
             }
         }),
+        AgentEvent::ElevateRequest { request_id, viewer_id, viewer_name } => {
+            info!("a technician asks to continue as administrator");
+            state.update(app, |ui| {
+                ui.elevate_request = Some(ElevateRequestUi {
+                    request_id,
+                    viewer_id,
+                    viewer_name,
+                    deadline_ms: now_ms() + nuvira_agent::CONFIRM_TIMEOUT.as_millis() as u64,
+                })
+            });
+            bring_to_front(app);
+        }
+        AgentEvent::ElevateRequestClosed { request_id } => state.update(app, |ui| {
+            if ui.elevate_request.as_ref().is_some_and(|r| r.request_id == request_id) {
+                ui.elevate_request = None;
+            }
+        }),
+        AgentEvent::Elevated { on, error } => {
+            info!(on, error, "continuing as administrator");
+            let text = match on {
+                true => t("session.elevated_now"),
+                false => tf("session.not_elevated", &[("reason", &nuvira_i18n::message(&error))]),
+            };
+            let action = SystemActionUi { text, at_ms: now_ms() };
+            state.update(app, |ui| {
+                if let Some(session) = ui.session.as_mut() {
+                    session.elevated = on;
+                    session.actions.push(action);
+                    let extra = session.actions.len().saturating_sub(SYSTEM_ACTIONS_KEPT);
+                    session.actions.drain(..extra);
+                }
+            });
+            // The person at the PC must see it.
+            bring_to_front(app);
+        }
         AgentEvent::Camera { on, viewer_name } => {
             info!(on, "camera seen by the controlling side");
             state.update(app, |ui| {
@@ -338,6 +375,7 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
         AgentEvent::SessionEnded { error } => state.update(app, |ui| {
             ui.session = None;
             ui.camera_request = None;
+            ui.elevate_request = None;
             if let Some(e) = error {
                 info!("session ended: {e}");
             }

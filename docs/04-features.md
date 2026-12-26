@@ -25,6 +25,7 @@ Priority legend: **M** = MVP, **1** = version 1.0, **2** = later versions. Statu
 | Viewing and mouse/keyboard control | M | ✅ |
 | Multiple monitors (single, all, separate tabs) | M | single and all ✅ ([15](15-toolbar.md)); separate tabs not yet |
 | Keyboard mapping and special combinations (Ctrl+Alt+Del, Win, Cmd) | M | ✅ |
+| Continue as administrator without installing (Windows): UAC and administrators' windows for one session | 1 | ✅ [58](58-continue-as-administrator.md) |
 | Secure desktop / UAC / sign-in screen (Windows), macOS login | 1 | ✅ [14](14-phase3-service.md), [33](33-macos.md) |
 | Scaling, fit to window, full screen, remote resolution | M | ✅ [15](15-toolbar.md), [37](37-remote-resolution.md) |
 | Adjustable quality/codec/fps, live statistics | M | ✅ quality presets, fps and latency in the bar, statistics log ([48](48-statistics-log.md)) |
