@@ -211,9 +211,8 @@ pub fn install(opts: InstallOptions) -> Result<Installed> {
     match crate::datadir::prepare(&data_dir) {
         Ok(None) => {}
         Ok(Some(aside)) => step(&format!(
-            "warning: {} did not belong to the administrators or was a link: moved to {}, starting from a new one (new ID)",
-            data_dir.display(),
-            aside.display()
+            "warning: {} did not belong to the administrators or was a link: {aside}, starting from a new one (new ID)",
+            data_dir.display()
         )),
         Err(e) => {
             // The service stopped above keeps running as it was.
