@@ -744,11 +744,45 @@ final class SoundPlayer {
     private var packets = 0
     private var peak: Int16 = 0
     private var since = Date()
+    /// No new engine before then: iOS refused the last one (a call still going on).
+    private var retryAt = Date.distantPast
+    private var observer: NSObjectProtocol?
+
+    init() {
+        observer = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: nil
+        ) { [weak self] note in
+            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+                .flatMap(AVAudioSession.InterruptionType.init(rawValue:))
+            self?.interrupted(type == .began)
+        }
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    /// A call, an alarm, Siri: the engine goes, the first samples after the end make a new
+    /// one. The end is not always told: tried again now and then meanwhile (iOS refuses
+    /// during a call).
+    private func interrupted(_ on: Bool) {
+        NSLog("%@", "NuviraHub viewer: sound interruption \(on ? "began" : "ended")")
+        lock.lock()
+        let old = on ? takeOut() : nil
+        retryAt = on ? Date().addingTimeInterval(Self.retryAfter) : .distantPast
+        lock.unlock()
+        discard(old)
+    }
+
+    private static let retryAfter: TimeInterval = 3
 
     func play(_ samples: UnsafePointer<Int16>, count: Int) {
         if muted { return }
         lock.lock()
         defer { lock.unlock() }
+        // Headphones put in or taken out (AVAudioEngineConfigurationChange), or an
+        // interruption: the engine stopped by itself, a new one takes the new output.
+        if let engine, !engine.isRunning { discard(takeOut()) }
         guard let node = node ?? start(), queued < 10 else { return }
         let frames = count / 2
         guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
@@ -760,10 +794,11 @@ final class SoundPlayer {
             peak = max(peak, Self.magnitude(samples[2 * i]), Self.magnitude(samples[2 * i + 1]))
         }
         queued += 1
-        node.scheduleBuffer(buffer) { [weak self] in
+        node.scheduleBuffer(buffer) { [weak self, weak node] in
             guard let self else { return }
             self.lock.lock()
-            self.queued -= 1
+            // Not those of an engine already replaced: the count began again without them.
+            if let node, node === self.node { self.queued -= 1 }
             self.lock.unlock()
         }
         // For the log (and the tests): how much and how loud, every 5 s.
@@ -780,16 +815,36 @@ final class SoundPlayer {
 
     func stop() {
         lock.lock()
-        defer { lock.unlock() }
-        node?.stop()
-        engine?.stop()
-        node = nil
+        let old = takeOut()
+        lock.unlock()
+        // Without the lock: node.stop() waits for the completion handlers, which take it.
+        old?.node.stop()
+        old?.engine.stop()
+    }
+
+    /// The engine no longer used, to be stopped without the lock. Called with the lock held.
+    private func takeOut() -> (engine: AVAudioEngine, node: AVAudioPlayerNode)? {
+        let old = (engine, node)
         engine = nil
+        node = nil
         queued = 0
+        guard let oldEngine = old.0, let oldNode = old.1 else { return nil }
+        return (oldEngine, oldNode)
+    }
+
+    /// Stops an engine taken out on another queue: the caller may hold the lock, or be a
+    /// notification of the audio system.
+    private func discard(_ old: (engine: AVAudioEngine, node: AVAudioPlayerNode)?) {
+        guard let old else { return }
+        DispatchQueue.global(qos: .utility).async {
+            old.node.stop()
+            old.engine.stop()
+        }
     }
 
     /// Called with the lock held.
     private func start() -> AVAudioPlayerNode? {
+        guard Date() >= retryAt else { return nil }
         do {
             // Played with the phone's other sounds, also in silent mode (as a video call).
             try AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
@@ -806,7 +861,7 @@ final class SoundPlayer {
             return node
         } catch {
             NSLog("%@", "NuviraHub viewer: no sound: \(error)")
-            muted = true
+            retryAt = Date().addingTimeInterval(Self.retryAfter)
             return nil
         }
     }
