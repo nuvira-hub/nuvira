@@ -238,13 +238,13 @@ mod windows_impl {
     const PRINTER: &str = "NuviraHub";
     const PIPE: &str = r"\\.\pipe\nuvira-print";
     use super::MAX_DOCUMENT;
-    /// The spooler (SYSTEM, or the user who printed when it impersonates them) writes;
-    /// any signed-in user may print.
-    const SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
+    use crate::ipc::{create_pipe_with, pipe_sddl};
     /// `JOB_STATUS_PRINTING`: the job the spooler is writing into the pipe.
     const PRINTING: u32 = 0x10;
 
-    /// The pipe of this session: `None` without the printer. When another agent
+    /// The pipe of this session, open to the spooler (SYSTEM, or the user who printed
+    /// when it impersonates them) and to the person of the session, not to others
+    /// signed in to the PC ([`pipe_sddl`]): `None` without the printer. When another agent
     /// holds it (access denied: the pipe exists), it is taken in
     /// [`Listener::serve`] once free: that is the agent leaving at a hand-over
     /// (a sign-in, a sign-out, a user switch), whose session with this viewer
@@ -252,7 +252,7 @@ mod windows_impl {
     /// every PIN sign-in, and no printing in that session).
     pub fn listen() -> Option<Listener> {
         Printer::open()?;
-        match crate::ipc::create_pipe_with(PIPE, true, SDDL) {
+        match create_pipe_with(PIPE, true, &pipe_sddl()) {
             Ok(pipe) => Some(Listener { pipe: Some(pipe), since: utc_now() }),
             Err(e) if held_elsewhere(&e) => {
                 info!("the printer's pipe is still another agent's (the one leaving): taken once free");
@@ -285,7 +285,7 @@ mod windows_impl {
         let mut said = false;
         loop {
             tokio::time::sleep(pipe_retry(start.elapsed())).await;
-            match crate::ipc::create_pipe_with(PIPE, true, SDDL) {
+            match create_pipe_with(PIPE, true, &pipe_sddl()) {
                 Ok(pipe) => {
                     info!(
                         waited_ms = start.elapsed().as_millis() as u64,
@@ -323,7 +323,7 @@ mod windows_impl {
             loop {
                 pipe.connect().await.context("printer pipe")?;
                 // An instance ready for the next job while this one is read.
-                let next = crate::ipc::create_pipe_with(PIPE, false, SDDL)?;
+                let next = create_pipe_with(PIPE, false, &pipe_sddl())?;
                 let job = tokio::task::spawn_blocking(current_job).await?;
                 let mut data = Vec::new();
                 let read = (&mut pipe).take(MAX_DOCUMENT + 1).read_to_end(&mut data).await;
@@ -406,12 +406,12 @@ mod windows_impl {
         #[tokio::test]
         async fn a_pipe_held_elsewhere_is_taken_once_free() {
             let name = format!(r"\\.\pipe\nuvira-print-test-{}", std::process::id());
-            let first = crate::ipc::create_pipe_with(&name, true, SDDL).unwrap();
-            let e = crate::ipc::create_pipe_with(&name, true, SDDL).unwrap_err();
+            let first = create_pipe_with(&name, true, &pipe_sddl()).unwrap();
+            let e = create_pipe_with(&name, true, &pipe_sddl()).unwrap_err();
             assert!(held_elsewhere(&e), "{e:#}");
             assert!(!held_elsewhere(&anyhow::anyhow!("pipe security descriptor")));
             drop(first);
-            assert!(crate::ipc::create_pipe_with(&name, true, SDDL).is_ok(), "free again");
+            assert!(create_pipe_with(&name, true, &pipe_sddl()).is_ok(), "free again");
             assert_eq!(pipe_retry(Duration::ZERO), Duration::from_millis(500));
             assert_eq!(pipe_retry(Duration::from_secs(30)), Duration::from_secs(5));
         }

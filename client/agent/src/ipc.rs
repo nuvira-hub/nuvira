@@ -3,8 +3,9 @@
 //! With nuvira-service the agent runs as SYSTEM and the app as the user. To show
 //! the ID and the temporary password and to confirm requests, the app connects to
 //! the named pipe `\\.\pipe\nuvira-agent-<session>` created by the agent:
-//! - access allowed to SYSTEM and interactive users; the agent accepts only apps
-//!   of its own Windows session;
+//! - access allowed to SYSTEM, administrators and the person signed in to the
+//!   session ([`pipe_sddl`]); the agent accepts only apps of its own Windows session;
+//! - the app accepts only a pipe of its own session made by SYSTEM ([`check_server`]);
 //! - one JSON line per message: [`ToApp`] towards the app, [`AgentCommand`] towards the agent;
 //! - one app at a time, which receives the current state as soon as it connects;
 //! - with no app connected nobody can confirm: requests are rejected.
@@ -507,11 +508,117 @@ async fn serve_app(
     }
 }
 
-/// Pipe accessible to SYSTEM and interactive users. With `first` creation fails
+/// Pipe for the person of this session ([`pipe_sddl`]). With `first` creation fails
 /// if another process already has a pipe with the same name.
 #[cfg(windows)]
 fn create_pipe(name: &str, first: bool) -> Result<NamedPipeServer> {
-    create_pipe_with(name, first, "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)")
+    create_pipe_with(name, first, &pipe_sddl())
+}
+
+/// Access to the agent's pipes: SYSTEM, administrators (an app started as another,
+/// administrator, account) and the person signed in to this session, not the others
+/// signed in to the PC. Write access to a pipe includes making another instance of
+/// it, which would answer in the agent's place: the programs of the same person can,
+/// so the app checks the process too ([`check_server`]).
+///
+/// With nobody signed in (the sign-in screen) or an unknown account every interactive
+/// user, as always before: at a sign-in the session's account can be known only a
+/// moment later, and the person's app must not be left out.
+#[cfg(windows)]
+pub(crate) fn pipe_sddl() -> String {
+    let person = session_person().unwrap_or_else(|| "IU".into());
+    format!("D:P(A;;GA;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;{person})")
+}
+
+/// SID of the person signed in to this session; of this process's own account when it
+/// is not the service's.
+#[cfg(windows)]
+fn session_person() -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    if crate::files::session_without_user() {
+        return None;
+    }
+    let token = match crate::files::session_user_token().ok()? {
+        Some(token) => token,
+        None => {
+            let mut own = HANDLE::default();
+            unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut own) }.ok()?;
+            own
+        }
+    };
+    // u64: aligned for the structure, followed by its SID.
+    let mut info = [0u64; 32];
+    let mut size = 0u32;
+    let read = unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(info.as_mut_ptr().cast()),
+            size_of_val(&info) as u32,
+            &mut size,
+        )
+    };
+    let _ = unsafe { CloseHandle(token) };
+    read.ok()?;
+    // SAFETY: just filled in; the SID it points to is in `info`.
+    sid_text(unsafe { &*(info.as_ptr() as *const TOKEN_USER) }.User.Sid)
+}
+
+/// `S-1-5-...`
+#[cfg(windows)]
+fn sid_text(sid: windows::Win32::Security::PSID) -> Option<String> {
+    let mut text = windows::core::PWSTR::null();
+    unsafe { windows::Win32::Security::Authorization::ConvertSidToStringSidW(sid, &mut text) }.ok()?;
+    let sid = unsafe { text.to_string() }.ok();
+    unsafe { LocalFree(Some(HLOCAL(text.0.cast()))) };
+    sid
+}
+
+/// SID of the owner of a pipe, from one of its ends: the account that made its first
+/// instance, which no other account can put as an owner.
+#[cfg(windows)]
+fn pipe_owner(pipe: HANDLE) -> Option<String> {
+    use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+    use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSID};
+
+    let mut sid = PSID::default();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        GetSecurityInfo(
+            pipe,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut sid),
+            None,
+            None,
+            None,
+            Some(&mut descriptor),
+        )
+    }
+    .ok()
+    .ok()?;
+    let owner = sid_text(sid);
+    unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+    owner
+}
+
+/// What the app must find at the other end before it looks at the process: a pipe of
+/// its own session, made by SYSTEM (whose objects belong to the administrators).
+#[cfg(windows)]
+fn check_origin(server_session: u32, own_session: u32, owner: Option<&str>) -> Result<()> {
+    if server_session != own_session {
+        anyhow::bail!("the local channel is held by a program of another Windows session ({server_session})");
+    }
+    match owner {
+        Some("S-1-5-18" | "S-1-5-32-544") => Ok(()),
+        owner => anyhow::bail!(
+            "the local channel was not made by the NuviraHub service (account {})",
+            owner.unwrap_or("unknown")
+        ),
+    }
 }
 
 /// Pipe with the access rules of `sddl` (see [`create_pipe`]).
@@ -593,11 +700,12 @@ fn channel(
 
 /// The other end must be the service's agent, not a program that took the pipe name
 /// first (malware running as the user), which would otherwise receive the confirmation
-/// requests and could fake them. A process of the current user can always be
-/// examined by it; the service's agent runs as SYSTEM and Windows does not even let a
-/// user query it. So: not accessible means not the user's, and is accepted;
-/// accessible means it must be the installed program (in Program Files, where only
-/// administrators write) running as SYSTEM.
+/// requests and could fake them, nor one of another person signed in to the PC: the
+/// pipe must be of this session and made by SYSTEM ([`check_origin`]). A process of
+/// the current user can always be examined by it; the service's agent runs as SYSTEM
+/// and Windows does not even let a user query it. So: not accessible means not the
+/// user's, and is accepted; accessible means it must be the installed program (in
+/// Program Files, where only administrators write) running as SYSTEM.
 #[cfg(windows)]
 fn check_server(pipe: &tokio::net::windows::named_pipe::NamedPipeClient) -> Result<()> {
     use std::os::windows::io::AsRawHandle;
@@ -605,12 +713,19 @@ fn check_server(pipe: &tokio::net::windows::named_pipe::NamedPipeClient) -> Resu
     use windows::Win32::Security::{
         GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser, WinLocalSystemSid,
     };
-    use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, GetNamedPipeServerSessionId};
     use windows::Win32::System::Threading::{
         OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
     };
 
+    // Tests by hand: both ends are the person's.
+    if test_pipe().is_none() {
+        let handle = HANDLE(pipe.as_raw_handle());
+        let mut session = u32::MAX;
+        unsafe { GetNamedPipeServerSessionId(handle, &mut session) }.context("agent session")?;
+        check_origin(session, current_session(), pipe_owner(handle).as_deref())?;
+    }
     let mut pid = 0u32;
     unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut pid) }
         .context("agent process")?;
@@ -783,6 +898,53 @@ pub fn connect() -> Result<(mpsc::UnboundedReceiver<ToApp>, mpsc::UnboundedSende
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The agent of a person (no service): their app connects and is served, both
+    /// ways; for an app that expects the service's the pipe is not good.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_pipe_is_for_the_person_of_the_session() {
+        let me = session_person().expect("own account");
+        assert!(me.starts_with("S-1-5-21-") || me.starts_with("S-1-12-1-"), "{me}");
+        assert_eq!(pipe_sddl(), format!("D:P(A;;GA;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;{me})"));
+
+        let name = format!(r"\\.\pipe\nuvira-agent-test-{}", std::process::id());
+        let mut server = create_pipe(&name, true).unwrap();
+        // The next instance, always prepared before the first is used.
+        let _next = create_pipe(&name, false).unwrap();
+        let mut client = ClientOptions::new().open(&name).unwrap();
+        server.connect().await.unwrap();
+        client.write_all(b"hello\n").await.unwrap();
+        server.write_all(b"there\n").await.unwrap();
+        let (mut there, mut hello) = ([0u8; 6], [0u8; 6]);
+        tokio::io::AsyncReadExt::read_exact(&mut client, &mut there).await.unwrap();
+        tokio::io::AsyncReadExt::read_exact(&mut server, &mut hello).await.unwrap();
+        assert_eq!((&hello, &there), (b"hello\n", b"there\n"));
+
+        let handle = HANDLE(std::os::windows::io::AsRawHandle::as_raw_handle(&client));
+        let owner = pipe_owner(handle).expect("the app can read the owner");
+        let e = match owner.as_str() {
+            // Tests run as administrator: refused for the program instead.
+            "S-1-5-32-544" => check_server(&client).unwrap_err(),
+            _ => {
+                assert_eq!(owner, me);
+                check_origin(current_session(), current_session(), Some(&owner)).unwrap_err()
+            }
+        };
+        assert!(format!("{e:#}").contains("the local channel"), "{e:#}");
+        assert!(check_server(&client).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_app_accepts_only_the_service_of_its_session() {
+        for owner in ["S-1-5-18", "S-1-5-32-544"] {
+            assert!(check_origin(2, 2, Some(owner)).is_ok());
+            assert!(check_origin(3, 2, Some(owner)).is_err(), "another session's agent");
+        }
+        assert!(check_origin(2, 2, Some("S-1-5-21-1-2-3-1001")).is_err());
+        assert!(check_origin(2, 2, None).is_err());
+    }
 
     /// The pipe taken by the agent before (a sign-in) is quiet for 10 s, then a
     /// warning, then one a minute.
