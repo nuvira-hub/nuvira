@@ -73,6 +73,8 @@ impl App {
                 system_tools,
                 camera,
                 credentials,
+                can_elevate,
+                elevated,
             } => {
                 // The agent's own name from now on (older agents may send none).
                 if !agent.is_empty() {
@@ -153,6 +155,14 @@ impl App {
                     );
                     let back = if rejoin.smooth() { rejoin.smooth_texts()[1] } else { rejoin.texts()[2] };
                     self.notice(&tf(back, &[("agent", &self.shown())]), false);
+                }
+                // The session went on as administrator, or came back as it was.
+                let asked = std::mem::take(&mut self.elevate.pending);
+                self.elevate.offered = can_elevate;
+                self.show_elevate();
+                if asked && elevated {
+                    info!("the session goes on as administrator");
+                    self.notice(&tf("viewer.elevated", &[("agent", &self.shown())]), false);
                 }
                 if let Some((_, started)) = self.handover_after.as_mut() {
                     started.get_or_insert_with(Instant::now);
@@ -744,6 +754,7 @@ impl App {
                     self.release_keys();
                 }
                 self.input_blocked = !input;
+                self.show_elevate();
                 let names = |list: Vec<&String>| {
                     list.iter().map(|n| t(&format!("perm.{n}"))).collect::<Vec<_>>().join(", ")
                 };
@@ -780,6 +791,20 @@ impl App {
                     ));
                 }
                 self.update_toolbar_state();
+            }
+            NetEvent::Elevate { phase, error } => {
+                use nuvira_proto::v1::elevate_state::Phase;
+                info!(?phase, error, "continue as administrator");
+                self.elevate.pending = phase != Phase::Failed;
+                self.show_elevate();
+                match crate::Elevate::text(phase) {
+                    Some(key) => self.notice(&t(key), true),
+                    None if phase == Phase::Failed => {
+                        let reason = nuvira_i18n::message(&error);
+                        self.notice(&tf("viewer.elevate_failed", &[("reason", &reason)]), true);
+                    }
+                    None => {}
+                }
             }
             NetEvent::NoSound => {
                 self.sound = None;

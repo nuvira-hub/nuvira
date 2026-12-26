@@ -114,6 +114,10 @@ pub enum NetEvent {
         camera: bool,
         /// It can type saved credentials here (Hello.credentials, S6).
         credentials: bool,
+        /// It can be asked to continue as administrator (Hello.can_elevate).
+        can_elevate: bool,
+        /// It does, for this session only (Hello.elevated).
+        elevated: bool,
     },
     /// The session's server has saved credentials (S6), and how to ask it for them
     /// with the technician's account; `None` otherwise. Sent before `Connected`.
@@ -269,6 +273,11 @@ pub enum NetEvent {
     RecordingSaved {
         files: Vec<std::path::PathBuf>,
         error: Option<String>,
+    },
+    /// Where the request to continue as administrator is; `error` when it failed.
+    Elevate {
+        phase: nuvira_proto::v1::elevate_state::Phase,
+        error: String,
     },
     /// Answer of the agent to a restart request: with `ok` the computer is restarting,
     /// with `reconnect` the viewer can connect again by itself once it is back.

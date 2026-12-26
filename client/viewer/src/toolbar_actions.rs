@@ -123,6 +123,13 @@ impl App {
                 }
                 return;
             }
+            Action::Elevate if self.elevate.available(self.input_blocked) => {
+                info!("asking to continue as administrator");
+                self.elevate.pending = true;
+                self.send_control(Msg::ElevateRequest(nuvira_proto::v1::ElevateRequest {}));
+                self.show_elevate();
+            }
+            Action::Elevate => {}
             Action::Restart => self.ask_restart(),
             Action::RestartConfirmed => {
                 info!("restart of the remote computer requested");

@@ -793,6 +793,8 @@ struct App {
     restart_users: bool,
     /// RestartCheck sent: its answer opens the confirmation.
     restart_check_pending: bool,
+    /// Continuing as administrator (docs/58).
+    elevate: Elevate,
     /// `--terminal` or `--no-screen`: no session window, only terminals (or the
     /// Tools window, its terminals and its file manager).
     terminal_only: bool,
@@ -1441,6 +1443,14 @@ impl App {
         }
     }
 
+    /// The menu's entry: there while it can be asked, off while the answer is awaited.
+    fn show_elevate(&self) {
+        if let Some(toolbar) = &self.toolbar {
+            let offered = self.elevate.offered && !self.input_blocked;
+            toolbar.update(&format!("{{elevate:{offered},elevatePending:{}}}", self.elevate.pending));
+        }
+    }
+
     fn show_chat(&mut self, open: bool) {
         if let Some(chat) = self.chat.as_mut() {
             chat.set_visible(open);
@@ -1481,6 +1491,33 @@ struct SwitchTest {
 const ALL_DISPLAYS: u32 = 65535;
 /// How long the window must keep its size before the remote resolution follows it.
 const ADAPT_SETTLE: Duration = Duration::from_millis(800);
+
+/// Continuing as administrator (docs/58): the menu's entry.
+#[derive(Default)]
+struct Elevate {
+    /// The agent can be asked (`Hello.can_elevate`).
+    offered: bool,
+    /// Asked: until the agent says no, or the session comes back.
+    pending: bool,
+}
+
+impl Elevate {
+    fn available(&self, input_blocked: bool) -> bool {
+        self.offered && !self.pending && !input_blocked
+    }
+
+    /// What is said while the request goes on.
+    fn text(phase: nuvira_proto::v1::elevate_state::Phase) -> Option<&'static str> {
+        use nuvira_proto::v1::elevate_state::Phase;
+        match phase {
+            Phase::Asked => Some("viewer.elevate_asked"),
+            Phase::Prompt => Some("viewer.elevate_prompt"),
+            Phase::Starting => Some("viewer.elevate_starting"),
+            // Failed says why; a phase of a newer agent says nothing.
+            Phase::Failed | Phase::Unspecified => None,
+        }
+    }
+}
 
 /// The remote resolution adapted to the window (toolbar button, `--adapt-resolution`).
 #[derive(Default)]

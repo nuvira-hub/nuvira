@@ -194,6 +194,9 @@
   <button id="lock" data-menu="actions" data-i18n-title="tb.lock_on_end" hidden>
     <svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
   </button>
+  <button id="elevate" data-menu="actions" data-i18n-title="tb.elevate" hidden>
+    <svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M12 15V9M9 12l3-3 3 3"/></svg>
+  </button>
   <button id="restart" data-menu="actions" data-i18n-title="tb.restart" hidden>
     <svg viewBox="0 0 24 24"><path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>
   </button>
@@ -225,7 +228,7 @@
   for (const node of document.querySelectorAll("[data-i18n-title]")) node.title = t(node.dataset.i18nTitle);
 
   const send = (action) => window.ipc.postMessage(action);
-  for (const id of ["switch", "sendfile", "files", "terminal", "systools", "camera", "credentials", "tunnels", "chat", "sas", "viewonly", "sound", "privacy", "mic", "screenshot", "record", "lock", "restart", "resolution", "actual", "fullscreen", "collapse", "expand", "close"]) {
+  for (const id of ["switch", "sendfile", "files", "terminal", "systools", "camera", "credentials", "tunnels", "chat", "sas", "viewonly", "sound", "privacy", "mic", "screenshot", "record", "lock", "elevate", "restart", "resolution", "actual", "fullscreen", "collapse", "expand", "close"]) {
     document.getElementById(id).addEventListener("click", () => send(id));
   }
 
@@ -390,6 +393,12 @@
         b.title = t(state.sound ? "tb.sound_on" : "tb.sound_off");
       }
       if ("privacy" in state) document.getElementById("privacy").classList.toggle("on", state.privacy);
+      if ("elevate" in state) {
+        // Off while the person there is answering.
+        const b = document.getElementById("elevate");
+        b.hidden = !state.elevate;
+        b.disabled = Boolean(state.elevatePending);
+      }
       if ("restart" in state) document.getElementById("restart").hidden = !state.restart;
       if ("micAvailable" in state) document.getElementById("mic").hidden = !state.micAvailable;
       if ("micOn" in state) {

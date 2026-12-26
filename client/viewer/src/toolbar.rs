@@ -69,6 +69,8 @@ pub enum Action {
     Camera,
     /// Opens the saved credentials' window (S6).
     Credentials,
+    /// Asks the person there to continue as administrator (Windows, docs/58).
+    Elevate,
     /// Restart of the remote computer: asks for confirmation first.
     Restart,
     /// Restart confirmed in the dialog.
@@ -179,6 +181,7 @@ impl Action {
             "systools" => Self::SystemTools,
             "camera" => Self::Camera,
             "credentials" => Self::Credentials,
+            "elevate" => Self::Elevate,
             "restart" => Self::Restart,
             "actual" => Self::ActualSize,
             "resolution" => Self::AdaptResolution,
@@ -738,6 +741,7 @@ mod tests {
         assert_eq!(Action::parse("systools"), Some(Action::SystemTools));
         assert_eq!(Action::parse("camera"), Some(Action::Camera));
         assert_eq!(Action::parse("credentials"), Some(Action::Credentials));
+        assert_eq!(Action::parse("elevate"), Some(Action::Elevate));
         assert_eq!(Action::parse("altro"), None);
         assert_eq!(Action::parse("display:1"), Some(Action::Display(1)));
         assert_eq!(Action::parse("quality:sharp"), Some(Action::Quality(Quality::Sharp)));
