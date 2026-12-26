@@ -275,6 +275,41 @@ class BackgroundSessionTest {
         device.takeScreenshot(java.io.File(context.getExternalFilesDir(null), "b09-return.png"))
     }
 
+    /**
+     * The session ended in the middle of a large download (`file`: its path on the computer, some
+     * hundred MB): the app stays up and the half file is gone from its folder.
+     */
+    @Test
+    fun b10_endDuringDownload() {
+        val file = arg("file")
+        assumeTrue("no file given", file.isNotEmpty())
+        repeat(5) { round ->
+            if (round > 0) connect()
+            val to = java.io.File(context.cacheDir, "session/b10-$round").apply { parentFile!!.mkdirs() }
+            onMain { session.download(RemoteEntry("big.bin", file, false, 0), to.path) }
+            waitFor(20_000, "the download going") { (to.length() > 1_000_000).takeIf { it } }
+            onMain { session.stop() }
+            waitFor(10_000, "the half file removed") { (!to.exists()).takeIf { it } }
+            Thread.sleep(1000)
+            assertEquals("half file written again", false, to.exists())
+        }
+    }
+
+    /**
+     * A text of 2 MB copied on the computer while this test waits (30 s): refused with a notice,
+     * the app stays up and the session goes on; the phone's own clipboard is not touched.
+     */
+    @Test
+    fun b11_hugeClipboard() {
+        assumeTrue("no huge text given", arg("huge") == "true")
+        log("copy the huge text now")
+        val notice = L10n.t("mobile.clipboard_too_large")
+        waitFor(30_000, "the notice") { (onMain { session.notice } == notice).takeIf { it } }
+        val before = session.decoder.shown
+        waitFor(10_000, "new pictures") { (session.decoder.shown > before + 3).takeIf { it } }
+        assertEquals(Phase.Connected, onMain { session.phase })
+    }
+
     // ---- helpers
 
     private fun titlePrefix(): String {

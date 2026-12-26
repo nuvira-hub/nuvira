@@ -321,3 +321,35 @@ fn sync_thread_sends_local_copies_and_writes_incoming() {
     assert!(out_rx.try_recv().is_err(), "what it wrote is not sent back");
     drop(incoming);
 }
+
+/// X11: whoever copied last does not hand it over. The sync starts at once all the
+/// same (it held the start of the session, 4 s for each kind of content), and what
+/// is copied afterwards is sent.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_silent_owner_does_not_hold_the_start() {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
+
+    if !gate() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return;
+    }
+    let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (conn, screen) = x11rb::connect(None).expect("X display");
+    let root = conn.setup().roots[screen].root;
+    let window = conn.generate_id().unwrap();
+    conn.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new()).unwrap();
+    let clipboard = conn.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
+    conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+
+    let (out_tx, out_rx) = std::sync::mpsc::channel::<Content>();
+    let start = std::time::Instant::now();
+    let _incoming = nuvira_clipboard::spawn_sync(move |c| out_tx.send(c).is_ok()).expect("sync thread");
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+
+    // Another program copies while the first read still waits.
+    let mut local = Local::new();
+    local.text("copied after the silent one");
+    let sent = out_rx.recv_timeout(Duration::from_secs(20));
+    assert_eq!(sent.ok(), Some(Content::Text("copied after the silent one".into())));
+}

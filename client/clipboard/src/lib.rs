@@ -225,23 +225,21 @@ pub struct Clipboard {
 impl Clipboard {
     /// Content already present when opened is not sent: only what is copied afterwards counts.
     pub fn new() -> Result<Self> {
-        let mut inner = arboard::Clipboard::new().context("clipboard not available")?;
-        // What `poll` would read first: files, else text, else an image.
-        let mut seen = Seen::default();
-        if let Some(files) = inner.get().file_list().ok().filter(|f| !f.is_empty()) {
-            seen.wrote_files(files);
-        } else if let Ok(text) = inner.get_text() {
-            seen.wrote_text(text);
-        } else if let Ok(image) = inner.get_image() {
-            seen.wrote_image(pixels_hash(&image.bytes));
-        }
+        let mut clipboard = Self::open()?;
+        clipboard.remember_present();
+        Ok(clipboard)
+    }
+
+    /// Opened, nothing read yet ([`Clipboard::remember_present`]).
+    fn open() -> Result<Self> {
+        let inner = arboard::Clipboard::new().context("clipboard not available")?;
         let mut seq = Sequence::new();
         Ok(Self {
             inner,
             last_seq: seq.now(),
             unread: false,
             seq,
-            seen,
+            seen: Seen::default(),
             fallback: None,
             #[cfg(windows)]
             virtual_files: None,
@@ -252,6 +250,23 @@ impl Clipboard {
             #[cfg(target_os = "macos")]
             mac_files: None,
         })
+    }
+
+    /// Reads what is there already, so that it is not sent. Slow when its owner does
+    /// not answer (X11: 4 s for each kind of content).
+    fn remember_present(&mut self) {
+        // What `poll` would read first: files, else text, else an image.
+        if let Some(files) = self.inner.get().file_list().ok().filter(|f| !f.is_empty()) {
+            self.seen.wrote_files(files);
+        } else if let Ok(text) = self.inner.get_text() {
+            self.seen.wrote_text(text);
+        } else if let Ok(image) = self.inner.get_image() {
+            self.seen.wrote_image(pixels_hash(&image.bytes));
+        }
+        // Copied since the opening: `poll` sees the change and must find it new.
+        if self.seq.now() != self.last_seq {
+            self.seen = Seen::default();
+        }
     }
 
     /// Content copied locally since the last call, if any.
@@ -588,10 +603,13 @@ pub fn spawn_sync_with(
     let (ready_tx, ready_rx) = channel();
     std::thread::Builder::new().name("clipboard".into()).spawn(move || {
         // The clipboard is opened in the thread that uses it.
-        let mut clipboard = match Clipboard::new() {
+        let mut clipboard = match Clipboard::open() {
             Ok(mut c) => {
                 c.fallback = fallback;
+                // Before reading: a program that does not hand over what it copied
+                // held the start of the session, and its picture, for many seconds.
                 let _ = ready_tx.send(Ok(()));
+                c.remember_present();
                 c
             }
             Err(e) => {
