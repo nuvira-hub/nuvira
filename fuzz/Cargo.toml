@@ -1,4 +1,4 @@
-# Fuzz targets of the network parsers (full review, Phase 2). Own workspace, as
+# Fuzz targets of the parsers of data from the network or the other computer (README.md). Own workspace, as
 # cargo-fuzz expects: `cargo +nightly fuzz run <target>` from this folder.
 [package]
 name = "nuvira-fuzz"
@@ -10,13 +10,30 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
-libfuzzer-sys = "0.4"
+libfuzzer-sys = { version = "0.4", features = ["arbitrary-derive"] }
 nuvira-proto = { path = "../client/proto" }
 nuvira-transport = { path = "../client/transport" }
 nuvira-update = { path = "../client/update" }
 nuvira-secret = { path = "../client/secret" }
+nuvira-annotate = { path = "../client/annotate" }
+nuvira-audio = { path = "../client/audio" }
+nuvira-clipboard = { path = "../client/clipboard" }
+nuvira-codec = { path = "../client/codec" }
+nuvira-discovery = { path = "../client/discovery" }
+nuvira-i18n = { path = "../client/i18n" }
+nuvira-reports = { path = "../client/reports" }
 prost = "0.14"
 serde_json = "1"
+# What the copied sources use (build.rs and the #[path] modules).
+anyhow = "1"
+libc = "0.2"
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+spake2 = "0.4"
+tokio = { version = "1", features = ["fs", "io-util", "rt", "time"] }
+tracing = "0.1"
+url = "2"
 
 [workspace]
 members = ["."]
@@ -66,6 +83,76 @@ bench = false
 [[bin]]
 name = "text_inputs"
 path = "fuzz_targets/text_inputs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "h264_headers"
+path = "fuzz_targets/h264_headers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "openh264_decode"
+path = "fuzz_targets/openh264_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recorder"
+path = "fuzz_targets/recorder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "clipboard_inputs"
+path = "fuzz_targets/clipboard_inputs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "annotations"
+path = "fuzz_targets/annotations.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opus_packets"
+path = "fuzz_targets/opus_packets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "network_answers"
+path = "fuzz_targets/network_answers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "annexb"
+path = "fuzz_targets/annexb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_http"
+path = "fuzz_targets/update_http.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "imported_files"
+path = "fuzz_targets/imported_files.rs"
 test = false
 doc = false
 bench = false

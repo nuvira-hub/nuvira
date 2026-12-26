@@ -49,7 +49,7 @@ NuviraHub/
 │  └─ app/                 # Tauri v2 app: the single program nuvira (also `nuvira agent`, `nuvira viewer`, `nuvira service`)
 ├─ bench/                  # benchmarks (own Cargo workspace)
 ├─ e2e/                    # end-to-end session tests on loopback (own Cargo workspace)
-├─ fuzz/                   # fuzz targets (framing, protobuf messages, FEC, update manifest)
+├─ fuzz/                   # fuzz targets of what comes from the network or the other side
 ├─ deploy/                 # docker-compose, Unraid and TrueNAS templates, reverse proxy examples (Caddy, nginx, Traefik),
 │                          # apt/dnf repository files, Windows setup (NSIS) and ADMX policies, macOS profile and postinstall
 ├─ tools/                  # build, packaging, signing and publishing scripts (setup, MSI, Linux, macOS, updates,
