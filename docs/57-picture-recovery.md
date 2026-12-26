@@ -29,6 +29,12 @@ knew when it opened the capture.
 - **A screen that does not open** no longer ends the session: it is tried again
   every second, after 10 s every five.
 
+**The display was off (Windows).** DXGI refuses a screen whose display is off, as
+at the start of many unattended sessions, and the capture starts with GDI, which is
+slower and leaves the hardware encoder without images on the card. While it does, the
+agent asks after 1 s, then at growing intervals up to a minute, whether DXGI takes the
+screen now, and then opens it again.
+
 A change the viewer asked for (another screen, another resolution) still ends the
 session when neither the new screen nor the previous one opens.
 

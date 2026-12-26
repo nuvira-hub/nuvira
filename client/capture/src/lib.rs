@@ -118,6 +118,14 @@ pub trait Capturer: Send {
         None
     }
 
+    /// Windows: the slower capture (GDI) because DXGI refused this screen when it was
+    /// opened, as it does while the display is off. [`best_works`] says when opening
+    /// it again gives DXGI.
+    #[cfg(windows)]
+    fn second_best(&self) -> bool {
+        false
+    }
+
     /// macOS: frames stay in ScreenCaptureKit's buffers ([`Frame::pixel_buffer`]),
     /// for VideoToolbox to encode with no copy. Whether the source does it.
     #[cfg(target_os = "macos")]
@@ -190,6 +198,23 @@ pub fn open(index: Option<usize>) -> anyhow::Result<Box<dyn Capturer>> {
     }
 }
 
+/// Whether DXGI would capture screen `index` now (all of them with
+/// [`ALL_DISPLAYS`]): opens it and lets it go.
+#[cfg(windows)]
+pub fn best_works(index: usize) -> bool {
+    let works = |i| match windows::DxgiCapturer::new(Some(i)) {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::debug!("DXGI capture still not available: {e:#}");
+            false
+        }
+    };
+    match index {
+        ALL_DISPLAYS => windows::displays().is_ok_and(|all| all.len() > 1 && all.iter().all(|d| works(d.index))),
+        _ => works(index),
+    }
+}
+
 /// The windows of process `pid` are left out of the capture from now on (privacy
 /// mode on macOS: the black screens are another process). Waits a little for
 /// the running capture to apply it. Other systems: nothing to do.
@@ -238,7 +263,8 @@ fn force_gdi() -> bool {
 /// sessions, virtual machines).
 #[cfg(windows)]
 fn open_one(index: Option<usize>) -> anyhow::Result<Box<dyn Capturer>> {
-    if !force_gdi() {
+    let refused = !force_gdi();
+    if refused {
         match windows::DxgiCapturer::new(index) {
             Ok(capturer) => return Ok(Box::new(capturer)),
             Err(e) => tracing::info!("DXGI capture not available ({e:#}): GDI capture"),
@@ -250,5 +276,5 @@ fn open_one(index: Option<usize>) -> anyhow::Result<Box<dyn Capturer>> {
         None => screens.into_iter().find(|d| d.primary),
     }
     .ok_or_else(|| anyhow::anyhow!("screen not found"))?;
-    Ok(Box::new(gdi::GdiCapturer::new(display)?))
+    Ok(Box::new(gdi::GdiCapturer::new(display, refused)?))
 }

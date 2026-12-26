@@ -49,6 +49,9 @@ struct Shared {
     /// Capture or encoder stopped in a way trying again does not cure
     /// ([`Pipeline::failed`]).
     failed: AtomicBool,
+    /// The capture is the slower one, see `Capturer::second_best` ([`Pipeline::second_best`]).
+    #[cfg(windows)]
+    second_best: AtomicBool,
     captured: AtomicU64,
     skipped: AtomicU64,
     /// Size of the first and of the latest image captured ([`pack_view`] packing):
@@ -100,6 +103,8 @@ impl Pipeline {
 
         #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
         let mut capturer = open_capturer()?;
+        #[cfg(windows)]
+        shared.second_best.store(capturer.second_best(), Ordering::Relaxed);
         #[cfg(windows)]
         let device = if gpu { capturer.enable_gpu_output().map(GpuDevice) } else { None };
         #[cfg(not(windows))]
@@ -154,6 +159,12 @@ impl Pipeline {
     /// with (the screen's resolution was changed at the computer, not by the session).
     pub fn size_changed(&self) -> Option<(u32, u32)> {
         size_changed(&self.shared)
+    }
+
+    /// The screen is captured with GDI because DXGI refused it (the display was off).
+    #[cfg(windows)]
+    pub fn second_best(&self) -> bool {
+        self.shared.second_best.load(Ordering::Relaxed)
     }
 
     /// No picture comes from this pipeline any more, only opening it again can help:

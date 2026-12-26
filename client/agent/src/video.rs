@@ -211,9 +211,12 @@ impl Showing<'_> {
             let pipeline = self.pipeline.lock().expect("pipeline");
             (pipeline.is_none(), pipeline.as_ref().is_some_and(|p| p.failed()))
         };
-        let Some(target) = self.screens().step(Instant::now(), shown, now.clone(), closed || stopped) else {
-            return Ok(None);
+        let step = self.screens().step(Instant::now(), shown, now.clone(), closed || stopped);
+        let step = match step {
+            None if self.better_now(shown).await => Some(Target::of(shown)),
+            step => step,
         };
+        let Some(target) = step else { return Ok(None) };
         if (closed || stopped)
             && self.screens().software(Instant::now(), stopped)
             && !self.source.software.swap(true, Ordering::Relaxed)
@@ -238,6 +241,24 @@ impl Showing<'_> {
                 Ok(None)
             }
         }
+    }
+
+    /// Whether the screen shown, captured with GDI because DXGI refused it, would be
+    /// captured with DXGI if it was opened again: a session that starts with the
+    /// display off stayed on the slower capture until its end.
+    #[cfg(windows)]
+    async fn better_now(&self, shown: &nuvira_capture::Display) -> bool {
+        let second_best = self.pipeline.lock().expect("pipeline").as_ref().is_some_and(|p| p.second_best());
+        if !self.screens().better_due(Instant::now(), second_best) {
+            return false;
+        }
+        let index = shown.index;
+        tokio::task::spawn_blocking(move || nuvira_capture::best_works(index)).await.unwrap_or(false)
+    }
+
+    #[cfg(not(windows))]
+    async fn better_now(&self, _: &nuvira_capture::Display) -> bool {
+        false
     }
 
     /// Tells the viewers which screen they see, and the input where it goes.

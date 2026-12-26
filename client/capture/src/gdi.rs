@@ -24,6 +24,8 @@ const INTERVAL: Duration = Duration::from_millis(33);
 
 pub struct GdiCapturer {
     display: Display,
+    /// In the place of DXGI, which refused the screen ([`Capturer::second_best`]).
+    refused: bool,
     frame: Frame,
     memory: HDC,
     bitmap: HBITMAP,
@@ -38,7 +40,7 @@ pub struct GdiCapturer {
 unsafe impl Send for GdiCapturer {}
 
 impl GdiCapturer {
-    pub fn new(display: Display) -> Result<Self> {
+    pub fn new(display: Display, refused: bool) -> Result<Self> {
         let (w, h) = (display.width as i32, display.height as i32);
         if w <= 0 || h <= 0 {
             bail!("screen of size {w}x{h}");
@@ -77,6 +79,7 @@ impl GdiCapturer {
         };
         Ok(Self {
             display,
+            refused,
             frame,
             memory,
             bitmap,
@@ -208,6 +211,10 @@ impl Capturer for GdiCapturer {
 
     fn last_frame(&self) -> Option<&Frame> {
         (self.frame.captured_us != 0).then_some(&self.frame)
+    }
+
+    fn second_best(&self) -> bool {
+        self.refused
     }
 }
 
