@@ -954,6 +954,8 @@ pub struct MfEncoder {
     /// Bitrate the current session was started with, and when.
     session_bitrate: u32,
     session_started: Instant,
+    /// Frames per second the current session was started with.
+    session_fps: u32,
     name: String,
     settings: EncoderSettings,
     /// Present if the encoder takes GPU textures instead of images in RAM.
@@ -1001,6 +1003,7 @@ impl MfEncoder {
             device: None,
             session_bitrate: settings.bitrate_bps,
             session_started: Instant::now(),
+            session_fps: settings.max_fps,
             session: None,
             outputs: VecDeque::new(),
             output_timeout: OUTPUT_TIMEOUT,
@@ -1102,19 +1105,22 @@ impl MfEncoder {
         make_sample: impl FnOnce(&mut Session, i64) -> Result<IMFSample>,
     ) -> Result<Option<EncodedFrame>> {
         let (w, h) = (output.0 & !1, output.1 & !1);
-        let bitrate_due = self.session.is_some() && self.bitrate_restart_due();
+        let rate_due = self.session.is_some()
+            && (self.bitrate_restart_due() || self.session_fps != self.settings.max_fps);
         if let Some(session) = self.session.as_mut()
-            && (bitrate_due || session.width != w || session.height != h || session.input != input)
+            && (rate_due || session.width != w || session.height != h || session.input != input)
         {
             info!(
-                "reconfiguring the hardware encoder: {w}x{h}, bitrate from {} to {} kbit/s",
+                "reconfiguring the hardware encoder: {w}x{h}, bitrate from {} to {} kbit/s, {} fps",
                 self.session_bitrate / 1000,
-                self.settings.bitrate_bps / 1000
+                self.settings.bitrate_bps / 1000,
+                self.settings.max_fps
             );
             match session.reconfigure(input, (w, h), self.settings, self.device.as_ref()) {
                 Ok(()) => {
                     self.outputs.clear();
                     self.session_bitrate = self.settings.bitrate_bps;
+                    self.session_fps = self.settings.max_fps;
                     self.session_started = Instant::now();
                     // Taken: a later refusal (another picture) starts with the side.
                     self.last_step = None;
@@ -1180,6 +1186,7 @@ impl MfEncoder {
             self.open_failures = 0;
             self.last_step = None;
             self.session_bitrate = self.settings.bitrate_bps;
+            self.session_fps = self.settings.max_fps;
             self.session_started = Instant::now();
             let source = if self.device.is_some() { "GPU texture" } else { "RAM" };
             info!("hardware encoder {} started at {w}x{h}, input from {source}", self.name);
@@ -1357,6 +1364,16 @@ impl VideoEncoder for MfEncoder {
         self.settings.bitrate_bps = bps;
         if let Some(sw) = &mut self.fallback {
             sw.set_bitrate(bps);
+        }
+    }
+
+    fn set_max_fps(&mut self, fps: u32) {
+        // Applied like the bitrate, but at once: it changes only when a person
+        // chooses another quality. The limit of the size never goes up again.
+        self.settings.max_fps = fps.max(1);
+        self.limit = self.limit.at_fps(fps);
+        if let Some(sw) = &mut self.fallback {
+            sw.set_max_fps(fps);
         }
     }
 
@@ -2273,6 +2290,55 @@ mod tests {
             assert!(enc.fallback.is_none(), "went over to OpenH264");
             assert!(decoded >= 30);
         }
+    }
+
+    /// Told a lower frame rate, the encoder gives each frame a larger share of the
+    /// bitrate (it kept the rate it was opened with: at 30 fps half of the bitrate
+    /// was used). Needs a hardware MFT.
+    #[test]
+    fn the_bitrate_follows_the_frame_rate() {
+        let (w, h) = (1280u32, 720u32);
+        let settings = EncoderSettings { bitrate_bps: 12_000_000, max_fps: 60, ltr: false };
+        let bytes = |fps: Option<u32>| {
+            let mut enc = match MfEncoder::new(settings) {
+                Ok(enc) => enc,
+                Err(e) => {
+                    eprintln!("no hardware encoder ({e:#}): skipped");
+                    return None;
+                }
+            };
+            let mut seed = 1u32;
+            let mut total = 0;
+            for i in 0..90 {
+                if i == 5
+                    && let Some(fps) = fps
+                {
+                    enc.set_max_fps(fps);
+                }
+                // Noise in blocks: more than the bitrate can hold.
+                let mut data = vec![0u8; (w * h * 4) as usize];
+                for by in 0..h / 8 {
+                    for bx in 0..w / 8 {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        for y in 0..8 {
+                            let at = (((by * 8 + y) * w + bx * 8) * 4) as usize;
+                            data[at..at + 32].fill((seed >> 24) as u8);
+                        }
+                    }
+                }
+                let image = BgraImage { width: w, height: h, stride: w as usize * 4, data: &data };
+                if let Some(frame) = enc.encode(&image, i == 0).unwrap()
+                    && i >= 30
+                {
+                    total += frame.data.len();
+                }
+            }
+            assert!(enc.fallback.is_none());
+            Some(total)
+        };
+        let (Some(at60), Some(at30)) = (bytes(None), bytes(Some(30))) else { return };
+        eprintln!("60 frames of noise: {at60} bytes at 60 fps, {at30} at 30 fps");
+        assert!(at30 as f64 > at60 as f64 * 1.5, "{at60} -> {at30}");
     }
 
     /// An output that comes too late is given back at the next call, and the

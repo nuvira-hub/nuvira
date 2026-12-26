@@ -396,6 +396,7 @@ fn encode_loop(
         Err(e) => return warn!("encoding thread: {e}"),
     };
     let mut applied_bitrate = bitrate.load(Ordering::Relaxed);
+    let mut applied_fps = 0;
     let mut applied_view = view.load(Ordering::Relaxed);
     let mut pending_view: Option<(u64, Instant)> = None;
     let mut encoded_at = (0, 0);
@@ -476,6 +477,11 @@ fn encode_loop(
         if target != applied_bitrate {
             encoder.set_bitrate(target);
             applied_bitrate = target;
+        }
+        let fps = max_fps.load(Ordering::Relaxed);
+        if fps != applied_fps {
+            encoder.set_max_fps(fps);
+            applied_fps = fps;
         }
         let requested = view.load(Ordering::Relaxed);
         if requested == applied_view {
@@ -1005,6 +1011,57 @@ mod tests {
         assert_eq!((yuv.width, yuv.height), (1280, 720));
         drop(pipeline);
         assert!(calls.load(Ordering::Relaxed) >= 2, "the refused frame was not tried");
+    }
+
+    /// The encoder hears the frame rate of the quality chosen during the session
+    /// ("Sharp": 30 fps), before the next picture.
+    #[test]
+    fn the_encoder_follows_the_frame_rate() {
+        struct Rate(nuvira_codec::OpenH264Encoder, Arc<AtomicU32>);
+        impl VideoEncoder for Rate {
+            fn name(&self) -> &'static str {
+                "rate"
+            }
+
+            fn set_max_fps(&mut self, fps: u32) {
+                self.1.store(fps, Ordering::Relaxed);
+            }
+
+            fn encode(&mut self, image: &BgraImage, key: bool) -> Result<Option<nuvira_codec::EncodedFrame>> {
+                self.0.encode(image, key)
+            }
+        }
+        let (told, max_fps) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(60)));
+        let (tx, mut rx) = mpsc::channel(1);
+        let controls = Controls {
+            max_fps: max_fps.clone(),
+            keyframe: Arc::new(AtomicBool::new(true)),
+            bitrate: Arc::new(AtomicU32::new(1_000_000)),
+            view: Arc::new(AtomicU64::new(0)),
+            stats: None,
+        };
+        let t = told.clone();
+        let (_, pipeline) = Pipeline::start(
+            || Ok(Box::new(nuvira_capture::SyntheticCapturer::new(320, 180, 60)) as Box<dyn Capturer>),
+            move |_| {
+                let inner = nuvira_codec::OpenH264Encoder::new(Default::default())?;
+                Ok(Box::new(Rate(inner, t)) as Box<dyn VideoEncoder>)
+            },
+            false,
+            tx,
+            controls,
+        )
+        .unwrap();
+        rx.blocking_recv().expect("a frame");
+        assert_eq!(told.load(Ordering::Relaxed), 60);
+        max_fps.store(30, Ordering::Relaxed);
+        // Those on their way, then one after the change.
+        for _ in 0..4 {
+            rx.blocking_recv().expect("a frame");
+        }
+        assert_eq!(told.load(Ordering::Relaxed), 30);
+        drop(rx);
+        drop(pipeline);
     }
 
     /// An encoder that fails every frame is retried at the frame rate, not as

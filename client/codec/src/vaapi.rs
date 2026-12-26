@@ -1078,6 +1078,23 @@ impl VideoEncoder for VaapiEncoder {
         }
     }
 
+    fn set_max_fps(&mut self, fps: u32) {
+        if let Some(sw) = &mut self.fallback {
+            sw.set_max_fps(fps);
+            return;
+        }
+        if fps != self.settings.max_fps {
+            // The driver is told as it is a new bitrate; the keyframe carries the
+            // rate in its SPS.
+            self.settings.max_fps = fps;
+            self.new_rate = true;
+            self.force_key = true;
+            if let Some(control) = &mut self.qp_control {
+                control.set_max_fps(fps);
+            }
+        }
+    }
+
     fn encode_dmabuf(
         &mut self,
         image: &crate::DmaBufImage,
@@ -1183,9 +1200,12 @@ mod tests {
             if i == 5 {
                 enc.set_bitrate(2_000_000);
             }
+            if i == 8 {
+                enc.set_max_fps(30);
+            }
             let frame = enc.encode(&image, i == 0).unwrap().expect("a frame for every frame");
             eprintln!("frame {i}: {} bytes, NAL units {:?}", frame.data.len(), nal_types(&frame.data));
-            assert_eq!(frame.keyframe, i == 0, "frame {i}");
+            assert_eq!(frame.keyframe, i == 0 || i == 8, "frame {i}");
             if let Some(yuv) = crate::VideoDecoder::decode(&mut dec, &frame.data).unwrap() {
                 decoded = Some((yuv.width, yuv.height, yuv.y[yuv.width as usize * 90 + 100]));
             }

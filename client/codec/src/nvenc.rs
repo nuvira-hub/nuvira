@@ -919,6 +919,19 @@ impl VideoEncoder for NvencEncoder {
         }
     }
 
+    fn set_max_fps(&mut self, fps: u32) {
+        if let Some(sw) = &mut self.fallback {
+            sw.set_max_fps(fps);
+            return;
+        }
+        if fps != self.settings.max_fps {
+            // A new session, as for a new size: it is rare, and a session that
+            // refused the change would send the encoder over to OpenH264.
+            self.settings.max_fps = fps;
+            self.session_drop();
+        }
+    }
+
     fn encode_scaled(
         &mut self,
         image: &BgraImage,

@@ -438,6 +438,12 @@ impl Session {
         Ok(())
     }
 
+    /// What VideoToolbox expects (a hint, taken also during the session).
+    fn set_max_fps(&self, fps: u32) {
+        let fps = number(i64::from(fps.max(1)));
+        self.try_set(unsafe { kVTCompressionPropertyKey_ExpectedFrameRate }, &fps, "frame rate");
+    }
+
     fn set_bitrate(&self, bps: u32) {
         unsafe {
             self.try_set(kVTCompressionPropertyKey_AverageBitRate, &number(i64::from(bps)), "bitrate");
@@ -708,6 +714,15 @@ impl VideoEncoder for VtEncoder {
         self.settings.bitrate_bps = bps;
         if let Some(session) = &self.session {
             session.set_bitrate(bps);
+        }
+    }
+
+    fn set_max_fps(&mut self, fps: u32) {
+        if fps != self.settings.max_fps {
+            self.settings.max_fps = fps;
+            if let Some(session) = &self.session {
+                session.set_max_fps(fps);
+            }
         }
     }
 

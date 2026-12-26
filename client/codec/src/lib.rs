@@ -377,6 +377,10 @@ pub trait VideoEncoder: Send {
     /// Changes the bitrate during the session (adaptive bitrate).
     fn set_bitrate(&mut self, _bps: u32) {}
 
+    /// Changes the most frames per second given to it during the session (the quality
+    /// chosen by the viewer): the share of the bitrate each frame gets follows it.
+    fn set_max_fps(&mut self, _fps: u32) {}
+
     /// The next frame is kept as long-term reference in `slot` (replacing the one
     /// there). `false` if the encoder has no long-term references.
     fn mark_ltr(&mut self, _slot: u8) -> bool {
