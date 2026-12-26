@@ -14,7 +14,7 @@ Since 0.13.0 the app runs on Linux and controls other computers: ID, address boo
 |---|---|---|
 | `nuvira-linux-x64.deb` | Ubuntu, Debian, Mint | `/usr/bin`, `/usr/share` (dependencies from apt) |
 | `nuvira-linux-x64.rpm` | Fedora | the same (dependencies from dnf) |
-| `nuvira-linux-x64.tar.gz` | other distributions, no sudo | `~/.local`, with `install.sh` (`--uninstall` removes it) |
+| `nuvira-linux-x64.tar.gz` | other distributions, no sudo | `~/.local`, with `install.sh` (`--uninstall` removes it, unattended access included: the user's part with `nuvira service uninstall`, root's with `nuvira service system --remove`, for which it asks for an administrator's password; if a part stays it says so, with the command to remove it, and ends with an error. An installation for the whole computer is left alone) |
 
 The `.deb` and `.rpm` come from `client/app/linux/nfpm.yaml` (nfpm). The names carry no version, so the website can link the latest release. Runtime needs: WebKitGTK 4.1, GTK 3, libxkbcommon-x11.
 
