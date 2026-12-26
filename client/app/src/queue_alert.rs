@@ -265,11 +265,9 @@ mod linux {
             loop {
                 tokio::select! {
                     Some(m) = invoked.next() => {
-                        if let Ok((nid, _key)) = m.body().deserialize::<(u32, String)>() {
-                            if nid == id {
-                                crate::invite::open_queue(&app);
-                                return;
-                            }
+                        if m.body().deserialize::<(u32, String)>().is_ok_and(|(nid, _key)| nid == id) {
+                            crate::invite::open_queue(&app);
+                            return;
                         }
                     }
                     Some(m) = closed.next() => {
