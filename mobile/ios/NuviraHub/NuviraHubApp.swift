@@ -30,6 +30,8 @@ struct RootView: View {
     @StateObject private var model = AppModel()
     @StateObject private var book = BookModel()
     @AppStorage("tab") private var tab = 0
+    /// Looks for the share's sign of life while the app is in front (AppModel.check).
+    private let clock = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
 
     var body: some View {
         TabView(selection: $tab) {
@@ -43,6 +45,7 @@ struct RootView: View {
                 .tabItem { Label(L10n.t("address_book.title"), systemImage: "person.crop.rectangle.stack") }
                 .tag(2)
         }
+        .onReceive(clock) { _ in model.check() }
     }
 }
 
@@ -58,11 +61,32 @@ final class AppModel: ObservableObject {
 
     init() {
         observer = Signal.status.observe { [weak self] in self?.refresh() }
+        refresh()
+        // Restored from a backup, which leaves the device key out: the last share's ID
+        // was the old phone's, this one gets its own.
+        if Nuvira.cachedID == nil, !sharing, status.id != nil {
+            id = nil
+            ShareStatus.current = ShareStatus()
+            status = ShareStatus()
+        }
     }
 
-    var sharing: Bool { status.state != .idle && status.state != .locked }
+    var sharing: Bool { status.sharing }
+
+    /// While sharing: the extension may be gone without a word.
+    func check() {
+        if sharing { refresh() }
+    }
 
     func refresh() {
+        let last = ShareStatus.current
+        if last.sharing && ShareBeat.missing {
+            // The extension was killed: the share is over, as when it is stopped, with
+            // a new password (should it be alive after all, its next sign of life puts
+            // both back).
+            Nuvira.password = Nuvira.newPassword()
+            ShareStatus.current = ShareStatus(state: .idle, id: last.id)
+        }
         status = ShareStatus.current
         chat = ChatStore.lines
         password = Nuvira.password

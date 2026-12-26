@@ -11,9 +11,12 @@ import NuviraMobile
 
 enum UITestShare {
     private static var share: OpaquePointer?
+    private static var beat: DispatchSourceTimer?
 
     static func startIfAsked() {
         guard CommandLine.arguments.contains("-uiTestShare"), share == nil else { return }
+        ShareBeat.post()
+        beat = ShareBeat.start { ShareBeat.post() }
         ShareStatus.current = ShareStatus(state: .offline, id: Nuvira.cachedID)
         share = nuvira_share_start(Nuvira.server, Nuvira.deviceName, Nuvira.password, { _, json in
             guard let json else { return }
@@ -25,7 +28,8 @@ enum UITestShare {
         guard let data = json.data(using: .utf8),
               let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = event["type"] as? String else { return }
-        NSLog("uiTestShare event %@", json)
+        // The type only: an event may hold the chat.
+        NSLog("uiTestShare event %@", type)
         DispatchQueue.main.async {
             switch type {
             case "online":
