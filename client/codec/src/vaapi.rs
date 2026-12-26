@@ -1114,6 +1114,8 @@ impl VideoEncoder for VaapiEncoder {
             Err(e) => {
                 warn!("VA-API: DMA-BUF import failed ({e:#}): the pictures go through RAM from now on");
                 self.dmabuf = false;
+                // The compositor's shared memory: reading its buffers back is slow.
+                crate::set_dmabuf_import_modifiers(Vec::new());
                 None
             }
         }
@@ -1132,6 +1134,8 @@ impl VideoEncoder for VaapiEncoder {
             Err(e) => {
                 warn!("VA-API encoding failed ({e:#}): OpenH264 from now on");
                 self.session_drop();
+                // OpenH264 takes the pictures from RAM.
+                crate::set_dmabuf_import_modifiers(Vec::new());
                 let mut sw = OpenH264Encoder::new(self.settings)?;
                 let frame = sw.encode(image, true);
                 self.fallback = Some(sw);
