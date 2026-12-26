@@ -90,8 +90,12 @@ impl Overlay {
         info!(pid = child.id(), windows = line.trim(), "privacy black screens ready");
         // Left out of the capture before they turn black.
         hide_from_capture(child.id());
-        if let Some(input) = stdin.as_mut() {
-            writeln!(input, "show").and_then(|()| input.flush()).context("black screens")?;
+        if let Some(input) = stdin.as_mut()
+            && let Err(e) = writeln!(input, "show").and_then(|()| input.flush())
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e).context("black screens");
         }
         info!("privacy mode on");
         Ok(Self { child: Some(child), stdin, tap: Some(tap) })
@@ -117,8 +121,7 @@ impl Overlay {
                 }
             }
         }
-        if let Some(tap) = self.tap.take() {
-            tap.stop();
+        if self.tap.take().is_some() {
             info!("privacy mode off");
         }
     }
@@ -133,10 +136,11 @@ unsafe extern "C" {
     fn CGEventTapEnable(tap: *mut std::ffi::c_void, enable: bool);
 }
 
-/// The event tap that drops the local mouse and keyboard, on its own run loop.
+/// The event tap that drops the local mouse and keyboard, on its own run loop, as
+/// long as this value lives (also when privacy mode fails to start after it).
 struct InputBlock {
     run_loop: CFRunLoop,
-    thread: std::thread::JoinHandle<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl InputBlock {
@@ -196,7 +200,7 @@ impl InputBlock {
             drop(tap);
         })?;
         match rx.recv() {
-            Ok(Ok(run_loop)) => Ok(Self { run_loop, thread }),
+            Ok(Ok(run_loop)) => Ok(Self { run_loop, thread: Some(thread) }),
             _ => {
                 let _ = thread.join();
                 // Creating an active tap fails without the Accessibility permission.
@@ -205,9 +209,50 @@ impl InputBlock {
         }
     }
 
-    fn stop(self) {
-        self.run_loop.stop();
-        let _ = self.thread.join();
+}
+
+impl Drop for InputBlock {
+    fn drop(&mut self) {
+        let Some(thread) = self.thread.take() else { return };
+        // Asked again until it ends: a stop that comes before the loop runs is lost.
+        while !thread.is_finished() {
+            self.run_loop.stop();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = thread.join();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core_foundation::date::CFDate;
+    use core_foundation::runloop::{CFRunLoopTimer, CFRunLoopTimerRef};
+
+    use super::*;
+
+    /// Dropped, also right after its start, it ends its run loop (here with a
+    /// timer in place of the tap, which needs the Accessibility permission).
+    #[test]
+    fn dropping_the_block_ends_its_run_loop() {
+        extern "C" fn never(_: CFRunLoopTimerRef, _: *mut std::ffi::c_void) {}
+        for wait in [0, 50] {
+            let (tx, rx) = mpsc::channel();
+            let (ended_tx, ended) = mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                let at = CFDate::now().abs_time() + 3600.0;
+                let timer = CFRunLoopTimer::new(at, 3600.0, 0, 0, never, std::ptr::null_mut());
+                let run_loop = CFRunLoop::get_current();
+                // SAFETY: the static mode constant of CoreFoundation.
+                run_loop.add_timer(&timer, unsafe { kCFRunLoopCommonModes });
+                let _ = tx.send(run_loop);
+                CFRunLoop::run_current();
+                let _ = ended_tx.send(());
+            });
+            let block = InputBlock { run_loop: rx.recv().unwrap(), thread: Some(thread) };
+            std::thread::sleep(Duration::from_millis(wait));
+            std::thread::spawn(move || drop(block));
+            ended.recv_timeout(Duration::from_secs(5)).expect("run loop ended");
+        }
     }
 }
 
