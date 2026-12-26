@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
 use nuvira_codec::YuvFrame;
+use winit::raw_window_handle::{HandleError, HasWindowHandle, WindowHandle};
 use winit::window::Window;
 
 use crate::render::{CursorOverlay, View, Viewport, place};
@@ -28,8 +29,8 @@ use crate::render::{CursorOverlay, View, Viewport, place};
 const X11_PRESENTS_PER_SURFACE: u32 = 30_000;
 
 pub struct CpuRenderer {
-    surface: softbuffer::Surface<Arc<Window>, Arc<Window>>,
-    window: Arc<Window>,
+    surface: softbuffer::Surface<Arc<Window>, Arc<Target>>,
+    target: Arc<Target>,
     /// Presented with this surface; counted only on X11 (see
     /// [`X11_PRESENTS_PER_SURFACE`]).
     presents: Option<u32>,
@@ -47,12 +48,32 @@ pub struct CpuRenderer {
 
 impl CpuRenderer {
     pub fn new(window: Arc<Window>) -> Result<Self> {
-        let size = window.inner_size();
-        let surface = new_surface(&window)?;
-        let presents = is_x11(&window).then_some(0);
+        Self::on(Target {
+            window,
+            #[cfg(windows)]
+            child: None,
+        })
+    }
+
+    /// For a window wgpu has drawn on: once a flip-model swap chain has presented on
+    /// a window, Windows no longer shows what GDI draws there, also when the swap
+    /// chain is gone. A child window that fills it takes the picture instead.
+    pub fn after_gpu(window: Arc<Window>) -> Result<Self> {
+        Self::on(Target {
+            #[cfg(windows)]
+            child: Some(child::Child::new(&window)?),
+            window,
+        })
+    }
+
+    fn on(target: Target) -> Result<Self> {
+        let size = target.window.inner_size();
+        let target = Arc::new(target);
+        let surface = new_surface(&target)?;
+        let presents = is_x11(&target.window).then_some(0);
         let mut r = Self {
             surface,
-            window,
+            target,
             presents,
             width: 0,
             height: 0,
@@ -70,6 +91,10 @@ impl CpuRenderer {
         let (Some(w), Some(h)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else { return };
         if self.surface.resize(w, h).is_err() {
             return;
+        }
+        #[cfg(windows)]
+        if let Some(child) = &self.target.child {
+            child.resize(width, height);
         }
         self.width = width;
         self.height = height;
@@ -209,7 +234,7 @@ impl CpuRenderer {
     /// keeps showing the last picture until the next present.
     fn renew_surface(&mut self) {
         let (Some(w), Some(h)) = (NonZeroU32::new(self.width), NonZeroU32::new(self.height)) else { return };
-        match new_surface(&self.window).and_then(|mut s| {
+        match new_surface(&self.target).and_then(|mut s| {
             s.resize(w, h).map_err(|e| anyhow!("{e}"))?;
             Ok(s)
         }) {
@@ -219,9 +244,125 @@ impl CpuRenderer {
     }
 }
 
-fn new_surface(window: &Arc<Window>) -> Result<softbuffer::Surface<Arc<Window>, Arc<Window>>> {
-    let context = softbuffer::Context::new(window.clone()).map_err(|e| anyhow!("{e}"))?;
-    softbuffer::Surface::new(&context, window.clone()).map_err(|e| anyhow!("{e}"))
+/// Where the picture goes: the window, or a child window that fills it.
+struct Target {
+    window: Arc<Window>,
+    #[cfg(windows)]
+    child: Option<child::Child>,
+}
+
+impl HasWindowHandle for Target {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        #[cfg(windows)]
+        if let Some(child) = &self.child {
+            return Ok(child.handle());
+        }
+        self.window.window_handle()
+    }
+}
+
+fn new_surface(target: &Arc<Target>) -> Result<softbuffer::Surface<Arc<Window>, Arc<Target>>> {
+    let context = softbuffer::Context::new(target.window.clone()).map_err(|e| anyhow!("{e}"))?;
+    softbuffer::Surface::new(&context, target.clone()).map_err(|e| anyhow!("{e}"))
+}
+
+#[cfg(windows)]
+mod child {
+    use anyhow::{Context, Result};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{RDW_INTERNALPAINT, RedrawWindow, ValidateRect};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GetParent, HTTRANSPARENT, HWND_BOTTOM, RegisterClassW,
+        SWP_NOACTIVATE, SWP_NOMOVE, SetWindowPos, WM_ERASEBKGND, WM_NCHITTEST, WM_PAINT, WNDCLASSW, WS_CHILD,
+        WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
+    };
+    use windows::core::w;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle};
+    use winit::window::Window;
+
+    /// A child window that fills `parent`, under the toolbar and the other WebViews;
+    /// the mouse and the keyboard go to the parent.
+    pub struct Child(HWND);
+
+    // Made, used and destroyed on the window's thread, as the renderer.
+    unsafe impl Send for Child {}
+    unsafe impl Sync for Child {}
+
+    unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        match msg {
+            // Uncovered: the viewer draws the picture again.
+            WM_PAINT => unsafe {
+                let _ = ValidateRect(Some(hwnd), None);
+                if let Ok(parent) = GetParent(hwnd) {
+                    let _ = RedrawWindow(Some(parent), None, None, RDW_INTERNALPAINT);
+                }
+                LRESULT(0)
+            },
+            WM_ERASEBKGND => LRESULT(1),
+            WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+            _ => unsafe { DefWindowProcW(hwnd, msg, w, l) },
+        }
+    }
+
+    impl Child {
+        pub fn new(parent: &Window) -> Result<Self> {
+            let handle = parent.window_handle().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let RawWindowHandle::Win32(handle) = handle.as_raw() else { anyhow::bail!("not a Win32 window") };
+            let size = parent.inner_size();
+            let class = w!("NuviraPicture");
+            // SAFETY: a class with a procedure of this program (registered once, later
+            // calls fail and change nothing), and a child of a window that is alive.
+            unsafe {
+                let instance = GetModuleHandleW(None).context("GetModuleHandle")?.into();
+                RegisterClassW(&WNDCLASSW {
+                    lpfnWndProc: Some(procedure),
+                    hInstance: instance,
+                    lpszClassName: class,
+                    ..Default::default()
+                });
+                let hwnd = CreateWindowExW(
+                    WS_EX_NOPARENTNOTIFY,
+                    class,
+                    None,
+                    WS_CHILD | WS_VISIBLE | WS_DISABLED | WS_CLIPSIBLINGS,
+                    0,
+                    0,
+                    size.width as i32,
+                    size.height as i32,
+                    Some(HWND(handle.hwnd.get() as *mut _)),
+                    None,
+                    Some(instance),
+                    None,
+                )
+                .context("window for the picture")?;
+                let child = Self(hwnd);
+                child.resize(size.width, size.height);
+                Ok(child)
+            }
+        }
+
+        pub fn resize(&self, width: u32, height: u32) {
+            // SAFETY: this window, alive until dropped.
+            let _ = unsafe {
+                let flags = SWP_NOACTIVATE | SWP_NOMOVE;
+                SetWindowPos(self.0, Some(HWND_BOTTOM), 0, 0, width as i32, height as i32, flags)
+            };
+        }
+
+        pub fn handle(&self) -> WindowHandle<'_> {
+            let hwnd = std::num::NonZeroIsize::new(self.0.0 as isize).expect("a window");
+            // SAFETY: valid as long as `self`.
+            unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd))) }
+        }
+    }
+
+    impl Drop for Child {
+        fn drop(&mut self) {
+            // SAFETY: made by this thread; gone already if the parent was destroyed.
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
 }
 
 /// The window is an X11 one (Xlib or XCB display), where softbuffer uses x11rb.

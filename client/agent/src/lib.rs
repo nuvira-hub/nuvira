@@ -39,6 +39,7 @@ mod pipeline;
 mod policy;
 mod printer;
 mod pty;
+mod recovery;
 mod reopen;
 mod restart;
 mod resume;
@@ -76,7 +77,7 @@ use gate::{Gate, authorize_with_code};
 use handshake::{control_channel, local_hello, read_auth, read_hello, watched};
 use policy::merge_limits;
 use signalling::signal_loop;
-use video::{recover_screens, reopen, video_format};
+use video::{recover_screens, video_format};
 
 /// Minimum bitrate of the adaptive control.
 const MIN_BITRATE: u32 = 500_000;

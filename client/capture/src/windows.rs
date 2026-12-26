@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow};
 use nuvira_pointer as cursor;
 use tracing::{debug, info};
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{E_INVALIDARG, HMODULE};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CPU_ACCESS_READ,
@@ -35,7 +35,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::Interface;
 
-use crate::{Capturer, Display, Frame, nested};
+use crate::{Capturer, DeviceLost, Display, Frame, nested};
 
 /// Rotating GPU textures: while the encoder reads one, capture writes another.
 const GPU_POOL: usize = 3;
@@ -666,6 +666,39 @@ impl Capturer for DxgiCapturer {
     }
 
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<&Frame>> {
+        match self.poll(timeout) {
+            Ok(new) => Ok(new.then_some(&self.frame)),
+            Err(e) if self.device_gone(&e) => Err(e.context(DeviceLost)),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn last_frame(&self) -> Option<&Frame> {
+        (self.frame.captured_us != 0).then_some(&self.frame)
+    }
+
+    fn enable_gpu_output(&mut self) -> Option<ID3D11Device> {
+        if !self.gpu_output {
+            self.gpu_output = true;
+            // Duplication is recreated to allocate the GPU textures.
+            self.duplication = None;
+        }
+        Some(self.device.clone())
+    }
+}
+
+impl DxgiCapturer {
+    /// Whether `e` stays until the capture is opened again: the device was removed or
+    /// reset, or `DuplicateOutput` no longer takes it for this screen (E_INVALIDARG).
+    /// The secure desktop and a screen that is asleep give other errors.
+    fn device_gone(&self, e: &anyhow::Error) -> bool {
+        // SAFETY: a plain query of a live device object.
+        unsafe { self.device.GetDeviceRemovedReason() }.is_err()
+            || e.downcast_ref::<windows::core::Error>().is_some_and(|e| e.code() == E_INVALIDARG)
+    }
+
+    /// Waits up to `timeout` for a new image in `frame`; whether there is one.
+    fn poll(&mut self, timeout: Duration) -> Result<bool> {
         if self.duplication.is_none() {
             self.duplicate()?;
         }
@@ -685,33 +718,19 @@ impl Capturer for DxgiCapturer {
             break result;
         };
         match result {
-            Ok(true) => Ok(Some(&self.frame)),
-            Ok(false) => Ok(None),
+            Ok(new) => Ok(new),
             Err(e) => match e.downcast_ref::<windows::core::Error>().map(|e| e.code()) {
-                Some(code) if code == DXGI_ERROR_WAIT_TIMEOUT => Ok(None),
+                Some(code) if code == DXGI_ERROR_WAIT_TIMEOUT => Ok(false),
                 // Resolution change, secure desktop (UAC), lock screen: it is recreated.
                 Some(code) if code == DXGI_ERROR_ACCESS_LOST => {
                     // Normal at every desktop switch: the switch is logged in duplicate().
                     debug!("duplication access lost, recreating it");
                     self.duplication = None;
-                    Ok(None)
+                    Ok(false)
                 }
                 _ => Err(e),
             },
         }
-    }
-
-    fn last_frame(&self) -> Option<&Frame> {
-        (self.frame.captured_us != 0).then_some(&self.frame)
-    }
-
-    fn enable_gpu_output(&mut self) -> Option<ID3D11Device> {
-        if !self.gpu_output {
-            self.gpu_output = true;
-            // Duplication is recreated to allocate the GPU textures.
-            self.duplication = None;
-        }
-        Some(self.device.clone())
     }
 }
 

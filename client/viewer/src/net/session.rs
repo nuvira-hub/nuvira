@@ -16,7 +16,7 @@ use super::audio::{LatePlayer, Opening, receive_audio};
 use super::connect::{agent_reason, close, handshake, open_connection, split_reopen, viewer_gone};
 use super::streams::{ReverseHosting, forward, run_system, run_terminal};
 use super::transfer::{file_name, receive_download, send_file, send_upload};
-use super::video::{VideoLoss, cursor_png, decode_loop, receive_datagram_video, to_decoder};
+use super::video::{ToDecoder, VideoLoss, cursor_png, decode_loop, receive_datagram_video};
 use super::{Denied, FrameSlot, NetEvent, Outgoing, SessionChannels, SysCmd, Target, TermCmd, TermIn, TunnelCmd, control};
 
 /// [`run_session`], ending its statistics log (if any) with the reason it ended.
@@ -116,7 +116,7 @@ async fn run_session(
     // Losses of the video as datagrams, reported to the agent with the feedback.
     let datagrams = video_rx.is_none() && !terminal_only;
     let loss = Arc::new(VideoLoss::default());
-    let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<(VideoFrame, u64)>(4);
+    let (to_decoder, frame_rx) = ToDecoder::new();
     // The statistics log, when NUVIRA_STATS asks for it (read at every session).
     let stats = match nuvira_transport::stats::Config::from_env() {
         Some(config) if !terminal_only => {
@@ -157,12 +157,12 @@ async fn run_session(
         }
         let Some(mut video_rx) = video_rx else {
             let stats = stats.as_deref();
-            return receive_datagram_video(&conn, &frame_tx, &key_tx_for_datagrams, &loss, sound, stats)
+            return receive_datagram_video(&conn, &to_decoder, &key_tx_for_datagrams, &loss, sound, stats)
                 .await;
         };
         let stream = async {
             while let Some(frame) = video_rx.recv::<VideoFrame>().await? {
-                if !to_decoder(&frame_tx, frame, stats.as_deref()) {
+                if !to_decoder.send(frame, stats.as_deref()).await {
                     break;
                 }
             }
@@ -853,7 +853,7 @@ async fn run_session(
     close(&conn).await;
     // The decoder ends when its channel closes: it is waited for, so that on exit
     // none of our threads is still working.
-    drop(frame_tx);
+    drop(to_decoder);
     let _ = tokio::time::timeout(Duration::from_secs(1), tokio::task::spawn_blocking(move || decoder.join()))
         .await;
     result

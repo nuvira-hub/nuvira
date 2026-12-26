@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use nuvira_proto::v1::VideoFrame;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tracing::{info, warn};
 use winit::event_loop::EventLoopProxy;
 
@@ -30,21 +30,47 @@ impl VideoLoss {
     }
 }
 
-/// Hands a frame received to decoding; `false` when decoding ended. With the statistics
-/// log on, also counts it and the time the full queue held the network task.
-pub(super) fn to_decoder(
-    frames: &std::sync::mpsc::SyncSender<(VideoFrame, u64)>,
-    frame: VideoFrame,
-    stats: Option<&crate::session_stats::ViewerStats>,
-) -> bool {
-    let received_us = nuvira_proto::now_us();
-    let Some(s) = stats else { return frames.send((frame, received_us)).is_ok() };
-    s.frames_received.fetch_add(1, Ordering::Relaxed);
-    s.bytes_received.fetch_add(frame.data.len() as u64, Ordering::Relaxed);
-    let t = Instant::now();
-    let sent = frames.send((frame, received_us)).is_ok();
-    s.decode_queue_wait_us.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
-    sent
+/// Frames waiting for the decoder at most: with more the network is not read, and
+/// the agent sends less.
+const DECODE_QUEUE: usize = 4;
+
+/// A frame for the decoding thread, when it arrived, and its place in the queue
+/// (free again when dropped).
+pub(super) type Received = (VideoFrame, u64, OwnedSemaphorePermit);
+
+/// The way from the network to the decoding thread.
+pub(super) struct ToDecoder {
+    frames: std::sync::mpsc::Sender<Received>,
+    room: Arc<Semaphore>,
+}
+
+impl ToDecoder {
+    pub(super) fn new() -> (Self, std::sync::mpsc::Receiver<Received>) {
+        let (frames, rx) = std::sync::mpsc::channel();
+        (Self { frames, room: Arc::new(Semaphore::new(DECODE_QUEUE)) }, rx)
+    }
+
+    /// Hands a frame received to decoding; `false` when decoding ended. With a slow
+    /// decoder it waits for room without holding the task, which also carries the
+    /// keyboard, the mouse and the control messages. With the statistics log on, also
+    /// counts the frame and that wait.
+    pub(super) async fn send(
+        &self,
+        frame: VideoFrame,
+        stats: Option<&crate::session_stats::ViewerStats>,
+    ) -> bool {
+        let received_us = nuvira_proto::now_us();
+        let t = Instant::now();
+        if let Some(s) = stats {
+            s.frames_received.fetch_add(1, Ordering::Relaxed);
+            s.bytes_received.fetch_add(frame.data.len() as u64, Ordering::Relaxed);
+        }
+        let Ok(place) = self.room.clone().acquire_owned().await else { return false };
+        if let Some(s) = stats {
+            s.decode_queue_wait_us.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
+        self.frames.send((frame, received_us, place)).is_ok()
+    }
 }
 
 /// Video as QUIC datagrams with error correction (`nuvira_transport::fec`, prototype):
@@ -52,7 +78,7 @@ pub(super) fn to_decoder(
 /// be decoded: they are dropped until a keyframe, asked for at most once a second.
 pub(super) async fn receive_datagram_video(
     conn: &nuvira_transport::Connection,
-    frames: &std::sync::mpsc::SyncSender<(VideoFrame, u64)>,
+    frames: &ToDecoder,
     request_keyframe: &mpsc::UnboundedSender<()>,
     loss: &VideoLoss,
     audio: Option<(&super::audio::LatePlayer, &crate::recorder::AudioTap)>,
@@ -121,14 +147,14 @@ pub(super) async fn receive_datagram_video(
                 continue;
             }
         }
-        if !to_decoder(frames, frame, stats) {
+        if !frames.send(frame, stats).await {
             return Ok(());
         }
     }
 }
 
 pub(super) fn decode_loop(
-    frames: std::sync::mpsc::Receiver<(VideoFrame, u64)>,
+    frames: std::sync::mpsc::Receiver<Received>,
     proxy: EventLoopProxy<NetEvent>,
     slot: Arc<FrameSlot>,
     request_keyframe: mpsc::UnboundedSender<()>,
@@ -197,7 +223,8 @@ pub(super) fn decode_loop(
             crate::events::set_on(recorder.is_some());
         }
         let frame = match next {
-            Ok(f) => Some(f),
+            // Its place in the queue is free from here on.
+            Ok((frame, received_us, _place)) => Some((frame, received_us)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
@@ -300,4 +327,65 @@ pub(super) fn cursor_png(data: &[u8], width: u32, height: u32) -> Option<Vec<u8>
     }
     buf.truncate(frame.buffer_size());
     Some(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A decoder slower than the network: what else runs in the same task (the
+    /// keyboard and the mouse) goes on, and every frame arrives in order.
+    #[test]
+    fn a_slow_decoder_does_not_hold_the_input() {
+        let (to_decoder, frames) = ToDecoder::new();
+        let sent = AtomicU64::new(0);
+        let decoder = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Ok((frame, _, place)) = frames.recv() {
+                drop(place);
+                std::thread::sleep(Duration::from_millis(100));
+                seen.push(frame.seq);
+            }
+            seen
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let worst = runtime.block_on(async {
+            let video = async {
+                for seq in 1..=10 {
+                    assert!(to_decoder.send(VideoFrame { seq, ..Default::default() }, None).await);
+                    sent.store(seq, Ordering::Relaxed);
+                }
+            };
+            let input = async {
+                let mut worst = Duration::ZERO;
+                loop {
+                    let t = Instant::now();
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    worst = worst.max(t.elapsed());
+                    if sent.load(Ordering::Relaxed) == 10 {
+                        return worst;
+                    }
+                }
+            };
+            tokio::join!(video, input).1
+        });
+        assert!(worst < Duration::from_millis(80), "the input waited {worst:?}");
+        drop(to_decoder);
+        assert_eq!(decoder.join().unwrap(), (1..=10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_decoder_that_ended_stops_the_video() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let (to_decoder, frames) = ToDecoder::new();
+        runtime.block_on(async {
+            for _ in 0..DECODE_QUEUE {
+                assert!(to_decoder.send(VideoFrame::default(), None).await);
+            }
+            // Waiting for room when the decoder goes away: told too.
+            let waiting = to_decoder.send(VideoFrame::default(), None);
+            let end = async { drop(frames) };
+            assert!(!tokio::join!(waiting, end).0);
+        });
+    }
 }

@@ -46,6 +46,9 @@ struct Shared {
     /// Already allocated buffers to reuse (avoids 8 MB of allocations per frame at 1080p).
     spare: Mutex<Vec<Vec<u8>>>,
     stop: AtomicBool,
+    /// Capture or encoder stopped in a way trying again does not cure
+    /// ([`Pipeline::failed`]).
+    failed: AtomicBool,
     captured: AtomicU64,
     skipped: AtomicU64,
     /// Size of the first and of the latest image captured ([`pack_view`] packing):
@@ -152,6 +155,12 @@ impl Pipeline {
     pub fn size_changed(&self) -> Option<(u32, u32)> {
         size_changed(&self.shared)
     }
+
+    /// No picture comes from this pipeline any more, only opening it again can help:
+    /// the graphics device is gone, the encoder stopped, a thread ended.
+    pub fn failed(&self) -> bool {
+        self.shared.failed.load(Ordering::Relaxed) || self.threads.iter().any(|t| t.is_finished())
+    }
 }
 
 fn size_changed(shared: &Shared) -> Option<(u32, u32)> {
@@ -193,6 +202,9 @@ fn capture_loop(
                 if !failing {
                     warn!("capture failed, retrying every half second: {e:#}");
                     failing = true;
+                }
+                if nuvira_capture::device_lost(&e) {
+                    shared.failed.store(true, Ordering::Relaxed);
                 }
                 std::thread::sleep(Duration::from_millis(500));
                 continue;
@@ -415,6 +427,9 @@ fn encode_loop(
                 if since.elapsed() >= Duration::from_secs(3) && !std::mem::replace(&mut not_ready_told, true) {
                     warn!(first_encoded, "the encoder has asked for no picture for 3 s");
                 }
+                if since.elapsed() >= GIVEN_UP {
+                    shared.failed.store(true, Ordering::Relaxed);
+                }
                 continue;
             }
             Err(e) => {
@@ -590,6 +605,9 @@ fn encode_loop(
             Ok(None) => continue,
             Err(e) => {
                 failures.failed(&e);
+                if failures.given_up() {
+                    shared.failed.store(true, Ordering::Relaxed);
+                }
                 // Retried at the frame rate, not at once.
                 last_encoded = t;
                 continue;
@@ -637,6 +655,10 @@ fn encode_loop(
     }
 }
 
+/// An encoder that only fails, or takes no picture, for this long does not come back
+/// by itself (Media Foundation's own way out, OpenH264, takes a few frames).
+const GIVEN_UP: Duration = Duration::from_secs(5);
+
 /// Encoding errors in a row: the first is logged, then one summary every
 /// [`Failures::EVERY`] while they go on (a failing encoder used to log one per frame).
 #[derive(Default)]
@@ -644,6 +666,7 @@ struct Failures {
     count: u64,
     unlogged: u64,
     logged_at: Option<Instant>,
+    since: Option<Instant>,
 }
 
 impl Failures {
@@ -653,8 +676,14 @@ impl Failures {
         self.count > 0
     }
 
+    /// Nothing but errors for [`GIVEN_UP`].
+    fn given_up(&self) -> bool {
+        self.count > 2 && self.since.is_some_and(|since| since.elapsed() >= GIVEN_UP)
+    }
+
     fn failed(&mut self, e: &anyhow::Error) {
         self.count += 1;
+        self.since.get_or_insert_with(Instant::now);
         match self.logged_at {
             Some(at) if at.elapsed() < Self::EVERY => self.unlogged += 1,
             Some(_) => {
@@ -949,6 +978,88 @@ mod tests {
         let calls = calls.load(Ordering::Relaxed);
         // 10 fps for 2 s: about 20 attempts (the capture alone gives 60 images a second).
         assert!((10..=25).contains(&calls), "{calls} attempts in 2 s at 10 fps");
+    }
+
+    /// Broken on purpose: the capture loses its device after a picture, the encoder
+    /// stops for good, or panics.
+    struct Lost(nuvira_capture::SyntheticCapturer, bool);
+
+    impl Capturer for Lost {
+        fn display(&self) -> &Display {
+            self.0.display()
+        }
+
+        fn next_frame(&mut self, timeout: Duration) -> Result<Option<&nuvira_capture::Frame>> {
+            if std::mem::replace(&mut self.1, true) {
+                return Err(anyhow!("DuplicateOutput: 0x887A0005").context(nuvira_capture::DeviceLost));
+            }
+            self.0.next_frame(timeout)
+        }
+
+        fn last_frame(&self) -> Option<&nuvira_capture::Frame> {
+            None
+        }
+    }
+
+    struct Closed(bool);
+
+    impl VideoEncoder for Closed {
+        fn name(&self) -> &'static str {
+            "closed"
+        }
+
+        fn encode(&mut self, _: &BgraImage, _: bool) -> Result<Option<nuvira_codec::EncodedFrame>> {
+            panic!("a driver's fault")
+        }
+
+        fn wait_ready(&mut self, _: Duration) -> Result<bool> {
+            if self.0 { anyhow::bail!("encoder closed") } else { Ok(true) }
+        }
+    }
+
+    /// Whether the pipeline says within `limit` that it must be opened again.
+    fn fails(capturer: Box<dyn Capturer>, encoder: Box<dyn VideoEncoder>, limit: Duration) -> bool {
+        let (tx, rx) = mpsc::channel(1);
+        let controls = Controls {
+            max_fps: Arc::new(AtomicU32::new(60)),
+            keyframe: Arc::new(AtomicBool::new(true)),
+            bitrate: Arc::new(AtomicU32::new(1_000_000)),
+            view: Arc::new(AtomicU64::new(0)),
+            stats: None,
+        };
+        let (_, pipeline) = Pipeline::start(|| Ok(capturer), |_| Ok(encoder), false, tx, controls).unwrap();
+        let end = Instant::now() + limit;
+        while !pipeline.failed() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let failed = pipeline.failed();
+        drop(rx);
+        drop(pipeline);
+        failed
+    }
+
+    /// The session must notice a pipeline that gives no more pictures: a lost
+    /// device, an encoder that stopped, a thread that ended.
+    #[test]
+    fn a_pipeline_that_stopped_says_so() {
+        let source = || nuvira_capture::SyntheticCapturer::new(320, 180, 60);
+        let encoder = || Box::new(nuvira_codec::OpenH264Encoder::new(Default::default()).unwrap());
+        let second = Duration::from_secs(1);
+        assert!(!fails(Box::new(source()), encoder(), second), "a good one");
+        assert!(fails(Box::new(Lost(source(), false)), encoder(), 5 * second), "device lost");
+        assert!(fails(Box::new(source()), Box::new(Closed(true)), 5 * second), "encoder closed");
+        assert!(fails(Box::new(source()), Box::new(Closed(false)), 5 * second), "encoder panicked");
+    }
+
+    /// An encoder that only fails is given up after [`GIVEN_UP`], not before: Media
+    /// Foundation's goes over to OpenH264 by itself.
+    #[test]
+    fn an_encoder_that_only_fails_is_given_up() {
+        let (pipeline, _rx, _) = start_picky(u32::MAX, true, 10);
+        std::thread::sleep(GIVEN_UP / 2);
+        assert!(!pipeline.failed());
+        std::thread::sleep(GIVEN_UP / 2 + Duration::from_secs(1));
+        assert!(pipeline.failed());
     }
 
     #[test]

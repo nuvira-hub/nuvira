@@ -287,6 +287,17 @@ struct Ui {
     slot: Arc<FrameSlot>,
 }
 
+impl Ui {
+    /// The graphics card was lost: another renderer from the next picture on.
+    fn recover(&mut self) {
+        // As at the opening: the choice of the screen's window stays.
+        let native = nuvira_codec::native_frames();
+        if self.renderer.recover().is_some() {
+            nuvira_codec::set_native_frames(native);
+        }
+    }
+}
+
 /// The camera window and its stream.
 #[derive(Default)]
 pub struct Camera {
@@ -448,6 +459,7 @@ impl Camera {
         let Some(ui) = self.ui.as_mut() else { return };
         let Some(frame) = ui.slot.take() else { return };
         ui.renderer.upload(&frame.yuv);
+        ui.recover();
         ui.window.request_redraw();
         let effects = self.feed.frame(id, frame.yuv.width, frame.yuv.height);
         self.apply(effects);
@@ -477,7 +489,10 @@ impl Camera {
                 self.layout();
             }
             WindowEvent::ScaleFactorChanged { .. } => self.layout(),
-            WindowEvent::RedrawRequested => ui.renderer.render(),
+            WindowEvent::RedrawRequested => {
+                ui.renderer.render();
+                ui.recover();
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // 1-9: another camera; Escape closes the window, as in its page.
                 if let Key::Character(c) = &event.logical_key

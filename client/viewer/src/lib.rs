@@ -1400,6 +1400,18 @@ impl App {
         Some(cursor_overlay(s, x, y, sw, sh))
     }
 
+    /// The graphics card was lost: drawn with another renderer from now on, the last
+    /// picture first.
+    fn recover_renderer(&mut self) {
+        let Some(r) = self.renderer.as_mut() else { return };
+        let Some(info) = r.recover() else { return };
+        if let Some(yuv) = &self.shown {
+            r.upload(yuv);
+            r.render();
+        }
+        self.report.renderer = Some(info);
+    }
+
     /// The remote pointer: this computer's pointer takes its shape while this
     /// viewer controls; it is drawn into the picture where the remote computer moves
     /// it (its own mouse, a program) or while only watching. Hidden by the agent
@@ -1635,6 +1647,7 @@ impl ApplicationHandler<NetEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: NetEvent) {
         self.net_event(event_loop, event);
+        self.recover_renderer();
         #[cfg(windows)]
         self.sync_win_keys();
     }
@@ -1646,6 +1659,7 @@ impl ApplicationHandler<NetEvent> for App {
             _ => {}
         }
         self.window_input(event_loop, id, event);
+        self.recover_renderer();
         #[cfg(windows)]
         self.sync_win_keys();
     }

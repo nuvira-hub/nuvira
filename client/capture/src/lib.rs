@@ -85,6 +85,23 @@ pub struct Frame {
     pub pixel_buffer: Option<std::sync::Arc<macos::PixelBuffer>>,
 }
 
+/// Context of a capture error that trying again does not cure: the graphics device
+/// the capture was opened on is gone (the driver restarted or was updated, the card
+/// was reset). The capture must be opened again.
+#[derive(Debug)]
+pub struct DeviceLost;
+
+impl std::fmt::Display for DeviceLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the graphics device was lost")
+    }
+}
+
+/// Whether a capture error says so (see [`DeviceLost`]).
+pub fn device_lost(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<DeviceLost>().is_some()
+}
+
 pub trait Capturer: Send {
     fn display(&self) -> &Display;
 
@@ -123,6 +140,20 @@ pub fn displays() -> anyhow::Result<Vec<Display>> {
     return macos::displays();
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     anyhow::bail!("screen capture is not available on this system yet");
+}
+
+/// The monitors and their places, to notice a change of them while a session goes
+/// on: cheap enough to ask twice a second. Names and places as in [`displays`],
+/// the indexes may differ. `None` where the system does not tell (Wayland, whose
+/// screens are the ones the person shared) or asking costs too much (macOS).
+pub fn layout() -> Option<Vec<Display>> {
+    // The placeholder of a session without a display is not a screen.
+    #[cfg(windows)]
+    return Some(gdi::displays().into_iter().filter(|d| d.name != gdi::NO_DISPLAY).collect());
+    #[cfg(target_os = "linux")]
+    return if wayland() { None } else { x11::displays().ok() };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    None
 }
 
 /// Opens capture of the given screen (the primary one if `None`, all of them with
