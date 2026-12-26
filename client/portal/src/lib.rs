@@ -148,8 +148,7 @@ impl Session {
         let open = Arc::new(AtomicBool::new(true));
         let thread_open = open.clone();
         let thread = std::thread::Builder::new().name(name.into()).spawn(move || body(ready_tx, rx, &thread_open))?;
-        // Not bounded here: each body bounds its own start, except where the
-        // portal's dialog waits for the person at the computer (`open`).
+        // Not bounded here: each body bounds its own start.
         let screens = match ready_rx.recv().map_err(|_| anyhow!("{name} thread ended")).and_then(|r| r) {
             Ok(screens) if !screens.is_empty() => screens,
             Ok(_) => {
@@ -410,8 +409,8 @@ type Opened = (RemoteDesktop, Screencast, ashpd::desktop::Session<RemoteDesktop>
 /// How long a session with the saved permission may take to start.
 const RESTORE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// On KDE, how long the dialog asking again (the saved permission lost, or not
-/// working) waits for the person at the computer before it is closed and the
+/// How long the dialog asking for a permission (none saved, or it was lost or does
+/// not work) waits for the person at the computer before it is closed and the
 /// technician told why.
 const ASK_AGAIN_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -457,14 +456,10 @@ async fn open(token_file: &std::path::Path, ask: bool) -> Result<Opened> {
         if !ask {
             bail!("no saved remote desktop permission");
         }
-        // On KDE the dialog is bounded too: the token is dropped when the permission
-        // was revoked or lost, and an unanswered dialog would hold the session, and
-        // with it every later viewer ("busy", "the previous session is still
-        // closing"), until someone at the computer answered it or the agent restarted.
-        if kde_permission::is_kde() {
-            return ask_again(token_file, "@agent.screen_permission_needed").await;
-        }
-        return open_with(token_file, None, None).await;
+        // Bounded: an unanswered dialog would hold the session, and with it every
+        // later viewer ("busy", "the previous session is still closing"), until
+        // someone at the computer answered it or the agent restarted.
+        return ask_again(token_file, "@agent.screen_permission_needed").await;
     };
     if kde_permission::is_kde() {
         return open_kde(token_file, token, ask).await;
@@ -479,7 +474,7 @@ async fn open(token_file: &std::path::Path, ask: bool) -> Result<Opened> {
         // permission replaces it.
         Ok(Err(e)) => {
             info!("saved remote desktop permission not accepted ({e:#}): asking again");
-            open_with(token_file, None, None).await
+            ask_again(token_file, "@agent.screen_unavailable").await
         }
         Ok(opened) => opened,
     }
