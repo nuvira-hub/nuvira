@@ -133,7 +133,32 @@ async fn open() -> Result<Opened> {
         streams.push((stream_path.to_string(), screen));
     }
     info!(screens = streams.len(), "GNOME remote desktop session started");
+    keep_screen_on(&bus, &remote).await;
     Ok(Opened { remote, streams, closed })
+}
+
+/// GNOME records nothing while its screen is off: seen at GDM's sign-in screen of
+/// Debian 13 left alone for a few minutes, the session never got a picture. The
+/// screen is woken with a one-pixel move there and back, and does not go off by
+/// itself during the session, as on Windows and macOS. Both only tried: a GNOME
+/// without them goes on as before.
+async fn keep_screen_on(bus: &Connection, remote: &Proxy<'_>) {
+    for dx in [1.0f64, -1.0] {
+        if let Err(e) = remote.call::<_, _, ()>("NotifyPointerMotionRelative", &(dx, 0.0f64)).await {
+            info!("GNOME's screen not woken: {e}");
+            break;
+        }
+    }
+    const SESSION: &str = "org.gnome.SessionManager";
+    /// "Inhibit the session being marked as idle".
+    const IDLE: u32 = 8;
+    let Ok(path) = "/org/gnome/SessionManager".try_into() else { return };
+    let Ok(manager) = proxy(bus, SESSION, path, SESSION).await else { return };
+    // Ends with the bus connection, which is this session's own.
+    let asked = manager.call::<_, _, u32>("Inhibit", &("nuvira", 0u32, "Remote session", IDLE)).await;
+    if let Err(e) = asked {
+        info!("GNOME's screen may go off during the session: {e}");
+    }
 }
 
 /// The user's PipeWire daemon: Mutter's (and KWin's) stream is a node of it.
