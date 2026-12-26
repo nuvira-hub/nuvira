@@ -616,6 +616,30 @@ fn kwin_greeter(uid: u32) -> Option<u32> {
     })
 }
 
+/// The session bus of the greeter of `uid`. GDM of Debian 13 starts the sign-in
+/// screen inside `dbus-run-session`, with a bus of its own: GNOME's screen
+/// capture answers only there, not on the user's `/run/user/UID/bus`. The agent
+/// runs as the same user, so the address gives it nothing more.
+fn greeter_bus(uid: u32) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let of_shell = std::fs::read_dir("/proc").into_iter().flatten().flatten().find_map(|entry| {
+        let dir = entry.path();
+        let shell = std::fs::read_to_string(dir.join("comm")).is_ok_and(|c| c.trim() == "gnome-shell")
+            && std::fs::metadata(&dir).is_ok_and(|m| m.uid() == uid);
+        shell.then(|| bus_in_environment(&std::fs::read(dir.join("environ")).ok()?)).flatten()
+    });
+    of_shell.unwrap_or_else(|| format!("unix:path=/run/user/{uid}/bus"))
+}
+
+/// The session bus named in a process environment (`/proc/PID/environ`).
+fn bus_in_environment(environ: &[u8]) -> Option<String> {
+    environ
+        .split(|b| *b == 0)
+        .find_map(|entry| entry.strip_prefix(b"DBUS_SESSION_BUS_ADDRESS="))
+        .filter(|address| !address.is_empty())
+        .and_then(|address| String::from_utf8(address.to_vec()).ok())
+}
+
 /// The greeter's compositor is up: on Wayland its socket exists, and a
 /// `kwin_wayland_wrapper` (which makes the socket before starting KWin) has
 /// started `kwin_wayland`. SDDM starts its compositor together with the greeter
@@ -848,7 +872,7 @@ fn start_agent(exe: &Path, settings: &Settings, hash: &str, session: &SessionInf
             .env("XDG_RUNTIME_DIR", &runtime)
             .env("WAYLAND_DISPLAY", "wayland-0")
             .env("XDG_SESSION_TYPE", "wayland")
-            .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={runtime}/bus"))
+            .env("DBUS_SESSION_BUS_ADDRESS", greeter_bus(uid))
             .uid(uid)
             .gid(gid);
     } else {
@@ -1044,6 +1068,14 @@ pub fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bus_of_the_greeter_comes_from_its_shell() {
+        let environ = b"HOME=/var/lib/gdm3\0DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-x,guid=1\0LANG=C\0";
+        assert_eq!(bus_in_environment(environ).as_deref(), Some("unix:path=/tmp/dbus-x,guid=1"));
+        assert_eq!(bus_in_environment(b"DBUS_SESSION_BUS_ADDRESS=\0A=b\0"), None);
+        assert_eq!(bus_in_environment(b"XDBUS_SESSION_BUS_ADDRESS=a\0"), None);
+    }
 
     #[test]
     fn session_from_loginctl() {

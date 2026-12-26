@@ -8,7 +8,10 @@
 //! - input: `MouseMove` moves the Windows pointer (read back with `GetCursorPos`),
 //!   and a `Key` for ShiftLeft (harmless alone) is seen pressed and released by
 //!   `GetAsyncKeyState`. No clicks, wheel or characters: they would act on
-//!   whatever window has the focus. The pointer is put back where it was.
+//!   whatever window has the focus. The pointer is put back where it was;
+//! - text typed at the end of a session: a keyboard hook of the case counts the
+//!   injected keys and swallows them, so no window gets any;
+//! - privacy mode (black screens for a moment): a Shift held "at the PC" is let go.
 
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -16,7 +19,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use nuvira_e2e::runner::{Case, Ctx, Group, Need, ensure};
 use nuvira_proto::v1::control_message::Msg;
-use nuvira_proto::v1::{InputEvent, Key, MouseMove, input_event::Event};
+use nuvira_proto::v1::{InputEvent, Key, MouseMove, SetPrivacy, Text, input_event::Event};
 
 use crate::xvfb::{Rig, wait_msg};
 
@@ -26,6 +29,12 @@ pub fn cases() -> Vec<Case> {
             .group(Group::RealDesktop)
             .needs(&[Need::Wildcard]),
         Case::new("real-desktop/input/mouse-and-shift-key", input)
+            .group(Group::RealDesktop)
+            .needs(&[Need::Wildcard]),
+        Case::new("real-desktop/input/typing-ends-with-the-session", typing_ends)
+            .group(Group::RealDesktop)
+            .needs(&[Need::Wildcard]),
+        Case::new("real-desktop/input/privacy-releases-held-keys", privacy_releases)
             .group(Group::RealDesktop)
             .needs(&[Need::Wildcard]),
     ]
@@ -133,9 +142,17 @@ pub(crate) fn keep_display_on(ctx: &Ctx) {
 
 #[cfg(windows)]
 mod win {
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos, SetProcessDPIAware};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetCursorPos, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
+        SetCursorPos, SetProcessDPIAware, SetWindowsHookExW, WH_KEYBOARD_LL, WM_KEYDOWN,
+    };
 
     pub fn dpi_aware() {
         unsafe { SetProcessDPIAware() };
@@ -148,6 +165,50 @@ mod win {
 
     pub fn put_cursor(at: (i32, i32)) {
         unsafe { SetCursorPos(at.0, at.1) };
+    }
+
+    static KEYS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn swallow(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        let key = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
+        if code != HC_ACTION as i32 || key.flags & LLKHF_INJECTED == 0 {
+            return unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) };
+        }
+        if w as u32 == WM_KEYDOWN {
+            KEYS.fetch_add(1, Ordering::Relaxed);
+        }
+        1
+    }
+
+    /// Injected keys go nowhere from here to the end of the process, only counted
+    /// ([`swallowed`]); the person's own keys pass.
+    pub fn swallow_injected_keys() -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            let hook =
+                SetWindowsHookExW(WH_KEYBOARD_LL, Some(swallow), GetModuleHandleW(std::ptr::null()), 0);
+            let _ = tx.send(!hook.is_null());
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
+        });
+        rx.recv().unwrap_or(false)
+    }
+
+    pub fn swallowed() -> usize {
+        KEYS.load(Ordering::Relaxed)
+    }
+
+    /// Left Shift as the keyboard of the PC would press it (not marked as NuviraHub's).
+    pub fn press_left_shift(down: bool) {
+        let ki = KEYBDINPUT {
+            wVk: 0xA0,
+            wScan: 0x2A,
+            dwFlags: if down { 0 } else { KEYEVENTF_KEYUP },
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        let input = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } };
+        unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
     }
 
     /// VK_LSHIFT held down.
@@ -215,5 +276,71 @@ fn input(ctx: &mut Ctx) -> Result<()> {
         win::put_cursor(at);
     }
     ensure(!win::left_shift_down(), || "ShiftLeft still down after the session".into())?;
+    r
+}
+
+/// The text still queued when the session ends is not typed (I1 of the 2026-12
+/// evaluation, on Windows).
+fn typing_ends(ctx: &mut Ctx) -> Result<()> {
+    const SENT: usize = 100 * 10_000;
+    let rig = Rig::start(ctx)?;
+    ensure(win::swallow_injected_keys(), || "no keyboard hook: nothing typed".into())?;
+    rig.vrt.block_on(async {
+        let mut s = rig.session().await?;
+        let text = InputEvent { event: Some(Event::Text(Text { text: "abcde fghi".repeat(1000) })) };
+        let send = async {
+            for _ in 0..SENT / 10_000 {
+                s.input().send(&text).await?;
+            }
+            anyhow::Ok(())
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(3), send).await;
+        let t = Instant::now();
+        while win::swallowed() < 100 && t.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        ensure(win::swallowed() >= 100, || format!("only {} keys typed", win::swallowed()))?;
+        s.close().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let after = win::swallowed();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let later = win::swallowed();
+        ctx.note(format!("{SENT} characters sent, {after} typed 1 s after the end, {later} 3 s later"));
+        ensure(after < SENT, || "all was typed before the end: nothing tried".into())?;
+        ensure(later == after, || format!("typing went on after the session: {after}, then {later}"))
+    })
+}
+
+/// A key held at the PC when privacy mode starts does not stay down (I9): its own
+/// release is dropped with the rest of the local input.
+fn privacy_releases(ctx: &mut Ctx) -> Result<()> {
+    let rig = Rig::start(ctx)?;
+    ensure(!win::left_shift_down(), || "ShiftLeft already down before the case".into())?;
+    let r = rig.vrt.block_on(async {
+        let mut s = rig.session().await?;
+        win::press_left_shift(true);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        ensure(win::left_shift_down(), || "ShiftLeft not down: nothing tried".into())?;
+        for on in [true, false] {
+            s.control().send_msg(Msg::SetPrivacy(SetPrivacy { on })).await?;
+            let state = wait_msg(&mut s, Duration::from_secs(20), |m| match m {
+                Msg::PrivacyState(p) => Some(p.clone()),
+                _ => None,
+            })
+            .await?;
+            ctx.note(format!("privacy asked {on}: {state:?}, ShiftLeft down={}", win::left_shift_down()));
+            ensure(state.on == on, || format!("privacy mode: {state:?}"))?;
+            if on {
+                // The local release, dropped by privacy mode.
+                win::press_left_shift(false);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            ensure(!win::left_shift_down(), || format!("ShiftLeft down with privacy mode {on}"))?;
+        }
+        s.close().await;
+        anyhow::Ok(())
+    });
+    drop(rig);
+    win::press_left_shift(false);
     r
 }
