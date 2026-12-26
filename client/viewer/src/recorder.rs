@@ -226,8 +226,7 @@ impl Recorder {
         self.close_part()?;
         std::fs::create_dir_all(&self.dir).with_context(|| format!("creating {}", self.dir.display()))?;
         self.parts += 1;
-        let path = free_path(&self.dir, &self.stem, self.parts);
-        let file = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+        let (path, file) = create_file(&self.dir, &self.stem, self.parts)?;
         let writer = Mp4Writer::create(
             BufWriter::with_capacity(1 << 20, file),
             sps,
@@ -401,18 +400,38 @@ impl Switch {
     }
 }
 
-/// `stem.mp4`, `stem (2).mp4` for the second part..., never over an existing file.
-fn free_path(dir: &Path, stem: &str, part: u32) -> PathBuf {
-    let name = |n: u32| match n {
-        1 => format!("{stem}.mp4"),
-        n => format!("{stem} ({n}).mp4"),
-    };
-    (part..).map(|n| dir.join(name(n))).find(|p| !p.exists()).expect("a free name")
+/// Creates `stem.mp4`, `stem (2).mp4` for the second part..., never over an existing
+/// file, also one that another session creates at the same moment. On Linux and
+/// macOS only its owner can read it.
+fn create_file(dir: &Path, stem: &str, part: u32) -> Result<(PathBuf, File)> {
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut n = part;
+    loop {
+        let path = dir.join(match n {
+            1 => format!("{stem}.mp4"),
+            n => format!("{stem} ({n}).mp4"),
+        });
+        match options.open(&path) {
+            Ok(file) => return Ok((path, file)),
+            // Taken; for a folder with that name Windows may say something else.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || path.symlink_metadata().is_ok() => {
+                n += 1;
+            }
+            Err(e) => return Err(e).with_context(|| format!("creating {}", path.display())),
+        }
+    }
 }
+
+/// The remote computer's name in a file name at most (bytes): with the date and
+/// " (2).mp4" within the 143 bytes of an encrypted Linux home folder (255 elsewhere).
+const DEVICE_BYTES: usize = 100;
 
 /// File name of a recording: date and time, and the remote computer, e.g.
 /// "NuviraHub 2026-11-07 10.15.03 PC-UFFICIO". Characters not allowed in file names
-/// are replaced.
+/// are replaced and a long name is cut.
 pub fn file_stem(device: &str) -> String {
     let (y, mo, d, h, mi, s) = local_time();
     let device: String = device
@@ -420,6 +439,7 @@ pub fn file_stem(device: &str) -> String {
         .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
         .take(60)
         .collect();
+    let device = &device[..device.floor_char_boundary(DEVICE_BYTES)];
     let device = device.trim().trim_end_matches('.');
     let mut stem = format!("NuviraHub {y:04}-{mo:02}-{d:02} {h:02}.{mi:02}.{s:02}");
     if !device.is_empty() {
@@ -572,6 +592,51 @@ mod tests {
             assert!(data.windows(4).any(|w| w == b"mfra"), "{} not closed", f.display());
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder of its own for a test.
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nuvira-rec-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn two_recordings_never_share_a_file() {
+        let dir = test_dir("same");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir(dir.join("test (2).mp4")).unwrap();
+        let start = std::sync::Barrier::new(8);
+        let mut paths: Vec<PathBuf> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        create_file(&dir, "test", 1).unwrap().0
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), 8);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(paths[0].metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_long_name_fits_the_file_system() {
+        // Linux counts 255 bytes, and " (12).mp4" must still fit.
+        for device in ["\u{1F5A5}".repeat(60), "è日本".repeat(30), "a".repeat(200)] {
+            let stem = file_stem(&device);
+            assert!(stem.len() <= 200, "{} bytes", stem.len());
+            assert!(stem.len() > 80, "{stem}");
+        }
     }
 
     #[test]
