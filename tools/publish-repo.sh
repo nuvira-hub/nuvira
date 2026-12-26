@@ -27,7 +27,7 @@ for f in nuvira-linux-x64.deb nuvira-linux-x64.rpm; do
     "$ROOT/tools/release-check.sh" signed "$VERSION" "linux-x64-${f##*.}" "$IN/$f" > /dev/null
 done
 cp "$KEY" "$KEYDIR/repo-signing.asc"
-cp "$ROOT"/deploy/repo/nuvirahub.{gpg,asc,sources,repo} "$KEYDIR/"
+cp "$ROOT"/deploy/repo/nuvirahub.{gpg,asc,sources,repo} "$ROOT/deploy/repo/nuvirahub-local-key.repo" "$KEYDIR/"
 chmod 600 "$KEYDIR/repo-signing.asc"
 
 # SELinux hosts (Fedora) refuse the container access to the mounted files unless

@@ -62,7 +62,8 @@ EOF
 tar -C "$(dirname "$stage")" -czf "$out/nuvira-linux-x64.tar.gz" "nuvira-$version"
 cp client/app/linux/nfpm.yaml client/app/linux/postinstall.sh client/app/linux/preremove.sh \
     client/app/linux/nuvira-update.service client/app/linux/nuvira-update.timer \
-    client/app/linux/io.github.nuvira-hub.nuvira.policy client/app/linux/nuvira-restart.rules "$stage/"
+    client/app/linux/io.github.nuvira-hub.nuvira.policy client/app/linux/nuvira-restart.rules \
+    deploy/repo/nuvirahub.asc "$stage/"
 for packager in deb rpm; do
     (cd "$stage" && VERSION=$version nfpm package -f nfpm.yaml -p $packager -t "$out/nuvira-linux-x64.$packager")
 done

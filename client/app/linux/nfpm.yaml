@@ -48,6 +48,12 @@ contents:
     dst: /usr/share/icons/hicolor/256x256/apps/nuvira-viewer.png
   - src: LICENSE
     dst: /usr/share/doc/nuvira/LICENSE
+  # The public key of our dnf repository, so that its .repo file can name a local
+  # file (docs/20-linux.md, "Package repositories").
+  - src: nuvirahub.asc
+    dst: /etc/pki/rpm-gpg/RPM-GPG-KEY-nuvirahub
+    packager: rpm
+    file_info: { mode: 0644 }
   # Copied by `nuvira service printer` (postinstall) into CUPS's backend folder.
   - src: nuvira-cups
     dst: /usr/lib/nuvira/nuvira-cups

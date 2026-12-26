@@ -56,7 +56,7 @@ done
 ls /repo/rpm/packages/nuvira-*.x86_64.rpm | sort -V | head -n -"$KEEP" | xargs -r rm -f
 createrepo_c --quiet --update /repo/rpm
 sign --armor --detach-sign -o /repo/rpm/repodata/repomd.xml.asc /repo/rpm/repodata/repomd.xml
-cp /key/nuvirahub.asc /key/nuvirahub.repo /repo/rpm/
+cp /key/nuvirahub.asc /key/nuvirahub.repo /key/nuvirahub-local-key.repo /repo/rpm/
 
 rm -rf "$GNUPGHOME"
 echo "== apt: $(ls /repo/apt/pool/main | tr '\n' ' ')"
