@@ -406,10 +406,10 @@ pub struct GpuRenderer {
     /// shared textures (Windows).
     #[cfg(windows)]
     shared_luid: Option<(u32, i32)>,
-    /// The decoder's shared textures opened here, by their handle, with their
+    /// The decoder's shared textures opened here, by their id, with their
     /// bind group (made once, not at every frame).
     #[cfg(windows)]
-    opened: std::collections::HashMap<isize, (wgpu::Texture, wgpu::BindGroup)>,
+    opened: std::collections::HashMap<u64, (wgpu::Texture, wgpu::BindGroup)>,
 }
 
 impl GpuRenderer {
@@ -748,14 +748,15 @@ impl GpuRenderer {
     }
 
     /// Windows with Direct3D 12: the decoder's shared NV12 texture drawn as it
-    /// is (opened once by its handle). False when it cannot be (another adapter
+    /// is (opened once, known by its id). False when it cannot be (another adapter
     /// or backend).
     #[cfg(windows)]
     fn upload_shared(&mut self, shared: &std::sync::Arc<nuvira_codec::SharedSurface>) -> bool {
         if self.shared_luid != Some(shared.luid) {
             return false;
         }
-        let key = shared.handle().0 as isize;
+        // Not the handle's value: Windows gives it again once a texture is gone (another size).
+        let key = shared.id;
         if !self.opened.contains_key(&key) {
             // SAFETY: the renderer's Direct3D 12 device; the handle is the decoder's
             // shared texture (NV12, of this size), alive while `shared` is.

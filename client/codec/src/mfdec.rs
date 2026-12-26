@@ -38,6 +38,8 @@ use crate::{VideoDecoder, YuvFrame, gpu, mf};
 /// texture of the decoder's device, of the visible size, opened there through
 /// its NT handle. The decoder writes into it only when nobody holds it.
 pub struct SharedSurface {
+    /// Never used again by another surface of this process, unlike the handle's value.
+    pub id: u64,
     texture: ID3D11Texture2D,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -313,7 +315,9 @@ impl MfDecoder {
             )
         }
         .context("shared handle")?;
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let surface = std::sync::Arc::new(SharedSurface {
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             texture,
             device: self.device.clone(),
             context: self.context.clone(),
@@ -423,6 +427,8 @@ impl MfDecoder {
 
     /// Decoded image in RAM (decoder without DXVA for this stream).
     fn read_memory(&mut self, media: &IMFMediaBuffer) -> Result<()> {
+        // Renderers look at the shared texture first: not the one of a picture before.
+        self.frame.shared = None;
         let (w, h) = self.visible;
         let coded_height = self.coded.1 as usize;
         if let Ok(b2) = media.cast::<IMF2DBuffer>() {
@@ -544,6 +550,22 @@ fn nv12_to_i420(frame: &mut YuvFrame, w: u32, h: u32, data: &[u8], pitch: usize,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_in_ram_replaces_the_shared_one() {
+        // Only where Windows has a hardware decoder.
+        let Ok(mut dec) = MfDecoder::native() else { return };
+        (dec.coded, dec.visible) = ((4, 2), (4, 2));
+        let first = dec.free_shared().unwrap();
+        let second = dec.free_shared().unwrap();
+        assert_ne!(first.id, second.id);
+        dec.frame.shared = Some(first);
+        let media = unsafe { MFCreateMemoryBuffer(12) }.unwrap();
+        unsafe { media.SetCurrentLength(12) }.unwrap();
+        dec.read_memory(&media).unwrap();
+        assert!(dec.frame.shared.is_none());
+        assert_eq!((dec.frame.width, dec.frame.height, dec.frame.y.len()), (4, 2, 8));
+    }
 
     #[test]
     fn nv12_planes() {
