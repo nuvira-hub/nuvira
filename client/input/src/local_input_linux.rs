@@ -26,7 +26,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use tracing::{info, warn};
@@ -53,6 +53,10 @@ const fn eviocgbit(ev: u32, len: libc::c_ulong) -> libc::c_ulong {
 }
 const fn eviocgname(len: libc::c_ulong) -> libc::c_ulong {
     (2 << 30) | (len << 16) | ((b'E' as libc::c_ulong) << 8) | 0x06
+}
+/// EVIOCGKEY(len): the keys and buttons down now.
+const fn eviocgkey(len: libc::c_ulong) -> libc::c_ulong {
+    (2 << 30) | (len << 16) | ((b'E' as libc::c_ulong) << 8) | 0x18
 }
 const EV_KEY: u32 = 1;
 const EV_REL: u32 = 2;
@@ -91,11 +95,56 @@ impl Block {
     }
 }
 
+/// How long the local input may stay free while privacy mode is on: root's service
+/// started again (an update, a crash: systemd waits 5 s) takes it back in time.
+const LOST_LIMIT: Duration = Duration::from_secs(15);
+
+/// The block of a privacy process, asked for again when root's service lost it.
+pub struct Kept {
+    block: Option<Block>,
+    lost: Option<Instant>,
+}
+
+impl Kept {
+    pub fn new(block: Block) -> Self {
+        Self { block: Some(block), lost: None }
+    }
+
+    pub fn devices(&self) -> usize {
+        self.block.as_ref().map_or(0, |b| b.devices)
+    }
+
+    /// Called again and again: blocks the input again if it is free. False once it
+    /// could not be for [`LOST_LIMIT`]: privacy mode must not look on any more.
+    pub fn keep(&mut self) -> bool {
+        self.keep_with(block, LOST_LIMIT)
+    }
+
+    fn keep_with(&mut self, again: impl FnOnce() -> Result<Block>, limit: Duration) -> bool {
+        if self.block.as_ref().is_some_and(Block::alive) {
+            return true;
+        }
+        self.block = None;
+        match again() {
+            Ok(b) => {
+                eprintln!("privacy: local input blocked again ({} devices)", b.devices);
+                (self.block, self.lost) = (Some(b), None);
+                true
+            }
+            Err(e) => {
+                eprintln!("privacy: local input not blocked: {e:#}");
+                self.lost.get_or_insert_with(Instant::now).elapsed() < limit
+            }
+        }
+    }
+}
+
 /// Asks root to block the local input.
 pub fn block() -> Result<Block> {
     let mut stream = UnixStream::connect(SOCKET).context("@agent.privacy_needs_system_linux")?;
     stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
-    stream.write_all(b"block\n")?;
+    // Refused before it was read, the request may fail to go: the answer says why.
+    let _ = stream.write_all(b"block\n");
     let mut line = String::new();
     BufReader::new(&stream).read_line(&mut line).context("no answer from the system service")?;
     let line = line.trim();
@@ -137,6 +186,11 @@ pub fn serve(allowed: impl Fn(u32) -> bool + Send + Sync + 'static) -> Result<()
     let busy = Arc::new(Mutex::new(()));
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
+        // Each connection being served holds one.
+        if Arc::strong_count(&busy) > MAX_CONNECTIONS {
+            warn!("input block: too many connections");
+            continue;
+        }
         let allowed = allowed.clone();
         let busy = busy.clone();
         let _ = std::thread::Builder::new().name("input-block".into()).spawn(move || {
@@ -164,17 +218,24 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
     (rc == 0).then_some(cred.uid)
 }
 
+/// Most connections served at a time (one is enough: the others are refused).
+const MAX_CONNECTIONS: usize = 16;
+
+/// Most bytes of a request.
+const MAX_REQUEST: u64 = 64;
+
 fn serve_one(mut stream: UnixStream, allowed: &dyn Fn(u32) -> bool, busy: &Mutex<()>) -> Result<()> {
-    stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
-    let mut line = String::new();
-    BufReader::new(&stream).read_line(&mut line)?;
-    if line.trim() != "block" {
-        bail!("unknown request {:?}", line.trim());
-    }
+    // First of all: anyone can connect, and nothing is read from the others.
     let Some(uid) = peer_uid(&stream).filter(|&uid| allowed(uid)) else {
         let _ = stream.write_all(b"error @agent.privacy_not_active_user\n");
         bail!("refused: not the user of the active session");
     };
+    stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
+    let mut line = String::new();
+    BufReader::new((&stream).take(MAX_REQUEST)).read_line(&mut line)?;
+    if line.trim() != "block" {
+        bail!("unknown request {:?}", line.trim());
+    }
     let Ok(_guard) = busy.try_lock() else {
         let _ = stream.write_all(b"error @agent.privacy_failed\n");
         bail!("refused: already blocked for another connection");
@@ -221,7 +282,8 @@ impl Grabbed {
 
     /// Grabs the input devices not grabbed yet; forgets those unplugged.
     fn scan(&mut self) {
-        self.devices.retain(|(path, _, _)| Path::new(path).exists());
+        // A device back at once has the same path but needs a new grab.
+        self.devices.retain(|(path, _, fd)| Path::new(path).exists() && !unplugged(fd));
         let Ok(dir) = std::fs::read_dir("/dev/input") else { return };
         for entry in dir.flatten() {
             let path = entry.path();
@@ -241,14 +303,79 @@ impl Grabbed {
     }
 }
 
+/// The device of an open descriptor is gone.
+fn unplugged(fd: &OwnedFd) -> bool {
+    let mut fd = libc::pollfd { fd: fd.as_raw_fd(), events: 0, revents: 0 };
+    // SAFETY: one valid pollfd, no wait.
+    let n = unsafe { libc::poll(&mut fd, 1, 0) };
+    n > 0 && fd.revents & (libc::POLLHUP | libc::POLLERR) != 0
+}
+
+/// Lets go of the keys and buttons held as the device was grabbed: the compositor
+/// does not see their release any more, and they stayed down for the technician.
+/// Only a device not grabbed passes on what is written to it, so the grab is given
+/// back for a moment; a few times, for a key pressed right then.
+fn release_held(fd: &OwnedFd) -> std::io::Result<()> {
+    for _ in 0..3 {
+        let mut keys = [0u8; 96];
+        // SAFETY: the kernel writes at most `len` bytes into `keys`.
+        if unsafe { libc::ioctl(fd.as_raw_fd(), eviocgkey(keys.len() as libc::c_ulong), keys.as_mut_ptr()) } < 0 {
+            break;
+        }
+        let held = held_codes(&keys);
+        if held.is_empty() {
+            break;
+        }
+        set_grab(fd, false)?;
+        for code in held {
+            write_event(fd, EV_KEY as u16, code);
+        }
+        write_event(fd, 0, 0); // SYN_REPORT
+        set_grab(fd, true)?;
+    }
+    Ok(())
+}
+
+/// The keys and buttons down in a device's key bits. Not a finger or a pen on a
+/// touchpad or screen (0x140-0x14f): that is more than its key.
+fn held_codes(keys: &[u8]) -> Vec<u16> {
+    (0..keys.len() * 8)
+        .filter(|c| keys[c / 8] & (1 << (c % 8)) != 0 && !(0x140..0x150).contains(c))
+        .map(|c| c as u16)
+        .collect()
+}
+
+/// Writes an event of value 0 to the device, as if it came from it.
+fn write_event(fd: &OwnedFd, kind: u16, code: u16) {
+    // SAFETY: an input_event is plain integers; the kernel sets its time.
+    let mut event: libc::input_event = unsafe { std::mem::zeroed() };
+    event.type_ = kind;
+    event.code = code;
+    let size = size_of::<libc::input_event>();
+    // SAFETY: `event` lives through the call and is `size` bytes long.
+    if unsafe { libc::write(fd.as_raw_fd(), (&raw const event).cast(), size) } < 0 {
+        warn!("held key not released: {}", std::io::Error::last_os_error());
+    }
+}
+
+fn set_grab(fd: &OwnedFd, on: bool) -> std::io::Result<()> {
+    // SAFETY: EVIOCGRAB takes an int.
+    if unsafe { libc::ioctl(fd.as_raw_fd(), EVIOCGRAB, libc::c_int::from(on)) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Opens and grabs a keyboard, mouse, touchpad or touch screen; `None` for other
 /// devices and for NuviraHub's own. Power and sleep buttons, brightness keys
 /// ("Video Bus"), a laptop's hotkeys and the lid stay free: the person at the
 /// computer can still turn it off (on a laptop of 2026-11-12 the power button
 /// was blocked with the rest).
 fn grab(path: &Path) -> Result<Option<(String, OwnedFd)>> {
-    let file =
-        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
+    // Writing only releases the keys held (`release_held`): blocked also without.
+    let file = options.clone().write(true).open(path).or_else(|_| options.open(path))?;
     let fd = OwnedFd::from(file);
     let mut bits = [0u8; 4];
     // SAFETY: the kernel writes at most `len` bytes into `bits`.
@@ -285,10 +412,7 @@ fn grab(path: &Path) -> Result<Option<(String, OwnedFd)>> {
     if name.starts_with(OWN_DEVICE_PREFIX) {
         return Ok(None);
     }
-    // SAFETY: EVIOCGRAB takes an int.
-    if unsafe { libc::ioctl(fd.as_raw_fd(), EVIOCGRAB, 1 as libc::c_int) } < 0 {
-        bail!("EVIOCGRAB: {}", std::io::Error::last_os_error());
-    }
+    set_grab(&fd, true).and_then(|()| release_held(&fd)).context("EVIOCGRAB")?;
     Ok(Some((String::from_utf8_lossy(name).into_owned(), fd)))
 }
 
@@ -299,6 +423,64 @@ mod tests {
     #[test]
     fn the_signal_handlers_path_is_the_socket() {
         assert_eq!(SOCKET_C.to_str().unwrap(), SOCKET);
+    }
+
+    /// Another user is answered without a byte of theirs being read.
+    #[test]
+    fn another_user_is_refused_before_reading() {
+        let (server, client) = UnixStream::pair().unwrap();
+        assert!(serve_one(server, &|_| false, &Mutex::new(())).is_err());
+        let mut line = String::new();
+        BufReader::new(&client).read_line(&mut line).unwrap();
+        assert_eq!(line, "error @agent.privacy_not_active_user\n");
+    }
+
+    /// A line without an end is not kept in memory.
+    #[test]
+    fn a_long_request_is_cut() {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        client.write_all(&[b'x'; 4096]).unwrap();
+        let error = serve_one(server, &|_| true, &Mutex::new(())).unwrap_err().to_string();
+        assert_eq!(error, format!("unknown request {:?}", "x".repeat(MAX_REQUEST as usize)));
+    }
+
+    /// A pipe whose other end closed looks as a device unplugged (POLLHUP).
+    #[test]
+    fn an_unplugged_device_is_seen_on_its_descriptor() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let reader = OwnedFd::from(reader);
+        assert!(!unplugged(&reader));
+        drop(writer);
+        assert!(unplugged(&reader));
+    }
+
+    #[test]
+    fn held_keys_without_touches() {
+        let mut keys = [0u8; 96];
+        for code in [29, BTN_LEFT, BTN_TOUCH] {
+            keys[code / 8] |= 1 << (code % 8);
+        }
+        assert_eq!(held_codes(&keys), [29, BTN_LEFT as u16]);
+    }
+
+    /// Root's service gone: asked again, given up after a while; back: kept.
+    #[test]
+    fn a_lost_block_ends_privacy_after_a_while() {
+        let block = || {
+            let (ours, root) = UnixStream::pair().unwrap();
+            ours.set_nonblocking(true).unwrap();
+            (Block { stream: ours, devices: 1 }, root)
+        };
+        let gone = || -> Result<Block> { bail!("gone") };
+        let (first, root) = block();
+        let mut kept = Kept::new(first);
+        assert!(kept.keep_with(gone, Duration::ZERO), "still blocked: nothing asked");
+        drop(root);
+        assert!(kept.keep_with(gone, Duration::from_secs(60)));
+        let (second, root) = block();
+        assert!(kept.keep_with(|| Ok(second), Duration::ZERO) && kept.lost.is_none());
+        drop(root);
+        assert!(!kept.keep_with(gone, Duration::ZERO));
     }
 
     #[test]
