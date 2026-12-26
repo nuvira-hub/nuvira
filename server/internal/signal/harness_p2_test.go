@@ -60,6 +60,8 @@ type testServer struct {
 	srv    *Server
 	relay  *relay.Relay
 	store  *store.Store
+	// The WebSocket fallback of the server's socket (stall_test.go).
+	ws *relay.WebSockets
 }
 
 // startServer starts Serve on a fresh database; modules are set before Serve.
@@ -125,7 +127,7 @@ func startServerWith(tb testing.TB, setup func(*Server), modules ...ext.Module) 
 		_ = cu.Close()
 	})
 	return &testServer{addr: udp.LocalAddr().String(), udp: udp.LocalAddr().(*net.UDPAddr), client: ctr,
-		srv: srv, relay: rl, store: st}
+		srv: srv, relay: rl, store: st, ws: conn.WebSockets()}
 }
 
 type testClient struct {

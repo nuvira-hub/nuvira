@@ -19,8 +19,6 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"google.golang.org/protobuf/encoding/protodelim"
-	"google.golang.org/protobuf/encoding/protowire"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/nuvira-hub/nuvira/server/internal/errreports"
 	"github.com/nuvira-hub/nuvira/server/internal/ext"
@@ -53,8 +51,7 @@ const maxMessage = 64 * 1024
 
 // IdleTimeout is the QUIC idle timeout of the signalling connections
 // (cmd/nuvira-server). It is also the longest a write to one client may take
-// (sendTimeout): a client that does not read for that long is disconnected,
-// instead of blocking whoever sends to it.
+// (sendTimeout): a client that does not read for that long is disconnected.
 const IdleTimeout = 30 * time.Second
 
 // registerTimeout is how long a new connection may take to open its stream and
@@ -66,8 +63,9 @@ const registerTimeout = 10 * time.Second
 type client struct {
 	device *store.Device
 	conn   *quic.Conn
-	mu     sync.Mutex // serialises writes on the stream and protects session
+	mu     sync.Mutex // protects session and lastPresence
 	stream *quic.Stream
+	out    outbox // messages to write on the stream (send)
 	// Not reachable as a device (viewer, app using the address book): it is not
 	// listed as online and does not disconnect other connections with the same key.
 	apiOnly bool
@@ -83,56 +81,6 @@ type client struct {
 	instance []byte
 	// Longest wait for one write (Server.sendTimeout).
 	sendTimeout time.Duration
-}
-
-// send writes one length-delimited message. Many goroutines send to one client
-// (the agent's goroutine writes a viewer's Route, the expiry and policy loops
-// write to everybody), so a client that stops reading must not hold them: the
-// write has a deadline, and a write that fails closes the connection (after a
-// partial write the framing is broken). A marshal error (nothing written)
-// closes nothing.
-func (c *client) send(msg *pb.ServerMessage) error {
-	size := proto.Size(msg)
-	buf := make([]byte, 0, protowire.SizeVarint(uint64(size))+size)
-	buf = protowire.AppendVarint(buf, uint64(size))
-	buf, err := proto.MarshalOptions{UseCachedSize: true}.MarshalAppend(buf, msg)
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_ = c.stream.SetWriteDeadline(time.Now().Add(c.sendTimeout))
-	if _, err = c.stream.Write(buf); err != nil {
-		_ = c.conn.CloseWithError(0, "write failed")
-	}
-	return err
-}
-
-// refuseLinger is how long a refused connection is kept open after its Error,
-// so that the Error is delivered before the close (the client closes on it at
-// once; one that does not is cut after this).
-const refuseLinger = time.Second
-
-// refuse sends a refusal and lets it reach the client before the caller closes
-// the connection: CloseWithError drops stream data not yet sent.
-func (c *client) refuse(text string) {
-	_ = c.send(errorMsg(text, ""))
-	c.linger()
-}
-
-// linger ends the stream (FIN after what was sent) and waits until the client
-// closes the connection, at most refuseLinger. The stream is closed under c.mu:
-// quic-go's SendStream.Close must not run concurrently with Write.
-func (c *client) linger() {
-	c.mu.Lock()
-	_ = c.stream.Close()
-	c.mu.Unlock()
-	t := time.NewTimer(refuseLinger)
-	defer t.Stop()
-	select {
-	case <-c.conn.Context().Done():
-	case <-t.C:
-	}
 }
 
 type pending struct {
@@ -279,6 +227,7 @@ func (s *Server) handle(ctx context.Context, conn *quic.Conn) error {
 	s.log.Info("device connected", "id", c.device.ID, "name", c.device.Name, "from", conn.RemoteAddr())
 
 	for {
+		c.waitRoom()
 		msg, err := read()
 		if err != nil {
 			s.log.Info("device disconnected", "id", c.device.ID)
@@ -372,6 +321,7 @@ func (s *Server) register(conn *quic.Conn, stream *quic.Stream, read func() (*pb
 		return nil, errors.New("missing Register or invalid key")
 	}
 	c := &client{conn: conn, stream: stream, apiOnly: reg.ApiOnly, protocol: reg.ProtocolVersion, sendTimeout: s.sendTimeout}
+	c.out.room.L = &c.out.mu
 	if len(reg.Instance) <= 32 {
 		c.instance = reg.Instance
 	}
