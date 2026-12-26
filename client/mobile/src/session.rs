@@ -80,13 +80,10 @@ pub async fn relayed(share: &Share, identity: &Identity, route: &Route) -> Resul
         }
     };
     drop(attempt);
-    release(share, admitted.load(Ordering::Relaxed));
     let reason = close_reason(&result, at_phone, shows_end.load(Ordering::Relaxed));
+    release(share, admitted.load(Ordering::Relaxed), &reason);
     endpoint.close(0u32.into(), reason.as_bytes());
     let _ = tokio::time::timeout(Duration::from_secs(3), endpoint.wait_idle()).await;
-    if admitted.load(Ordering::Relaxed) {
-        share.emit(Event::Ended { reason: reason.clone() });
-    }
     info!(reason, "session ended");
     result
 }
@@ -94,11 +91,15 @@ pub async fn relayed(share: &Share, identity: &Identity, route: &Route) -> Resul
 /// After a session: an admitted viewer gives back the screen, the chat and the
 /// phone (free again). Any other (wrong password, gave up) owns none of them: they
 /// belong to the viewer admitted meanwhile, whose session goes on.
-fn release(share: &Share, admitted: bool) {
+///
+/// The app hears of the end before the phone is free: only then can the next viewer
+/// be admitted ([`admit`]), so its `Connected` always comes after this `Ended`.
+fn release(share: &Share, admitted: bool, reason: &str) {
     if admitted {
         share.stop_frames();
         share.chat.lock().expect("chat").take();
-        share.busy.store(false, Ordering::Relaxed);
+        share.emit(Event::Ended { reason: reason.into() });
+        share.busy.store(false, Ordering::Release);
     }
 }
 
@@ -200,7 +201,7 @@ fn admit(share: &Share, auth: &Auth) -> Result<(), &'static str> {
         }
         return Err(WRONG_PASSWORD);
     }
-    if share.busy.swap(true, Ordering::Relaxed) {
+    if share.busy.swap(true, Ordering::AcqRel) {
         return Err(BUSY);
     }
     Ok(())
@@ -368,15 +369,50 @@ mod tests {
         *share.chat.lock().unwrap() = Some(chat_tx);
         // Another viewer tries meanwhile and fails, its session ends.
         assert_eq!(admit(&share, &auth("wrong")), Err(WRONG_PASSWORD));
-        release(&share, false);
+        release(&share, false, "");
         assert!(share.frames.lock().unwrap().is_some());
         assert!(share.chat.lock().unwrap().is_some());
         assert!(share.busy.load(Ordering::Relaxed));
         // The admitted viewer leaves: all given back.
-        release(&share, true);
+        release(&share, true, "");
         assert!(share.frames.lock().unwrap().is_none());
         assert!(share.chat.lock().unwrap().is_none());
         assert!(!share.busy.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn the_app_hears_of_the_end_before_the_next_viewer_can_enter() {
+        use std::ffi::{CStr, c_char, c_void};
+        use std::sync::{Arc, Mutex, OnceLock};
+        /// The events with whether the phone was still taken at each.
+        #[derive(Default)]
+        struct Seen {
+            share: OnceLock<Arc<Share>>,
+            events: Mutex<Vec<(String, bool)>>,
+        }
+        extern "C" fn note(context: *mut c_void, json: *const c_char) {
+            // SAFETY: `seen` below outlives the share's last event; a JSON string.
+            let (seen, json) = unsafe { (&*(context as *const Seen), CStr::from_ptr(json)) };
+            let busy = seen.share.get().unwrap().busy.load(Ordering::Relaxed);
+            seen.events.lock().unwrap().push((json.to_str().unwrap().into(), busy));
+        }
+        let seen = Seen::default();
+        let sink = Sink::new(Some(note), &raw const seen as *mut c_void);
+        let share = Share::new(sink, "abcd2345".into(), "phone".into(), false);
+        assert!(seen.share.set(share.clone()).is_ok());
+        let auth = Auth { password: "abcd2345".into(), ..Default::default() };
+        assert_eq!(admit(&share, &auth), Ok(()));
+        // A viewer that was never admitted ends in silence.
+        release(&share, false, "@agent.busy");
+        assert!(seen.events.lock().unwrap().is_empty());
+        release(&share, true, "end of session");
+        let ended = (r#"{"type":"ended","reason":"end of session"}"#.to_string(), true);
+        assert_eq!(*seen.events.lock().unwrap(), [ended]);
+        assert_eq!(admit(&share, &auth), Ok(()));
+        // Nothing after the share is closed.
+        share.close();
+        release(&share, true, "end of session");
+        assert_eq!(seen.events.lock().unwrap().len(), 1);
     }
 
     #[test]
