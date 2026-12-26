@@ -1145,7 +1145,7 @@
   "agent.camera_switched_off": "la persona al PC remoto ha disattivato la fotocamera",
   "agent.camera_unavailable": "il computer remoto non ha una fotocamera disponibile in questa sessione",
   "tb.m_elevate": "Chiedi di continuare come amministratore",
-  "tb.elevate": "Se accetta, controlli anche le richieste di autorizzazione, solo per questa sessione",
+  "tb.elevate": "Controlli anche le richieste di permesso",
   "viewer.elevate_asked": "In attesa della risposta: mouse e tastiera disattivati",
   "viewer.elevate_prompt": "Accettato: ora Windows chiede conferma",
   "viewer.elevate_starting": "Passaggio ad amministratore: l'immagine si ferma un attimo…",

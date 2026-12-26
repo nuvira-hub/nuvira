@@ -1145,7 +1145,7 @@
   "agent.camera_switched_off": "the person at the remote PC switched the camera off",
   "agent.camera_unavailable": "the remote computer has no camera available in this session",
   "tb.m_elevate": "Ask to continue as administrator",
-  "tb.elevate": "Once they accept, you also control permission prompts, for this session only",
+  "tb.elevate": "You also control permission prompts",
   "viewer.elevate_asked": "Waiting for their answer: your mouse and keyboard are off",
   "viewer.elevate_prompt": "Accepted: Windows is asking them to confirm",
   "viewer.elevate_starting": "Switching to administrator: the picture stops briefly…",

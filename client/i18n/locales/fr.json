@@ -1145,7 +1145,7 @@
   "agent.camera_switched_off": "la personne au PC distant a désactivé la caméra",
   "agent.camera_unavailable": "l'ordinateur distant n'a pas de caméra disponible dans cette session",
   "tb.m_elevate": "Demander à continuer en tant qu'administrateur",
-  "tb.elevate": "Après accord, tu contrôles aussi les demandes d'autorisation, pour cette session",
+  "tb.elevate": "Tu contrôles aussi les demandes d'autorisation",
   "viewer.elevate_asked": "En attente de la réponse : souris et clavier désactivés",
   "viewer.elevate_prompt": "Accepté : Windows lui demande maintenant de confirmer",
   "viewer.elevate_starting": "Passage en administrateur : l'image s'arrête un instant…",
