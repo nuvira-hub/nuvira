@@ -40,12 +40,30 @@ impl Downloads {
     }
 }
 
+/// The file of a download, removed unless the download got to its end: also when
+/// its task is cut short with the session.
+struct Partial(Option<PathBuf>);
+
+impl Partial {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Sends the file `path` to the computer's Downloads folder as `name`; the
 /// computer answers with `FileReceived` (the control loop tells the app).
 pub async fn upload(view: Arc<View>, conn: quinn::Connection, id: u32, path: PathBuf, name: String) {
     if let Err(e) = send(&view, &conn, id, &path, &name).await {
         warn!("{name} not sent: {e:#}");
-        view.sink.send(ViewEvent::TransferDone { id, ok: false, message: format!("{e:#}") });
+        view.emit(ViewEvent::TransferDone { id, ok: false, message: format!("{e:#}") });
     }
 }
 
@@ -65,14 +83,14 @@ async fn send(view: &View, conn: &quinn::Connection, id: u32, path: &std::path::
         done += n as u64;
         if last.elapsed() >= PROGRESS_EVERY {
             last = Instant::now();
-            view.sink.send(ViewEvent::Transfer { id, done, total: size });
+            view.emit(ViewEvent::Transfer { id, done, total: size });
         }
     }
     if done != size {
         bail!("the file changed while it was sent ({done} bytes out of {size})");
     }
     tx.finish()?;
-    view.sink.send(ViewEvent::Transfer { id, done, total: size });
+    view.emit(ViewEvent::Transfer { id, done, total: size });
     info!("{name} sent ({size} bytes)");
     Ok(())
 }
@@ -83,8 +101,9 @@ async fn send(view: &View, conn: &quinn::Connection, id: u32, path: &std::path::
 pub async fn accept_downloads(view: Arc<View>, conn: quinn::Connection, downloads: Downloads) -> Result<()> {
     loop {
         let rx = FramedRecv::new(conn.accept_uni().await?);
-        let (view, downloads) = (view.clone(), downloads.clone());
-        tokio::spawn(async move {
+        let (owner, downloads) = (view.clone(), downloads.clone());
+        view.spawn_transfer(async move {
+            let view = owner;
             let mut rx = rx;
             let Ok(Some(first)) = rx.recv::<FileChunk>().await else { return };
             if first.transfer_id == 0 {
@@ -92,19 +111,21 @@ pub async fn accept_downloads(view: Arc<View>, conn: quinn::Connection, download
             }
             let id = first.transfer_id;
             let Some(to) = downloads.remove(id) else { return };
+            let partial = Partial(Some(to.clone()));
             let outcome = receive(&view, first, rx, &to).await;
             let (ok, message) = match outcome {
                 Ok(size) => {
+                    partial.keep();
                     info!("downloaded {} ({size} bytes)", to.display());
                     (true, to.display().to_string())
                 }
                 Err(e) => {
                     warn!("download into {} failed: {e:#}", to.display());
-                    let _ = tokio::fs::remove_file(&to).await;
+                    drop(partial);
                     (false, format!("{e:#}"))
                 }
             };
-            view.sink.send(ViewEvent::TransferDone { id, ok, message });
+            view.emit(ViewEvent::TransferDone { id, ok, message });
         });
     }
 }
@@ -114,7 +135,9 @@ async fn receive(view: &View, first: FileChunk, mut rx: FramedRecv, to: &std::pa
     if !first.error.is_empty() {
         bail!("{}", first.error);
     }
-    let mut file = tokio::fs::File::create(to).await.with_context(|| format!("creating {}", to.display()))?;
+    // Not tokio's create: a task cut short there would leave the file made after `Partial` is gone.
+    let file = std::fs::File::create(to).with_context(|| format!("creating {}", to.display()))?;
+    let mut file = tokio::fs::File::from_std(file);
     file.write_all(&first.data).await?;
     let (mut done, mut last) = (first.data.len() as u64, Instant::now());
     while let Some(chunk) = rx.recv::<FileChunk>().await? {
@@ -125,13 +148,66 @@ async fn receive(view: &View, first: FileChunk, mut rx: FramedRecv, to: &std::pa
         file.write_all(&chunk.data).await?;
         if last.elapsed() >= PROGRESS_EVERY {
             last = Instant::now();
-            view.sink.send(ViewEvent::Transfer { id, done, total: size });
+            view.emit(ViewEvent::Transfer { id, done, total: size });
         }
     }
     file.flush().await?;
-    view.sink.send(ViewEvent::Transfer { id, done, total: size });
+    view.emit(ViewEvent::Transfer { id, done, total: size });
     if done != size {
         bail!("interrupted at {done} bytes out of {size}");
     }
     Ok(size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::Sink;
+
+    /// The computer sends two files, one whole and one it stops in the middle of: the
+    /// first stays, the second goes away with the session.
+    #[tokio::test]
+    async fn a_download_cut_short_leaves_no_file() {
+        let (server, print) = nuvira_transport::server_endpoint("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = server.local_addr().unwrap();
+        let accept = tokio::spawn(async move { server.accept().await.unwrap().await.unwrap() });
+        let conn = nuvira_transport::connect(addr, Some(print)).await.unwrap();
+        let computer = accept.await.unwrap();
+
+        let dir = std::env::temp_dir().join(format!("nuvira-mobile-transfer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (whole, cut) = (dir.join("whole"), dir.join("cut"));
+        let downloads = Downloads::default();
+        downloads.insert(1, whole.clone());
+        downloads.insert(2, cut.clone());
+        let (view, _channels) = View::new(Sink::none());
+        let streams = tokio::spawn(accept_downloads(view.clone(), conn.clone(), downloads.clone()));
+
+        let chunk = |id: u32, size: u64| FileChunk { transfer_id: id, size, data: b"half".to_vec(), ..Default::default() };
+        let mut tx = FramedSend::new(computer.open_uni().await.unwrap());
+        tx.send(&chunk(1, 4)).await.unwrap();
+        tx.finish().unwrap();
+        let mut tx = FramedSend::new(computer.open_uni().await.unwrap());
+        tx.send(&chunk(2, 8)).await.unwrap();
+        // The second one written so far, then nothing more comes.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !cut.exists() || std::fs::read(&whole).unwrap_or_default() != b"half" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // The whole one is over, not only written.
+            while Arc::strong_count(&view) > 3 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        streams.abort();
+        let _ = streams.await;
+        view.end_transfers().await;
+        assert!(!cut.exists());
+        assert_eq!(std::fs::read(&whole).unwrap(), b"half");
+        assert_eq!(Arc::strong_count(&view), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
