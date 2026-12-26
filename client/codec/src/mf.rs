@@ -316,11 +316,13 @@ fn set_types(
 /// `activate`'s MFT, unlocked for asynchronous use with low latency.
 fn activate_transform(activate: &IMFActivate) -> Result<IMFTransform> {
     let transform: IMFTransform = unsafe { activate.ActivateObject() }.context("ActivateObject")?;
+    let opening = Opening::new(&transform, activate);
     unsafe {
         let attrs = transform.GetAttributes()?;
         attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).context("asynchronous MFT unlock")?;
         let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
     }
+    opening.opened();
     Ok(transform)
 }
 
@@ -331,6 +333,29 @@ fn shut_down(transform: &IMFTransform, activate: &IMFActivate) {
             let _ = shutdown.Shutdown();
         }
         let _ = activate.ShutdownObject();
+    }
+}
+
+/// An MFT whose session is being opened: closed again if that fails. Only let go,
+/// it kept its hardware session, and the events thread waited for it for ever.
+struct Opening(Option<(IMFTransform, IMFActivate)>);
+
+impl Opening {
+    fn new(transform: &IMFTransform, activate: &IMFActivate) -> Self {
+        Self(Some((transform.clone(), activate.clone())))
+    }
+
+    /// Open: whoever has the MFT closes it.
+    fn opened(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        if let Some((transform, activate)) = &self.0 {
+            shut_down(transform, activate);
+        }
     }
 }
 
@@ -376,6 +401,7 @@ impl Session {
             Some(transform) => transform,
             None => activate_transform(activate)?,
         };
+        let opening = Opening::new(&transform, activate);
         let t_activate = t0.elapsed();
         // With a D3D11 device the MFT reads the NV12 textures straight from the GPU.
         // The manager must be handed over before setting the input and output types.
@@ -466,6 +492,7 @@ impl Session {
             );
         }
 
+        opening.opened();
         Ok(Self {
             activate: activate.clone(),
             transform,
