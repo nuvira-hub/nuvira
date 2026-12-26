@@ -138,6 +138,10 @@ mod windows_impl {
             self.inner.last_frame()
         }
 
+        fn second_best(&self) -> bool {
+            self.inner.second_best()
+        }
+
         fn enable_gpu_output(&mut self) -> Option<::windows::Win32::Graphics::Direct3D11::ID3D11Device> {
             self.inner.enable_gpu_output()
         }

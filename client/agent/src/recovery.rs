@@ -18,6 +18,13 @@ const RETRY: Duration = Duration::from_secs(1);
 const RETRY_LATER: Duration = Duration::from_secs(5);
 const EAGER: Duration = Duration::from_secs(10);
 
+/// While a screen is captured the slower way ([`Screens::better_due`]) the better one
+/// is asked for after this long, then twice as long every time.
+#[cfg(any(windows, test))]
+const BETTER: Duration = Duration::from_secs(1);
+#[cfg(any(windows, test))]
+const BETTER_LATER: Duration = Duration::from_secs(60);
+
 /// A capture or an encoder that stops again this soon goes on in software.
 const AGAIN: Duration = Duration::from_secs(60);
 
@@ -33,7 +40,7 @@ pub(crate) enum Target {
 
 impl Target {
     /// The one that shows `display` again.
-    fn of(display: &Display) -> Self {
+    pub(crate) fn of(display: &Display) -> Self {
         match display.index {
             ALL_DISPLAYS => Self::All,
             _ => Self::Named(display.name.clone()),
@@ -64,11 +71,22 @@ pub(crate) struct Screens {
     closed: Option<(Instant, Instant)>,
     /// When a running capture or its encoder last stopped.
     stopped: Option<Instant>,
+    /// The better capture: when to ask for it next, and the wait after that.
+    #[cfg(any(windows, test))]
+    better: Option<(Instant, Duration)>,
 }
 
 impl Screens {
     pub(crate) fn new(layout: Option<Vec<Display>>) -> Self {
-        Self { known: layout.unwrap_or_default(), other: None, left: None, closed: None, stopped: None }
+        Self {
+            known: layout.unwrap_or_default(),
+            other: None,
+            left: None,
+            closed: None,
+            stopped: None,
+            #[cfg(any(windows, test))]
+            better: None,
+        }
     }
 
     /// The session has just opened a screen, or tried to, with this layout.
@@ -94,6 +112,24 @@ impl Screens {
             return self.stopped.replace(now).is_some_and(|last| now.duration_since(last) < AGAIN);
         }
         self.stopped.is_some() && self.closed.is_some_and(|(since, _)| now.duration_since(since) >= EAGER)
+    }
+
+    /// `second_best`: the running capture is the slower one because the screen refused
+    /// the better one (on Windows while the display is off, as at the start of many
+    /// unattended sessions). Whether to look now if it would take it. Where it never
+    /// does (some virtual machines) this ends at once a minute.
+    #[cfg(any(windows, test))]
+    pub(crate) fn better_due(&mut self, now: Instant, second_best: bool) -> bool {
+        if !second_best {
+            self.better = None;
+            return false;
+        }
+        let (next, wait) = *self.better.get_or_insert((now + BETTER, 2 * BETTER));
+        if now < next {
+            return false;
+        }
+        self.better = Some((now + wait, (2 * wait).min(BETTER_LATER)));
+        true
     }
 
     /// The viewer chose a screen: the session no longer goes back to the one it left.
@@ -330,6 +366,26 @@ mod tests {
         let mut s = Session::new(two(), 0);
         s.screens.opened(s.now, Some(two()), false);
         assert!(!s.screens.software(s.now + 2 * EAGER, false));
+    }
+
+    /// The better capture is asked for soon, then less and less often, also when the
+    /// screen opened again is still captured the slower way; anew at the next time.
+    #[test]
+    fn the_better_capture_is_asked_for() {
+        let mut s = Session::new(two(), 0);
+        let start = s.now;
+        let mut asked = Vec::new();
+        for tenths in 0..2400 {
+            let now = start + Duration::from_millis(100 * tenths);
+            if s.screens.better_due(now, true) {
+                asked.push(tenths / 10);
+                s.screens.opened(now, Some(two()), true);
+            }
+        }
+        assert_eq!(asked, [1, 3, 7, 15, 31, 63, 123, 183]);
+        assert!(!s.screens.better_due(start + Duration::from_secs(300), false));
+        assert!(!s.screens.better_due(start + Duration::from_secs(301), true));
+        assert!(s.screens.better_due(start + Duration::from_secs(302), true));
     }
 
     /// Where the system does not tell the layout (Wayland, macOS).

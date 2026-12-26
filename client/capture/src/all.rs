@@ -79,6 +79,11 @@ impl Capturer for AllCapturer {
         &self.display
     }
 
+    #[cfg(windows)]
+    fn second_best(&self) -> bool {
+        self.parts.iter().any(|p| p.second_best())
+    }
+
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<&Frame>> {
         // The wait is shared between the screens, so that a change on any of them is
         // seen within the timeout.
