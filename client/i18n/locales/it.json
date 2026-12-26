@@ -780,6 +780,7 @@
   "agent.resolution_all_screens": "la risoluzione non si cambia mentre si vedono tutti gli schermi",
   "agent.resolution_unavailable": "la risoluzione di questo schermo non si può cambiare",
   "agent.resolution_several_screens": "il computer remoto ha più schermi accesi: la risoluzione si cambia solo con uno",
+  "agent.resolution_mirrored": "questo schermo è duplicato su un altro: la sua risoluzione non si può cambiare",
   "agent.resolution_busy": "un'altra sessione ha già cambiato la risoluzione di questo schermo",
   "agent.resolution_failed": "non è stato possibile cambiare la risoluzione dello schermo",
   "tb.adapt_resolution": "Adatta la risoluzione remota a questa finestra",
