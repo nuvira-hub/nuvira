@@ -474,8 +474,12 @@ class ViewerSession(val target: String) : ViewListener {
                 val reason = event.optString("reason")
                 Log.i(TAG, "ended ($reason)")
                 if (phase !is Phase.Ended) phase = Phase.Ended(reason)
+                // Over by itself: freed here, unless stop() already took it (the handle
+                // is only read and taken on this thread, so it is stopped once).
+                val h = handle
                 handle = 0L
-                thread(name = "nuvira-decoder-stop") {
+                thread(name = "nuvira-stop") {
+                    if (h != 0L) Native.viewStop(h)
                     decoder.stop()
                     audio.stop()
                 }
