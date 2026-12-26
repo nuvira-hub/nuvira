@@ -1,18 +1,19 @@
-//! KDE Plasma: the saved remote desktop permission, kept safe across a start that
-//! does not finish.
+//! The saved remote desktop permission, kept safe across a start that does not
+//! finish. On every desktop: it is xdg-desktop-portal itself that takes it out.
 //!
 //! xdg-desktop-portal keeps each restore token as an entry of the table
 //! `remote-desktop` of the permission store (`org.freedesktop.impl.portal.PermissionStore`,
 //! id = the token, permissions = `{app id: ["yes"]}` (`""` for programs that are
-//! not sandboxed), data = the backend's restore data, `(suv)`; KDE's is `("KDE", 1,
-//! <ay>)`, the bytes a QDataStream of `{clipboardEnabled, devices, screenShareEnabled}`).
+//! not sandboxed), data = the backend's restore data, `(suv)`, kept
+//! here as it is; KDE's is `("KDE", 1, <ay>)`, the bytes a QDataStream of
+//! `{clipboardEnabled, devices, screenShareEnabled}`).
 //! When a session asks to be restored with a token, the portal reads the entry
 //! and deletes it at once (`SelectDevices`), and writes it again only when
 //! `Start` answers. A start that does not finish (the agent stopped or killed
 //! halfway, a timeout, a failed `Start`) therefore loses the permission for good:
-//! from then on the portal passes no restore data, xdg-desktop-portal-kde finds no
-//! "always allow" for the program either (`MegaAuth: Failed to lookup
-//! permissions: "No entry for remote-desktop"`, its table `kde-authorized`) and
+//! from then on the portal passes no restore data and the desktop shows its dialog.
+//! On KDE Plasma xdg-desktop-portal-kde finds no "always allow" for the program either
+//! (`MegaAuth: Failed to lookup permissions: "No entry for remote-desktop"`, its table `kde-authorized`) and
 //! shows its dialog, which nobody answers at an unattended computer: before this,
 //! "screen unavailable" at every session (seen on Kubuntu 26.04, Plasma 6.6, on
 //! 2026-12-02).
@@ -20,9 +21,8 @@
 //! So before a start with the token the entry is read and a copy kept, in memory
 //! and in a file next to the token ([`pending_file`]) for the time of the start.
 //! If the start fails, or the agent was stopped during it (the file is still
-//! there at the next start), the entry is written back exactly as it was, and the
-//! start tried again. An entry that is missing with no such file was not lost by
-//! this program: it was revoked (`flatpak permission-remove remote-desktop TOKEN`
+//! there at the next start), the entry is written back exactly as it was. An entry
+//! that is missing with no such file was not lost by this program: it was revoked (`flatpak permission-remove remote-desktop TOKEN`
 //! deletes exactly that entry) or it went otherwise. It is never made up again:
 //! the token is dropped and the person asked again (see `lib.rs`).
 //!
@@ -49,7 +49,7 @@ const NOT_FOUND: &str = "org.freedesktop.portal.Error.NotFound";
 type RawEntry = (String, HashMap<String, Vec<String>>, OwnedValue);
 
 /// Whether this is a KDE Plasma session (its portal backend handles the remote
-/// desktop): the only desktop where the permission is looked after here.
+/// desktop).
 pub fn is_kde() -> bool {
     is_kde_desktop(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
 }
