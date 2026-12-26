@@ -546,6 +546,11 @@ mod tests {
         let base = std::env::temp_dir().join(format!("nuvira-datadir-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
+        // All rights, as an administrator has in ProgramData: the temporary folder of
+        // another disk may give less (no change of owner).
+        let all = format!("*{}:(OI)(CI)F", me());
+        let given = std::process::Command::new("icacls").arg(&base).args(["/grant", &all]).output().unwrap();
+        assert!(given.status.success());
         let dir = base.join("nuvira");
         (base, dir)
     }
@@ -559,10 +564,11 @@ mod tests {
 
     fn me() -> String {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let (base, dir) = place(&format!("me{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("nuvira-datadir-me{n}-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let me = owner(&open(&dir, 0).unwrap()).unwrap();
-        std::fs::remove_dir_all(&base).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
         me
     }
 
