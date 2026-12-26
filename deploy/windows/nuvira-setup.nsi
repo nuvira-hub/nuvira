@@ -57,7 +57,7 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "© 2026 Alessandro Blason · AGPL-3.0"
 !define MUI_ABORTWARNING
 
 Var Server
-; "1" when a service is already installed (service.json found): a reinstall.
+; "1" when a service is already installed (its own service.json found): a reinstall.
 Var Installed
 Var ServerKey
 Var Password
@@ -269,6 +269,31 @@ Function TrimCopySuffix
   Exch $0
 FunctionEnd
 
+; $R1 = "1" when the service.json in ProgramData belongs to the administrators or the
+; system. Any user can create that folder before the first installation: a file of
+; theirs would choose the server this PC is controlled through (the service itself puts
+; such a folder aside, but only later). SE_FILE_OBJECT = 1, OWNER = 1;
+; WinLocalSystemSid = 22, WinBuiltinAdministratorsSid = 26.
+Function InstalledSettingsTrusted
+  StrCpy $R1 "0"
+  ReadEnvStr $2 PROGRAMDATA
+  ${IfNot} ${FileExists} "$2\nuvira\service.json"
+    Return
+  ${EndIf}
+  System::Call 'advapi32::GetNamedSecurityInfoW(w "$2\nuvira\service.json", i 1, i 1, *p .r5, p 0, p 0, p 0, *p .r6) i .r7'
+  ${If} $7 != 0
+    Return
+  ${EndIf}
+  System::Call 'advapi32::IsWellKnownSid(p r5, i 22) i .r7'
+  ${If} $7 == 0
+    System::Call 'advapi32::IsWellKnownSid(p r5, i 26) i .r7'
+  ${EndIf}
+  System::Call 'kernel32::LocalFree(p r6)'
+  ${If} $7 != 0
+    StrCpy $R1 "1"
+  ${EndIf}
+FunctionEnd
+
 ; The installed service's server and key ("server": "..." lines of the pretty
 ; service.json): a reinstall keeps them unless the command line or the file name
 ; gives others. Before, an empty field meant the public server, so setup.exe moved a
@@ -309,11 +334,8 @@ FunctionEnd
 Function .onInit
   ; A reinstall (the password label says the current one is kept), also when the
   ; server comes from the command line or the file name.
-  ReadEnvStr $2 PROGRAMDATA
-  StrCpy $Installed "0"
-  ${If} ${FileExists} "$2\nuvira\service.json"
-    StrCpy $Installed "1"
-  ${EndIf}
+  Call InstalledSettingsTrusted
+  StrCpy $Installed $R1
   ${GetParameters} $R9
   ClearErrors
   ${GetOptions} $R9 "/SERVER=" $Server
@@ -321,6 +343,7 @@ Function .onInit
     StrCpy $Server ""
     Call ServerFromFileName
     ${If} $Server == ""
+    ${AndIf} $Installed == "1"
       Call ServerFromInstalled
     ${EndIf}
   ${EndIf}
