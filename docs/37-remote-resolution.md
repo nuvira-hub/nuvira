@@ -72,3 +72,7 @@ Not tried yet: an NVIDIA or AMD driver on Windows; two monitors on macOS; on GNO
 ## Tests of 2026-12-05 on macOS (rented Mac mini M1, macOS 27.2.1, main of 2026-12-05)
 
 Every mode larger than the window: a Mac on a Retina mode (its list in pixels) towards a 1264x720 window took 1920x1080 (16:9), not 1600x1200; a Mac window of 618x315 towards a Windows computer whose modes start at 800x600 took 1280x600, the closest shape. A resolution changed at the Mac during a session is now followed (before, the capture kept the old size and the mouse landed off the screen): within about a second the window gets the new size and the mouse lands where the technician points, at 1920x1080, 1280x720 and 1280x720 Retina.
+
+## Tests on a real screen
+
+`cargo test -p nuvira-capture --test resolution -- --ignored` with `NUVIRA_TEST_SCREEN=1` and `NUVIRA_TEST_RESOLUTION=1`, in the person's session of a test machine: it changes the resolution and puts it back. Without `--ignored` the tests that need a desktop (this one, `--test screen`, and `--test gnome` of `nuvira-portal`) show as ignored, not as passed.
