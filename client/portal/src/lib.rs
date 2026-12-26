@@ -160,8 +160,10 @@ impl Session {
                 return Err(e);
             }
         };
-        let pixels = Mutex::new(vec![None; screens.len()]);
-        Ok(Self { cmds, screens, pixels, open, thread: Mutex::new(Some(thread)) })
+        let last = LAST_PIXELS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let pixels = Mutex::new(known_pixels(&screens, &last));
+        let thread = Mutex::new(Some(thread));
+        Ok(Self { cmds, screens, pixels, open, asks_again: AtomicBool::new(false), thread })
     }
 
     /// The first shared screen (the leftmost).
@@ -175,22 +177,27 @@ impl Session {
 
     /// The capture learnt the pixel size of a screen's stream.
     pub fn set_pixels(&self, index: usize, width: u32, height: u32) {
-        if let Some(slot) = self.pixels.lock().unwrap_or_else(|e| e.into_inner()).get_mut(index) {
+        let mut pixels = self.pixels.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = pixels.get_mut(index) {
             *slot = Some((width, height));
         }
+        let known = self.screens.iter().zip(pixels.iter()).filter_map(|(s, size)| size.map(|size| (*s, size)));
+        *LAST_PIXELS.lock().unwrap_or_else(|e| e.into_inner()) = known.collect();
     }
 
-    /// Where a screen is in pixels: its logical position times its scale (pixels
-    /// over logical size), and its pixel size (the logical one until the stream
-    /// told it). The pictures of all the screens are laid out so, and the clicks
-    /// on them are found so.
-    pub fn pixel_rect(&self, index: usize) -> Option<(i32, i32, u32, u32)> {
+    /// A screen streamed alone: its logical position, which no other screen has and
+    /// no stream changes, and its pixel size (the logical one until the stream told
+    /// it). For all of them see [`Session::pixel_rects`].
+    pub fn pixel_rect(&self, index: usize) -> Option<PixelRect> {
         let screen = self.screens.get(index)?;
         let pixels = self.pixels.lock().unwrap_or_else(|e| e.into_inner()).get(index).copied().flatten();
         let (w, h) = pixels.unwrap_or((screen.width, screen.height));
-        let scale = if screen.width > 0 { f64::from(w) / f64::from(screen.width) } else { 1.0 };
-        let at = |v: i32| (f64::from(v) * scale).round() as i32;
-        Some((at(screen.left), at(screen.top), w, h))
+        Some((screen.left, screen.top, w, h))
+    }
+
+    /// Where every screen is in the picture of all of them, as [`pixel_rects`] says.
+    pub fn pixel_rects(&self) -> Vec<PixelRect> {
+        pixel_rects(&self.screens, &self.pixels.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn is_open(&self) -> bool {
@@ -257,6 +264,44 @@ impl Session {
     pub fn keysym(&self, keysym: i32, down: bool) {
         self.send(Cmd::Keysym(keysym, down));
     }
+}
+
+/// Left, top, width and height, in pixels.
+pub type PixelRect = (i32, i32, u32, u32);
+
+/// The screens side by side in one picture, each in its own pixels (`pixels`, the
+/// logical size until its stream told it): the clicks on that picture are found on
+/// the same places. The logical positions are multiplied by one factor for all, the
+/// largest scale among them (pixels over logical size): each screen's own scale put
+/// a screen at 100% to the right of one at 200% over it. Screens with a smaller
+/// scale have some black around.
+pub fn pixel_rects(screens: &[Screen], pixels: &[Option<(u32, u32)>]) -> Vec<PixelRect> {
+    let size = |i: usize| pixels.get(i).copied().flatten().unwrap_or((screens[i].width, screens[i].height));
+    // Across and down apart: a logical size is rounded, and the two may differ a
+    // little (1366x768 at 125% is 1093x614).
+    let largest = |side: fn((u32, u32)) -> u32| {
+        let scales = (0..screens.len()).filter_map(|i| {
+            let logical = side((screens[i].width, screens[i].height));
+            (logical > 0).then(|| f64::from(side(size(i))) / f64::from(logical))
+        });
+        scales.reduce(f64::max).unwrap_or(1.0)
+    };
+    let (across, down) = (largest(|s| s.0), largest(|s| s.1));
+    let at = |v: i32, factor: f64| (f64::from(v) * factor).round() as i32;
+    (0..screens.len())
+        .map(|i| (at(screens[i].left, across), at(screens[i].top, down), size(i).0, size(i).1))
+        .collect()
+}
+
+/// The pixel sizes the streams of the last session told, for the same screens in the
+/// next one (after a lock, a stream that did not start): until each stream starts,
+/// the places of the others in the picture of all would be wrong.
+static LAST_PIXELS: Mutex<Vec<(Screen, (u32, u32))>> = Mutex::new(Vec::new());
+
+/// The pixel sizes known for `screens` from the last session (see [`LAST_PIXELS`]).
+fn known_pixels(screens: &[Screen], last: &[(Screen, (u32, u32))]) -> Vec<Option<(u32, u32)>> {
+    let place = |s: &Screen| (s.left, s.top, s.width, s.height);
+    screens.iter().map(|s| last.iter().find(|(l, _)| place(l) == place(s)).map(|(_, size)| *size)).collect()
 }
 
 impl Drop for Session {

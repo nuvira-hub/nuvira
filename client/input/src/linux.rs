@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use nuvira_portal::WheelAxis;
+use nuvira_portal::{PixelRect, WheelAxis};
 use nuvira_proto::v1::input_event::Event;
 use nuvira_proto::v1::{Button, InputEvent};
 use tracing::debug;
@@ -71,7 +71,8 @@ impl IbusMisses {
 
 impl PortalInjector {
     pub fn new() -> Result<Self> {
-        let session = nuvira_portal::current().context("no remote desktop session: the screen is not shared")?;
+        let session =
+            nuvira_portal::current().context("no remote desktop session: the screen is not shared")?;
         Ok(Self {
             session,
             screen: None,
@@ -143,9 +144,7 @@ impl PortalInjector {
             if !ibus() {
                 return None;
             }
-            crate::ibus_watch::IbusWatch::open()
-                .inspect_err(|e| debug!("IBus not reachable: {e:#}"))
-                .ok()
+            crate::ibus_watch::IbusWatch::open().inspect_err(|e| debug!("IBus not reachable: {e:#}")).ok()
         });
         let Some(watch) = ibus.as_mut() else {
             debug!("character not in the layout, left out (no IBus)");
@@ -288,29 +287,34 @@ impl Drop for PortalInjector {
 /// The screen of the session under the point `(x, y)` (fractions of the streamed
 /// picture) and the point's fractions of that screen. One screen streamed: that
 /// one (its pixel rectangle is the streamed one). All of them: the screen whose
-/// pixel rectangle has the point (the nearest when it falls in a gap).
-fn place(session: &nuvira_portal::Session, streamed: Option<ScreenRect>, x: f64, y: f64) -> (usize, f64, f64) {
+/// place in that picture has the point (the nearest when it falls in a gap).
+fn place(
+    session: &nuvira_portal::Session,
+    streamed: Option<ScreenRect>,
+    x: f64,
+    y: f64,
+) -> (usize, f64, f64) {
     let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
     let count = session.screens().len();
     let Some(s) = streamed.filter(|_| count > 1) else { return (0, x, y) };
-    let rects: Vec<(i32, i32, u32, u32)> = (0..count).filter_map(|i| session.pixel_rect(i)).collect();
     let rect = (s.left, s.top, s.width, s.height);
-    if let Some(i) = rects.iter().position(|r| *r == rect) {
+    if let Some(i) = (0..count).find(|&i| session.pixel_rect(i) == Some(rect)) {
         return (i, x, y);
     }
-    pick(&rects, rect, x, y)
+    pick(&session.pixel_rects(), rect, x, y)
 }
 
 /// See [`place`]: the screen of `rects` under the point of the picture `all`.
-fn pick(rects: &[(i32, i32, u32, u32)], all: (i32, i32, u32, u32), x: f64, y: f64) -> (usize, f64, f64) {
+fn pick(rects: &[PixelRect], all: PixelRect, x: f64, y: f64) -> (usize, f64, f64) {
     let px = f64::from(all.0) + x * f64::from(all.2);
     let py = f64::from(all.1) + y * f64::from(all.3);
-    let distance = |r: &(i32, i32, u32, u32)| {
+    let distance = |r: &PixelRect| {
         let dx = (f64::from(r.0) - px).max(px - f64::from(r.0 + r.2 as i32)).max(0.0);
         let dy = (f64::from(r.1) - py).max(py - f64::from(r.1 + r.3 as i32)).max(0.0);
         dx * dx + dy * dy
     };
-    let Some((index, r)) = rects.iter().enumerate().min_by(|a, b| distance(a.1).total_cmp(&distance(b.1))) else {
+    let Some((index, r)) = rects.iter().enumerate().min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
+    else {
         return (0, x, y);
     };
     let fx = ((px - f64::from(r.0)) / f64::from(r.2.max(1))).clamp(0.0, 1.0);
@@ -350,5 +354,20 @@ mod place_tests {
         // Below the second screen (black there): its bottom edge.
         assert_eq!(pick(&rects, all, 0.8, 0.999).0, 1);
         assert_eq!(pick(&rects, all, 0.8, 0.999).2, 1.0);
+    }
+
+    #[test]
+    fn all_the_screens_with_mixed_scales() {
+        use nuvira_portal::{Screen, pixel_rects};
+        // 3840x2160 at 200%, 1920x1080 at 100% to its right: the picture 5760x2160.
+        let screen = |left, width, height| Screen { node_id: 0, left, top: 0, width, height };
+        let screens = [screen(0, 1920, 1080), screen(1920, 1920, 1080)];
+        let rects = pixel_rects(&screens, &[Some((3840, 2160)), Some((1920, 1080))]);
+        let all = (0, 0, 5760, 2160);
+        // The middle of the first screen: it was a click on the second.
+        assert_eq!(pick(&rects, all, 1920.0 / 5760.0, 0.5), (0, 0.5, 0.5));
+        let (i, fx, fy) = pick(&rects, all, 4800.0 / 5760.0, 0.25);
+        assert_eq!(i, 1);
+        assert!((fx - 0.5).abs() < 1e-9 && (fy - 0.5).abs() < 1e-9);
     }
 }

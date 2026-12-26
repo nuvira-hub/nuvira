@@ -105,7 +105,12 @@ fn sessions_direct_reuse_forget_and_refuse() {
     a.set_pixels(0, s.width * 2, s.height * 2);
     assert_eq!(
         a.pixel_rect(0),
-        Some((s.left * 2, s.top * 2, s.width * 2, s.height * 2)),
+        Some((s.left, s.top, s.width * 2, s.height * 2)),
+        "its own place, the stream's pixels"
+    );
+    assert_eq!(
+        a.pixel_rects()[0],
+        (s.left * 2, s.top * 2, s.width * 2, s.height * 2),
         "scaled by pixels/logical"
     );
     a.set_pixels(0, s.width, s.height);

@@ -96,7 +96,7 @@ pub fn displays() -> Vec<Display> {
     (0..session.screens().len()).map(|i| display(&session, i)).collect()
 }
 
-/// Screen `index` of the session, in pixels (see `Session::pixel_rect`).
+/// Screen `index` of the session streamed alone (see `Session::pixel_rect`).
 fn display(session: &nuvira_portal::Session, index: usize) -> Display {
     let (left, top, width, height) = session.pixel_rect(index).unwrap_or((0, 0, 0, 0));
     let several = session.screens().len() > 1;
@@ -790,7 +790,7 @@ fn read_cursor(buffer: &pw::buffer::Buffer, state: &mut State) {
     // Part of all the screens: the pointer in the combined picture's coordinates,
     // said only by the screen that has it.
     let offset = crate::nested().map(|(ox, oy)| {
-        let (left, top, ..) = state.session.pixel_rect(state.index).unwrap_or_default();
+        let (left, top, ..) = state.session.pixel_rects().get(state.index).copied().unwrap_or_default();
         (left - ox, top - oy)
     });
     // id 0: no pointer on this screen (hidden, or on another one).
@@ -958,14 +958,20 @@ pub fn open(index: Option<usize>) -> Result<Box<dyn Capturer>> {
 
 fn open_once(index: Option<usize>) -> Result<Box<dyn Capturer>> {
     if index == Some(crate::ALL_DISPLAYS) {
-        let count = portal_session(true)?.screens().len();
+        // Held until the parts have it: let go here it closed, and the first part
+        // opened another one (asking the person again, without a saved permission).
+        let session = portal_session(true)?;
+        let count = session.screens().len();
         if count >= 2 {
             // Marked as part of all of them before the streams open: no DMA-BUF,
             // the pointer left to the combined picture.
             crate::set_nested(Some((0, 0)));
             let parts: Result<Vec<Box<dyn Capturer>>> =
                 (0..count).map(|i| PipeWireCapturer::new(i).map(|c| Box::new(c) as Box<dyn Capturer>)).collect();
-            return match parts.and_then(crate::AllCapturer::from_parts) {
+            // Laid out once all the streams have told their pixels, with those of the
+            // session they are in (another one, if this was closed meanwhile).
+            let session = nuvira_portal::current().unwrap_or(session);
+            return match parts.and_then(|parts| crate::AllCapturer::from_parts(parts, session.pixel_rects())) {
                 Ok(all) => Ok(Box::new(all)),
                 Err(e) => {
                     crate::set_nested(None);
