@@ -19,8 +19,6 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"google.golang.org/protobuf/encoding/protodelim"
-	"google.golang.org/protobuf/encoding/protowire"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/nuvira-hub/nuvira/server/internal/errreports"
 	"github.com/nuvira-hub/nuvira/server/internal/ext"
@@ -51,11 +49,20 @@ const pendingTimeout = 60 * time.Second
 
 const maxMessage = 64 * 1024
 
+// Longest reason of a refusal passed on to the viewer (keys and short texts).
+const maxReason = 500
+
 // IdleTimeout is the QUIC idle timeout of the signalling connections
 // (cmd/nuvira-server). It is also the longest a write to one client may take
-// (sendTimeout): a client that does not read for that long is disconnected,
-// instead of blocking whoever sends to it.
+// (sendTimeout): a client that does not read for that long is disconnected.
 const IdleTimeout = 30 * time.Second
+
+// QUICConfig is the QUIC configuration of the signalling listener. Clients use
+// bidirectional streams only (signalling and uploads): with no unidirectional
+// ones allowed, no data of streams nobody reads is kept.
+func QUICConfig() *quic.Config {
+	return &quic.Config{KeepAlivePeriod: 10 * time.Second, MaxIdleTimeout: IdleTimeout, MaxIncomingUniStreams: -1}
+}
 
 // registerTimeout is how long a new connection may take to open its stream and
 // to send each registration message (Register, then Proof). A real client does
@@ -66,8 +73,9 @@ const registerTimeout = 10 * time.Second
 type client struct {
 	device *store.Device
 	conn   *quic.Conn
-	mu     sync.Mutex // serialises writes on the stream and protects session
+	mu     sync.Mutex // protects session and lastPresence
 	stream *quic.Stream
+	out    outbox // messages to write on the stream (send)
 	// Not reachable as a device (viewer, app using the address book): it is not
 	// listed as online and does not disconnect other connections with the same key.
 	apiOnly bool
@@ -83,56 +91,8 @@ type client struct {
 	instance []byte
 	// Longest wait for one write (Server.sendTimeout).
 	sendTimeout time.Duration
-}
-
-// send writes one length-delimited message. Many goroutines send to one client
-// (the agent's goroutine writes a viewer's Route, the expiry and policy loops
-// write to everybody), so a client that stops reading must not hold them: the
-// write has a deadline, and a write that fails closes the connection (after a
-// partial write the framing is broken). A marshal error (nothing written)
-// closes nothing.
-func (c *client) send(msg *pb.ServerMessage) error {
-	size := proto.Size(msg)
-	buf := make([]byte, 0, protowire.SizeVarint(uint64(size))+size)
-	buf = protowire.AppendVarint(buf, uint64(size))
-	buf, err := proto.MarshalOptions{UseCachedSize: true}.MarshalAppend(buf, msg)
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_ = c.stream.SetWriteDeadline(time.Now().Add(c.sendTimeout))
-	if _, err = c.stream.Write(buf); err != nil {
-		_ = c.conn.CloseWithError(0, "write failed")
-	}
-	return err
-}
-
-// refuseLinger is how long a refused connection is kept open after its Error,
-// so that the Error is delivered before the close (the client closes on it at
-// once; one that does not is cut after this).
-const refuseLinger = time.Second
-
-// refuse sends a refusal and lets it reach the client before the caller closes
-// the connection: CloseWithError drops stream data not yet sent.
-func (c *client) refuse(text string) {
-	_ = c.send(errorMsg(text, ""))
-	c.linger()
-}
-
-// linger ends the stream (FIN after what was sent) and waits until the client
-// closes the connection, at most refuseLinger. The stream is closed under c.mu:
-// quic-go's SendStream.Close must not run concurrently with Write.
-func (c *client) linger() {
-	c.mu.Lock()
-	_ = c.stream.Close()
-	c.mu.Unlock()
-	t := time.NewTimer(refuseLinger)
-	defer t.Stop()
-	select {
-	case <-c.conn.Context().Done():
-	case <-t.C:
-	}
+	// How fast its messages are read (nil: no limit for its address).
+	pacer *pacer
 }
 
 type pending struct {
@@ -156,6 +116,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	online   map[string]*client // by device ID
+	conns    map[*client]bool   // every registered connection, the apiOnly ones too
 	sessions map[string]*pending
 	routed   map[string]*routed // accepted sessions, until the agent's report
 
@@ -170,6 +131,9 @@ type Server struct {
 	connectLimit   *limiter
 	newDeviceLimit *limiter
 	presenceLimit  *limiter        // device IDs asked by GetPresence
+	aliasLimit     *limiter        // SetAlias
+	reportLimit    *limiter        // error reports
+	limitMode      limits.Mode     // for the messages of each connection (messageRate)
 	connections    *limits.Counter // open connections per address
 
 	// Error reports of the devices (nil or 0 days: none kept, not announced).
@@ -179,7 +143,7 @@ type Server struct {
 func New(st *store.Store, r *relay.Relay, log *slog.Logger) *Server {
 	s := &Server{
 		store: st, relay: r, log: log, sendTimeout: IdleTimeout, registerTimeout: registerTimeout,
-		online: map[string]*client{}, sessions: map[string]*pending{}, routed: map[string]*routed{},
+		online: map[string]*client{}, conns: map[*client]bool{}, sessions: map[string]*pending{}, routed: map[string]*routed{},
 	}
 	s.SetLimitMode(limits.Public)
 	return s
@@ -200,6 +164,9 @@ func (s *Server) SetLimitMode(mode limits.Mode) {
 	s.registerLimit, s.connectLimit = newLimiterMode(registerLimit, mode), newLimiterMode(connectLimit, mode)
 	s.newDeviceLimit = newLimiterMode(newDeviceLimit, mode)
 	s.presenceLimit = newLimiterMode(presenceLimit, mode)
+	s.aliasLimit = newLimiterMode(aliasLimit, mode)
+	s.reportLimit = newLimiterMode(reportLimit, mode)
+	s.limitMode = mode
 	s.connections = nil
 	if mode != limits.Off {
 		s.connections = limits.NewCounter(mode, maxConnsPerAddress)
@@ -218,6 +185,7 @@ func (s *Server) Serve(ctx context.Context, ln *quic.Listener) error {
 	go s.expireLoop(ctx)
 	go s.blocksLoop(ctx)
 	go s.pruneLoop(ctx)
+	defer s.touchConnected()
 	for {
 		conn, err := ln.Accept(ctx)
 		if err != nil {
@@ -272,13 +240,26 @@ func (s *Server) handle(ctx context.Context, conn *quic.Conn) error {
 	}
 	// Registered: from now on the connection may stay silent (keep-alives).
 	_ = stream.SetReadDeadline(time.Time{})
+	s.mu.Lock()
+	s.conns[c] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.conns, c)
+		s.mu.Unlock()
+	}()
 	s.setOnline(c)
 	defer s.setOffline(c)
 	// Files sent to the server, each on a stream of its own.
 	go s.streams(ctx, c)
-	s.log.Info("device connected", "id", c.device.ID, "name", c.device.Name, "from", conn.RemoteAddr())
+	s.log.Info("device connected", "id", c.device.ID, "from", conn.RemoteAddr())
 
+	if ip, ok := c.addr(); ok && s.limitMode.Applies(ip) {
+		c.pacer = &pacer{rate: messageRate, tokens: messageRate.burst, last: time.Now()}
+	}
 	for {
+		c.waitRoom()
+		c.pace()
 		msg, err := read()
 		if err != nil {
 			s.log.Info("device disconnected", "id", c.device.ID)
@@ -299,11 +280,7 @@ func (s *Server) handle(ctx context.Context, conn *quic.Conn) error {
 			s.supportRequest(c, m.SupportRequest)
 		case *pb.ClientMessage_SetAlias:
 			if !c.apiOnly {
-				alias, err := s.store.SetAlias(c.device.ID, m.SetAlias.Alias)
-				s.log.Info("alias", "device", c.device.ID, "alias", alias, "error", err)
-				_ = c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_AliasState{
-					AliasState: &pb.AliasState{Alias: alias, Error: aliasError(err)},
-				}})
+				s.setAlias(c, m.SetAlias.Alias)
 			}
 		case *pb.ClientMessage_Inventory:
 			// Only a device's own connection: an apiOnly one (a viewer or the
@@ -372,6 +349,7 @@ func (s *Server) register(conn *quic.Conn, stream *quic.Stream, read func() (*pb
 		return nil, errors.New("missing Register or invalid key")
 	}
 	c := &client{conn: conn, stream: stream, apiOnly: reg.ApiOnly, protocol: reg.ProtocolVersion, sendTimeout: s.sendTimeout}
+	c.out.room.L = &c.out.mu
 	if len(reg.Instance) <= 32 {
 		c.instance = reg.Instance
 	}
@@ -493,30 +471,53 @@ func (s *Server) consoleAccess(deviceID string) *pb.ConsoleAccess {
 }
 
 // errorReport keeps a device's crash report and answers, also when it was kept
-// already (the client sends it again until it hears) or dropped (too many
-// today: sending it again would not help).
+// already (the client sends it again until it hears) or dropped (too many today
+// from the device or its address: sending it again would not help).
 func (s *Server) errorReport(c *client, r *pb.ErrorReport) {
 	if !s.reports.Enabled() {
 		return
 	}
-	added, err := s.reports.Add(c.device.ID, r, time.Now())
+	var added bool
+	var err error
+	// A budget per address too: devices are easily made, addresses are not.
+	if ip, ok := c.addr(); ok && !s.reportLimit.allow(ip, time.Now()) {
+		err = errreports.ErrLimit
+	} else {
+		added, err = s.reports.Add(c.device.ID, r, time.Now())
+	}
 	switch {
 	case errors.Is(err, errreports.ErrInvalid):
 		s.log.Debug("invalid error report", "id", c.device.ID)
 		return
 	case errors.Is(err, errreports.ErrLimit):
-		s.log.Warn("error report dropped: too many from this device today", "id", c.device.ID)
+		s.log.Debug("error report dropped: too many from this device or address today", "id", c.device.ID)
 	case err != nil:
 		// Not kept: no answer, the client tries again later.
 		s.log.Warn("error report not kept", "id", c.device.ID, "err", err)
 		return
 	case added:
-		s.log.Info("error report kept", "id", c.device.ID, "component", r.GetComponent(), "version", r.GetVersion(),
+		s.log.Info("error report kept", "id", c.device.ID, "component", limit(r.GetComponent(), 32), "version", limit(r.GetVersion(), 32),
 			"report", r.GetId())
 	}
 	_ = c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_ErrorReportStored{
 		ErrorReportStored: &pb.ErrorReportStored{Id: r.GetId()},
 	}})
+}
+
+// setAlias changes the device's alias and answers with the one it has now.
+func (s *Server) setAlias(c *client, wanted string) {
+	state := &pb.AliasState{}
+	if ip, ok := c.addr(); ok && !s.aliasLimit.allow(ip, time.Now()) {
+		state.Error = "@server.rate_limited"
+		if d, err := s.store.ByID(c.device.ID); err == nil && d != nil {
+			state.Alias = d.Alias
+		}
+	} else {
+		alias, err := s.store.SetAlias(c.device.ID, wanted)
+		s.log.Info("alias", "device", c.device.ID, "error", err)
+		state.Alias, state.Error = alias, aliasError(err)
+	}
+	_ = c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_AliasState{AliasState: state}})
 }
 
 // aliasError is the key the app shows for a refused alias.
@@ -692,15 +693,25 @@ func randomHex(n int) string {
 }
 
 func (s *Server) connect(viewer *client, typed, accountToken string) {
-	// An ID, or a device's alias.
-	target := s.store.ResolveTarget(typed)
-	if target == "" {
-		_ = viewer.send(errorMsg("@server.unreachable", ""))
+	// Blocked while connected: reloadBlocks is about to disconnect it.
+	if s.isBlocked(viewer) {
+		_ = viewer.send(errorMsg("@server.blocked", ""))
 		return
 	}
+	// First of all, before the name is looked up: guessing names costs as much
+	// as guessing IDs.
 	if ip, ok := relay.HostOf(viewer.conn.RemoteAddr()); ok && !s.connectLimit.allow(ip, time.Now()) {
-		s.log.Info("connection request refused: too many", "from", viewer.device.ID, "to", target, "address", ip)
+		s.log.Info("connection request refused: too many", "from", viewer.device.ID, "address", ip)
 		_ = viewer.send(errorMsg("@server.rate_limited", ""))
+		return
+	}
+	// An ID, or a device's alias (at most 32 characters; spaces around allowed).
+	target := ""
+	if len(typed) <= 64 {
+		target = s.store.ResolveTarget(typed)
+	}
+	if target == "" {
+		_ = viewer.send(errorMsg("@server.unreachable", ""))
 		return
 	}
 	if ip, ok := relay.HostOf(viewer.conn.RemoteAddr()); ok {
@@ -766,7 +777,10 @@ func (s *Server) connect(viewer *client, typed, accountToken string) {
 			AgentID: agent.device.ID, AgentName: agent.device.Name, Reason: "@server.agent_too_old", ViewerToken: accountToken})
 		return
 	}
-	s.log.Info("connection request", "session", p.id, "from", viewer.device.ID, "to", target, "limited", limits != nil)
+	// Who connects to whom is not in the log unless asked for (NUVIRA_LOG=debug):
+	// a server that has to keep it has the session log (NuviraHub Pro).
+	s.log.Info("connection request", "session", p.id, "limited", limits != nil)
+	s.log.Debug("connection request between", "session", p.id, "from", viewer.device.ID, "to", target)
 	incoming := &pb.Incoming{
 		SessionId:       p.id,
 		ViewerId:        viewer.device.ID,
@@ -815,7 +829,7 @@ func (s *Server) pendingOf(old, to *client) []*pending {
 // answer them until pendingTimeout.
 func (s *Server) resendPending(c *client, moved []*pending) {
 	for _, p := range moved {
-		s.log.Info("connection request sent again: the agent's connection was replaced", "session", p.id, "to", c.device.ID)
+		s.log.Info("connection request sent again: the agent's connection was replaced", "session", p.id)
 		if err := c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_Incoming{Incoming: p.incoming}}); err != nil {
 			s.dropSession(p.id)
 			_ = p.viewer.send(errorMsg("@server.unreachable", p.id))
@@ -847,6 +861,11 @@ func (s *Server) accept(agent *client, id string) {
 		_ = agent.send(errorMsg("unknown or expired session", id))
 		return
 	}
+	if s.isBlocked(p.viewer) {
+		_ = agent.send(errorMsg("@server.peer_left", id))
+		s.event(ext.SessionEvent{ID: id, Kind: ext.SessionExpired, AgentID: agent.device.ID})
+		return
+	}
 	var token [16]byte
 	_, _ = rand.Read(token[:])
 	s.relay.Allow(token)
@@ -869,7 +888,7 @@ func (s *Server) accept(agent *client, id string) {
 	}
 	s.log.Info("session accepted", "session", id)
 	s.mu.Lock()
-	s.routed[id] = &routed{agentID: agent.device.ID, accepted: time.Now(), relayToken: token, instance: agent.instance}
+	s.routed[id] = &routed{agentID: agent.device.ID, viewerID: p.viewer.device.ID, accepted: time.Now(), relayToken: token, instance: agent.instance}
 	s.mu.Unlock()
 	s.event(ext.SessionEvent{ID: id, Kind: ext.SessionAccepted, AgentID: agent.device.ID})
 }
@@ -882,6 +901,7 @@ func (s *Server) reject(agent *client, id, reason string) {
 	if reason == "" {
 		reason = "@agent.rejected"
 	}
+	reason = limit(reason, maxReason)
 	_ = p.viewer.send(errorMsg(reason, id))
 	s.log.Info("session rejected", "session", id, "reason", reason)
 	s.event(ext.SessionEvent{ID: id, Kind: ext.SessionRejected, AgentID: agent.device.ID, Reason: reason})
@@ -911,6 +931,8 @@ func (s *Server) blocksLoop(ctx context.Context) {
 			s.connectLimit.prune(now)
 			s.newDeviceLimit.prune(now)
 			s.presenceLimit.prune(now)
+			s.aliasLimit.prune(now)
+			s.reportLimit.prune(now)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nuvira-hub/nuvira/server/internal/errreports"
+	"github.com/nuvira-hub/nuvira/server/internal/limits"
 	"github.com/nuvira-hub/nuvira/server/internal/pb"
 )
 
@@ -105,5 +106,28 @@ func TestErrorReportsOff(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Reports have a budget per address, whatever the devices that send them; those
+// over it are answered (sending them again would not help) and not kept.
+func TestErrorReportsBudgetPerAddress(t *testing.T) {
+	ts := startServerWith(t, func(s *Server) {
+		withReports(90)(s)
+		s.SetLimitMode(limits.All)
+		s.reportLimit = newLimiterMode(rate{perMinute: 0.001, burst: 3}, limits.All)
+	})
+	for i := range 5 {
+		dev := ts.dial(t)
+		dev.registered(t)
+		if err := dev.send(errorReportMsg("r1")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dev.readUntil(5*time.Second, func(m *pb.ServerMessage) bool { return m.GetErrorReportStored().GetId() == "r1" }); err != nil {
+			t.Fatalf("report %d not answered: %v", i+1, err)
+		}
+	}
+	if list, err := ts.srv.reports.List("", 0); err != nil || len(list) != 3 {
+		t.Fatalf("%d reports kept, want 3 (%v)", len(list), err)
 	}
 }

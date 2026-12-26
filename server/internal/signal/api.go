@@ -22,7 +22,7 @@ func (s *Server) api(c *client, req *pb.ApiRequest) {
 	resp := &pb.ApiResponse{Id: req.Id}
 	if err := s.apiCall(c, req, resp); err != nil {
 		if !errors.Is(err, ext.ErrDenied) && !errors.Is(err, ext.ErrNotAvailable) && !ext.IsQuiet(err) {
-			s.log.Warn("app request failed", "device", c.device.ID, "err", err)
+			s.log.Warn("app request failed", "device", c.device.ID, "err", limit(err.Error(), 500))
 		}
 		resp.Result = nil
 		resp.Error = err.Error()
@@ -46,7 +46,7 @@ func (s *Server) apiCall(c *client, req *pb.ApiRequest, resp *pb.ApiResponse) er
 // kept in the apps.
 func (s *Server) getPresence(c *client, req *pb.GetPresence, resp *pb.ApiResponse) error {
 	if len(req.GetDeviceIds()) > maxPresenceIDs {
-		return errors.New("too many devices")
+		return ext.Quiet(errors.New("too many devices"))
 	}
 	c.mu.Lock()
 	early := time.Since(c.lastPresence) < presenceInterval
@@ -55,11 +55,11 @@ func (s *Server) getPresence(c *client, req *pb.GetPresence, resp *pb.ApiRespons
 	}
 	c.mu.Unlock()
 	if early {
-		return errors.New("too many requests")
+		return ext.Quiet(errors.New("too many requests"))
 	}
 	// A budget of IDs per address too: a new connection does not reset it.
 	if ip, ok := c.addr(); ok && !s.presenceLimit.allowN(ip, time.Now(), len(req.GetDeviceIds())) {
-		return errors.New("too many requests")
+		return ext.Quiet(errors.New("too many requests"))
 	}
 	s.mu.Lock()
 	list := make([]*pb.Presence, 0, len(req.GetDeviceIds()))

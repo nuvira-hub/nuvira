@@ -52,6 +52,7 @@ func (s *Server) upload(c *client, st *quic.Stream) error {
 	if err := (protodelim.UnmarshalOptions{MaxSize: maxMessage}).UnmarshalFrom(r, up); err != nil {
 		return err
 	}
+	kind, session, name := limit(up.Kind, 32), limit(up.SessionId, maxSessionID), limit(up.Name, 200) // for the log
 	var sink ext.UploadSink
 	for _, m := range s.modules {
 		d, ok := m.(ext.UploadDesk)
@@ -64,7 +65,7 @@ func (s *Server) upload(c *client, st *quic.Stream) error {
 			continue
 		}
 		if err != nil {
-			s.log.Info("upload refused", "id", c.device.ID, "kind", up.Kind, "session", up.SessionId, "err", err)
+			s.log.Info("upload refused", "id", c.device.ID, "kind", kind, "session", session, "err", err)
 			return fail(err.Error())
 		}
 		break
@@ -90,7 +91,7 @@ func (s *Server) upload(c *client, st *quic.Stream) error {
 		st.CancelRead(0)
 	}
 	if ferr := sink.Finish(complete); ferr != nil {
-		s.log.Warn("upload not stored", "id", c.device.ID, "name", up.Name, "err", ferr)
+		s.log.Warn("upload not stored", "id", c.device.ID, "name", name, "err", ferr)
 		return answer(&pb.UploadResult{Error: "@server.upload_failed"})
 	}
 	if !complete {
@@ -98,7 +99,7 @@ func (s *Server) upload(c *client, st *quic.Stream) error {
 		_ = answer(&pb.UploadResult{Error: "@server.upload_failed"})
 		return fmt.Errorf("upload interrupted after %d bytes: %w", offset+uint64(got), err)
 	}
-	s.log.Info("file received", "id", c.device.ID, "kind", up.Kind, "session", up.SessionId, "name", up.Name,
+	s.log.Info("file received", "id", c.device.ID, "kind", kind, "session", session, "name", name,
 		"bytes", up.Size, "resumed_at", offset)
 	return answer(&pb.UploadResult{Ok: true})
 }

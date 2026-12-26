@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"google.golang.org/protobuf/encoding/protodelim"
 
 	"github.com/nuvira-hub/nuvira/server/internal/ext"
@@ -106,4 +107,20 @@ func TestUploadSinkErrorStopsTheDevice(t *testing.T) {
 	if res.Ok || res.Error != "@server.upload_failed" {
 		t.Fatalf("result %v", res)
 	}
+}
+
+// Unidirectional streams, which the server never reads, are not allowed: their
+// data would stay in memory until the connection ends.
+func TestNoUnidirectionalStreams(t *testing.T) {
+	ts := startServer(t)
+	dev := ts.device(t, "dev")
+	var limit *quic.StreamLimitReachedError
+	if _, err := dev.conn.OpenUniStream(); !errors.As(err, &limit) {
+		t.Fatalf("unidirectional stream: %v", err)
+	}
+	st, err := dev.conn.OpenStream()
+	if err != nil {
+		t.Fatalf("bidirectional stream: %v", err)
+	}
+	_ = st.Close()
 }
