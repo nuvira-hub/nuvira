@@ -7,6 +7,10 @@ name: nuvira-linux
 # the program is linked against, so a successful link means it runs on 0.3.48 too.
 # The packages are a workflow artifact; they go into the release by hand, together
 # with the signed Windows files. The debug symbols go only to GlitchTip.
+#
+# On main and on tags GitHub also attests the packages (job "attest"): anyone can
+# check that they come from this workflow and from which commit, and
+# tools/sign-unix-updates.sh refuses to sign files without it.
 on:
   push:
     branches: [main]
@@ -36,7 +40,7 @@ jobs:
             libpipewire-0.3-dev libspa-0.2-dev clang libclang-dev \
             libasound2-dev
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Rust
         run: |
@@ -49,17 +53,20 @@ jobs:
       - name: nfpm
         run: |
           wget -q https://github.com/goreleaser/nfpm/releases/download/v2.47.0/nfpm_2.47.0_amd64.deb
+          echo "3f1cf344bd0b57373ca55636a78c08b0491f7293d609a456a9ac3b0b150fda97  nfpm_2.47.0_amd64.deb" | sha256sum -c -
           dpkg -i nfpm_2.47.0_amd64.deb
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Never on a tag: a release is built from nothing but its sources.
+        if: github.ref_type != 'tag'
 
       - name: Test
-        run: cargo test --workspace --release
+        run: cargo test --workspace --release --locked
 
       - name: Package
         run: tools/package-linux.sh dist
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nuvira-linux-x64
           path: |
@@ -80,3 +87,25 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.GLITCHTIP_SYMBOLS_TOKEN }}
           NUVIRA_SYMBOLS_REQUIRED: ${{ github.ref_type == 'tag' && '1' || '0' }}
         run: tools/upload-symbols.sh dist/symbols
+
+  # In a job of its own: the build, which runs the code of every dependency, never
+  # holds the permission to attest.
+  attest:
+    name: Attest where the packages come from
+    needs: build
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuvira-linux-x64
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/nuvira-linux-x64.tar.gz
+            dist/nuvira-linux-x64.deb
+            dist/nuvira-linux-x64.rpm
