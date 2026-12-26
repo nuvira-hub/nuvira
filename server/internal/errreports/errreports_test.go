@@ -14,7 +14,7 @@ import (
 	"github.com/nuvira-hub/nuvira/server/internal/pb"
 )
 
-func open(t *testing.T, days int) *Store {
+func open(t testing.TB, days int) *Store {
 	t.Helper()
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
