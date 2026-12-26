@@ -1168,7 +1168,7 @@
   "agent.elevate_prompt_refused": "la demande de Windows n'a pas été acceptée",
   "agent.elevate_prompt_open": "une demande de Windows précédente est encore ouverte",
   "agent.elevate_installed": "NuviraHub est déjà installé sur cet ordinateur",
-  "agent.elevate_failed": "la partie qui s'exécute en tant qu'administrateur n'a pas démarré",
+  "agent.elevate_failed": "échec du démarrage",
   "agent.camera_busy": "la caméra est utilisée par un autre programme (ou déjà affichée)",
   "agent.camera_blocked": "la caméra est bloquée par les paramètres de confidentialité de l'ordinateur distant",
   "agent.camera_failed": "la caméra n'a pas pu être affichée",
