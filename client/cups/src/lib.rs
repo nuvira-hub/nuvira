@@ -54,7 +54,8 @@ pub fn socket_path(uid: u32) -> std::path::PathBuf {
 }
 
 /// Owner (uid) of the IPv4 TCP socket bound to `local`: with `remote`, the one
-/// connected to it, without, the one listening. From `/proc/net/tcp`.
+/// connected to it, without, the one listening. From `/proc/net/tcp`. Root only for
+/// a socket root's process still holds (see [`owner_in_table`]).
 #[cfg(target_os = "linux")]
 pub fn tcp_owner(local: std::net::SocketAddrV4, remote: Option<std::net::SocketAddrV4>) -> Option<u32> {
     let table = std::fs::read_to_string("/proc/net/tcp").ok()?;
@@ -64,6 +65,10 @@ pub fn tcp_owner(local: std::net::SocketAddrV4, remote: Option<std::net::SocketA
 /// Lines of `/proc/net/tcp`:
 /// `sl local_address rem_address st tx:rx tr:when retrnsmt uid timeout inode ...`, with
 /// addresses as `0100007F:52E6` (the address as a native-endian number, the port).
+/// A socket no process holds any more (closed, in TIME_WAIT) has uid 0 whoever it was
+/// of, and inode 0: not taken for root's, or anyone could print by connecting,
+/// writing and closing at once. (Not the state instead: the backend may have closed
+/// its side already, which leaves ESTABLISHED too.)
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn owner_in_table(
     table: &str,
@@ -88,7 +93,8 @@ fn owner_in_table(
             Some(remote) => parse(r)? == remote,
             None => *state == LISTEN,
         };
-        matches.then(|| uid.parse().ok()).flatten()
+        let uid: u32 = matches.then(|| uid.parse().ok()).flatten()?;
+        (uid != 0 || fields.get(9).is_some_and(|inode| *inode != "0")).then_some(uid)
     })
 }
 
@@ -119,6 +125,18 @@ mod tests {
         );
         assert_eq!(owner_in_table(TABLE, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 21190), None), None);
         assert_eq!(owner_in_table("", agent, None), None);
+
+        // The backend's row, its side closed for writing (FIN_WAIT2) but still held.
+        let half_closed = TABLE.replace("0100007F:B5C4 0100007F:52E6 01", "0100007F:B5C4 0100007F:52E6 05");
+        assert_eq!(owner_in_table(&half_closed, backend, Some(agent)), Some(0));
+        // Another person's, connected and closed: orphaned (FIN_WAIT2), then TIME_WAIT.
+        for state in ["05", "06"] {
+            let closed = half_closed
+                .replace("0100007F:B5C4 0100007F:52E6 05", &format!("0100007F:B5C4 0100007F:52E6 {state}"))
+                .replace("     0        0 9199 1", "     0        0 0 1");
+            assert_ne!(closed, half_closed);
+            assert_eq!(owner_in_table(&closed, backend, Some(agent)), None, "state {state}");
+        }
     }
 
     #[test]
