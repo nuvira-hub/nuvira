@@ -59,6 +59,24 @@ struct Guest {
     tx: mpsc::Sender<ToGuest>,
     /// Frames were dropped: the next ones are useless until a keyframe.
     lost: Arc<AtomicBool>,
+    /// The releases of the keys and buttons it holds down.
+    held: Vec<InputEvent>,
+}
+
+/// Most keys and buttons noted as held by a guest: more than a keyboard has.
+const MAX_HELD: usize = 256;
+
+/// The release of a key or button event, and whether the event presses it.
+fn release_of(event: &InputEvent) -> Option<(InputEvent, bool)> {
+    use nuvira_proto::v1::input_event::Event;
+    let (release, down) = match event.event.as_ref()? {
+        Event::Key(k) => (Event::Key(nuvira_proto::v1::Key { down: false, ..k.clone() }), k.down),
+        Event::MouseButton(b) => {
+            (Event::MouseButton(nuvira_proto::v1::MouseButton { down: false, ..*b }), b.down)
+        }
+        _ => return None,
+    };
+    Some((InputEvent { event: Some(release) }, down))
 }
 
 /// A session handed over to a guest: whoever presents `token` from `viewer_id`
@@ -86,7 +104,7 @@ pub struct Shared {
     next_id: AtomicU64,
     /// The guests' keyboard and mouse, into the session's input (its switch and
     /// the first viewer's injector apply).
-    input: mpsc::UnboundedSender<InputEvent>,
+    input: mpsc::Sender<InputEvent>,
     /// The keyboard and mouse can be used in this session at all.
     input_offered: bool,
     events: mpsc::UnboundedSender<AgentEvent>,
@@ -107,7 +125,7 @@ impl Shared {
     pub fn new(
         keyframe: Arc<AtomicBool>,
         display: nuvira_capture::Display,
-        input: mpsc::UnboundedSender<InputEvent>,
+        input: mpsc::Sender<InputEvent>,
         input_offered: bool,
         events: mpsc::UnboundedSender<AgentEvent>,
         audio_offered: bool,
@@ -225,7 +243,8 @@ impl Shared {
         let names = {
             let mut guests = self.guests.lock().expect("guests");
             let handover = Some(handover_tx);
-            guests.push(Guest { id, name, viewer_id, takes_over, profile_off, handover, tx, lost: lost.clone() });
+            let (lost, held) = (lost.clone(), Vec::new());
+            guests.push(Guest { id, name, viewer_id, takes_over, profile_off, handover, tx, lost, held });
             names(&guests)
         };
         self.tell(names);
@@ -235,12 +254,60 @@ impl Shared {
     }
 
     fn leave(&self, id: u64) {
-        let names = {
+        let (names, held) = {
             let mut guests = self.guests.lock().expect("guests");
-            guests.retain(|g| g.id != id);
-            names(&guests)
+            let gone = guests.iter().position(|g| g.id == id).map(|i| guests.remove(i));
+            let mut held = gone.map(|g| g.held).unwrap_or_default();
+            held.retain(|h| !guests.iter().any(|g| g.held.contains(h)));
+            (names(&guests), held)
         };
+        self.release(held);
         self.tell(names);
+    }
+
+    /// An event of guest `id` into the session's input, waiting while that is full.
+    async fn guest_input(&self, id: u64, event: InputEvent) {
+        let change = release_of(&event);
+        // Noted before a press goes and forgotten after a release went: a guest
+        // cut off while waiting here still has its key released.
+        if let Some((release, true)) = &change {
+            self.with_held(id, |held| {
+                if held.len() < MAX_HELD && !held.contains(release) {
+                    held.push(release.clone());
+                }
+            });
+        }
+        let _ = self.input.send(event).await;
+        if let Some((release, false)) = &change {
+            self.with_held(id, |held| held.retain(|h| h != release));
+        }
+    }
+
+    fn with_held(&self, id: u64, change: impl FnOnce(&mut Vec<InputEvent>)) {
+        if let Some(g) = self.guests.lock().expect("guests").iter_mut().find(|g| g.id == id) {
+            change(&mut g.held);
+        }
+    }
+
+    /// Lets go of what a guest that left still held, for everyone.
+    fn release(&self, held: Vec<InputEvent>) {
+        let mut waiting = Vec::new();
+        for event in held {
+            if let Err(mpsc::error::TrySendError::Full(event)) = self.input.try_send(event) {
+                waiting.push(event);
+            }
+        }
+        // The queue is full: sent as it empties (this runs in a drop, which cannot wait).
+        if !waiting.is_empty()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let input = self.input.clone();
+            rt.spawn(async move {
+                for event in waiting {
+                    let _ = input.send(event).await;
+                }
+            });
+        }
     }
 
     fn full(&self) -> bool {
@@ -473,7 +540,7 @@ pub async fn guest_session(
         let mut rx = FramedRecv::with_limit(conn.accept_uni().await?, crate::HANDSHAKE_MESSAGE_LIMIT);
         while let Some(event) = rx.recv::<InputEvent>().await? {
             if input {
-                let _ = shared.input.send(event);
+                shared.guest_input(id, event).await;
             }
         }
         anyhow::Ok(())
@@ -560,7 +627,7 @@ mod tests {
     /// Only a guest that can take the session over gets it, once, with its token.
     #[test]
     fn handover_goes_to_a_guest_that_can_take_it() {
-        let (input, _input_rx) = mpsc::unbounded_channel();
+        let (input, _input_rx) = mpsc::channel(1);
         let (events, _events_rx) = mpsc::unbounded_channel();
         let shared = Shared::new(Arc::new(AtomicBool::new(false)), display(), input, true, events, false, false);
         let web = shared.join("NuviraHub Web".into(), "111".into(), false, 0);
@@ -577,6 +644,38 @@ mod tests {
         let sent = desk.handover.try_recv().expect("token sent");
         assert_eq!((sent.token, sent.from), (token, "PC-A".to_string()));
         assert!(shared.hand_over(desk.id, "PC-A", 0).is_none(), "only once");
+    }
+
+    /// A guest that leaves lets go of what it held, also with the input's queue
+    /// full, but not of what another guest holds too.
+    #[tokio::test]
+    async fn a_guest_that_leaves_releases_what_it_held() {
+        use nuvira_proto::v1::input_event::Event;
+        use nuvira_proto::v1::{Button, Key, MouseButton};
+        let key = |code: &str, down| InputEvent { event: Some(Event::Key(Key { code: code.into(), down })) };
+        let left = |down| {
+            InputEvent { event: Some(Event::MouseButton(MouseButton { button: Button::Left as i32, down })) }
+        };
+        let (input, mut input_rx) = mpsc::channel(7);
+        let (events, _events_rx) = mpsc::unbounded_channel();
+        let shared = Shared::new(Arc::new(AtomicBool::new(false)), display(), input, true, events, false, false);
+        let a = shared.join("A".into(), "1".into(), false, 0);
+        let b = shared.join("B".into(), "2".into(), false, 0);
+        for event in [key("KeyA", true), key("KeyA", false), key("ShiftLeft", true), left(true)] {
+            shared.guest_input(a.id, event).await;
+        }
+        shared.guest_input(a.id, key("AltLeft", true)).await;
+        shared.guest_input(b.id, key("AltLeft", true)).await;
+        // Room for one release only: the other one waits.
+        shared.leave(a.id);
+        for _ in 0..6 {
+            input_rx.recv().await.unwrap();
+        }
+        assert_eq!(input_rx.recv().await, Some(key("ShiftLeft", false)));
+        assert_eq!(input_rx.recv().await, Some(left(false)));
+        shared.leave(b.id);
+        assert_eq!(input_rx.recv().await, Some(key("AltLeft", false)));
+        assert!(input_rx.try_recv().is_err());
     }
 
     fn display() -> nuvira_capture::Display {
@@ -601,7 +700,7 @@ mod tests {
     #[test]
     fn slow_guest_waits_for_a_keyframe() {
         let keyframe = Arc::new(AtomicBool::new(false));
-        let (input, _input_rx) = mpsc::unbounded_channel();
+        let (input, _input_rx) = mpsc::channel(1);
         let (events, mut events_rx) = mpsc::unbounded_channel();
         let shared = Shared::new(keyframe.clone(), display(), input, true, events, true, false);
         let mut names = shared.subscribe();

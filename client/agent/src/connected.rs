@@ -696,7 +696,7 @@ pub(crate) async fn run_session(
     let (screen_tx, mut screen_rx) = tokio::sync::watch::channel(screen_rect(&display));
     // Other viewers can join this session (sessions from a server only): the same
     // picture, and their keyboard and mouse into this session's input.
-    let (guest_input_tx, mut guest_input_rx) = mpsc::unbounded_channel::<InputEvent>();
+    let (guest_input_tx, mut guest_input_rx) = mpsc::channel::<InputEvent>(64);
     let shared = gate.map(|g| {
         let s = Arc::new(shared::Shared::new(
             keyframe.clone(),
