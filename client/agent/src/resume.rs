@@ -140,6 +140,7 @@ fn new_token() -> String {
 impl Resumes {
     /// A new session `session_id` of `viewer_id` (key `viewer_key`) started with
     /// `access`: its token, replacing any earlier one.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn issue(
         &self,
         session_id: &str,
