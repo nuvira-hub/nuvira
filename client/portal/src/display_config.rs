@@ -18,7 +18,7 @@ const DEST: &str = "org.gnome.Mutter.DisplayConfig";
 /// `ApplyMonitorsConfig` method: not saved by GNOME.
 const TEMPORARY: u32 = 1;
 /// `layout-mode`: logical monitors in pixels, whatever their scale.
-const LAYOUT_PHYSICAL: u32 = 2;
+pub(crate) const LAYOUT_PHYSICAL: u32 = 2;
 
 /// A mode a monitor can take.
 #[derive(Debug, Clone)]

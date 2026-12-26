@@ -16,6 +16,7 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
+use crate::display_config::LAYOUT_PHYSICAL;
 use crate::{Cmd, Screen, WheelAxis};
 
 const RD: &str = "org.gnome.Mutter.RemoteDesktop";
@@ -35,18 +36,39 @@ async fn proxy(
     Ok(Proxy::new(bus, service, path, iface).await?)
 }
 
+/// Where a screen's pointer moves go.
+struct Target {
+    /// Object path of its stream.
+    path: String,
+    /// Mutter takes the moves in the stream's pixels and divides them by the
+    /// monitor's scale (`meta_screen_cast_monitor_stream_transform_position`).
+    scale: f64,
+}
+
+impl Target {
+    /// A point in the screen's logical coordinates, as Mutter wants it. A hair
+    /// more: the division must not end just below the whole number, whose
+    /// fraction is cut off.
+    fn point(&self, x: f64, y: f64) -> (f64, f64) {
+        if self.scale == 1.0 {
+            return (x, y);
+        }
+        (x * self.scale + 0.001, y * self.scale + 0.001)
+    }
+}
+
 struct Opened {
     remote: Proxy<'static>,
-    /// One stream for each monitor, the primary one first: its object path and
-    /// its screen.
-    streams: Vec<(String, Screen)>,
+    /// One stream for each monitor, the primary one first.
+    streams: Vec<(Target, Screen)>,
     closed: futures_util::stream::BoxStream<'static, ()>,
 }
 
 /// The connectors of the logical monitors (`org.gnome.Mutter.DisplayConfig`),
-/// the primary one first, then left to right. Empty when GNOME does not say:
-/// the primary monitor alone then.
-async fn connectors(bus: &Connection) -> Vec<String> {
+/// the primary one first, then left to right, with the scale between their
+/// logical size and their pixels. Empty when GNOME does not say: the primary
+/// monitor alone then.
+async fn connectors(bus: &Connection) -> Vec<(String, f64)> {
     type MonitorSpec = (String, String, String, String);
     type Mode = (String, i32, i32, f64, f64, Vec<f64>, HashMap<String, OwnedValue>);
     type Monitor = (MonitorSpec, Vec<Mode>, HashMap<String, OwnedValue>);
@@ -69,7 +91,10 @@ async fn connectors(bus: &Connection) -> Vec<String> {
     };
     let mut logical = state.2;
     logical.sort_by_key(|l| (!l.4, l.0, l.1));
-    logical.into_iter().filter_map(|l| l.5.first().map(|m| m.0.clone())).collect()
+    // Logical sizes already in pixels: Mutter divides by nothing.
+    let physical = state.3.get("layout-mode").and_then(|v| u32::try_from(v).ok()) == Some(LAYOUT_PHYSICAL);
+    let scale = |scale: f64| if physical || !scale.is_finite() || scale <= 0.0 { 1.0 } else { scale };
+    logical.into_iter().filter_map(|l| l.5.first().map(|m| (m.0.clone(), scale(l.2)))).collect()
 }
 
 async fn open() -> Result<Opened> {
@@ -94,10 +119,10 @@ async fn open() -> Result<Opened> {
     // empty connector: the primary monitor.
     let mut wanted = connectors(&bus).await;
     if wanted.is_empty() {
-        wanted.push(String::new());
+        wanted.push((String::new(), 1.0));
     }
     let mut recorded = Vec::new();
-    for connector in &wanted {
+    for (connector, scale) in &wanted {
         let mut options: HashMap<&str, Value> = HashMap::new();
         options.insert("cursor-mode", Value::from(if metadata { CURSOR_METADATA } else { CURSOR_EMBEDDED }));
         let stream_path: OwnedObjectPath = match cast.call("RecordMonitor", &(connector.as_str(), options)).await {
@@ -110,13 +135,13 @@ async fn open() -> Result<Opened> {
         };
         let stream = proxy(&bus, SC, stream_path.clone(), "org.gnome.Mutter.ScreenCast.Stream").await?;
         let added = stream.receive_signal("PipeWireStreamAdded").await?;
-        recorded.push((stream_path, stream, added));
+        recorded.push((connector, *scale, stream_path, stream, added));
     }
 
     let closed = remote.receive_signal("Closed").await?.map(|_| ()).boxed();
     remote.call::<_, _, ()>("Start", &()).await.context("starting the remote desktop session")?;
     let mut streams = Vec::new();
-    for (connector, (stream_path, stream, mut added)) in wanted.iter().zip(recorded) {
+    for (connector, scale, stream_path, stream, mut added) in recorded {
         let message = tokio::time::timeout(std::time::Duration::from_secs(10), added.next())
             .await
             .map_err(|_| anyhow!("no screen stream from GNOME"))?
@@ -129,8 +154,8 @@ async fn open() -> Result<Opened> {
         let (left, top) = pair("position").unwrap_or((0, 0));
         let (width, height) = pair("size").unwrap_or((0, 0));
         let screen = Screen { node_id, left, top, width: width.max(0) as u32, height: height.max(0) as u32 };
-        info!(connector, ?screen, "GNOME remote desktop stream");
-        streams.push((stream_path.to_string(), screen));
+        info!(connector, scale, ?screen, "GNOME remote desktop stream");
+        streams.push((Target { path: stream_path.to_string(), scale }, screen));
     }
     info!(screens = streams.len(), "GNOME remote desktop session started");
     keep_screen_on(&bus, &remote).await;
@@ -175,11 +200,13 @@ pub(crate) fn pipewire_socket() -> Result<OwnedFd> {
 }
 
 /// An input event into the session (not [`Cmd::PipeWire`]).
-async fn inject(remote: &Proxy<'_>, paths: &[String], cmd: Cmd) -> ashpd::zbus::Result<()> {
+async fn inject(remote: &Proxy<'_>, targets: &[Target], cmd: Cmd) -> ashpd::zbus::Result<()> {
     match cmd {
         Cmd::PipeWire(_) => Ok(()),
         Cmd::Motion(index, x, y) => {
-            let path = paths.get(index).or(paths.first()).map(String::as_str).unwrap_or_default();
+            let Some(target) = targets.get(index).or(targets.first()) else { return Ok(()) };
+            let (x, y) = target.point(x, y);
+            let path = target.path.as_str();
             remote.call::<_, _, ()>("NotifyPointerMotionAbsolute", &(path, x, y)).await
         }
         Cmd::Button(button, down) => remote.call::<_, _, ()>("NotifyPointerButton", &(button, down)).await,
@@ -223,8 +250,8 @@ pub(crate) fn run(
                 return;
             }
         };
-        let paths: Vec<String> = streams.iter().map(|(p, _)| p.clone()).collect();
-        let _ = ready.send(Ok(streams.into_iter().map(|(_, s)| s).collect()));
+        let (targets, screens): (Vec<Target>, Vec<Screen>) = streams.into_iter().unzip();
+        let _ = ready.send(Ok(screens));
         let mut failed = false;
         loop {
             let cmd = tokio::select! {
@@ -243,7 +270,7 @@ pub(crate) fn run(
                     let _ = reply.send(pipewire_socket());
                     continue;
                 }
-                input => crate::bounded(crate::REQUEST_TIMEOUT, inject(&remote, &paths, input)).await,
+                input => crate::bounded(crate::REQUEST_TIMEOUT, inject(&remote, &targets, input)).await,
             };
             if let Err(e) = result
                 && !std::mem::replace(&mut failed, true)
@@ -257,4 +284,25 @@ pub(crate) fn run(
             Err(e) => warn!("GNOME remote desktop session left without stopping it: {e:#}"),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mutter divides by the scale: the logical point asked for must come back,
+    /// whole, on every scale GNOME offers.
+    #[test]
+    fn pointer_in_the_streams_pixels() {
+        for scale in [1.0, 1.25, 4.0 / 3.0, 1.5, 1.7475728988647461, 2.0, 3.0] {
+            let target = Target { path: String::new(), scale };
+            for logical in 0..4000 {
+                let (x, y) = target.point(f64::from(logical), f64::from(logical));
+                assert_eq!((x / scale).floor(), f64::from(logical), "scale {scale}");
+                assert_eq!((y / scale).floor(), f64::from(logical), "scale {scale}");
+            }
+        }
+        let target = Target { path: String::new(), scale: 2.0 };
+        assert!((target.point(959.0, 0.0).0 - 1918.0).abs() < 0.01);
+    }
 }
