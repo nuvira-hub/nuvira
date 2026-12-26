@@ -58,6 +58,9 @@ const TAKE_WAIT: Duration = Duration::from_secs(5);
 const START_LIMIT: Duration = Duration::from_secs(60);
 /// How long it stays after the end, for the session's report to the server.
 const END_GRACE: Duration = Duration::from_secs(2);
+/// Asked to end without a session that it knows of: one accepted at that very
+/// moment (its event not seen yet) has this long to be closed with its reason.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
 pub(crate) fn failed(error: &str) -> ElevateState {
     ElevateState { phase: Phase::Failed as i32, error: error.to_string() }
@@ -725,6 +728,8 @@ pub async fn serve_handed_over(mut link: Link, data_dir: PathBuf) -> Result<()> 
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     // Set once the app is gone: the session is being closed.
     let mut closing: Option<Instant> = None;
+    // Set once the person ended it while no session was seen here.
+    let mut ending: Option<Instant> = None;
     loop {
         tokio::select! {
             served = &mut serve => {
@@ -752,9 +757,11 @@ pub async fn serve_handed_over(mut link: Link, data_dir: PathBuf) -> Result<()> 
                 }
                 Ok(Some(ToElevated::Command { command })) => {
                     if matches!(command, AgentCommand::EndSession) && !life.in_session {
-                        // The technician is away: nobody comes back to it.
+                        // The technician is away: nobody comes back to it. Or just
+                        // came back: that session is closed as any other.
                         info!("ended by the person at the PC while the technician was away");
-                        return Ok(());
+                        resume.forget();
+                        ending = Some(Instant::now());
                     }
                     let _ = commands.send(command);
                 }
@@ -771,7 +778,9 @@ pub async fn serve_handed_over(mut link: Link, data_dir: PathBuf) -> Result<()> 
             },
             _ = tick.tick() => {
                 let now = Instant::now();
-                let gone = closing.is_some_and(|at| !life.in_session || at.elapsed() >= Duration::from_secs(3));
+                let gone = closing.or(ending).is_some_and(|at| {
+                    at.elapsed() >= if life.in_session { Duration::from_secs(3) } else { CLOSE_GRACE }
+                });
                 if gone || life.over(resume.waits(now), now) {
                     info!("nothing left to serve as administrator");
                     return Ok(());
