@@ -31,6 +31,7 @@ use nuvira_transport::signal::{self, DeviceInfo, TransportMode};
 use nuvira_transport::{FramedRecv, FramedSend, p2p};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 use tracing::{info, warn};
 
 use crate::annexb;
@@ -270,7 +271,7 @@ impl FrameSink {
 
 /// A session of this phone with a computer.
 pub struct View {
-    pub(crate) sink: Sink,
+    sink: Mutex<Option<Sink>>,
     input: mpsc::UnboundedSender<InputEvent>,
     control: mpsc::UnboundedSender<Msg>,
     commands: mpsc::UnboundedSender<Command>,
@@ -290,6 +291,8 @@ pub struct View {
     /// The agent's token for reopening the session after a network loss
     /// (`ResumeToken`); never logged.
     resume_token: Mutex<Option<String>>,
+    /// The files going and coming, on tasks of their own ([`View::end_transfers`]).
+    transfers: Mutex<JoinSet<()>>,
     pub stop: watch::Sender<bool>,
 }
 
@@ -306,7 +309,7 @@ impl View {
         let (control, control_rx) = mpsc::unbounded_channel();
         let (commands, commands_rx) = mpsc::unbounded_channel();
         let view = View {
-            sink,
+            sink: Mutex::new(Some(sink)),
             input,
             control,
             commands,
@@ -317,9 +320,37 @@ impl View {
             back: Mutex::new(None),
             away_until: Mutex::new(None),
             resume_token: Mutex::new(None),
+            transfers: Mutex::new(JoinSet::new()),
             stop: watch::channel(false).0,
         };
         (Arc::new(view), Channels { input: input_rx, control: control_rx, commands: commands_rx })
+    }
+
+    /// Tells the app, unless the view was closed. The lock is held during the
+    /// callback, so [`View::close`] returns only when none is running.
+    pub(crate) fn emit(&self, event: ViewEvent) {
+        if let Some(sink) = self.sink.lock().expect("sink").as_ref() {
+            sink.send(event);
+        }
+    }
+
+    /// No more events after this returns.
+    pub fn close(&self) {
+        self.sink.lock().expect("sink").take();
+    }
+
+    /// Runs a file's transfer on a task of its own, ended with the view.
+    pub(crate) fn spawn_transfer(&self, transfer: impl Future<Output = ()> + Send + 'static) {
+        let mut transfers = self.transfers.lock().expect("transfers");
+        // Those already ended are forgotten here: nobody else waits for them.
+        while transfers.try_join_next().is_some() {}
+        transfers.spawn(transfer);
+    }
+
+    /// Cuts short the transfers still going and waits for them.
+    pub async fn end_transfers(&self) {
+        let mut transfers = std::mem::take(&mut *self.transfers.lock().expect("transfers"));
+        transfers.shutdown().await;
     }
 
     /// A command of the session menu (JSON, [`Command`]); unknown ones are logged,
@@ -399,7 +430,7 @@ pub async fn run(view: Arc<View>, request: Request, channels: Channels, frames: 
         },
     };
     info!(reason, "session ended");
-    view.sink.send(ViewEvent::Ended { reason });
+    view.emit(ViewEvent::Ended { reason });
 }
 
 /// Refused by the server or the computer: its reason as it is (a message key).
@@ -421,7 +452,7 @@ async fn session(
     frames: FrameSink,
 ) -> Result<String> {
     let mut stop = view.stop.subscribe();
-    view.sink.send(ViewEvent::Connecting);
+    view.emit(ViewEvent::Connecting);
     // Waiting for the computer to come back after a restart: since when.
     let mut restart: Option<Instant> = None;
     // Reopening the session lost with the network, with the agent's token: since
@@ -480,7 +511,7 @@ async fn session(
             // The computer restarts: this connection ends, the session waits for it.
             close(&conn).await;
             info!("the computer restarts: connecting again in {}s", RESTART_FIRST_TRY.as_secs());
-            view.sink.send(ViewEvent::Restarting { seconds: RESTART_WAIT.as_secs() as u32 });
+            view.emit(ViewEvent::Restarting { seconds: RESTART_WAIT.as_secs() as u32 });
             restart = Some(Instant::now());
             tokio::select! {
                 () = tokio::time::sleep(RESTART_FIRST_TRY) => continue,
@@ -498,7 +529,7 @@ async fn session(
                 Err(e) => anyhow::anyhow!("{e:#}"),
                 Ok(()) => anyhow::anyhow!("the session ended at once"),
             };
-            view.sink.send(ViewEvent::Restarting { seconds: RESTART_WAIT.saturating_sub(since.elapsed()).as_secs() as u32 });
+            view.emit(ViewEvent::Restarting { seconds: RESTART_WAIT.saturating_sub(since.elapsed()).as_secs() as u32 });
             if !wait_restart(since, &error, &mut stop).await? {
                 return Ok(String::new());
             }
@@ -579,7 +610,7 @@ async fn session(
             // A new loss (not an attempt that failed): the token of the session.
             let Some(token) = view.resume_token.lock().expect("token").take() else { return Ok(reason) };
             info!("connection lost: reopening the session with the agent's token");
-            view.sink.send(ViewEvent::Reconnecting);
+            view.emit(ViewEvent::Reconnecting);
             lost = Some((Instant::now(), token));
         }
         let since = lost.as_ref().map_or_else(Instant::now, |(since, _)| *since);
@@ -829,7 +860,7 @@ async fn connected(
             info!("the computer asks for the two-factor code");
             let (tx, rx) = oneshot::channel();
             *view.code.lock().expect("code") = Some(tx);
-            view.sink.send(ViewEvent::CodeRequired);
+            view.emit(ViewEvent::CodeRequired);
             let code = rx.await.unwrap_or_default();
             if code.is_empty() {
                 return Err(Denied("@viewer.code_cancelled".into()).into());
@@ -839,7 +870,7 @@ async fn connected(
         }
         if let Some(ControlMessage { msg: Some(Msg::ConfirmationPending(p)) }) = answer {
             info!("waiting for the person at the computer to accept");
-            view.sink.send(ViewEvent::Pending { timeout_s: p.timeout_s });
+            view.emit(ViewEvent::Pending { timeout_s: p.timeout_s });
             answer = ctrl_rx.recv().await?;
         }
         match answer {
@@ -869,7 +900,7 @@ async fn connected(
         files = agent.file_manager,
         "connected"
     );
-    view.sink.send(ViewEvent::Connected {
+    view.emit(ViewEvent::Connected {
         agent: agent.device_name.clone(),
         os: agent.os.clone(),
         direct,
@@ -956,7 +987,7 @@ async fn connected(
                         latency_ms: numbers.latency_ms.load(Ordering::Relaxed),
                     };
                     tracing::debug!(?event, "stats");
-                    view.sink.send(event);
+                    view.emit(event);
                     last = (Instant::now(), frames, bytes);
                 }
                 msg = control_rx.recv() => match msg {
@@ -1042,7 +1073,7 @@ fn command_message(
         Command::Audio { on } => Some(Msg::SetAudio(SetAudio { on })),
         Command::RestartCheck if agent.restart_users => Some(Msg::RestartCheck(RestartCheck {})),
         Command::RestartCheck => {
-            view.sink.send(ViewEvent::RestartUsers { others: Vec::new() });
+            view.emit(ViewEvent::RestartUsers { others: Vec::new() });
             None
         }
         Command::Restart => Some(Msg::Restart(Restart { safe_mode: false })),
@@ -1055,7 +1086,7 @@ fn command_message(
         Command::Away { .. } => None,
         Command::Upload { id, path, name } => {
             uploads.entry(name.clone()).or_default().push(id);
-            tokio::spawn(transfer::upload(view.clone(), conn.clone(), id, path.into(), name));
+            view.spawn_transfer(transfer::upload(view.clone(), conn.clone(), id, path.into(), name));
             None
         }
     }
@@ -1079,7 +1110,7 @@ fn agent_message(
                 *clock = Some((rtt, offset));
             }
         }
-        Msg::Displays(d) => view.sink.send(ViewEvent::Displays {
+        Msg::Displays(d) => view.emit(ViewEvent::Displays {
             displays: d
                 .displays
                 .into_iter()
@@ -1093,11 +1124,11 @@ fn agent_message(
                 .collect(),
             current: d.current,
         }),
-        Msg::VideoFormat(f) => view.sink.send(ViewEvent::Format { width: f.width, height: f.height }),
-        Msg::Chat(chat) => view.sink.send(ViewEvent::Chat { text: chat.text }),
+        Msg::VideoFormat(f) => view.emit(ViewEvent::Format { width: f.width, height: f.height }),
+        Msg::Chat(chat) => view.emit(ViewEvent::Chat { text: chat.text }),
         Msg::Permissions(p) => {
             info!(?p, "permissions of the session");
-            view.sink.send(ViewEvent::Permissions {
+            view.emit(ViewEvent::Permissions {
                 input: p.input,
                 clipboard: p.clipboard,
                 files: p.files,
@@ -1107,17 +1138,17 @@ fn agent_message(
         }
         Msg::Clipboard(clip) => {
             info!(chars = clip.text.chars().count(), "text copied on the computer");
-            view.sink.send(ViewEvent::Clipboard { text: clip.text });
+            view.emit(ViewEvent::Clipboard { text: clip.text });
         }
-        Msg::RestartUsers(u) => view.sink.send(ViewEvent::RestartUsers { others: u.others }),
+        Msg::RestartUsers(u) => view.emit(ViewEvent::RestartUsers { others: u.others }),
         Msg::RestartState(r) => {
             info!(ok = r.ok, error = r.error, reconnect = r.reconnect, "restart");
             if r.ok && r.reconnect {
                 view.restarting.store(true, Ordering::Relaxed);
             }
-            view.sink.send(ViewEvent::Restart { ok: r.ok, error: r.error, reconnect: r.reconnect });
+            view.emit(ViewEvent::Restart { ok: r.ok, error: r.error, reconnect: r.reconnect });
         }
-        Msg::ResolutionState(r) => view.sink.send(ViewEvent::Resolution {
+        Msg::ResolutionState(r) => view.emit(ViewEvent::Resolution {
             width: r.width,
             height: r.height,
             adapted: r.adapted,
@@ -1125,7 +1156,7 @@ fn agent_message(
         }),
         Msg::PrivacyState(p) => {
             info!(on = p.on, error = p.error, warning = p.warning, "privacy mode");
-            view.sink.send(ViewEvent::Privacy { on: p.on, error: p.error, warning: p.warning });
+            view.emit(ViewEvent::Privacy { on: p.on, error: p.error, warning: p.warning });
         }
         Msg::FsResponse(answer) => {
             // The answer to a download: refused, no stream comes for it; accepted,
@@ -1133,11 +1164,11 @@ fn agent_message(
             if downloads.contains(answer.id) {
                 if !answer.error.is_empty() {
                     downloads.remove(answer.id);
-                    view.sink.send(ViewEvent::TransferDone { id: answer.id, ok: false, message: answer.error });
+                    view.emit(ViewEvent::TransferDone { id: answer.id, ok: false, message: answer.error });
                 }
                 return;
             }
-            view.sink.send(ViewEvent::Folder {
+            view.emit(ViewEvent::Folder {
                 id: answer.id,
                 path: answer.path,
                 error: answer.error,
@@ -1152,7 +1183,7 @@ fn agent_message(
             let id = uploads.get_mut(&f.name).and_then(|ids| (!ids.is_empty()).then(|| ids.remove(0)));
             info!(name = f.name, ok = f.ok, message = f.message, "file at the computer");
             if let Some(id) = id {
-                view.sink.send(ViewEvent::TransferDone { id, ok: f.ok, message: f.message });
+                view.emit(ViewEvent::TransferDone { id, ok: f.ok, message: f.message });
             }
         }
         _ => {}

@@ -540,12 +540,70 @@ pub unsafe extern "C" fn nuvira_view_stop(view: *mut NuviraView) {
             task.abort();
             let _ = task.await;
         }
+        // Files still going have tasks of their own.
+        view.end_transfers().await;
     });
+    view.close();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the app frees after nuvira_view_stop: the events seen, and whether one came after.
+    #[derive(Default)]
+    struct Bridge {
+        events: std::sync::Mutex<Vec<String>>,
+        freed: std::sync::atomic::AtomicBool,
+        late: std::sync::atomic::AtomicBool,
+    }
+
+    extern "C" fn note(context: *mut c_void, json: *const c_char) {
+        use std::sync::atomic::Ordering;
+        // SAFETY: the test's bridge outlives every event; a JSON string.
+        let (bridge, json) = unsafe { (&*(context as *const Bridge), CStr::from_ptr(json)) };
+        if bridge.freed.load(Ordering::SeqCst) {
+            bridge.late.store(true, Ordering::SeqCst);
+        }
+        // An app that takes its time: the stop must wait for it.
+        std::thread::sleep(Duration::from_millis(20));
+        bridge.events.lock().unwrap().push(json.to_str().unwrap().into());
+    }
+
+    #[test]
+    fn no_event_of_a_transfer_after_the_stop() {
+        use std::sync::atomic::Ordering;
+        let bridge = Bridge::default();
+        let (view, _channels) = view::View::new(Sink::new(Some(note), &raw const bridge as *mut c_void));
+        // Transfers that never end and tell their progress all the time.
+        let runtime = runtime();
+        let guard = runtime.enter();
+        for id in 0..3 {
+            let v = view.clone();
+            view.spawn_transfer(async move {
+                loop {
+                    v.emit(view::ViewEvent::Transfer { id, done: 1, total: 2 });
+                    tokio::time::sleep(Duration::from_millis(u64::from(id))).await;
+                }
+            });
+        }
+        // A session already over (the network lost): only the transfers are left.
+        let task = runtime.spawn(async {});
+        drop(guard);
+        while bridge.events.lock().unwrap().len() < 3 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let kept = view.clone();
+        // SAFETY: a view made as nuvira_view_start does, stopped once.
+        unsafe { nuvira_view_stop(Box::into_raw(Box::new(NuviraView { view, task }))) };
+        bridge.freed.store(true, Ordering::SeqCst);
+        let seen = bridge.events.lock().unwrap().len();
+        // Whoever still holds the view tells nobody.
+        kept.emit(view::ViewEvent::Reconnecting);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!bridge.late.load(Ordering::SeqCst));
+        assert_eq!(bridge.events.lock().unwrap().len(), seen);
+    }
 
     #[test]
     fn logs_of_older_versions_are_emptied_once() {
