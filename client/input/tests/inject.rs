@@ -1002,6 +1002,80 @@ mod linux {
         assert_ne!(before, during, "characters typed through borrowed key codes");
         assert_eq!(before, after, "borrowed key codes put back by release_all");
     }
+
+    /// Characters of another alphabet, typed through IBus, reach GNOME's editor
+    /// (`gnome-text-editor`, saved and read back). An IBus that does not answer
+    /// (stopped here) holds a long text for a few seconds, not one second for each
+    /// character; once it runs again the characters arrive again.
+    #[test]
+    fn a_stuck_ibus_does_not_hold_the_control() {
+        struct Ibus;
+        impl Ibus {
+            fn signal(name: &str) -> bool {
+                let mut kill = std::process::Command::new("pkill");
+                kill.args([name, "-x", "ibus-daemon"]).status().is_ok_and(|s| s.success())
+            }
+        }
+        impl Drop for Ibus {
+            fn drop(&mut self) {
+                Self::signal("-CONT");
+            }
+        }
+        struct Editor(std::process::Child, std::path::PathBuf);
+        impl Drop for Editor {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+                let _ = std::fs::remove_file(&self.1);
+            }
+        }
+
+        if !gate() {
+            return;
+        }
+        let gnome = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_ascii_uppercase().contains("GNOME"));
+        if !(wayland() && gnome) {
+            report("NOT RUN (needs GNOME on Wayland)");
+            return;
+        }
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = setup();
+        let file = std::env::temp_dir().join(format!("nuvira-ibus-{}.txt", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        let editor = std::process::Command::new("gnome-text-editor").arg("--standalone").arg(&file).spawn();
+        let editor = Editor(editor.expect("gnome-text-editor"), file.clone());
+        std::thread::sleep(Duration::from_secs(5));
+        // The new window has the focus: ours has lost it.
+        assert!(!s.window.focused(), "the editor has the focus");
+        let mut typed = |t: &str| {
+            let start = std::time::Instant::now();
+            s.inj.inject(&text(t)).unwrap();
+            let took = start.elapsed();
+            for (code, down) in [("ControlLeft", true), ("KeyS", true), ("KeyS", false), ("ControlLeft", false)] {
+                s.inj.inject(&key(code, down)).unwrap();
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            let content = std::fs::read_to_string(&file).unwrap();
+            report(&format!("{} characters in {took:?}, in the editor {content:?}", t.chars().count()));
+            (took, content)
+        };
+        let (_, content) = typed("привет");
+        assert_eq!(content.trim_end(), "привет");
+
+        assert!(Ibus::signal("-STOP"), "ibus-daemon runs");
+        let stopped = Ibus;
+        let (took, _) = typed(&"ж".repeat(60));
+        assert!(took < Duration::from_secs(8), "held for {took:?}");
+        drop(stopped);
+
+        // Left alone for 10 s after it was found stuck. The first character may be
+        // spoiled by the keys that waited for it meanwhile.
+        std::thread::sleep(Duration::from_secs(11));
+        typed("я");
+        let (_, content) = typed("мир");
+        assert!(content.trim_end().ends_with("мир"), "the characters arrive again");
+        drop(editor);
+    }
 }
 
 /// macOS (Quartz events): no test window is written for macOS yet; injection
