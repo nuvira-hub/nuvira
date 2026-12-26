@@ -32,6 +32,21 @@ knew when it opened the capture.
 A change the viewer asked for (another screen, another resolution) still ends the
 session when neither the new screen nor the previous one opens.
 
+## The graphics card of the remote computer
+
+A driver that restarts, crashes or is updated takes away the Direct3D device the
+capture and the hardware encoder work on. The pipeline says it has failed
+(`Pipeline::failed`) when the capture reports a lost device
+(`nuvira_capture::DeviceLost`), the encoder closed, gave only errors or took no
+picture for 5 s, or one of the two threads ended. The session then opens both
+again on a new device and the viewer gets a keyframe.
+
+If it stops again within a minute, or nothing opens for 10 s, the session goes on
+in software (OpenH264) until its end; the next session starts with the hardware
+again. The same holds on Linux and macOS for the encoder and the two threads.
+
+## By system
+
 | System | Monitors followed |
 |---|---|
 | Windows | yes |

@@ -85,6 +85,23 @@ pub struct Frame {
     pub pixel_buffer: Option<std::sync::Arc<macos::PixelBuffer>>,
 }
 
+/// Context of a capture error that trying again does not cure: the graphics device
+/// the capture was opened on is gone (the driver restarted or was updated, the card
+/// was reset). The capture must be opened again.
+#[derive(Debug)]
+pub struct DeviceLost;
+
+impl std::fmt::Display for DeviceLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the graphics device was lost")
+    }
+}
+
+/// Whether a capture error says so (see [`DeviceLost`]).
+pub fn device_lost(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<DeviceLost>().is_some()
+}
+
 pub trait Capturer: Send {
     fn display(&self) -> &Display;
 

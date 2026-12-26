@@ -30,6 +30,8 @@ pub(crate) struct VideoSource {
     pub(crate) fps: Arc<AtomicU32>,
     pub(crate) view: Arc<AtomicU64>,
     pub(crate) stats: Option<Arc<session_stats::AgentStats>>,
+    /// The hardware failed more than once in this session: OpenH264 until its end.
+    pub(crate) software: AtomicBool,
 }
 
 impl VideoSource {
@@ -42,7 +44,10 @@ impl VideoSource {
             max_fps: self.fps.load(Ordering::Relaxed),
             ..Default::default()
         };
-        let plan = self.config.plan;
+        if self.software.load(Ordering::Relaxed) {
+            cap_config.plan = EncoderPlan::Software;
+        }
+        let plan = cap_config.plan;
         // A new stream must start with a keyframe.
         self.keyframe.store(true, Ordering::Relaxed);
         let (frames, keyframe, bitrate, fps, view, stats) = (
@@ -187,7 +192,7 @@ impl Showing<'_> {
     }
 
     /// Checks the monitors while `shown` is on the viewer: when it went away, moved
-    /// or changed size, or its capture is not open, the screen to show is opened and
+    /// or changed size, or its capture stopped or is not open, the screen to show is opened and
     /// the viewers told. One that does not open leaves the session going, and is
     /// tried again at a later check. Only a viewer that cannot be told is an error.
     pub(crate) async fn follow(
@@ -202,14 +207,23 @@ impl Showing<'_> {
             return Ok(None);
         }
         let now = layout(&self.source.config).await;
-        let closed = self.pipeline.lock().expect("pipeline").is_none();
-        let Some(target) = self.screens().step(Instant::now(), shown, now.clone(), closed) else {
+        let (closed, stopped) = {
+            let pipeline = self.pipeline.lock().expect("pipeline");
+            (pipeline.is_none(), pipeline.as_ref().is_some_and(|p| p.failed()))
+        };
+        let Some(target) = self.screens().step(Instant::now(), shown, now.clone(), closed || stopped) else {
             return Ok(None);
         };
+        if (closed || stopped)
+            && self.screens().software(Instant::now(), stopped)
+            && !self.source.software.swap(true, Ordering::Relaxed)
+        {
+            warn!("capture or encoder failed again: software encoding until the end of the session");
+        }
         let list = tokio::task::spawn_blocking(nuvira_capture::displays).await?.unwrap_or_default();
         let index = target.index(&list).unwrap_or(shown.index);
         let fallback = Target::Primary.index(&list).unwrap_or(index);
-        info!(shown = shown.name, ?target, index, "the screens changed: opening the one to show");
+        info!(shown = shown.name, ?target, index, stopped, "the screens or the capture changed: opening the one to show");
         match reopen(self.source, self.pipeline, index, fallback).await {
             Ok(display) => {
                 self.screens().opened(Instant::now(), now, true);

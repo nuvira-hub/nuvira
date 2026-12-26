@@ -18,6 +18,9 @@ const RETRY: Duration = Duration::from_secs(1);
 const RETRY_LATER: Duration = Duration::from_secs(5);
 const EAGER: Duration = Duration::from_secs(10);
 
+/// A capture or an encoder that stops again this soon goes on in software.
+const AGAIN: Duration = Duration::from_secs(60);
+
 /// The screen to show next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Target {
@@ -59,11 +62,13 @@ pub(crate) struct Screens {
     left: Option<Target>,
     /// The capture did not open: since when, and when to try again.
     closed: Option<(Instant, Instant)>,
+    /// When a running capture or its encoder last stopped.
+    stopped: Option<Instant>,
 }
 
 impl Screens {
     pub(crate) fn new(layout: Option<Vec<Display>>) -> Self {
-        Self { known: layout.unwrap_or_default(), other: None, left: None, closed: None }
+        Self { known: layout.unwrap_or_default(), other: None, left: None, closed: None, stopped: None }
     }
 
     /// The session has just opened a screen, or tried to, with this layout.
@@ -78,6 +83,17 @@ impl Screens {
                 Some((since, now + wait))
             }
         };
+    }
+
+    /// The session opens the screen again because the capture or the encoder stopped
+    /// (`running`), or did not open: whether in software from now on. The first time
+    /// the hardware gets another chance, 10 s of it while nothing opens (a driver
+    /// being updated); not when it stopped a short while before.
+    pub(crate) fn software(&mut self, now: Instant, running: bool) -> bool {
+        if running {
+            return self.stopped.replace(now).is_some_and(|last| now.duration_since(last) < AGAIN);
+        }
+        self.stopped.is_some() && self.closed.is_some_and(|(since, _)| now.duration_since(since) >= EAGER)
     }
 
     /// The viewer chose a screen: the session no longer goes back to the one it left.
@@ -293,6 +309,27 @@ mod tests {
         assert_eq!(tries, [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 30, 40, 50]);
         s.screens.opened(s.now, Some(two()), true);
         assert_eq!(s.check(&two(), false), None);
+    }
+
+    /// A graphics driver that restarts once keeps the hardware encoder; one that
+    /// stops again shortly after, or never opens, ends in software.
+    #[test]
+    fn software_after_a_second_failure() {
+        let mut s = Session::new(two(), 0);
+        assert!(!s.screens.software(s.now, true), "first time");
+        assert!(!s.screens.software(s.now + 2 * AGAIN, true), "long after");
+        assert!(s.screens.software(s.now + 2 * AGAIN + AGAIN / 2, true), "again");
+
+        let mut s = Session::new(two(), 0);
+        assert!(!s.screens.software(s.now, true));
+        s.screens.opened(s.now, Some(two()), false);
+        assert!(!s.screens.software(s.now + EAGER / 2, false), "a driver takes a few seconds");
+        assert!(s.screens.software(s.now + EAGER, false));
+
+        // A monitor that is not there is no reason to leave the hardware.
+        let mut s = Session::new(two(), 0);
+        s.screens.opened(s.now, Some(two()), false);
+        assert!(!s.screens.software(s.now + 2 * EAGER, false));
     }
 
     /// Where the system does not tell the layout (Wayland, macOS).

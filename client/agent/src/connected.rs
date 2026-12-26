@@ -620,6 +620,7 @@ pub(crate) async fn run_session(
         fps: fps.clone(),
         view: view.clone(),
         stats: stats.clone(),
+        software: AtomicBool::new(false),
     };
     let screens = std::sync::Mutex::new(Screens::new(layout(config).await));
     let (mut display, first) = source.start(config.display).await?;
