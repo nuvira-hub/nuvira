@@ -17,7 +17,8 @@
 //!
 //! The program must not be one a user can replace (it runs as root): from the
 //! packages it is `/usr/bin/nuvira`; otherwise a copy goes into
-//! `/usr/local/lib/nuvira`.
+//! `/usr/local/lib/nuvira`, which this service keeps up to date by itself: the
+//! person's program is updated by their agent, but root takes nothing from there.
 //!
 //! The same service blocks the local mouse and keyboard for privacy mode on
 //! Wayland, when the person's agent asks (`nuvira_input::local_input`).
@@ -810,6 +811,8 @@ fn start_agent(exe: &Path, settings: &Settings, hash: &str, session: &SessionInf
         command.args(["--server-key", key]);
     }
     command.env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin").env("NUVIRA_PASSWORD_HASH", hash);
+    // For the updates of root's copy (`session_at_greeter`).
+    command.arg("--busy-file").arg(agent_data(session).join(BUSY));
     if session.kind == "wayland" {
         let (uid, gid) = (session.uid, primary_gid(session.uid));
         let runtime = format!("/run/user/{uid}");
@@ -832,6 +835,52 @@ fn start_agent(exe: &Path, settings: &Settings, hash: &str, session: &SessionInf
             .env("XAUTHORITY", authority);
     }
     command.spawn().context("starting the agent")
+}
+
+/// The greeter's agent keeps this file in its data folder during a session.
+const BUSY: &str = "busy";
+
+/// The data folder of the agent at the greeter `session`.
+fn agent_data(session: &SessionInfo) -> PathBuf {
+    match session.kind.as_str() {
+        "wayland" => PathBuf::from(format!("/run/nuvira-greeter-{}", session.uid)),
+        _ => SYSTEM_DIR.into(),
+    }
+}
+
+/// A session is in progress at the sign-in screen.
+fn session_at_greeter() -> bool {
+    active_session().filter(|s| s.class == "greeter").is_some_and(|session| {
+        crate::package_update::session_in_progress(&agent_data(&session).join(BUSY))
+    })
+}
+
+/// Root's copy of the program ([`PROGRAM_COPY`]) follows the server's updates: this
+/// service downloads them itself, and installs only a newer version signed with the
+/// release key, outside sessions. The packages' program is updated by their timer.
+fn spawn_updates(exe: &Path, settings: &Settings) {
+    if exe != Path::new(PROGRAM_COPY) {
+        return;
+    }
+    let cache = Path::new(crate::package_update::CACHE);
+    if let Err(e) = std::fs::create_dir_all(cache)
+        .and_then(|()| std::fs::set_permissions(cache, std::fs::Permissions::from_mode(0o700)))
+    {
+        warn!("no automatic updates: {}: {e}", cache.display());
+        return;
+    }
+    let server = nuvira_transport::signal::server_or_public(&settings.server);
+    nuvira_update::unix::spawn_root_updates(
+        nuvira_update::update_base(server, None),
+        Box::new(|| crate::package_update::busy() || session_at_greeter()),
+        cache.to_path_buf(),
+        Box::new(|| {
+            label_as_program(Path::new(PROGRAM_COPY));
+            nuvira_input::local_input::remove_socket();
+            // systemd ends the greeter's agent and starts both again (`Restart=always`).
+            std::process::exit(nuvira_update::unix::RESTART_EXIT);
+        }),
+    );
 }
 
 fn stop(agent: &mut Option<(String, Child)>) {
@@ -875,6 +924,7 @@ pub fn run() -> Result<()> {
         crate::managed::apply_policy(&mut settings, &policy)?;
         crate::managed::spawn_profile(&settings);
     }
+    spawn_updates(&exe, &settings);
     let hash = password_hash()?;
     let mut handover = settings.managed.then(crate::managed::Handover::new);
     let mut next_policy_check = Instant::now() + Duration::from_secs(60);

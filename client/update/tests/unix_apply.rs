@@ -42,6 +42,9 @@ fn install_kind_follows_the_folder() {
     script(&exe, "echo old", 0o755);
     assert_eq!(this_install(&exe), Install::Program(exe.clone()));
     assert_eq!(this_install(&exe).channel(), Some(nuvira_update::platform()));
+    // Root's own copy is never the package's, also where a package is installed.
+    let copy = this_install(Path::new("/usr/local/lib/nuvira/nuvira"));
+    assert!(!matches!(copy, Install::Package(_)), "{copy:?}");
 
     // root can write anywhere: the read-only case is a normal user's.
     if unsafe { libc::geteuid() } != 0 {

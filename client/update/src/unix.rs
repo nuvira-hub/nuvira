@@ -12,7 +12,11 @@
 //!   folder holding it (an administrator, for an app dragged into /Applications);
 //! - macOS, installed for the whole Mac by the `.pkg` (an app of root's): by the
 //!   root service of that installation (`nuvira service managed-run`), never by the
-//!   user: moving a folder elsewhere needs write access to the folder itself.
+//!   user: moving a folder elsewhere needs write access to the folder itself;
+//! - root's own copy of a program the user can replace (sign-in screen: Linux
+//!   `/usr/local/lib/nuvira/nuvira`, macOS [`copy_bundle_for_root`]): by the root
+//!   service that runs from it, which downloads and checks the update itself
+//!   ([`spawn_root_updates`]). It never takes the program from the user's folder.
 //!
 //! A replaced program is tried (`agent --version`) before it takes the old one's
 //! place, and the old one comes back if anything fails. Programs already running
@@ -108,7 +112,9 @@ pub fn this_install(exe: &Path) -> Install {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        // The packages install nothing in /usr/local: there it is root's own copy.
         if exe.starts_with("/usr/")
+            && !exe.starts_with("/usr/local/")
             && let Some(kind) = PackageKind::installed()
         {
             return Install::Package(kind);
@@ -577,12 +583,14 @@ fn check_and_apply(
     })
 }
 
-/// macOS, installed for the whole Mac: the root service updates the app of root's
-/// as the users' agents update their own, 2 minutes after it starts and then every
-/// hour (as Linux root's timer). `busy` tells whether a session is in progress on
-/// the Mac; `restarted` is called once the app was replaced (the service then ends
-/// and launchd starts the new program; the agents restart by themselves).
-pub fn spawn_root_bundle_updates(
+/// A root service that runs from a program of root's (macOS: the app installed for the
+/// whole Mac, or root's copy of a person's; Linux: root's copy) updates it as the
+/// users' agents update their own, 2 minutes after it starts and then every hour (as
+/// Linux root's timer). `busy` tells whether a session is in progress on the
+/// computer; `restarted` is called once the program was replaced (the service then
+/// ends and launchd or systemd starts the new one; the agents restart by themselves).
+/// `cache` must be in a folder only root can write.
+pub fn spawn_root_updates(
     base: String,
     busy: Box<dyn Fn() -> bool + Send>,
     cache: PathBuf,
@@ -591,7 +599,7 @@ pub fn spawn_root_bundle_updates(
     let Ok(exe) = std::env::current_exe() else { return };
     let spawned = std::thread::Builder::new().name("updates".into()).spawn(move || {
         let install = this_install(&exe);
-        let Install::Bundle(_) = &install else {
+        let (Install::Bundle(_) | Install::Program(_)) = &install else {
             warn!("automatic updates off: {install:?} cannot be replaced by the service");
             return;
         };
@@ -607,7 +615,7 @@ pub fn spawn_root_bundle_updates(
                 }
             };
             if replaced.happened() {
-                info!("the app was updated: starting again with the new one");
+                info!("the program was updated: starting again with the new one");
                 restarted();
                 return;
             }

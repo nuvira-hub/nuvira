@@ -622,7 +622,7 @@ pub fn run() -> Result<()> {
 const UPDATE_CACHE: &str = "/Library/Caches/NuviraHub/update";
 
 /// The app installed by the `.pkg` is root's: the people's agents cannot replace
-/// it, so this service does (nuvira_update::unix::spawn_root_bundle_updates), from
+/// it, so this service does (nuvira_update::unix::spawn_root_updates), from
 /// the installation's server, never during someone's session.
 fn spawn_updates(settings: &Settings) {
     let server = nuvira_transport::signal::server_or_public(&settings.server).to_string();
@@ -654,7 +654,7 @@ fn spawn_updates(settings: &Settings) {
         }
         let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
     }
-    nuvira_update::unix::spawn_root_bundle_updates(base, busy, cache, restarted);
+    nuvira_update::unix::spawn_root_updates(base, busy, cache, restarted);
 }
 
 fn spawn_profile(settings: &Settings) {
