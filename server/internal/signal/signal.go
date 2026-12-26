@@ -54,6 +54,13 @@ const maxMessage = 64 * 1024
 // (sendTimeout): a client that does not read for that long is disconnected.
 const IdleTimeout = 30 * time.Second
 
+// QUICConfig is the QUIC configuration of the signalling listener. Clients use
+// bidirectional streams only (signalling and uploads): with no unidirectional
+// ones allowed, no data of streams nobody reads is kept.
+func QUICConfig() *quic.Config {
+	return &quic.Config{KeepAlivePeriod: 10 * time.Second, MaxIdleTimeout: IdleTimeout, MaxIncomingUniStreams: -1}
+}
+
 // registerTimeout is how long a new connection may take to open its stream and
 // to send each registration message (Register, then Proof). A real client does
 // both at once (2 round trips, the key is in memory); without a deadline a
