@@ -12,6 +12,8 @@
 //!   left of Z have each other's virtual codes.
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::Result;
 use core_graphics::display::CGDisplay;
@@ -38,6 +40,8 @@ pub struct QuartzInjector {
     wheel: (i32, i32),
     /// The Mac's keyboard is ISO (see the module's notes).
     iso: bool,
+    /// Ends a text being typed (`InputInjector::stop_with`).
+    stop: Arc<AtomicBool>,
 }
 
 impl QuartzInjector {
@@ -54,6 +58,7 @@ impl QuartzInjector {
             position: CGPoint::new(0.0, 0.0),
             wheel: (0, 0),
             iso,
+            stop: Arc::default(),
         })
     }
 
@@ -129,8 +134,12 @@ impl QuartzInjector {
 
     fn key(&mut self, code: &str, down: bool) {
         // The lock screen takes only a HID device's keys (see lockhid_mac.rs).
-        if crate::lockhid::screen_locked() && crate::lockhid::key(code, down) {
+        if down && crate::lockhid::screen_locked() && crate::lockhid::key(code, true) {
             return;
+        }
+        // Released where it was pressed, whatever the lock has done since.
+        if !down && crate::lockhid::holds(code) {
+            crate::lockhid::key(code, false);
         }
         let Some(keycode) = mac_key_code(code) else {
             debug!("key without a macOS code: {code}");
@@ -151,7 +160,7 @@ impl QuartzInjector {
     /// takes only keys (lockhid_mac.rs): there the characters are left out.
     fn text(&mut self, text: &str) {
         let locked = crate::lockhid::screen_locked();
-        for piece in crate::pieces(text) {
+        for piece in crate::pieces_until(text, &self.stop) {
             match piece {
                 Piece::Key(code) => {
                     self.key(code, true);
@@ -437,6 +446,10 @@ impl InputInjector for QuartzInjector {
         self.screen = screen;
         // Screens may have been added, moved or changed resolution.
         self.layout = layout();
+    }
+
+    fn stop_with(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = stop;
     }
 
     fn release_all(&mut self) {

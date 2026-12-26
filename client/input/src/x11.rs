@@ -1,6 +1,8 @@
 //! X11 input: mouse and keyboard through the XTest extension.
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result};
 use nuvira_proto::v1::input_event::Event;
@@ -55,6 +57,8 @@ pub struct XTestInjector {
     buttons: HashSet<u8>,
     wheel: (i32, i32),
     spares: Option<Spares>,
+    /// Ends a text being typed (`InputInjector::stop_with`).
+    stop: Arc<AtomicBool>,
 }
 
 impl XTestInjector {
@@ -64,7 +68,8 @@ impl XTestInjector {
         let root = &conn.setup().roots[screen];
         let (root, width, height) = (root.root, root.width_in_pixels, root.height_in_pixels);
         let (keys, buttons) = (HashSet::new(), HashSet::new());
-        Ok(Self { conn, root, left: 0, top: 0, width, height, keys, buttons, wheel: (0, 0), spares: None })
+        let stop = Arc::default();
+        Ok(Self { conn, root, left: 0, top: 0, width, height, keys, buttons, wheel: (0, 0), spares: None, stop })
     }
 
     fn fake(&self, kind: u8, detail: u8, x: i16, y: i16) {
@@ -89,7 +94,7 @@ impl XTestInjector {
 
     /// Characters through the spare keys, control characters as their keys.
     fn text(&mut self, text: &str) {
-        for piece in crate::pieces(text) {
+        for piece in crate::pieces_until(text, &self.stop) {
             match piece {
                 Piece::Key(code) => {
                     self.key(code, true);
@@ -232,6 +237,10 @@ impl InputInjector for XTestInjector {
         if let Some(code) = button_code(button) {
             self.buttons.remove(&code);
         }
+    }
+
+    fn stop_with(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = stop;
     }
 
     fn release_all(&mut self) {

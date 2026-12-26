@@ -106,21 +106,24 @@ fn linear(size: usize) -> Vec<u16> {
     (0..size).map(|i| (i * 65535 / last) as u16).collect()
 }
 
-/// Some active screen has a gamma ramp. Asked once (it is the hardware), on a
-/// thread of its own: the caller may be inside the agent's async runtime.
+/// Some active screen has a gamma ramp. Asked until answered once (it is the
+/// hardware), on a thread of its own: the caller may be inside the agent's async
+/// runtime.
 fn gamma_supported() -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        std::thread::spawn(|| -> Result<bool> {
-            let m = Mutter::connect()?;
-            let (serial, crtcs) = m.crtcs()?;
-            Ok(crtcs.into_iter().any(|c| m.gamma(serial, c).is_ok_and(|g| !g.0.is_empty())))
-        })
-        .join()
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or(false)
-    })
+    if let Some(supported) = SUPPORTED.get() {
+        return *supported;
+    }
+    let asked = super::within(super::ANSWER_LIMIT, || -> Result<bool> {
+        let m = Mutter::connect()?;
+        let (serial, crtcs) = m.crtcs()?;
+        Ok(crtcs.into_iter().any(|c| m.gamma(serial, c).is_ok_and(|g| !g.0.is_empty())))
+    });
+    let Some(answer) = asked else {
+        warn!("GNOME did not answer about the screens' gamma: no privacy mode for now");
+        return false;
+    };
+    *SUPPORTED.get_or_init(|| answer.unwrap_or(false))
 }
 
 /// Why privacy mode cannot start here, if it cannot.
@@ -187,8 +190,8 @@ pub fn run_child() -> i32 {
             return 2;
         }
     };
-    let mut block = match local_input::block() {
-        Ok(b) => Some(b),
+    let mut kept = match local_input::block() {
+        Ok(b) => local_input::Kept::new(b),
         Err(e) => {
             eprintln!("privacy: local input: {e:#}");
             say(&format!("error {e}"));
@@ -208,7 +211,7 @@ pub fn run_child() -> i32 {
         say("error @agent.privacy_unsupported_linux");
         return 2;
     }
-    say(&format!("ready devices={} screens={}", block.as_ref().map_or(0, |b| b.devices), saved.len()));
+    say(&format!("ready devices={} screens={}", kept.devices(), saved.len()));
 
     let stdin = std::io::stdin();
     let mut fds = [
@@ -236,17 +239,9 @@ pub fn run_child() -> i32 {
             }
         }
         // Root's service started again (an update, a crash): block again.
-        if !block.as_ref().is_some_and(local_input::Block::alive) {
-            block = match local_input::block() {
-                Ok(b) => {
-                    eprintln!("privacy: local input blocked again ({} devices)", b.devices);
-                    Some(b)
-                }
-                Err(e) => {
-                    eprintln!("privacy: local input not blocked: {e:#}");
-                    None
-                }
-            };
+        if !kept.keep() {
+            eprintln!("privacy: ended, the local input is no longer blocked");
+            break;
         }
         if let Err(e) = enforce(&mutter, &mut saved) {
             // Mutter went away (sign-out): nothing left to protect.
@@ -254,7 +249,7 @@ pub fn run_child() -> i32 {
             break;
         }
     }
-    drop(block);
+    drop(kept);
     restore(&mutter, &saved);
     eprintln!("privacy: devices and screens restored");
     0

@@ -155,7 +155,7 @@ impl Kwin {
 /// Unloads a script left by a killed privacy process (it changes nothing by
 /// itself: only our windows, which went with the process).
 pub fn recover() {
-    let _ = std::thread::spawn(|| Kwin::connect().map(|k| k.unload())).join();
+    let _ = super::within(super::ANSWER_LIMIT, || Kwin::connect().map(|k| k.unload()));
 }
 
 fn say(line: &str) {
@@ -222,8 +222,8 @@ pub fn run_child() -> i32 {
             return 2;
         }
     };
-    let mut block = match local_input::block() {
-        Ok(b) => Some(b),
+    let mut kept = match local_input::block() {
+        Ok(b) => local_input::Kept::new(b),
         Err(e) => {
             eprintln!("privacy: local input: {e:#}");
             kwin.unload();
@@ -246,7 +246,7 @@ pub fn run_child() -> i32 {
                 _ => "no answer".into(),
             };
             eprintln!("privacy: black windows: {why}");
-            drop(block);
+            drop(kept);
             kwin.unload();
             say("error @agent.privacy_failed");
             return 2;
@@ -258,7 +258,7 @@ pub fn run_child() -> i32 {
     // Again a second later, in case KWin had not shown them yet the first time.
     let mut shown_again = Some(std::time::Instant::now() + Duration::from_secs(1));
     keep_desktop_hidden();
-    say(&format!("ready devices={} screens={screens}", block.as_ref().map_or(0, |b| b.devices)));
+    say(&format!("ready devices={} screens={screens}", kept.devices()));
 
     let stdin = std::io::stdin();
     let mut fds = [
@@ -305,20 +305,12 @@ pub fn run_child() -> i32 {
             }
         }
         // Root's service started again (an update, a crash): block again.
-        if !block.as_ref().is_some_and(local_input::Block::alive) {
-            block = match local_input::block() {
-                Ok(b) => {
-                    eprintln!("privacy: local input blocked again ({} devices)", b.devices);
-                    Some(b)
-                }
-                Err(e) => {
-                    eprintln!("privacy: local input not blocked: {e:#}");
-                    None
-                }
-            };
+        if !kept.keep() {
+            eprintln!("privacy: ended, the local input is no longer blocked");
+            break;
         }
     }
-    drop(block);
+    drop(kept);
     kwin.unload();
     eprintln!("privacy: devices restored, black windows closed");
     // The windows close with the process.

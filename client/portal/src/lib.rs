@@ -66,9 +66,13 @@ enum Cmd {
     Keysym(i32, bool),
 }
 
+/// Commands waiting for the session's thread. Few: what is in here is still
+/// typed after the keyboard and mouse are switched off.
+const QUEUE: usize = 32;
+
 /// An open session. It closes when the last `Arc` is dropped.
 pub struct Session {
-    cmds: mpsc::UnboundedSender<Cmd>,
+    cmds: mpsc::Sender<Cmd>,
     /// The shared screens, left to right (see [`sort_screens`]).
     screens: Vec<Screen>,
     /// The real pixel size of each screen, once its stream told it (the session
@@ -135,17 +139,16 @@ impl Session {
 
     fn spawn(
         name: &str,
-        body: impl FnOnce(std::sync::mpsc::Sender<Result<Vec<Screen>>>, mpsc::UnboundedReceiver<Cmd>, &AtomicBool)
+        body: impl FnOnce(std::sync::mpsc::Sender<Result<Vec<Screen>>>, mpsc::Receiver<Cmd>, &AtomicBool)
         + Send
         + 'static,
     ) -> Result<Self> {
-        let (cmds, rx) = mpsc::unbounded_channel();
+        let (cmds, rx) = mpsc::channel(QUEUE);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let open = Arc::new(AtomicBool::new(true));
         let thread_open = open.clone();
         let thread = std::thread::Builder::new().name(name.into()).spawn(move || body(ready_tx, rx, &thread_open))?;
-        // Not bounded here: each body bounds its own start, except where the
-        // portal's dialog waits for the person at the computer (`open`).
+        // Not bounded here: each body bounds its own start.
         let screens = match ready_rx.recv().map_err(|_| anyhow!("{name} thread ended")).and_then(|r| r) {
             Ok(screens) if !screens.is_empty() => screens,
             Ok(_) => {
@@ -198,7 +201,9 @@ impl Session {
     pub fn pipewire(&self) -> Result<OwnedFd> {
         let closed = || anyhow!("portal session closed");
         let (tx, rx) = std::sync::mpsc::channel();
-        self.cmds.send(Cmd::PipeWire(tx)).map_err(|_| closed())?;
+        if !self.send(Cmd::PipeWire(tx)) {
+            return Err(closed());
+        }
         match rx.recv_timeout(PIPEWIRE_TIMEOUT) {
             Ok(fd) => fd,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -208,35 +213,49 @@ impl Session {
         }
     }
 
+    /// Waits while the queue is full; false once the session is closed. Not
+    /// tokio's blocking send, which panics on a thread of a runtime.
+    fn send(&self, mut cmd: Cmd) -> bool {
+        use mpsc::error::TrySendError;
+        loop {
+            match self.cmds.try_send(cmd) {
+                Ok(()) => return true,
+                Err(TrySendError::Closed(_)) => return false,
+                Err(TrySendError::Full(back)) => cmd = back,
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Mouse position in logical coordinates of the shared screen at `screen`.
     pub fn pointer_motion(&self, screen: usize, x: f64, y: f64) {
-        let _ = self.cmds.send(Cmd::Motion(screen, x, y));
+        self.send(Cmd::Motion(screen, x, y));
     }
 
     /// `button` is a Linux input code (`BTN_LEFT` = 0x110...).
     pub fn pointer_button(&self, button: i32, down: bool) {
-        let _ = self.cmds.send(Cmd::Button(button, down));
+        self.send(Cmd::Button(button, down));
     }
 
     /// Wheel notches; positive is down or right.
     pub fn wheel(&self, axis: WheelAxis, steps: i32) {
-        let _ = self.cmds.send(Cmd::Wheel(axis, steps));
+        self.send(Cmd::Wheel(axis, steps));
     }
 
     /// Smooth scrolling in pixels; positive is down or right.
     pub fn scroll(&self, dx: f64, dy: f64) {
-        let _ = self.cmds.send(Cmd::Scroll(dx, dy));
+        self.send(Cmd::Scroll(dx, dy));
     }
 
     /// `keycode` is a Linux input code (`KEY_A` = 30...).
     pub fn key(&self, keycode: i32, down: bool) {
-        let _ = self.cmds.send(Cmd::Key(keycode, down));
+        self.send(Cmd::Key(keycode, down));
     }
 
     /// An X keysym (a Unicode character is 0x01000000 + its code point): the
     /// compositor finds or makes a key for it, whatever the layout.
     pub fn keysym(&self, keysym: i32, down: bool) {
-        let _ = self.cmds.send(Cmd::Keysym(keysym, down));
+        self.send(Cmd::Keysym(keysym, down));
     }
 }
 
@@ -244,7 +263,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         debug!("portal session released");
         // Closing the channel ends the thread, which closes the session.
-        let (closed, _) = mpsc::unbounded_channel();
+        let (closed, _) = mpsc::channel(1);
         drop(std::mem::replace(&mut self.cmds, closed));
         if let Some(thread) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = thread.join();
@@ -256,7 +275,7 @@ fn run(
     token_file: PathBuf,
     ask: bool,
     ready: std::sync::mpsc::Sender<Result<Vec<Screen>>>,
-    mut cmds: mpsc::UnboundedReceiver<Cmd>,
+    mut cmds: mpsc::Receiver<Cmd>,
     open_flag: &AtomicBool,
 ) {
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -390,8 +409,8 @@ type Opened = (RemoteDesktop, Screencast, ashpd::desktop::Session<RemoteDesktop>
 /// How long a session with the saved permission may take to start.
 const RESTORE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// On KDE, how long the dialog asking again (the saved permission lost, or not
-/// working) waits for the person at the computer before it is closed and the
+/// How long the dialog asking for a permission (none saved, or it was lost or does
+/// not work) waits for the person at the computer before it is closed and the
 /// technician told why.
 const ASK_AGAIN_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -437,14 +456,10 @@ async fn open(token_file: &std::path::Path, ask: bool) -> Result<Opened> {
         if !ask {
             bail!("no saved remote desktop permission");
         }
-        // On KDE the dialog is bounded too: the token is dropped when the permission
-        // was revoked or lost, and an unanswered dialog would hold the session, and
-        // with it every later viewer ("busy", "the previous session is still
-        // closing"), until someone at the computer answered it or the agent restarted.
-        if kde_permission::is_kde() {
-            return ask_again(token_file, "@agent.screen_permission_needed").await;
-        }
-        return open_with(token_file, None, None).await;
+        // Bounded: an unanswered dialog would hold the session, and with it every
+        // later viewer ("busy", "the previous session is still closing"), until
+        // someone at the computer answered it or the agent restarted.
+        return ask_again(token_file, "@agent.screen_permission_needed").await;
     };
     if kde_permission::is_kde() {
         return open_kde(token_file, token, ask).await;
@@ -459,7 +474,7 @@ async fn open(token_file: &std::path::Path, ask: bool) -> Result<Opened> {
         // permission replaces it.
         Ok(Err(e)) => {
             info!("saved remote desktop permission not accepted ({e:#}): asking again");
-            open_with(token_file, None, None).await
+            ask_again(token_file, "@agent.screen_unavailable").await
         }
         Ok(opened) => opened,
     }

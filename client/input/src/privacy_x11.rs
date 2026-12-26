@@ -58,8 +58,11 @@ pub fn available() -> bool {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_none() {
         return false;
     }
-    let Ok(x) = X::connect() else { return false };
-    black_optional() || x.gamma_crtcs().is_ok_and(|c| !c.is_empty())
+    super::within(super::ANSWER_LIMIT, || {
+        let Ok(x) = X::connect() else { return false };
+        black_optional() || x.gamma_crtcs().is_ok_and(|c| !c.is_empty())
+    })
+    .unwrap_or(false)
 }
 
 pub struct Overlay {
@@ -95,7 +98,7 @@ impl Overlay {
             }
             other => {
                 drop(stdin);
-                let _ = child.wait();
+                end(child, END_LIMIT);
                 super::recover();
                 let error = other.ok().and_then(|l| l.trim().strip_prefix("error ").map(str::to_owned));
                 bail!(error.unwrap_or_else(|| "@agent.privacy_failed".into()));
@@ -103,29 +106,43 @@ impl Overlay {
         }
     }
 
+    /// The privacy process still runs: it ends by itself when it cannot go on.
+    pub fn alive(&mut self) -> bool {
+        self.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+    }
+
     pub fn stop(&mut self) {
         // Closing its input makes the child restore everything and end.
         drop(self.stdin.take());
-        if let Some(mut child) = self.child.take() {
-            let deadline = std::time::Instant::now() + Duration::from_secs(3);
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => break,
-                    Ok(None) if std::time::Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    _ => {
-                        warn!("privacy process did not end: stopped");
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break;
-                    }
-                }
-            }
+        if let Some(child) = self.child.take() {
+            end(child, END_LIMIT);
         }
         // The child died without restoring (killed): do it from its notes.
         super::recover();
         info!("privacy mode off");
+    }
+}
+
+/// How long the child has to restore everything once its input is closed.
+const END_LIMIT: Duration = Duration::from_secs(3);
+
+/// Waits for the child, its input closed; killed past `limit` (a compositor that
+/// does not answer holds it).
+fn end(mut child: Child, limit: Duration) {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                warn!("privacy process did not end: stopped");
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
     }
 }
 
@@ -143,6 +160,12 @@ fn state_path() -> Option<PathBuf> {
 /// Undoes a privacy mode whose process was killed: switches its devices on and
 /// gives the screens a linear gamma if they are still black.
 pub fn recover() {
+    if super::within(super::ANSWER_LIMIT, undo).is_none() {
+        warn!("the X server did not answer: privacy mode not checked");
+    }
+}
+
+fn undo() {
     let Some(path) = state_path() else { return };
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     let Ok(x) = X::connect() else { return };
@@ -293,6 +316,28 @@ pub fn overlay_if_asked() {
         } else {
             super::wayland::run_child()
         });
+    }
+}
+
+#[cfg(test)]
+mod end_tests {
+    use super::*;
+
+    #[test]
+    fn a_child_that_does_not_end_is_killed() {
+        let start = std::time::Instant::now();
+        end(Command::new("sleep").arg("60").spawn().unwrap(), Duration::from_millis(100));
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn privacy_is_not_alive_once_its_process_ended() {
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let mut overlay = Overlay { child: Some(child), stdin: None };
+        assert!(overlay.alive());
+        overlay.child.as_mut().unwrap().kill().unwrap();
+        overlay.child.as_mut().unwrap().wait().unwrap();
+        assert!(!overlay.alive());
     }
 }
 

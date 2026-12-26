@@ -270,7 +270,7 @@ fn open() -> Result<Opened> {
 
 pub(crate) fn run(
     ready: std::sync::mpsc::Sender<Result<Vec<Screen>>>,
-    mut cmds: mpsc::UnboundedReceiver<Cmd>,
+    mut cmds: mpsc::Receiver<Cmd>,
     open_flag: &AtomicBool,
 ) {
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {

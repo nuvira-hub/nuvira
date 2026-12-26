@@ -181,7 +181,25 @@ pub fn key(code: &str, down: bool) -> bool {
         debug!("key without a HID usage: {code}");
         return true;
     }
-    send(&mut state)
+    let sent = send(&mut state);
+    if !sent {
+        // Nothing is held here: the service lets go of all when its connection ends.
+        state.modifiers = 0;
+        state.keys.clear();
+    }
+    sent
+}
+
+/// The key was pressed through the virtual keyboard and not released yet.
+pub fn holds(code: &str) -> bool {
+    held(&STATE.lock().unwrap_or_else(|e| e.into_inner()), code)
+}
+
+fn held(state: &State, code: &str) -> bool {
+    match modifier_bit(code) {
+        Some(bit) => state.modifiers & bit != 0,
+        None => hid_usage(code).is_some_and(|usage| state.keys.contains(&usage)),
+    }
 }
 
 /// Releases what is held (end of the session, screen unlocked).
@@ -208,6 +226,13 @@ mod tests {
         assert_eq!(hid_usage("Enter"), Some(40));
         assert_eq!(hid_usage("F12"), Some(69));
         assert_eq!(hid_usage("Keyboard"), None);
+    }
+
+    #[test]
+    fn only_what_was_pressed_here_is_held() {
+        let state = State { stream: None, modifiers: 0x02, keys: BTreeSet::from([4u16]) };
+        assert!(held(&state, "ShiftLeft") && held(&state, "KeyA"));
+        assert!(!held(&state, "ShiftRight") && !held(&state, "KeyB") && !held(&state, "F20"));
     }
 
     #[test]

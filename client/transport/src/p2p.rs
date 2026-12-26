@@ -225,6 +225,9 @@ fn bind_relay(
                 {
                     break;
                 }
+                // Windows: a packet sent before met a closed port ("port
+                // unreachable"); the relay, or the way to it, may come back.
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
                 Err(e) => return Err(e.into()),
             }
         }
@@ -1113,6 +1116,24 @@ mod characterisation {
         assert!(binds.iter().all(|b| b[4] == RELAY_BIND && b[5..21] == token));
         // The socket is back to blocking without a timeout.
         assert_eq!(socket.read_timeout().unwrap(), None);
+    }
+
+    /// The relay's port closed at first (on Windows each bind then comes back as
+    /// a "connection reset"), open a little later.
+    #[test]
+    fn bind_relay_outlives_a_closed_port() {
+        let token = [9u8; 16];
+        let relay = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let answering = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            let relay = UdpSocket::bind(relay).unwrap();
+            relay.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let (_, from) = relay.recv_from(&mut [0u8; 2048]).unwrap();
+            relay.send_to(&bound(&token, 1, &[]), from).unwrap();
+        });
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        bind_relay(&socket, &route(relay), &[], &AtomicBool::new(false)).unwrap();
+        answering.join().unwrap();
     }
 
     #[test]
