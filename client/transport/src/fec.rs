@@ -205,6 +205,12 @@ impl Receiver {
             }
             return Ok(None);
         }
+        // As old as the frames dropped by `count`: not started again, or a peer
+        // sending old numbers after a very new one would pile them up without end
+        // (they are only dropped when a newer frame comes).
+        if self.newest.saturating_sub(seq) >= KEEP_BEHIND {
+            return Ok(None);
+        }
         let partial = self.frames.entry(seq).or_insert_with(|| Partial {
             frame_len,
             shard_len,
@@ -295,7 +301,7 @@ impl Receiver {
 
     fn count(&mut self, seq: u64, block: usize, blocks: usize, total: usize) {
         // Saturating: a peer may send any seq, up to u64::MAX (review NET-6).
-        if seq.saturating_add(KEEP_BEHIND) <= self.newest {
+        if self.newest.saturating_sub(seq) >= KEEP_BEHIND {
             return;
         }
         let count = self.counts.entry(seq).or_insert_with(|| Count { blocks: vec![0; blocks], got: 0 });
@@ -331,6 +337,34 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One shard as a peer can send it, for a frame that never completes.
+    fn lone_shard(seq: u64) -> Vec<u8> {
+        let mut p = vec![VERSION];
+        p.extend_from_slice(&seq.to_le_bytes());
+        p.extend_from_slice(&[0, 255, 0, 255, 255]);
+        p.extend_from_slice(&1u32.to_le_bytes());
+        p.extend_from_slice(&1u16.to_le_bytes());
+        p.push(0);
+        p
+    }
+
+    #[test]
+    fn old_incomplete_frames_do_not_pile_up() {
+        // A very new frame, then any number of old ones, each larger in memory than
+        // its datagram (fuzzing, 2026-12).
+        let mut rx = Receiver::default();
+        rx.push(&lone_shard(1 << 60)).unwrap();
+        for seq in 1..=1000 {
+            assert_eq!(rx.push(&lone_shard(seq)).unwrap(), None);
+        }
+        assert!(rx.frames.len() <= 1, "{} frames held", rx.frames.len());
+        // Around the newest one, only a few.
+        for seq in (1u64 << 60) - 1000..(1 << 60) + 1000 {
+            let _ = rx.push(&lone_shard(seq));
+            assert!(rx.frames.len() as u64 <= KEEP_BEHIND, "{} frames held", rx.frames.len());
+        }
+    }
 
     fn frame(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i * 7 % 251) as u8).collect()
