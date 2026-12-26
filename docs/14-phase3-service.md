@@ -31,6 +31,8 @@ An agent started by the user cannot see Windows' **secure desktop**: administrat
 | `%ProgramData%\nuvira\online` | "ID password" written by the agent once registered | same |
 | `%ProgramData%\nuvira\service.log`, `agent.log` | logs (rotated at 5 and 10 MB) | same |
 
+The installation uses the data folder it finds only if it belongs to SYSTEM or the administrators and is not a link (`client/service/src/datadir.rs`): then everything in it stays (ID, password, settings) and only its permissions are set again. Anything else with that name is moved aside to `%ProgramData%\nuvira.untrusted-<seconds>` (nothing is deleted), with a line in the installation's output, and the installation starts from a new folder, with a new ID; if it cannot be moved because a program has a file in it open, the installation stops and says so. A link found inside the folder is moved next to it the same way and never followed. An automatic update runs from the folder, so it does not move it: it makes the administrators the owners where it is, keeping the ID, and refuses only a link (install NuviraHub again).
+
 The password is passed to the agent in the `NUVIRA_PASSWORD` variable, not on the command line, and is never written to the logs.
 
 ## Usage
@@ -83,7 +85,8 @@ Confirmation comes **after** the password check: the person at the PC is not bot
 
 **Local channel** (`client/agent/src/ipc.rs`):
 
-- the service's agent (started with `--ipc`) creates the named pipe `\\.\pipe\nuvira-agent-<Windows session>`, accessible to SYSTEM and interactive users (SDDL `D:P(A;;GA;;;SY)(A;;GRGW;;;IU)`); it accepts only apps from its own session (`GetNamedPipeClientSessionId`);
+- the service's agent (started with `--ipc`) creates the named pipe `\\.\pipe\nuvira-agent-<Windows session>`, accessible to SYSTEM, administrators and the person signed in to that session (`pipe_sddl`; every interactive user while nobody is signed in there); it accepts only apps from its own session (`GetNamedPipeClientSessionId`);
+- the app accepts only a pipe of its own session (`GetNamedPipeServerSessionId`) made by SYSTEM (the owner of the pipe), and a process it can examine only if it is the installed program running as SYSTEM (`check_server`);
 - the first instance is created only if the name is free (`FILE_FLAG_FIRST_PIPE_INSTANCE`); then the agent always prepares the next instance before using the connected one, so the name stays its own even when the app disconnects;
 - one JSON line per message: to the app `{"type":"info","server":...}` and `{"type":"event","event":{...}}` (the `AgentEvent`s), to the agent the `AgentCommand`s (`respond`, `end_session`, `new_password`, and the clipboard, chat and file commands);
 - one app at a time; as soon as it connects it receives the current state (registration, password, session and pending request);
