@@ -37,10 +37,21 @@ sudo curl -fsSLo /etc/yum.repos.d/nuvirahub.repo https://nuvirahub.dev/rpm/nuvir
 sudo dnf install nuvira
 ```
 
+Fedora, with the key as a file of this computer (recommended for new installations): dnf then never takes a key from the website, not even with `-y` or `dnf-automatic`, so whoever could change the website could not bring a key of their own.
+
+```sh
+sudo curl -fsSLo /etc/pki/rpm-gpg/RPM-GPG-KEY-nuvirahub https://nuvirahub.dev/rpm/nuvirahub.asc
+gpg --show-keys --with-fingerprint /etc/pki/rpm-gpg/RPM-GPG-KEY-nuvirahub   # compare with the fingerprint below
+sudo curl -fsSLo /etc/yum.repos.d/nuvirahub.repo https://nuvirahub.dev/rpm/nuvirahub-local-key.repo
+sudo dnf install nuvira
+```
+
+The `.rpm` carries the same file (after 0.99.22), so it stays with the package. A computer set up the first way can change to this one once such a version is installed: `sudo sed -i 's|^gpgkey=.*|gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-nuvirahub|' /etc/yum.repos.d/nuvirahub.repo`. `nuvirahub.repo` itself keeps the key's web address: at the first installation the file is not there yet, and the old instructions must go on working.
+
 - **Key:** "NuviraHub packages <security@nuvirahub.dev>", RSA 4096, fingerprint `DCC4 15B3 B0A1 7FF5 C60D  778E 6D61 4698 DDF9 000B` (`deploy/repo/nuvirahub.asc` and `.gpg`). Only for the packages: the app's updates have their own key (docs/19). The private key is kept with the release key (`~/.nuvira/repo-signing.asc`), never in a repository.
 - **apt:** `dists/stable` with `InRelease` (clear-signed) and `Release.gpg`; one component `main`, `amd64`. The source file names the keyring (`Signed-By`), so the key is trusted only for this repository.
 - **dnf:** each `.rpm` signed (`rpmsign`, so `gpgcheck=1`) and `repodata/repomd.xml` signed (`repomd.xml.asc`, so `repo_gpgcheck=1`).
-- **Built** by `tools/publish-repo.sh VERSION FOLDER` on a Linux host with podman or docker: it downloads the release's `.deb` and `.rpm` from GitHub and runs `deploy/repo/build-repo.sh` in a Debian 12 container (`apt-ftparchive`, `createrepo_c`, `rpmsign`), the key mounted only for the run; the last 3 versions stay.
+- **Built** by `tools/publish-repo.sh VERSION FOLDER` on a Linux host with podman or docker: it downloads the release's `.deb` and `.rpm` from GitHub, checks them against the update manifests signed with the release key (`tools/release-check.sh`) and runs `deploy/repo/build-repo.sh` in a Debian 12 container fixed by digest (`apt-ftparchive`, `createrepo_c`, `rpmsign`), the key mounted only for the run; the last 3 versions stay.
 - **Tried** 2026-11-13, the repositories of 0.25.0 served from the LAN: Ubuntu 26.04 `apt update` checked `InRelease`, `apt-cache policy` offered 0.25.0, `apt-get download` fetched it; with one character of `InRelease` changed apt refused it (`BADSIG 6D614698DDF9000B`). Fedora 44: `dnf makecache` imported the key from the `.repo` file's `gpgkey` and checked `repomd.xml`, `repoquery` found 0.25.0, the downloaded `.rpm` passed `rpm -K` ("RSA/SHA512 signature … OK") once the key was in rpm's keyring (dnf puts it there when installing).
 - **Online** since 2026-11-13 (0.25.0) at https://nuvirahub.dev/apt and /rpm, files in `/srv/nuvira/repo` on the VPS: Kubuntu 26.04 `apt update` checked `InRelease` and offered 0.25.0; Fedora 44 `dnf makecache` checked `repomd.xml`, `repoquery` found 0.25.0, the `.rpm` passed `rpm -K`.
 

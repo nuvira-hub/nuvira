@@ -25,16 +25,40 @@ Images for `linux/amd64` and `linux/arm64`, built `FROM scratch` (only the stati
 | Variable | `NUVIRA_ERROR_REPORTS_DAYS` | `90` | days the crash reports the devices send are kept (error reports on in their app or by the rules, [docs/54](../docs/54-error-reports.md)); at most 100 per device; `0` keeps none, deletes those kept and the devices send none |
 | Variable | `NUVIRA_ERROR_REPORTS_MAX_MB` | `100` | the most all the crash reports together may take in the database, in MB (1 to 100000); beyond it the oldest go |
 | Variable | `NUVIRA_RATE_LIMITS` | unset (= `on`) | limits per address on public addresses only; `all` also on local addresses; `off` none (see [Limits per address](#limits-per-address)) |
-| Variable | `NUVIRA_TRUSTED_PROXIES` | unset (= this machine only) | reverse proxies whose `X-Forwarded-For` / `X-Forwarded-Proto` are believed, as IP addresses or networks separated by commas, e.g. `172.30.0.0/24` or `192.168.1.20`; needed when the proxy is not on the server's own machine (another host, another container): see [Behind a reverse proxy](#behind-a-reverse-proxy-https) |
+| Variable | `NUVIRA_TRUSTED_PROXIES` | unset (= this machine only) | reverse proxies whose `X-Forwarded-For` / `X-Forwarded-Proto` are believed, as IP addresses (or networks) separated by commas, e.g. `172.30.0.2` or `192.168.1.20`: the proxy's own address, never Docker's gateway; needed when the proxy is not on the server's own machine (another host, another container): see [Behind a reverse proxy](#behind-a-reverse-proxy-https) |
 | Variable | `NUVIRA_PUBLIC_URL` | unset | the server's address from outside, as `https://name` (the web console's address with NuviraHub Pro): the status page shows its name as the address to use from outside; Pro also uses it for the invitation links and single sign-on |
 
 The image runs as user 65532. With a bind mount owned by another user, run the container with that user (`--user UID:GID`) or give the folder to 65532.
 
 **Back up the whole `/data` folder.** Losing `cert.pem`/`key.pem` makes every client refuse the server (they pin its certificate at the first connection). If only one of the two files is missing, the server does not start and names it: put it back from the backup (removing both makes a new certificate, which every client then has to trust again).
 
-`nuvira.db` (SQLite, WAL mode with `synchronous=NORMAL`) writes a change to its log without waiting for the disk, so a busy disk on the same machine does not slow the registrations down; the server writes the log to the disk every 2 s when it changed (`NUVIRA_DB_SYNC`), from a task of its own that the registrations do not wait for. On a power cut or a crash of the operating system the changes of about the last 2 s before it can be lost (a device registered just then registers again by itself, with a new ID if it was new; a last-seen time or an alias set just then may be the earlier one); the database is never left damaged, and a crash or restart of the server alone loses nothing. Copy the folder with the server stopped, or keep `nuvira.db-wal` and `nuvira.db-shm` together with `nuvira.db`. Measured 2026-12-02 on a VM (3 cores, virtio disk, ext4) with three programs writing 200 MiB with fsync in a loop: a device's registration took 1.7 s in the median and up to 19 s with the earlier `synchronous=FULL`, 0.3 ms in the median (p99 0.2-0.4 s) with `NORMAL`, and 0.3-0.4 ms in the median with the 2 s flush as without it (occasional stalls of 1-12 s with and without it, from SQLite's own checkpoints on that disk). Crashes of the same VM's kernel (`sysrq` crash or reset in the middle of acknowledged writes: registrations, aliases and, on a Pro server, console account and address book changes): with `NORMAL` alone (8 times) the writes of the last 4-23 s were lost at about 3 writes/s (Linux writes a changed file back within 30 s) and of the last 0.1-1 s at about 270 writes/s, with `FULL` nothing at a tenth of the write rate; with `NORMAL` and the 2 s flush (6 times) at most those of the last 1.1 s at 3 writes/s and of the last 0.5 s at 270 writes/s, at the same write rate as without it (never one older than one kept). Every time `PRAGMA integrity_check` answered ok, the server started, and the devices registered again by themselves (a lost new device with a new ID).
+`nuvira.db` (SQLite, WAL mode with `synchronous=NORMAL`) writes a change to its log without waiting for the disk, so a busy disk on the same machine does not slow the registrations down; the server writes the log to the disk every 2 s when it changed (`NUVIRA_DB_SYNC`), from a task of its own that the registrations do not wait for. On a power cut or a crash of the operating system the changes of about the last 2 s before it can be lost (a device registered just then registers again by itself, with a new ID if it was new; a last-seen time or an alias set just then may be the earlier one); the database is never left damaged, and a crash or restart of the server alone loses nothing. How to copy it: [Backup](#backup). Measured 2026-12-02 on a VM (3 cores, virtio disk, ext4) with three programs writing 200 MiB with fsync in a loop: a device's registration took 1.7 s in the median and up to 19 s with the earlier `synchronous=FULL`, 0.3 ms in the median (p99 0.2-0.4 s) with `NORMAL`, and 0.3-0.4 ms in the median with the 2 s flush as without it (occasional stalls of 1-12 s with and without it, from SQLite's own checkpoints on that disk). Crashes of the same VM's kernel (`sysrq` crash or reset in the middle of acknowledged writes: registrations, aliases and, on a Pro server, console account and address book changes): with `NORMAL` alone (8 times) the writes of the last 4-23 s were lost at about 3 writes/s (Linux writes a changed file back within 30 s) and of the last 0.1-1 s at about 270 writes/s, with `FULL` nothing at a tenth of the write rate; with `NORMAL` and the 2 s flush (6 times) at most those of the last 1.1 s at 3 writes/s and of the last 0.5 s at 270 writes/s, at the same write rate as without it (never one older than one kept). Every time `PRAGMA integrity_check` answered ok, the server started, and the devices registered again by themselves (a lost new device with a new ID).
 
 This is the open server: signalling, relay and updates; each app keeps its own address book. Server address books, accounts and central rules are NuviraHub Pro modules, with their own image.
+
+### Backup
+
+Stop, copy, start. A copy taken while the server writes can hold a database that does not open.
+
+```sh
+docker compose stop nuvira-server
+docker run --rm --volumes-from nuvira-server:ro -v "$PWD":/backup alpine tar -czf /backup/nuvira-data-$(date +%F).tar.gz -C /data .
+docker compose start nuvira-server
+```
+
+`--volumes-from` takes the `/data` of the container named `nuvira-server`, volume or folder. With a folder of the host as `/data` copy that folder, between the same stop and start. Keep a copy on another machine: it holds the server's private key, so nobody else should read it. Look at the size of the copy, and list it once in a while (`tar -tzf FILE`): `nuvira.db`, `cert.pem` and `key.pem` must be there.
+
+To restore: stop the server, put the files back into an empty `/data` with the same owner, start it.
+
+### Updating the server, and going back
+
+1. Write down the version that runs (the `nuvira-server started` line of the log: `version=0.99.22`) and make a backup as above.
+2. `docker compose pull && docker compose up -d` (on Unraid and TrueNAS: the Update button).
+3. Check the log and that a device comes back online: the fingerprint in the `nuvira-server started` line must be the one of before.
+
+`latest` follows the main branch. To choose when and what you update, write a version in the compose file instead, `ghcr.io/nuvira-hub/nuvira-server:0.99.22` (the versions are the releases on GitHub), and change it at each update.
+
+To go back: stop the server, restore the backup made before the update, write the old version as the image's tag, start it. Restore the data too: a newer server may have changed the database in a way the older one does not know. What changed after the backup is lost; devices registered in the meantime register again by themselves.
 
 No public address has to be configured: clients reach the relay at the same address and port they use for the server.
 
@@ -61,7 +85,7 @@ The bursts let an office behind one address restart or install all its PCs at on
 `NUVIRA_RATE_LIMITS` says to which addresses they apply:
 
 - unset or `on` (default): public addresses only. Addresses of the server's machine and of local networks (loopback, 10/8, 172.16/12, 192.168/16, IPv6 `fc00::/7`) have no limits, so a company server on its LAN is never limited.
-- `all`: local addresses too. Use it when the server sees every client with a local address: behind a userland UDP proxy (rootless Docker or Podman port forwarding, Docker's userland proxy, a UDP load balancer). Docker's default port publishing and the host network keep the real addresses: there the default is right. The start-up log says which mode is active.
+- `all`: local addresses too. Use it when the server sees every client with a local address: behind a userland UDP proxy (rootless Docker or Podman port forwarding, Docker's userland proxy, a UDP load balancer). Docker's default port publishing keeps the real addresses over IPv4 only (over IPv6 see [IPv6](#ipv6)); the host network keeps both: there the default is right. The start-up log says which mode is active.
 - `off`: no limits at all.
 
 WebSocket clients behind a trusted reverse proxy (on the server's machine or listed in `NUVIRA_TRUSTED_PROXIES`) are counted by the address the proxy adds last to `X-Forwarded-For`; from any other peer the header is ignored.
@@ -70,7 +94,7 @@ Other protections, always active: a client that does not read its messages is **
 
 ## docker compose
 
-See [docker-compose.yml](docker-compose.yml).
+See [docker-compose.yml](docker-compose.yml). It publishes the port on IPv4 only (`0.0.0.0:21116`), on purpose: see [IPv6](#ipv6) before adding IPv6.
 
 ## Behind a reverse proxy (HTTPS)
 
@@ -85,34 +109,45 @@ Ready configurations, with the name `nuvira.example.com` to replace:
 - [proxy/traefik-dynamic.yml](proxy/traefik-dynamic.yml): Traefik v3, file provider, with your certificate resolver;
 - Nginx Proxy Manager: a Proxy Host to `nuvira-server` port 21116, scheme http, **Websockets Support** on, SSL certificate from Let's Encrypt with Force SSL.
 
-The names in the files (`nuvira-server:21116`) work with the proxy on the same Docker network as the server; with the proxy on the host use `127.0.0.1:21116`. The proxy has to send `X-Forwarded-For` (all four do): the server takes the client's address from its last entry, for the limits per address and the Pro console's allowed addresses and sign-in lock, and reads `X-Forwarded-Proto` to know that the browser used HTTPS. With NuviraHub Pro set `NUVIRA_PUBLIC_URL=https://nuvira.example.com`.
+The names in the files (`nuvira-server:21116`) work with the proxy on the same Docker network as the server; with the proxy on the host use `127.0.0.1:21116` and the server on the host network (below). The proxy has to send `X-Forwarded-For` (all four do): the server takes the client's address from its last entry, for the limits per address and the Pro console's allowed addresses and sign-in lock, and reads `X-Forwarded-Proto` to know that the browser used HTTPS. With NuviraHub Pro set `NUVIRA_PUBLIC_URL=https://nuvira.example.com`.
 
 **Tell the server which proxy to believe: `NUVIRA_TRUSTED_PROXIES`.** Anybody can write those headers, so the server believes them only from its own machine (loopback) and from the addresses in `NUVIRA_TRUSTED_PROXIES` (IP addresses or networks, separated by commas; a malformed value stops the server at start-up with a message). From any other peer it ignores them and uses the peer's address; a peer of the local network that sends them anyway gets a warning in the log (once per peer per hour) that names the address to set. Until 0.99.8 every local address was believed, so a PC of the LAN could write any address it liked and dodge the per-address limits and the Pro sign-in lock and allowed addresses. What to set:
 
-- Proxy on the server's machine, server on the host network or run without Docker (`127.0.0.1:21116`): nothing.
-- Proxy and server in containers on the same Docker network (the files above): the network of the two, fixed in the compose file so that it does not change, e.g.
+- **Proxy on the server's machine, not in a container**: run the server on the host network too (`network_mode: host`, no `ports:`) or without Docker. The proxy reaches it at `127.0.0.1:21116`, and there is nothing to set. If only the proxy should reach TCP, set `NUVIRA_WS_LISTEN=127.0.0.1:21116` (see "Closing TCP 21116" below).
+- **Proxy and server in containers** (the files above): a network of their own, with a fixed address for the proxy, and that address alone:
 
   ```yaml
   services:
     nuvira-server:
       environment:
-        NUVIRA_TRUSTED_PROXIES: 172.30.0.0/24
+        NUVIRA_TRUSTED_PROXIES: 172.30.0.2
+      ports:
+        - "0.0.0.0:21116:21116/udp"
+        # TCP: not published, the proxy reaches it on the network below.
       networks: [proxy]
     caddy:
-      networks: [proxy]
+      ports: ["80:80", "443:443"]
+      networks:
+        proxy:
+          ipv4_address: 172.30.0.2
   networks:
     proxy:
       ipam:
         config:
           - subnet: 172.30.0.0/24
+            # Addresses given to the other containers: never the proxy's.
+            ip_range: 172.30.0.128/25
   ```
 
-- Proxy on the host, server in a container with its port published (`127.0.0.1:21116` reaches it through Docker): the server sees the Docker network's gateway, e.g. `172.17.0.1` for the default bridge (`docker network inspect bridge`, "Gateway").
-- Proxy on another host or with its own LAN address (Nginx Proxy Manager on a NAS, a container with a macvlan address): that address, e.g. `NUVIRA_TRUSTED_PROXIES=192.168.1.7`.
+- **Proxy on another host or with its own LAN address** (Nginx Proxy Manager on a NAS, a container with a macvlan address): that address, e.g. `NUVIRA_TRUSTED_PROXIES=192.168.1.7`.
 
-If unsure, start the server, open the page through the proxy and read the warning in the log: it says what to set. Only the last proxy before the server is read: with two in a row (e.g. a CDN in front of Caddy), the address seen is the first proxy's.
+**Never trust Docker's gateway** (`172.17.0.1`, `172.30.0.1`...) or a whole network that contains it. Connections that pass through `docker-proxy` (over IPv6, from the host itself, sometimes from the LAN) reach the container from the gateway's address: with the gateway trusted, any of those clients could write the address it likes in `X-Forwarded-For`, and so escape the limits, the Pro sign-in lock and the allowed addresses.
 
-**Troubleshooting: sign-in refused although the page is on HTTPS.** With NuviraHub Pro, a console, REST API or web client that says *the server is reached through a reverse proxy it does not trust yet* means exactly this: the proxy's address is missing from `NUVIRA_TRUSTED_PROXIES`, so the server ignores its `X-Forwarded-Proto: https` and refuses passwords and tokens that seem to come in clear from the Internet. The browser is not told the proxy's address (it may be internal); the server log is: search it for `NUVIRA_TRUSTED_PROXIES`. At start-up one line says whether it is set (`NUVIRA_TRUSTED_PROXIES not set: ...` or `trusted reverse proxies proxies=...`), and the first request through an untrusted proxy of the local network logs a warning (`forwarding header from a peer that is not a trusted proxy`, again at most once an hour) whose `example=NUVIRA_TRUSTED_PROXIES=192.168.1.7` is the value to set; then restart the server. An administrator signed in to the Pro console from the local network also finds that value under Settings → Security for an hour after such a request.
+**Closing TCP 21116.** Behind a proxy the port need not be open to everybody: do not publish it, or publish it on this machine only (`"127.0.0.1:21116:21116/tcp"`). But the apps ask for updates and use the WebSocket fallback at `http://name:21116` unless they were told the proxy's address (`--server-ws`, below). If some devices were not, leave TCP published: with only the proxy's fixed address trusted, that is safe.
+
+If unsure, start the server, open the page through the proxy and read the warning in the log: it names the address the request came from. Set it only if it is your proxy's own address. If it is a Docker network's gateway (usually ends in `.1`), do not: change the set-up as above. Only the last proxy before the server is read: with two in a row (e.g. a CDN in front of Caddy), the address seen is the first proxy's.
+
+**Troubleshooting: sign-in refused although the page is on HTTPS.** With NuviraHub Pro, a console, REST API or web client that says *the server is reached through a reverse proxy it does not trust yet* means exactly this: the proxy's address is missing from `NUVIRA_TRUSTED_PROXIES`, so the server ignores its `X-Forwarded-Proto: https` and refuses passwords and tokens that seem to come in clear from the Internet. The browser is not told the proxy's address (it may be internal); the server log is: search it for `NUVIRA_TRUSTED_PROXIES`. At start-up one line says whether it is set (`NUVIRA_TRUSTED_PROXIES not set: ...` or `trusted reverse proxies proxies=...`), and the first request through an untrusted proxy of the local network logs a warning (`forwarding header from a peer that is not a trusted proxy`, again at most once an hour) whose `example=NUVIRA_TRUSTED_PROXIES=192.168.1.7` is the value to set, if that is the proxy (not Docker's gateway, see above); then restart the server. An administrator signed in to the Pro console from the local network also finds that value under Settings → Security for an hour after such a request.
 
 The apps use the tunnel through the proxy when told its address: unattended access `nuvira service install --server nuvira.example.com --server-ws wss://nuvira.example.com/nuvira`; for a single viewer or agent `--server-ws` on the command line. Without it the apps fall back to `ws://name:21116/nuvira`, the TCP port forwarded directly. Over `wss://` the apps accept only a certificate of a public authority (the web roots built in), as Let's Encrypt's: a self-signed certificate or a private CA is refused (`invalid peer certificate`).
 
@@ -122,10 +157,10 @@ Tried 2026-11-27 on the Ubuntu VM with podman, server 0.99.3 behind Caddy 2, ngi
 
 The server and its relay work over IPv4 and IPv6 alike, and the devices use both: with a name that has both an A and an AAAA record, each device also announces itself to the relay on its second family (server 0.21 or later), so the other side learns its public addresses of both and tries them all. Over IPv6 there is no NAT, and the direct path succeeds much more often (mobile networks and CGNAT, which over IPv4 end up on the relay).
 
-The server has to see the devices' real addresses, which a Docker bridge network does not give over IPv6 unless IPv6 is enabled in Docker: otherwise `docker-proxy` hands the packets to the container from the bridge's own address, so the relay gives the other side a useless address and the per-address limits count every IPv6 device as one. Two ways:
+The server has to see the devices' real addresses. A Docker bridge network without IPv6 does not give them: `docker-proxy` accepts the IPv6 packets and hands them to the container from the bridge's own address. Then the relay gives the other side a useless address and, worse, every IPv6 client looks like a local one: with the default `NUVIRA_RATE_LIMITS` **no limit applies to it**. That is why the compose file publishes the port on IPv4 only (`0.0.0.0:21116:21116`; `21116:21116` alone would open it on IPv6 too). On Unraid the bridge publishes on IPv6 as well when the server has an IPv6 address: use Network Type "Host" there, or do not open the port for IPv6 in the router. Two ways to have IPv6 properly:
 
 - **Host network** (simplest, what the public server uses): `network_mode: host` in compose and no `ports:` (on Unraid: Network Type "Host"). The server listens on port 21116 of the host, IPv4 and IPv6; open it in the host's firewall for both families.
-- **IPv6 in Docker**: in `/etc/docker/daemon.json` `{"ipv6": true, "ip6tables": true}` (Docker 27 and later have `ip6tables` on by default), restart Docker, and give the container a network with IPv6 (`enable_ipv6: true` on the compose network). Docker then forwards IPv6 with the source address kept, as it does for IPv4. On Unraid: Settings → Docker → "IPv4 + IPv6" for the network type, with the Docker service stopped.
+- **IPv6 in Docker**: in `/etc/docker/daemon.json` `{"ipv6": true, "ip6tables": true}` (Docker 27 and later have `ip6tables` on by default), restart Docker, and give the container a network with IPv6 (`enable_ipv6: true` on the compose network). Then publish the port without the IPv4 address (`"21116:21116/udp"`, `"21116:21116/tcp"`). Docker forwards IPv6 with the source address kept, as it does for IPv4; check it in the log at `NUVIRA_LOG=debug`, with a device connected over IPv6. On Unraid: Settings → Docker → "IPv4 + IPv6" for the network type, with the Docker service stopped.
 
 Add the AAAA record only once the server answers over IPv6 (`nc -u -6 HOST 21116` from a network with IPv6, or a device with `--server [IPv6 address]`): a device that resolves the AAAA record first may otherwise reach nothing there. Devices on an IPv4-only network keep using IPv4.
 

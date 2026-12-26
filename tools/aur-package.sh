@@ -9,7 +9,8 @@
 #
 # OUT_DIR defaults to dist/aur; it gets PKGBUILD, nuvirahub-bin.install and
 # .SRCINFO, the files of the AUR git repository (ssh://aur@aur.archlinux.org/nuvirahub-bin.git).
-# The .deb's SHA-256 is read from the release's SHA256SUMS.txt (gh release download).
+# The .deb's SHA-256 is the one of the update manifest signed with the release key
+# (tools/release-check.sh).
 # Check them in an Arch container: `makepkg -si`, `namcap PKGBUILD *.pkg.tar.zst`.
 set -euo pipefail
 VERSION="${1:?usage: tools/aur-package.sh VERSION [OUT_DIR]}"
@@ -19,9 +20,7 @@ REPO="nuvira-hub/nuvira"
 PKG="nuvirahub-bin"
 URL="https://github.com/$REPO/releases/download/v$VERSION/nuvira-linux-x64.deb"
 
-SUMS="$(gh release download "v$VERSION" -R "$REPO" -p SHA256SUMS.txt -O -)"
-SHA="$(printf '%s\n' "$SUMS" | awk '$2 == "nuvira-linux-x64.deb" || $2 == "*nuvira-linux-x64.deb" { print $1 }')"
-[ -n "$SHA" ] || { echo "nuvira-linux-x64.deb not in the SHA256SUMS.txt of v$VERSION" >&2; exit 1; }
+SHA="$("$ROOT/tools/release-check.sh" signed "$VERSION" linux-x64-deb)"
 PKGREL="${PKGREL:-1}"
 DESC="Remote desktop and remote support, with your own server"
 mkdir -p "$OUT"

@@ -29,6 +29,7 @@ on:
       - 'client/i18n/locales/**'
       - 'mobile/ios/**'
       - 'tools/build-ios-core.sh'
+      - 'tools/asc-requirements.txt'
       - '.github/workflows/client-ios.yml'
 
 permissions:
@@ -41,7 +42,7 @@ jobs:
     env:
       DEV: ${{ inputs.devbuild || contains(github.event.head_commit.message, '[devbuild]') }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Development certificates before the run
         # The revoke step at the end takes away only those made during this run:
@@ -54,7 +55,7 @@ jobs:
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           python3 -m venv "$RUNNER_TEMP/asc"
-          "$RUNNER_TEMP/asc/bin/pip" install --quiet pyjwt cryptography
+          "$RUNNER_TEMP/asc/bin/pip" install --quiet --require-hashes --only-binary :all: -r tools/asc-requirements.txt
           cat > "$RUNNER_TEMP/asc.py" <<'EOF'
           import base64, json, os, time, urllib.request
           import jwt
@@ -80,11 +81,14 @@ jobs:
           print("development certificates before the run:", len(ids))
           EOF
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master of 2026-12-10
         with:
+          toolchain: stable
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Never on a tag: a release is built from nothing but its sources.
+        if: github.ref_type != 'tag'
 
       - name: Tools
         run: brew install xcodegen nasm
@@ -93,7 +97,7 @@ jobs:
         if: env.DEV != 'true'
         env:
           NUVIRA_KEY_STORE: file
-        run: cargo test --release -p nuvira-mobile
+        run: cargo test --release --locked -p nuvira-mobile
 
       - name: Rust core for iOS
         run: sh tools/build-ios-core.sh
@@ -215,7 +219,7 @@ jobs:
           rm -f "$key"
           ls -l "$RUNNER_TEMP/dev"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.DEV == 'true'
         with:
           name: NuviraHub-dev

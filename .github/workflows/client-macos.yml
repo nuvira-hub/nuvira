@@ -4,6 +4,9 @@ name: nuvira-macos
 # nuvira-macos.dmg, signed with the Developer ID certificate and notarized by
 # Apple, and nuvira-macos.pkg for organisations (signed and notarized when the
 # Developer ID Installer certificate is in the secrets). The .dmg is a workflow artifact; it goes into the release by hand.
+# A red "Notarized by Apple" with a green build: the files are there, signed but
+# without Apple's ticket; do not publish them, run the workflow again later.
+# On main and on tags GitHub also attests the files (see client-linux.yml).
 # Started by hand, and at every tag.
 on:
   workflow_dispatch:
@@ -17,17 +20,22 @@ jobs:
   build:
     name: Build and package
     runs-on: macos-26
+    outputs:
+      notarized: ${{ steps.notarize.outcome }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Tools
         run: brew install nasm librsvg
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master of 2026-12-10
         with:
+          toolchain: stable
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Never on a tag: a release is built from nothing but its sources.
+        if: github.ref_type != 'tag'
 
       - name: Tests
         # Keys as plain files: the runner's login keychain may be locked, and the
@@ -35,7 +43,7 @@ jobs:
         # v0.21.1 hung there for an hour). The Keychain is tried on real Macs.
         env:
           NUVIRA_KEY_STORE: file
-        run: cargo test --release --workspace
+        run: cargo test --release --locked --workspace
 
       - name: Certificate into a temporary keychain
         env:
@@ -72,7 +80,9 @@ jobs:
 
       # The first notarizations of an account can take hours: the .dmg is kept
       # also when Apple has not answered yet (it is then signed, not stapled).
+      # The job "notarized" below then fails, so that the run says so.
       - name: Notarize
+        id: notarize
         continue-on-error: true
         env:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
@@ -80,6 +90,7 @@ jobs:
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
           echo "$APPLE_API_KEY_P8" | base64 --decode > "$key"
           xcrun notarytool submit dist/nuvira-macos.dmg --key "$key" --key-id "$APPLE_API_KEY_ID" \
             --issuer "$APPLE_API_ISSUER_ID" --wait --timeout 30m
@@ -100,7 +111,7 @@ jobs:
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nuvira-macos
           path: |
@@ -121,3 +132,42 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.GLITCHTIP_SYMBOLS_TOKEN }}
           NUVIRA_SYMBOLS_REQUIRED: ${{ github.ref_type == 'tag' && '1' || '0' }}
         run: tools/upload-symbols.sh dist/symbols
+
+  # "Notarize" may fail without losing the build; this job makes it visible.
+  notarized:
+    name: Notarized by Apple
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Result of the notarization
+        env:
+          OUTCOME: ${{ needs.build.outputs.notarized }}
+        run: |
+          if [ "$OUTCOME" != success ]; then
+            echo "::error title=Not notarized::Notarization: $OUTCOME. The .dmg and .pkg of this run are signed but not notarized or stapled: do not publish them. See the step Notarize; Apple can be slow, run the workflow again later."
+            exit 1
+          fi
+          echo "The .dmg (and the .pkg, when signed) are notarized and stapled."
+
+  # In a job of its own: the build, which runs the code of every dependency, never
+  # holds the permission to attest.
+  attest:
+    name: Attest where the packages come from
+    needs: build
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuvira-macos
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/nuvira-macos.dmg
+            dist/nuvira-macos-app.zip
+            dist/nuvira-macos.pkg

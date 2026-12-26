@@ -7,8 +7,9 @@
 # In Traefik's static configuration: an entry point "websecure" on :443 and a
 # certificate resolver "letsencrypt" (see Traefik's documentation), and this
 # file under providers.file. nuvira-server is the container's name on the same
-# Docker network as Traefik: list that network on the server in
-# NUVIRA_TRUSTED_PROXIES (e.g. 172.30.0.0/24), otherwise the server ignores
+# Docker network as Traefik: give Traefik a fixed address there and set that
+# address alone on the server, NUVIRA_TRUSTED_PROXIES=172.30.0.2 (never Docker's
+# gateway or the whole network), otherwise the server ignores
 # X-Forwarded-For/-Proto (deploy/README.md, "Behind a reverse proxy").
 http:
   routers:

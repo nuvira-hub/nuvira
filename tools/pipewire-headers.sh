@@ -11,10 +11,14 @@
 set -eu
 DIR=${1:-/opt/pw}
 VERSION=0.3.65
+SHA256=bb76f938136d0ce8c35bffa99e002dc2dbaeab5e14c6c34154e7f750013d1d6b
 SRC=$(mktemp -d)
 trap 'rm -rf "$SRC"' EXIT
-curl -fsSL "https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/$VERSION/pipewire-$VERSION.tar.gz" |
-    tar -xz -C "$SRC" --strip-components=1
+curl -fsSL -o "$SRC/pipewire.tar.gz" "https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/$VERSION/pipewire-$VERSION.tar.gz"
+# GitLab makes the archive on request: if this ever fails with the same version,
+# compare the files with the tag before changing the number.
+echo "$SHA256  $SRC/pipewire.tar.gz" | sha256sum -c -
+tar -xzf "$SRC/pipewire.tar.gz" -C "$SRC" --strip-components=1
 mkdir -p "$DIR/include/pipewire-0.3/pipewire" "$DIR/include/spa-0.2" "$DIR/pkgconfig"
 cp -r "$SRC/spa/include/spa" "$DIR/include/spa-0.2/"
 cp -r "$SRC"/src/pipewire/*.h "$SRC/src/pipewire/extensions" "$DIR/include/pipewire-0.3/pipewire/"

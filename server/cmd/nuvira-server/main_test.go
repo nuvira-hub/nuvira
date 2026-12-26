@@ -170,10 +170,30 @@ func TestDBSyncInterval(t *testing.T) {
 	}
 }
 
-// healthcheck completes a QUIC handshake with 127.0.0.1 on the port of
-// NUVIRA_LISTEN (any host part is ignored), certificate not checked, ALPN
-// nuvira-signal/1; it fails within ~3 s when nobody answers.
+func TestHealthAddr(t *testing.T) {
+	for listen, want := range map[string]string{
+		":21116":             "127.0.0.1:21116",
+		"0.0.0.0:21116":      "127.0.0.1:21116",
+		"[::]:21116":         "127.0.0.1:21116",
+		"127.0.0.1:21116":    "127.0.0.1:21116",
+		"192.168.1.20:21117": "192.168.1.20:21117",
+		"[2001:db8::1]:443":  "[2001:db8::1]:443",
+		"localhost:21116":    "localhost:21116",
+	} {
+		if got, err := healthAddr(listen); err != nil || got != want {
+			t.Errorf("%q: %q %v, want %q", listen, got, err, want)
+		}
+	}
+	if _, err := healthAddr("no-port"); err == nil {
+		t.Error("address without a port accepted")
+	}
+}
+
+// healthcheck completes a QUIC handshake with the host and port of
+// NUVIRA_LISTEN, certificate not checked, ALPN nuvira-signal/1, then connects to
+// NUVIRA_WS_LISTEN over TCP; it fails within ~3 s when nobody answers.
 func TestHealthcheck(t *testing.T) {
+	t.Setenv("NUVIRA_WS_LISTEN", "off")
 	cert, err := tlsutil.LoadOrCreate(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
@@ -199,10 +219,27 @@ func TestHealthcheck(t *testing.T) {
 		}
 	}()
 	port := udp.LocalAddr().(*net.UDPAddr).Port
-	t.Setenv("NUVIRA_LISTEN", "203.0.113.1:"+strconv.Itoa(port))
-	if err := healthcheck(); err != nil {
-		t.Fatalf("healthy server: %v", err)
+	for _, host := range []string{"", "0.0.0.0", "127.0.0.1"} {
+		t.Setenv("NUVIRA_LISTEN", host+":"+strconv.Itoa(port))
+		if err := healthcheck(); err != nil {
+			t.Fatalf("healthy server on %q: %v", host, err)
+		}
 	}
+
+	// The TCP port of the WebSocket fallback: open, then closed.
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NUVIRA_WS_LISTEN", tcp.Addr().String())
+	if err := healthcheck(); err != nil {
+		t.Fatalf("healthy server with TCP: %v", err)
+	}
+	tcp.Close()
+	if err := healthcheck(); err == nil || !strings.HasPrefix(err.Error(), "TCP ") {
+		t.Fatalf("TCP port closed: %v", err)
+	}
+	t.Setenv("NUVIRA_WS_LISTEN", "off")
 
 	// A listener with another ALPN: refused.
 	other, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})

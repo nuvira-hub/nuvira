@@ -12,12 +12,15 @@ services:
     restart: unless-stopped
     user: "568:568"
     ports:
-      - "21116:21116/udp"
-      - "21116:21116/tcp"
+      # IPv4 only: see deploy/README.md, "IPv6".
+      - "0.0.0.0:21116:21116/udp"
+      - "0.0.0.0:21116:21116/tcp"
     environment:
       NUVIRA_LOG: info
-      # Behind a reverse proxy (e.g. Nginx Proxy Manager as another app): its
-      # address or network, e.g. 192.168.1.7; see deploy/README.md.
-      # NUVIRA_TRUSTED_PROXIES: ""
+      # Behind a reverse proxy: its own fixed address, e.g. 192.168.1.7, never
+      # Docker's gateway; see deploy/README.md, "Behind a reverse proxy".
+      # NUVIRA_TRUSTED_PROXIES: 192.168.1.7
+      # The server's address from outside, shown on its status page.
+      # NUVIRA_PUBLIC_URL: https://nuvira.example.com
     volumes:
       - /mnt/POOL/apps/nuvira-server:/data

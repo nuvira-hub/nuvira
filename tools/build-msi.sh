@@ -10,7 +10,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROGRAM="$ROOT/target/release/nuvira.exe"
 [ -f "$PROGRAM" ] || { echo "$PROGRAM missing: build the app first" >&2; exit 1; }
-(cd "$ROOT/client" && cargo build --release -p nuvira-msi)
+(cd "$ROOT/client" && cargo build --release --locked -p nuvira-msi)
 "$ROOT/tools/sign-code.sh" "$PROGRAM"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
 mkdir -p "$ROOT/dist"
