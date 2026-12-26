@@ -39,8 +39,9 @@ pub(crate) fn set_policy(ctx: &SessionContext, policy: nuvira_proto::v1::Policy)
         no_tray: policy.no_tray,
         error_rules: nuvira_reports::Rules::of_policy(&policy),
     });
-    crate::lan::keep_policy(ctx, &policy);
+    // In force before it is written: a slow disk (an antivirus) must not hold it up.
     *ctx.policy.lock().expect("policy") = policy;
+    crate::lan::keep_policy(ctx, &policy);
     ctx.lan_wake.notify_one();
 }
 
@@ -160,6 +161,29 @@ mod tests {
         assert!(merge_limits(Policy::default(), &rule).no_system_tools);
         assert!(!merge_limits(Policy::default(), &Policy::default()).no_system_tools);
         assert!(reverse_policy().no_system_tools);
+    }
+
+    /// New rules, and the list of who may connect, hold at once, also while what is
+    /// kept for the local network cannot be written yet.
+    #[test]
+    fn in_force_before_written() {
+        let f = crate::gate::tests::fixture("policy-first", true, false, None);
+        let ctx = &f.ctx;
+        std::thread::scope(|s| {
+            // Both ask which server the files are for: held up here.
+            let slow_disk = ctx.lan_id.lock().unwrap();
+            s.spawn(|| set_policy(ctx, Policy { no_elevate: true, ..Default::default() }));
+            let access = nuvira_proto::v1::ConsoleAccess { on: true, viewer_ids: Vec::new() };
+            s.spawn(|| crate::lan::set_console_access(ctx, Some(access)));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let in_force = || ctx.policy.lock().unwrap().no_elevate && !crate::lan::console_allows(ctx, "123456789");
+            while !in_force() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let held = in_force();
+            drop(slow_disk);
+            assert!(held, "waited for the disk");
+        });
     }
 
     /// No "continue as administrator": the same, by the rules or the session's limits.
