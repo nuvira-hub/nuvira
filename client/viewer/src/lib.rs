@@ -111,8 +111,8 @@ fn cursor_overlay(s: &render::CursorShape, x: i32, y: i32, sw: f32, sh: f32) -> 
     render::CursorOverlay {
         shape: s.clone(),
         rect: [
-            (x - s.hot_x as i32) as f32 / sw,
-            (y - s.hot_y as i32) as f32 / sh,
+            x.saturating_sub(s.hot_x as i32) as f32 / sw,
+            y.saturating_sub(s.hot_y as i32) as f32 / sh,
             s.width as f32 / sw,
             s.height as f32 / sh,
         ],
