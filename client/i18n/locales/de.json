@@ -736,7 +736,7 @@
   "admin.policy_audio": "Kein Ton des Computers",
   "admin.policy_lock": "Computer am Ende der Sitzung sperren",
   "admin.policy_lan": "Im lokalen Netzwerk nicht sichtbar",
-  "admin.policy_lan_direct": "Keine Verbindungen im lokalen Netzwerk ohne den Server",
+  "admin.policy_lan_direct": "Keine Verbindungen im lokalen Netzwerk ohne den Server (dort gelten die Grenzen der einzelnen Technikerkonten nicht)",
   "admin.policy_tray": "Kein NuviraHub-Symbol im Infobereich (während einer Sitzung trotzdem angezeigt)",
   "tray.header": "{name} — ID {id}",
   "tray.ready": "Bereit",

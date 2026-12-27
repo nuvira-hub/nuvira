@@ -736,7 +736,7 @@
   "admin.policy_audio": "Niente audio del computer",
   "admin.policy_lock": "Blocca il computer alla fine della sessione",
   "admin.policy_lan": "Non visibile sulla rete locale",
-  "admin.policy_lan_direct": "Nessun collegamento nella rete locale senza il server",
+  "admin.policy_lan_direct": "Nessun collegamento nella rete locale senza il server (lì i limiti dell'account di ogni tecnico non valgono)",
   "admin.policy_tray": "Nessuna icona di NuviraHub nell'area di notifica (mostrata comunque durante una sessione)",
   "tray.header": "{name} — ID {id}",
   "tray.ready": "Pronto",

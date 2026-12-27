@@ -736,7 +736,7 @@
   "admin.policy_audio": "Sin sonido del equipo",
   "admin.policy_lock": "Bloquear el equipo al terminar la sesión",
   "admin.policy_lan": "No visible en la red local",
-  "admin.policy_lan_direct": "Ninguna conexión en la red local sin el servidor",
+  "admin.policy_lan_direct": "Ninguna conexión en la red local sin el servidor (allí no se aplican los límites de la cuenta de cada técnico)",
   "admin.policy_tray": "Sin icono de NuviraHub en el área de notificación (se muestra igualmente durante una sesión)",
   "tray.header": "{name} — ID {id}",
   "tray.ready": "Listo",
