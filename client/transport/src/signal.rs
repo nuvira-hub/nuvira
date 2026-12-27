@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
-use nuvira_proto::v1::{ClientMessage, Proof, Register, ServerMessage, client_message, server_message};
+use nuvira_proto::v1::{Challenge, ClientMessage, Proof, Register, ServerMessage, client_message, server_message};
 use quinn::ClientConfig;
 use quinn::crypto::rustls::QuicClientConfig;
 
@@ -23,6 +23,9 @@ const ALPN: &[u8] = b"nuvira-signal/1";
 pub const PROTOCOL_VERSION: u32 = 3;
 /// Prefix signed together with the nonce (as in the server).
 const REGISTER_CONTEXT: &[u8] = b"nuvira-register-v1";
+/// The same for a proof bound to the connection ([`register_proof`]).
+const REGISTER_BOUND_CONTEXT: &[u8] = b"nuvira-register-v2";
+const REGISTER_EXPORTER: &[u8] = b"EXPORTER-nuvira-register";
 /// Default UDP port of nuvira-server.
 pub const DEFAULT_PORT: u16 = 21116;
 
@@ -317,6 +320,23 @@ async fn handshake(
     Ok(Open { conn, server_fingerprint })
 }
 
+/// The answer to the server's challenge: a signature that holds on this
+/// connection only, so that the server cannot use it to register as this device
+/// with another one. An older server (`bound` not set) gets the signature of the
+/// nonce alone; a server that knows bound ones takes that only from devices that
+/// have not given a bound one yet.
+fn register_proof(conn: &quinn::Connection, identity: &Identity, challenge: &Challenge) -> Result<Proof> {
+    if !challenge.bound {
+        let signature = identity.sign(&[REGISTER_CONTEXT, &challenge.nonce].concat())?;
+        return Ok(Proof { signature, ..Default::default() });
+    }
+    let mut binding = [0u8; 32];
+    conn.export_keying_material(&mut binding, REGISTER_EXPORTER, b"")
+        .map_err(|_| anyhow::anyhow!("keying material of the server's connection not available"))?;
+    let bound_signature = identity.sign(&[REGISTER_BOUND_CONTEXT, &binding, &challenge.nonce].concat())?;
+    Ok(Proof { bound_signature, ..Default::default() })
+}
+
 /// Registers the device on a connection whose handshake is done.
 async fn register(
     open: Open,
@@ -340,13 +360,12 @@ async fn register(
     }))
     .await?;
 
-    let nonce = match rx.recv().await? {
-        Some(server_message::Msg::Challenge(c)) => c.nonce,
+    let challenge = match rx.recv().await? {
+        Some(server_message::Msg::Challenge(c)) => c,
         Some(server_message::Msg::Error(e)) => bail!("the server refuses the registration: {}", e.message),
         other => bail!("unexpected answer to the registration: {other:?}"),
     };
-    let signature = identity.sign(&[REGISTER_CONTEXT, &nonce].concat())?;
-    tx.send(client_message::Msg::Proof(Proof { signature })).await?;
+    tx.send(client_message::Msg::Proof(register_proof(&conn, identity, &challenge)?)).await?;
     let (device_id, policy, features, alias, alias_error, console_access) = match rx.recv().await? {
         Some(server_message::Msg::Registered(r)) => {
             (r.device_id, r.policy.unwrap_or_default(), r.features, r.alias, r.alias_error, r.console_access)
@@ -750,5 +769,57 @@ mod tests {
         assert_eq!(known_server::get(""), Some(key));
         assert_eq!(known_server::get("  "), Some(key));
         assert_eq!(crate::fingerprint_hex(&key), PUBLIC_SERVER_KEY);
+    }
+
+    /// Two connections to one server: a bound proof holds on the connection it was
+    /// made on, not on another; a server that does not ask for one gets the older
+    /// proof.
+    #[tokio::test]
+    async fn proof_holds_on_its_connection_only() {
+        let (mut config, _) = crate::server_config().unwrap();
+        config.transport_config(signal_transport_config());
+        let server = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = server.local_addr().unwrap();
+        let verifier = PinnedCert { expected: None, provider: provider(), seen: None };
+        let mut tls = rustls::ClientConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![crate::ALPN.to_vec()];
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(ClientConfig::new(Arc::new(
+            QuicClientConfig::try_from(tls).unwrap(),
+        )));
+        let pair = async || {
+            let (c, s) = tokio::join!(client.connect(addr, "nuvira-server").unwrap(), async {
+                server.accept().await.unwrap().await
+            });
+            (c.unwrap(), s.unwrap())
+        };
+        let ((device, here), (_other, elsewhere)) = (pair().await, pair().await);
+
+        let dir = std::env::temp_dir().join(format!("nuvira-signal-proof-{}", std::process::id()));
+        let identity = Identity::load_or_create(&dir.join("device.key")).unwrap();
+        let key =
+            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, identity.public_key());
+        let nonce = vec![7u8; 32];
+        let signed = |conn: &quinn::Connection| {
+            let mut binding = [0u8; 32];
+            conn.export_keying_material(&mut binding, REGISTER_EXPORTER, b"").unwrap();
+            [REGISTER_BOUND_CONTEXT, &binding, &nonce].concat()
+        };
+
+        let ask = |bound| Challenge { nonce: nonce.clone(), bound };
+        let proof = register_proof(&device, &identity, &ask(true)).unwrap();
+        assert!(proof.signature.is_empty());
+        key.verify(&signed(&here), &proof.bound_signature).unwrap();
+        assert!(key.verify(&signed(&elsewhere), &proof.bound_signature).is_err());
+
+        let old = register_proof(&device, &identity, &ask(false)).unwrap();
+        assert!(old.bound_signature.is_empty());
+        key.verify(&[REGISTER_CONTEXT, &nonce].concat(), &old.signature).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -24,6 +24,7 @@ nuvira-discovery.workspace = true
 nuvira-audio.workspace = true
 prost.workspace = true
 quinn.workspace = true
+ring = "0.17"
 pollster.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

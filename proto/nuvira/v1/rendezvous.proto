@@ -180,14 +180,22 @@ message Register {
   bytes instance = 8;
 }
 
-// The device proves it holds the private key by signing "nuvira-register-v1"
-// followed by the nonce.
+// The device proves it holds the private key by signing the nonce. The signature
+// also covers this connection, so that another server the device registers with
+// cannot use it here (Proof.bound_signature).
 message Challenge {
   bytes nonce = 1;
+  // The server checks Proof.bound_signature. Not set: older server.
+  bool bound = 2;
 }
 
 message Proof {
+  // Over "nuvira-register-v1" and the nonce: only for a server that does not set
+  // Challenge.bound.
   bytes signature = 1;
+  // Over "nuvira-register-v2", 32 bytes exported from the connection's TLS (label
+  // "EXPORTER-nuvira-register", empty context) and the nonce.
+  bytes bound_signature = 2;
 }
 
 // 9-digit ID assigned to the public key (the same at every reconnection).

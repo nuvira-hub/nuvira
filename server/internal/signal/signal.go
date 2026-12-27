@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -43,6 +44,20 @@ const deviceNoAnswerProtocol = 3
 
 // Prefix signed together with the nonce: prevents reusing the signature elsewhere.
 const registerContext = "nuvira-register-v1"
+
+// The same for a proof bound to the connection (Proof.bound_signature): the
+// signature covers 32 bytes exported from the connection's TLS, so another server
+// that passes this server's nonce on to a device gets nothing it can use here.
+const (
+	registerBoundContext = "nuvira-register-v2"
+	registerExporter     = "EXPORTER-nuvira-register"
+)
+
+// unboundGrace is how long a device that gave a bound proof may still register
+// with the older one: programs of the version before still running after an
+// update. Later the older proof is refused, or whoever got one through another
+// server could go on using it.
+const unboundGrace = 7 * 24 * time.Hour
 
 // Time given to the agent to accept a request.
 const pendingTimeout = 60 * time.Second
@@ -377,7 +392,7 @@ func (s *Server) register(conn *quic.Conn, stream *quic.Stream, read func() (*pb
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	if err := c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_Challenge{Challenge: &pb.Challenge{Nonce: nonce}}}); err != nil {
+	if err := c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_Challenge{Challenge: &pb.Challenge{Nonce: nonce, Bound: true}}}); err != nil {
 		return nil, err
 	}
 	_ = stream.SetReadDeadline(time.Now().Add(s.registerTimeout))
@@ -386,11 +401,22 @@ func (s *Server) register(conn *quic.Conn, stream *quic.Stream, read func() (*pb
 		return nil, err
 	}
 	proof := msg.GetProof()
-	signed := append([]byte(registerContext), nonce...)
+	bound := len(proof.GetBoundSignature()) > 0
 	// A small-order key proves nothing (weakkey.go): refused like a bad signature.
-	if proof == nil || weakKey(reg.PublicKey) || !ed25519.Verify(reg.PublicKey, signed, proof.Signature) {
+	if proof == nil || weakKey(reg.PublicKey) || !validProof(conn, reg.PublicKey, nonce, proof) {
 		c.refuse("invalid proof of the key")
 		return nil, errors.New("invalid signature")
+	}
+	if !bound {
+		since, err := s.store.BoundSince(reg.PublicKey)
+		if err != nil {
+			s.log.Error("device not registered", "err", err)
+			return nil, err
+		}
+		if !since.IsZero() && time.Since(since) > unboundGrace {
+			c.refuse("@server.old_version")
+			return nil, errors.New("proof not bound to the connection from a device that gives bound ones")
+		}
 	}
 
 	// A key never seen creates a row kept in the database: a budget of its own.
@@ -404,6 +430,12 @@ func (s *Server) register(conn *quic.Conn, stream *quic.Stream, read func() (*pb
 		// The database (a full disk): no device can sign in, the operator must see it.
 		s.log.Error("device not registered", "err", err)
 		return nil, err
+	}
+	if bound {
+		if err := s.store.SetBound(reg.PublicKey, time.Now()); err != nil {
+			s.log.Error("device not registered", "err", err)
+			return nil, err
+		}
 	}
 	c.device = device
 	if s.blocked.device(device.ID) {
@@ -434,6 +466,26 @@ func (s *Server) register(conn *quic.Conn, stream *quic.Stream, read func() (*pb
 	}
 	err = c.send(&pb.ServerMessage{Msg: &pb.ServerMessage_Registered{Registered: registered}})
 	return c, err
+}
+
+// validProof checks the signature of a registration: the one bound to the
+// connection if there is one, else the one of older devices.
+func validProof(conn *quic.Conn, key ed25519.PublicKey, nonce []byte, proof *pb.Proof) bool {
+	if len(proof.BoundSignature) == 0 {
+		return ed25519.Verify(key, append([]byte(registerContext), nonce...), proof.Signature)
+	}
+	signed, err := boundMessage(conn, nonce)
+	return err == nil && ed25519.Verify(key, signed, proof.BoundSignature)
+}
+
+// boundMessage is what a bound proof signs, the same on both sides of conn.
+func boundMessage(conn *quic.Conn, nonce []byte) ([]byte, error) {
+	state := conn.ConnectionState().TLS
+	binding, err := state.ExportKeyingMaterial(registerExporter, nil, 32)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat([]byte(registerBoundContext), binding, nonce), nil
 }
 
 // sessionAccess is the viewer's account (from its sign-in, "" without one) and
