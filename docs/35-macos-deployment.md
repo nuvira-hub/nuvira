@@ -17,6 +17,8 @@ The same command can be run by hand or by a script, with the options of Linux: `
 - **A failure stops the installation**, so that the MDM reports it.
 - **A device key of another signer.** The Mac's key is protected with the System keychain for the app that made it. A copy signed by someone else (a test or self-built build, then the official package, or the other way round) cannot open it: `deploy` gives up after 30 s and the installation fails with "the Mac's device key … could not be opened within 30 s" in `/var/log/install.log` (before, the script waited without end and the installer hung). Install that copy's package again, or move `/Library/Application Support/NuviraHub/device.key` aside and install again: the Mac gets a new ID. Releases of NuviraHub share one signature and are not concerned.
 
+**One password per computer.** The agent runs as the person at the computer, with a copy of the computer's key and of the password's hash: whoever can sign in there can learn that computer's permanent password (a changed agent receives it when a technician connects). Give each computer its own password, or access profiles with two-factor codes and a list of who may connect; never the same password for computers of different people.
+
 ## What is installed
 
 | What | Where | For |
