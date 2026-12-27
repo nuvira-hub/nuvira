@@ -65,7 +65,7 @@ mod datadir;
 #[cfg(windows)]
 mod install;
 #[cfg(windows)]
-pub use install::{ServiceState, installed_version, run_elevated, service_state};
+pub use install::{ServiceState, guard_own_program, installed_version, run_elevated, service_state};
 #[cfg(windows)]
 mod launch;
 #[cfg(any(windows, unix))]

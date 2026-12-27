@@ -1,5 +1,7 @@
 //! Installing, removing and checking the service (from an administrator prompt).
 
+use std::fs::File;
+use std::io::Seek;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -175,6 +177,12 @@ pub struct Installed {
 
 pub fn install(opts: InstallOptions) -> Result<Installed> {
     let scm = manager(SC_MANAGER_ALL_ACCESS)?;
+    // Before anything is stopped: what will run as SYSTEM is the program that is
+    // running (the one the prompt named), locked until it is copied.
+    let src = source_program()?;
+    let program_dir = config::program_dir();
+    let program = program_dir.join(config::PROGRAM_EXE);
+    let mut source = if same_file(&src, &program) { None } else { Some(open_source(&src)?) };
     let existing = open_service(&scm, SERVICE_ALL_ACCESS)?;
     if let Some(service) = &existing {
         step("service already installed: stopping it to update it");
@@ -184,16 +192,13 @@ pub fn install(opts: InstallOptions) -> Result<Installed> {
     crate::temporary::sweep();
 
     // The program in Program Files: the service (SYSTEM) must not run files a user can replace.
-    let src = source_program()?;
-    let program_dir = config::program_dir();
     std::fs::create_dir_all(&program_dir).with_context(|| format!("creating {}", program_dir.display()))?;
-    let program = program_dir.join(config::PROGRAM_EXE);
     let keep_newer = opts.msi_product.is_some()
         && installed_version().is_some_and(|v| nuvira_update::newer(&v, env!("CARGO_PKG_VERSION")));
     if keep_newer {
         step("a newer NuviraHub is already installed: kept");
-    } else if !same_file(&src, &program) {
-        replace_program(&src, &program)?;
+    } else if let Some(source) = &mut source {
+        replace_program(source, &program)?;
         step(&format!("program copied to {}", program.display()));
     }
     for old in config::OLD_EXES {
@@ -201,7 +206,12 @@ pub fn install(opts: InstallOptions) -> Result<Installed> {
     }
     // Customised installer: its configuration stays next to the program, for
     // the app of every user and across the updates (which bring the standard program).
-    if let Some(doc) = crate::branding::read_trailer(&src).filter(|_| !keep_newer) {
+    let branding = match &mut source {
+        Some(source) => crate::branding::trailer_of(source),
+        None => crate::branding::read_trailer(&program),
+    };
+    drop(source);
+    if let Some(doc) = branding.filter(|_| !keep_newer) {
         crate::branding::save_installed(&program_dir.join("branding.json"), &doc)
             .context("saving the customisation")?;
     }
@@ -418,6 +428,7 @@ fn create_shortcut(shortcut: &Path, target: &Path) -> Result<()> {
 /// Starts `exe` with `params` as administrator (UAC prompt) and waits for it.
 /// Returns its exit code; `Ok(None)` if the person declined the prompt.
 pub fn run_elevated(exe: &Path, params: &str) -> Result<Option<u32>> {
+    let guard = guard_own_program()?;
     use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
     use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
     use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
@@ -441,6 +452,8 @@ pub fn run_elevated(exe: &Path, params: &str) -> Result<Option<u32>> {
         }
         return Err(e).context("starting as administrator");
     }
+    // Started: what it does may replace the program.
+    drop(guard);
     let mut code = 1u32;
     unsafe {
         WaitForSingleObject(info.hProcess, INFINITE);
@@ -502,17 +515,57 @@ fn allow_software_sas() -> Result<()> {
 /// stopped the update deleted the new program and the PC stayed unreachable (2026-11-01).
 /// An old copy still running (the app not restarted after the last update) is moved
 /// to a name of its own first ([`crate::swap::put_aside`]).
-fn replace_program(src: &Path, program: &Path) -> Result<()> {
+fn replace_program(source: &mut File, program: &Path) -> Result<()> {
     let aside = if program.exists() { Some(crate::swap::put_aside(program)?) } else { None };
-    if let Err(e) = std::fs::copy(src, program) {
+    if let Err(e) = copy_from(source, program) {
         if let Some(aside) = &aside {
             let _ = std::fs::remove_file(program);
             let _ = crate::swap::move_file(aside, program);
         }
-        return Err(e).with_context(|| format!("copying {} to {}", src.display(), program.display()));
+        return Err(e).with_context(|| format!("copying the program to {}", program.display()));
     }
     crate::swap::clean_aside(program);
     Ok(())
+}
+
+/// Copies the open program, not whatever has its name by now.
+fn copy_from(source: &mut File, to: &Path) -> Result<()> {
+    source.rewind()?;
+    let mut copy = File::create(to)?;
+    let size = std::io::copy(source, &mut copy)?;
+    copy.sync_all()?;
+    if size != source.metadata()?.len() {
+        bail!("not copied whole");
+    }
+    Ok(())
+}
+
+/// The program to install ([`source_program`]), locked: nobody writes, renames or
+/// deletes it while it is open. This same program only if it is the file running.
+fn open_source(src: &Path) -> Result<File> {
+    let own = same_file(src, &std::env::current_exe()?);
+    let mut tries = 0;
+    loop {
+        let opened = if own { crate::temporary::own_program() } else { crate::temporary::lock_program(src) };
+        // Something may hold it for a moment (a scan, a download just ended).
+        if opened.is_ok() || tries == 5 {
+            return opened;
+        }
+        tries += 1;
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Before an administrator's NuviraHub starts its own program again by its path: the
+/// file is the one running, and stays so while the result is held. `None` when there
+/// is nothing to protect: without administrator rights, or in Program Files.
+pub fn guard_own_program() -> Result<Option<File>> {
+    if manager(SC_MANAGER_ALL_ACCESS).is_err()
+        || same_file(&std::env::current_exe()?, &config::program_dir().join(config::PROGRAM_EXE))
+    {
+        return Ok(None);
+    }
+    crate::temporary::own_program().map(Some)
 }
 
 fn aside_path(program: &Path) -> std::path::PathBuf {
@@ -1025,6 +1078,29 @@ fn run(command: &mut Command) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F-5: the program is copied from the open file, and nobody can put another one
+    /// at its path meanwhile.
+    #[test]
+    fn the_open_program_is_what_gets_installed() {
+        let dir = std::env::temp_dir().join(format!("nuvira-install-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, program) = (dir.join("download.exe"), dir.join("nuvira.exe"));
+        std::fs::write(&src, b"the new one").unwrap();
+        std::fs::write(&program, b"the old one").unwrap();
+        let mut source = open_source(&src).unwrap();
+        assert!(std::fs::rename(&src, dir.join("aside.exe")).is_err());
+        assert!(std::fs::write(&src, b"planted").is_err());
+        // Read before (the customisation): the copy starts from the beginning anyway.
+        assert!(crate::branding::trailer_of(&mut source).is_none());
+        replace_program(&mut source, &program).unwrap();
+        assert_eq!(std::fs::read(&program).unwrap(), b"the new one");
+        assert_eq!(std::fs::read(aside_path(&program)).unwrap(), b"the old one");
+        drop(source);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // This program, running from its own file.
+        assert!(open_source(&std::env::current_exe().unwrap()).is_ok());
+    }
 
     #[test]
     fn iso_time() {
