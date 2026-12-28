@@ -121,10 +121,10 @@ Some modules are part of NuviraHub Pro: a separate server image that needs a lic
 - central rules;
 - web console, with the list of the devices (the technicians' apps too, if you want) and the removal of a device that is offline for good;
 - two-factor authentication;
-- single sign-on;
+- single sign-on, for everybody or only for the members of a group;
 - session log, with the recordings kept on the server and their events on the player's timeline;
 - custom installers;
-- allowed addresses and alarms about failed attempts;
+- allowed addresses, and alarms about failed attempts and accounts that turn on two-factor authentication;
 - support queue, with notifications of new requests (the app's system notification; e-mail, ntfy, Telegram, Slack, Discord, Teams with a link that takes the request and connects), invitation links and support time reports;
 - helpdesk: tickets in Zammad, Freshdesk or Zendesk with a note for each session, and signed webhooks;
 - one language setting for everything the server writes (tickets and notes, alarm e-mails, invitation and single sign-on pages);
