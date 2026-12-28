@@ -867,6 +867,7 @@ async fn relayed_session(
         no_screen: AtomicBool::new(false),
         profile_off: AtomicU16::new(0),
         handed_off: AtomicU16::new(0),
+        permanent_given: AtomicBool::new(false),
         claimed: AtomicBool::new(false),
         joined: AtomicBool::new(false),
         throttled: AtomicBool::new(false),

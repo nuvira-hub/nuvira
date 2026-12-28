@@ -156,15 +156,9 @@ impl Drop for ReverseHosting {
 
 /// A password for the switched session (it travels inside the session).
 fn random_secret() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    (0..4)
-        .map(|i| {
-            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-            h.write_u32(i);
-            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
-            format!("{:016x}", h.finish())
-        })
-        .collect()
+    let mut bytes = [0u8; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).expect("random generator");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// One connection through a tunnel: a stream to the agent, which connects to

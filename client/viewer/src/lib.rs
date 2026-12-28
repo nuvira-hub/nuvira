@@ -1103,6 +1103,18 @@ impl App {
         });
     }
 
+    /// The restart was asked for and is not done: a box says why, since the
+    /// toolbar's notice is cut and goes away after a few seconds.
+    fn restart_refused(&self, text: String) {
+        self.notice(&text, false);
+        let parent = self.window.as_deref().and_then(msgbox::parent_of);
+        // The dialog blocks its own thread, not the session.
+        std::thread::spawn(move || {
+            let title = t("viewer.restart_title");
+            let _ = msgbox::show(parent, rfd::MessageLevel::Warning, title, text, rfd::MessageButtons::Ok);
+        });
+    }
+
     /// The session is over and the viewer closes, with message as its reason (for
     /// the app's Connect page, `@closed`). With `--error-dialog` the message is
     /// shown first in a dialog (information when the person at the remote

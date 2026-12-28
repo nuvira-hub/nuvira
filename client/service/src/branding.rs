@@ -16,7 +16,11 @@ const MAX_LEN: u32 = 1 << 20;
 
 /// The document appended to the program at path, if any.
 pub fn read_trailer(path: &Path) -> Option<Vec<u8>> {
-    let mut file = std::fs::File::open(path).ok()?;
+    trailer_of(&mut std::fs::File::open(path).ok()?)
+}
+
+/// As [`read_trailer`], from a program already open.
+pub fn trailer_of(file: &mut std::fs::File) -> Option<Vec<u8>> {
     let size = file.metadata().ok()?.len();
     let tail = (MAGIC.len() + 4) as u64;
     if size < tail {

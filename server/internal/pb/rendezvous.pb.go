@@ -1283,11 +1283,14 @@ func (x *Register) GetInstance() []byte {
 	return nil
 }
 
-// The device proves it holds the private key by signing "nuvira-register-v1"
-// followed by the nonce.
+// The device proves it holds the private key by signing the nonce. The signature
+// also covers this connection, so that another server the device registers with
+// cannot use it here (Proof.bound_signature).
 type Challenge struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Nonce         []byte                 `protobuf:"bytes,1,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Nonce []byte                 `protobuf:"bytes,1,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	// The server checks Proof.bound_signature. Not set: older server.
+	Bound         bool `protobuf:"varint,2,opt,name=bound,proto3" json:"bound,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1329,11 +1332,23 @@ func (x *Challenge) GetNonce() []byte {
 	return nil
 }
 
+func (x *Challenge) GetBound() bool {
+	if x != nil {
+		return x.Bound
+	}
+	return false
+}
+
 type Proof struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Signature     []byte                 `protobuf:"bytes,1,opt,name=signature,proto3" json:"signature,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Over "nuvira-register-v1" and the nonce: only for a server that does not set
+	// Challenge.bound.
+	Signature []byte `protobuf:"bytes,1,opt,name=signature,proto3" json:"signature,omitempty"`
+	// Over "nuvira-register-v2", 32 bytes exported from the connection's TLS (label
+	// "EXPORTER-nuvira-register", empty context) and the nonce.
+	BoundSignature []byte `protobuf:"bytes,2,opt,name=bound_signature,json=boundSignature,proto3" json:"bound_signature,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Proof) Reset() {
@@ -1369,6 +1384,13 @@ func (*Proof) Descriptor() ([]byte, []int) {
 func (x *Proof) GetSignature() []byte {
 	if x != nil {
 		return x.Signature
+	}
+	return nil
+}
+
+func (x *Proof) GetBoundSignature() []byte {
+	if x != nil {
+		return x.BoundSignature
 	}
 	return nil
 }
@@ -8327,11 +8349,13 @@ const file_nuvira_v1_rendezvous_proto_rawDesc = "" +
 	"\bapi_only\x18\x06 \x01(\bR\aapiOnly\x12\x19\n" +
 	"\x05alias\x18\a \x01(\tH\x00R\x05alias\x88\x01\x01\x12\x1a\n" +
 	"\binstance\x18\b \x01(\fR\binstanceB\b\n" +
-	"\x06_alias\"!\n" +
+	"\x06_alias\"7\n" +
 	"\tChallenge\x12\x14\n" +
-	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"%\n" +
+	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x12\x14\n" +
+	"\x05bound\x18\x02 \x01(\bR\x05bound\"N\n" +
 	"\x05Proof\x12\x1c\n" +
-	"\tsignature\x18\x01 \x01(\fR\tsignature\"\xe8\x01\n" +
+	"\tsignature\x18\x01 \x01(\fR\tsignature\x12'\n" +
+	"\x0fbound_signature\x18\x02 \x01(\fR\x0eboundSignature\"\xe8\x01\n" +
 	"\n" +
 	"Registered\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12)\n" +

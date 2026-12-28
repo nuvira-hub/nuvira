@@ -184,12 +184,23 @@ fn runs(process: HANDLE, file: &File) -> bool {
 }
 
 /// Opens a program so that nobody can write, rename or delete it while it is open.
-fn lock_program(path: &Path) -> Result<File> {
+pub(crate) fn lock_program(path: &Path) -> Result<File> {
     std::fs::OpenOptions::new()
         .access_mode(FILE_GENERIC_READ.0 | FILE_EXECUTE.0)
         .share_mode(FILE_SHARE_READ.0)
         .open(path)
         .with_context(|| format!("opening {}", path.display()))
+}
+
+/// The file at this program's path, locked, and only if it is the one running: the
+/// person's folder can be written by any of their programs, which can rename a
+/// running program and put another file in its place.
+pub(crate) fn own_program() -> Result<File> {
+    let file = lock_program(&std::env::current_exe().context("own program")?)?;
+    if !runs(unsafe { GetCurrentProcess() }, &file) {
+        bail!("the file of this program was replaced after it started: start it again");
+    }
+    Ok(file)
 }
 
 fn created(process: HANDLE) -> Result<u64> {
@@ -477,8 +488,7 @@ pub fn continue_as_admin(app: App, session: u32, hash: &str) -> i32 {
     }
     sweep();
     // Locked from here to the end of the copy.
-    let program = std::env::current_exe().context("own program").and_then(|exe| lock_program(&exe));
-    let Some(program) = program.ok().filter(|f| runs(unsafe { GetCurrentProcess() }, f)) else {
+    let Ok(program) = own_program() else {
         return EXIT_PROGRAM;
     };
     enable_debug_privilege();

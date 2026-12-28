@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+# Test builds only (docs/19-updates.md, "Test builds"): also trusts TEST_KEY.
+test-updates = []
+
 [[bin]]
 name = "nuvira-release"
 path = "src/bin/release.rs"

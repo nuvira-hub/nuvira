@@ -50,6 +50,8 @@
     color: var(--text); font: inherit; }
   button { min-width: 30px; padding: 0 12px; cursor: pointer; white-space: nowrap; }
   button:hover:not(:disabled) { background: var(--hover); border-color: var(--accent); }
+  button.primary:hover:not(:disabled), .tabs button.on:hover:not(:disabled) { background: var(--accent); }
+  button.danger:hover:not(:disabled) { background: var(--danger-strong); }
   button:disabled, select:disabled, input:disabled { opacity: .45; cursor: default; }
   button.primary { background: var(--accent); border-color: var(--accent); color: var(--on); font-weight: 600; }
   button.danger { background: var(--danger-strong); border-color: var(--danger-strong); color: #fff; font-weight: 600; }

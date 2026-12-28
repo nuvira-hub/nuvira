@@ -308,6 +308,62 @@ pub(crate) fn run_as_user<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     f()
 }
 
+/// The person signed in on this session is an administrator of the computer, also
+/// with their administrator's rights not in use (UAC). True for an agent that is not
+/// SYSTEM: it has that person's rights already. Nobody signed in, or no answer: no.
+pub(crate) fn person_is_admin() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Security::{
+            CheckTokenMembership, CreateWellKnownSid, DuplicateToken, GetTokenInformation, PSID,
+            SECURITY_MAX_SID_SIZE, SecurityIdentification, TOKEN_LINKED_TOKEN, TokenLinkedToken,
+            WinBuiltinAdministratorsSid,
+        };
+        struct Owned(HANDLE);
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                let _ = unsafe { CloseHandle(self.0) };
+            }
+        }
+        let token = match crate::files::session_user_token() {
+            Ok(Some(token)) => Owned(token),
+            Ok(None) => return true,
+            Err(_) => return false,
+        };
+        let mut sid = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
+        let mut len = SECURITY_MAX_SID_SIZE;
+        let sid = PSID(sid.as_mut_ptr().cast());
+        if unsafe { CreateWellKnownSid(WinBuiltinAdministratorsSid, None, Some(sid), &mut len) }.is_err() {
+            return false;
+        }
+        // Without UAC the token itself; with it, the full one it is linked to.
+        let admin = |token: &Owned| {
+            let mut copy = HANDLE::default();
+            let mut member = windows::core::BOOL(0);
+            unsafe { DuplicateToken(token.0, SecurityIdentification, &mut copy) }.is_ok_and(|()| {
+                let copy = Owned(copy);
+                unsafe { CheckTokenMembership(Some(copy.0), sid, &mut member) }.is_ok()
+            }) && member.as_bool()
+        };
+        let mut linked = TOKEN_LINKED_TOKEN::default();
+        let mut n = 0;
+        let has_linked = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenLinkedToken,
+                Some((&raw mut linked).cast()),
+                size_of::<TOKEN_LINKED_TOKEN>() as u32,
+                &mut n,
+            )
+        }
+        .is_ok();
+        admin(&token) || (has_linked && admin(&Owned(linked.LinkedToken)))
+    }
+    #[cfg(not(windows))]
+    true
+}
+
 /// Reads the whole rest of `file` (tests).
 #[cfg(test)]
 fn read_all(mut file: std::fs::File) -> Vec<u8> {

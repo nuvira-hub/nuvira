@@ -75,6 +75,9 @@ pub(crate) struct Gate<'a> {
     /// Switched off by the person at the PC in the session handed over to this
     /// viewer ([`crate::shared::Handover`]): off at the start here too.
     pub(crate) handed_off: AtomicU16,
+    /// A permanent password was given, also when the person at the PC had to confirm
+    /// it after (`access` is "confirmed" then).
+    pub(crate) permanent_given: AtomicBool,
     /// This viewer's session is the one in progress ([`Gate::claim`]).
     pub(crate) claimed: AtomicBool,
     /// This viewer joined the session in progress as a guest (past its password
@@ -193,6 +196,19 @@ impl Gate<'_> {
     /// confirmation): `RestartState.reconnect`.
     pub(crate) fn back_after_restart(&self) -> bool {
         matches!(self.first_access(), "permanent" | "profile")
+    }
+
+    /// Nobody but the person at the PC let this session in (their temporary password,
+    /// their confirmation), at an agent of the service, which is SYSTEM on Windows:
+    /// not the permanent password or a profile, nor an account of the server, which
+    /// only an administrator gives. Such a session gets no more rights than that
+    /// person's: they could be the technician too (doc 70, F-3). Not after "Continue
+    /// as administrator", where an administrator's password was given.
+    pub(crate) fn let_in_by_person(&self) -> bool {
+        self.ctx.unattended
+            && !self.permanent_given.load(Ordering::Relaxed)
+            && !self.back_after_restart()
+            && self.request.viewer_account.is_empty()
     }
 
     /// What this viewer reads when its session closes after ending `by` with
@@ -335,6 +351,15 @@ impl Gate<'_> {
         };
         if support {
             info!("access with the support request's ticket: asking the person at the PC");
+            // Served: "… is about to connect" goes away from the app, which else kept it
+            // until the server forgets the taken request (10 minutes).
+            let _ = ctx.events.send(AgentEvent::Support {
+                position: 0,
+                taken_by: String::new(),
+                closed: true,
+                error: String::new(),
+                invited_by: String::new(),
+            });
             set("support");
         } else if !auth.support_ticket.is_empty() {
             set("wrong_password");
@@ -363,6 +388,7 @@ impl Gate<'_> {
                 self.check_code(secret, &auth.code)?;
             }
             ctx.guesses.lock().expect("guesses").right(viewer);
+            self.permanent_given.store(true, Ordering::Relaxed);
             match profile {
                 Some(profile) => {
                     let off = profile.off.iter().filter_map(|n| switches::bit(n)).fold(0, |a, b| a | b);
@@ -790,6 +816,7 @@ pub(crate) mod gate_characterisation {
             no_screen: AtomicBool::new(false),
             profile_off: AtomicU16::new(0),
             handed_off: AtomicU16::new(0),
+            permanent_given: AtomicBool::new(false),
             claimed: AtomicBool::new(false),
             joined: AtomicBool::new(false),
             throttled: AtomicBool::new(false),
@@ -1580,7 +1607,7 @@ pub(crate) mod gate_characterisation {
         // The right ticket: asked even though ctx.confirm is off; used up at once.
         let (v, events) = authorize_answering(&mut f, &req, &with("ticket-1"), Some(true)).await;
         assert_eq!((v.result, v.access), (Ok(()), "confirmed"));
-        assert_eq!(events, ["incoming", "incoming_closed", "session_started"]);
+        assert_eq!(events, ["support", "incoming", "incoming_closed", "session_started"]);
         assert!(f.ctx.support_ticket.lock().unwrap().is_none());
         let v = authorize(&f.ctx, &req, &with("ticket-1")).await;
         assert_eq!(v.result, Err("@agent.support_ticket_invalid".into()));
@@ -1782,6 +1809,51 @@ pub(crate) mod gate_characterisation {
             assert_eq!(gate.first_access(), first);
             assert_eq!(gate.back_after_restart(), back, "{first}");
         }
+    }
+
+    /// F-3: SYSTEM's rights are not for a session that only the person at the PC let in.
+    #[tokio::test]
+    async fn sessions_let_in_by_the_person_only() {
+        let req = request(VIEWER, false);
+        let access = std::sync::Mutex::new("");
+        let by_person = |f: &Fixture, req: &Request, how: &'static str| {
+            *access.lock().unwrap() = how;
+            gate(&f.ctx, req, &access, "s1").let_in_by_person()
+        };
+        let mut f = fixture("by-person", true, false, None);
+        for how in ["temporary", "confirmed", "support", "handover", "reconnect", ""] {
+            assert!(by_person(&f, &req, how), "{how}");
+        }
+        for how in ["permanent", "profile"] {
+            assert!(!by_person(&f, &req, how), "{how}");
+        }
+        // An account of the server; an agent that runs as the person.
+        let account = Request { viewer_account: "anna".into(), ..request(VIEWER, false) };
+        assert!(!by_person(&f, &account, "confirmed"));
+        // Reopened after a loss: as the lost session.
+        *access.lock().unwrap() = "reconnect";
+        let g = gate(&f.ctx, &req, &access, "s1");
+        for (first, person) in [("permanent", false), ("temporary", true)] {
+            *g.resumed.lock().unwrap() = Some(crate::resume::Resumed {
+                access: first,
+                profile_off: 0,
+                off: Default::default(),
+                limits: Policy::default(),
+                session_id: "s0".into(),
+            });
+            assert_eq!(g.let_in_by_person(), person, "{first}");
+        }
+        drop(g);
+        // The permanent password, whose session the rules make the person confirm.
+        let ctx = std::sync::Arc::new(std::sync::Mutex::new("confirmed"));
+        let g = gate(&f.ctx, &req, &ctx, "s2");
+        assert!(g.let_in_by_person());
+        assert_eq!(g.authorize(&password(PERMANENT), None).await, Ok(()));
+        *ctx.lock().unwrap() = "confirmed";
+        assert!(!g.let_in_by_person());
+        drop(g);
+        f.ctx.unattended = false;
+        assert!(!by_person(&f, &req, "confirmed"));
     }
 
     /// The agent at the sign-in screen ends (someone signed in): a viewer that

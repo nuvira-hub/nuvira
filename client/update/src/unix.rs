@@ -601,7 +601,7 @@ fn check_and_apply(
     stale_dir: Option<&Path>,
 ) -> Result<Duration> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let (manifest, stale) = rt.block_on(crate::check_offer(base, &crate::PUBLIC_KEYS, channel))?;
+    let (manifest, stale) = rt.block_on(crate::check_offer(base, crate::TRUSTED_KEYS, channel))?;
     // The agent tells the app (crate::STALE_FILE).
     if let Some(dir) = stale_dir {
         crate::record_stale(dir, stale.as_ref());

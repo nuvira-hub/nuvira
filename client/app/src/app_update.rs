@@ -257,7 +257,7 @@ pub(crate) fn start_update_checks(app: &AppHandle) {
                 let base = nuvira_update::update_base(server, None);
                 match nuvira_update::check_offer(
                     &base,
-                    &nuvira_update::PUBLIC_KEYS,
+                    nuvira_update::TRUSTED_KEYS,
                     nuvira_update::platform(),
                 )
                 .await
@@ -288,7 +288,7 @@ pub(crate) async fn apply_update(app: AppHandle) -> Result<(), String> {
     let server = nuvira_transport::signal::server_or_public(&settings.server);
     let base = nuvira_update::update_base(server, None);
     let error = |e: anyhow::Error| tf("update.failed", &[("e", &format!("{e:#}"))]);
-    let manifest = nuvira_update::check(&base, &nuvira_update::PUBLIC_KEYS)
+    let manifest = nuvira_update::check(&base, nuvira_update::TRUSTED_KEYS)
         .await
         .map_err(error)?
         .ok_or_else(|| t("update.none"))?;

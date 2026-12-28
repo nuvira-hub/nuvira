@@ -290,7 +290,8 @@ pub(crate) async fn run_session(
     // sound output, when the rules allow it.
     let mic_offered = finished(probes.player).await;
     slow.step("sound output");
-    // Safe mode with networking: Windows, the service's agent (it comes back).
+    // Safe mode with networking: Windows, the service's agent (it comes back). Told
+    // before the password: a session let in by the person only is refused it later.
     let safe_mode_offered = restart_available
         && !terminal_only
         && gate.is_some_and(|g| restart::safe_mode_available(g.ctx.unattended));
@@ -536,10 +537,15 @@ pub(crate) async fn run_session(
         control(Msg::Permissions(permissions(offered, off)))
     };
 
+    // Let in by the person at the PC only: SYSTEM's rights are not for this session,
+    // unless that person is an administrator (asked at every use). Known only now,
+    // after the password.
+    let by_person = gate.is_some_and(Gate::let_in_by_person);
     // What the session uses besides the screen: told to the app and the report.
     let notices = system::Notices {
         events: gate.map(|g| g.ctx.events.clone()),
         usage: gate.map(|g| g.ctx.usage.clone()),
+        by_person,
     };
     // The camera's views (one at a time), each asked to the person at the PC.
     let camera_ctx = camera::Ctx {
@@ -1797,8 +1803,13 @@ pub(crate) async fn run_session(
                     let mut state = nuvira_proto::v1::RestartState::default();
                     // Without keyboard and mouse (view only) no restart either.
                     let refused = !restart_available || (asked.safe_mode && !safe_mode_offered);
+                    // Safe mode is SYSTEM's to set: not for a normal user's guest.
+                    let not_theirs = asked.safe_mode && by_person && !crate::fsops::person_is_admin();
                     if refused || no_input || !off.is_on(switches::INPUT) {
                         state.error = "@agent.restart_unavailable".into();
+                    } else if not_theirs {
+                        info!("safe mode refused: the person who let this session in is not an administrator");
+                        state.error = "@agent.safe_mode_admin".into();
                     } else {
                         info!(safe_mode = asked.safe_mode, "restart of the computer asked by the viewer");
                         let restart = move || {
@@ -2377,7 +2388,7 @@ async fn accept_streams(
                     };
                     let stop = off.switched_off(switches::SYSTEM);
                     let channel = (FramedSend::new(send), FramedRecv::with_limit(recv, system::REQUEST_LIMIT));
-                    system::serve(channel, system::Real::default(), refused, stop, notices).await
+                    system::serve(channel, system::Real::new(notices.by_person), refused, stop, notices).await
                 }
                 // Remote camera: refused with the reason, or asked to the person at
                 // the PC, then the pictures until either side closes it.

@@ -54,6 +54,26 @@ pub const PUBLIC_KEYS: [[u8; 32]; 2] = [
     ],
 ];
 
+/// Public half of the key that signs updates for tests (`nuvira-release sign --test`).
+/// Only the test builds trust it ([`TRUSTED_KEYS`]).
+#[rustfmt::skip]
+pub const TEST_KEY: [u8; 32] = [
+    // da521ebb020b2839d571b9a31704c7bf3e2876d8254ff184ea663aca84b945df
+    0xda, 0x52, 0x1e, 0xbb, 0x02, 0x0b, 0x28, 0x39, 0xd5, 0x71, 0xb9, 0xa3, 0x17, 0x04, 0xc7, 0xbf,
+    0x3e, 0x28, 0x76, 0xd8, 0x25, 0x4f, 0xf1, 0x84, 0xea, 0x66, 0x3a, 0xca, 0x84, 0xb9, 0x45, 0xdf,
+];
+
+/// In every test build, and in no other: `nuvira-release` looks for it.
+pub const TEST_MARK: &str = "NuviraHub TEST BUILD: it also installs updates signed with the test key";
+
+/// The keys whose updates this program installs: the release keys.
+#[cfg(not(feature = "test-updates"))]
+pub const TRUSTED_KEYS: &[[u8; 32]] = &PUBLIC_KEYS;
+/// The keys whose updates this test build installs: the release keys (a real release
+/// takes its place) and the test key.
+#[cfg(feature = "test-updates")]
+pub const TRUSTED_KEYS: &[[u8; 32]] = &[PUBLIC_KEYS[0], PUBLIC_KEYS[1], TEST_KEY];
+
 /// Port of nuvira-server when the address has none.
 pub const DEFAULT_PORT: u16 = 21116;
 
@@ -382,6 +402,8 @@ pub async fn check_offer(
 /// The newest version on the server for `platform`, checked, whatever it is
 /// compared with this program. `Ok(None)`: no manifest (404).
 pub async fn offer(base: &str, keys: &[[u8; 32]], platform: &str) -> Result<Option<Offer>> {
+    #[cfg(feature = "test-updates")]
+    tracing::warn!("{TEST_MARK}");
     let url = format!("{base}/{platform}.json");
     let Some(body) = get(&url, MAX_MANIFEST, None).await? else { return Ok(None) };
     let manifest: Manifest = serde_json::from_slice(&body).with_context(|| format!("{url} is not valid"))?;
@@ -634,6 +656,9 @@ mod tests {
         }
         assert!(Manifest::sign(&test_key(), "0.2.0", "windows-x64", b"program").verify_any(&keys).is_err());
         assert_ne!(PUBLIC_KEYS[0], PUBLIC_KEYS[1]);
+        // The test key: never one of a release, trusted by the test builds only.
+        assert!(!PUBLIC_KEYS.contains(&TEST_KEY));
+        assert_eq!(TRUSTED_KEYS.contains(&TEST_KEY), cfg!(feature = "test-updates"));
     }
 
     #[test]

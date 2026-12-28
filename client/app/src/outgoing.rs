@@ -110,6 +110,9 @@ pub(crate) fn launch_viewer(
         nuvira_transport::signal::server_or_public(&state.ui.lock().expect("state").server).to_string();
     // The viewer is in this same program (`nuvira viewer ...`).
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // As administrator from a folder others can write: only the program that is running.
+    #[cfg(windows)]
+    let _guard = nuvira_service::guard_own_program().map_err(|e| format!("{e:#}"))?;
     // The password goes in the process environment, not on the command line
     // (which other programs on the same PC can read).
     let mut command = std::process::Command::new(&exe);

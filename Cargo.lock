@@ -4157,6 +4157,7 @@ dependencies = [
  "prost",
  "quinn",
  "rfd",
+ "ring",
  "serde",
  "serde_json",
  "softbuffer",

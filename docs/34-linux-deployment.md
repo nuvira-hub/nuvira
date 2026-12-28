@@ -18,6 +18,8 @@ nuvira service password-hash
 - **Over a person's own installation** (the app's "Install on this computer" with the administrator password, which copied that person's ID into `/var/lib/nuvira`): the computer keeps that ID, and that person's own installation gives way at their next sign-in.
 - **Remove**: `deploy --remove`, or removing the package. The computer keeps its ID, password and server in `/var/lib/nuvira` for a later installation, as Windows keeps `%ProgramData%\nuvira`: delete the folder to forget them. The policy file stays. Removing the package also quits what still runs from it (`nuvira service end-running`): the app in every session (in the tray or open), its viewers and the agents of people's own unattended access; `deploy --remove` alone leaves the app running, since the package (and the app's start at sign-in) stays installed.
 
+**One password per computer.** The agent runs as the person at the computer, with a copy of the computer's key and of the password's hash: whoever can sign in there can learn that computer's permanent password (a changed agent receives it when a technician connects). Give each computer its own password, or access profiles with two-factor codes and a list of who may connect; never the same password for computers of different people.
+
 ## What is installed
 
 Unlike the person's own installation (a systemd user service, docs/20), the ID belongs to the computer:

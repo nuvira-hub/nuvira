@@ -12,7 +12,7 @@
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::System::Registry::{
@@ -69,13 +69,20 @@ fn version_at(root: HKEY, key: &str) -> Option<String> {
 /// Installs the runtime if it is missing; `Ok(version)` once it is there. `log` gets
 /// one line per step. Needs the Internet (the bootstrapper downloads the runtime);
 /// as administrator it installs for every user, otherwise for this user.
-pub fn ensure(log: &dyn Fn(&str)) -> Result<String> {
+///
+/// The installer is downloaded into a folder made here, in `parent`: with rights the
+/// person does not have, one that only they can write (`config::update_dir`), never
+/// a temporary folder, where anybody could make ours first (doc 70, F-6).
+pub fn ensure(parent: &Path, log: &dyn Fn(&str)) -> Result<String> {
     if let Some(version) = installed() {
         return Ok(version);
     }
     log("Microsoft Edge WebView2 Runtime missing: installing it");
-    let dir = std::env::temp_dir().join(format!("nuvira-webview2-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    let made = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = parent.join(format!("nuvira-webview2-{}-{made:x}", std::process::id()));
+    // Not create_dir_all: a folder already there is somebody else's.
+    std::fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let result = download_and_run(&dir, log);
     let _ = std::fs::remove_dir_all(&dir);
     result?;
@@ -101,6 +108,9 @@ fn download_and_run(dir: &Path, log: &dyn Fn(&str)) -> Result<()> {
     if !status.success() {
         bail!("downloading the WebView2 installer failed ({})", exit_code(status));
     }
+    // Held from before the check until the installer ends: nobody can write, rename or
+    // delete it (nor rename its folder), so what was checked is what runs.
+    let _held = hold(&setup)?;
     verify_microsoft_signature(&setup)?;
     log("WebView2 installer downloaded and signed by Microsoft: running it");
     let mut child = Command::new(&setup)
@@ -122,6 +132,18 @@ fn download_and_run(dir: &Path, log: &dyn Fn(&str)) -> Result<()> {
             bail!("the WebView2 installer did not finish within 10 minutes");
         }
         std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// [`crate::temporary::lock_program`], tried again while another program (an
+/// antivirus) still has the file just downloaded open.
+fn hold(setup: &Path) -> Result<std::fs::File> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match crate::temporary::lock_program(setup) {
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
+            result => return result,
+        }
     }
 }
 
@@ -158,4 +180,36 @@ fn verify_microsoft_signature(file: &Path) -> Result<()> {
 fn system32(name: &str) -> std::path::PathBuf {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     Path::new(&root).join("System32").join(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is checked is what runs: a held file can be read (by the signature check)
+    /// and started, not replaced, and its folder not renamed.
+    #[test]
+    fn a_held_installer_is_not_replaced() {
+        let dir = std::env::temp_dir().join(format!("nuvira-webview2-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let setup = dir.join("setup.exe");
+        std::fs::copy(system32("whoami.exe"), &setup).unwrap();
+        // Still open in another program for a moment: waited for.
+        let busy = std::fs::OpenOptions::new().append(true).open(&setup).unwrap();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(busy);
+        });
+        let held = hold(&setup).unwrap();
+        other.join().unwrap();
+        assert!(std::fs::read(&setup).is_ok());
+        assert!(std::fs::write(&setup, b"other").is_err());
+        assert!(std::fs::rename(&setup, dir.join("aside.exe")).is_err());
+        assert!(std::fs::remove_file(&setup).is_err());
+        assert!(std::fs::rename(&dir, dir.with_extension("aside")).is_err());
+        assert!(Command::new(&setup).creation_flags(CREATE_NO_WINDOW).output().unwrap().status.success());
+        drop(held);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

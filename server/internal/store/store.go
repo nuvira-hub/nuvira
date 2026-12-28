@@ -83,6 +83,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("schema: %w", err)
 	}
+	if err := migrateBound(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("schema: %w", err)
+	}
 	return &Store{db: db, path: path}, nil
 }
 
@@ -98,6 +102,43 @@ func migrateAlias(db *sql.DB) error {
 		}
 	}
 	_, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS devices_alias ON devices(alias) WHERE alias <> ''`)
+	return err
+}
+
+// migrateBound adds when a device first gave a proof bound to its connection
+// (BoundSince) to databases of earlier versions.
+func migrateBound(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'bound_since'`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := db.Exec(`ALTER TABLE devices ADD COLUMN bound_since INTEGER NOT NULL DEFAULT 0`)
+	return err
+}
+
+// BoundSince is when the device with this key first registered with a proof
+// bound to its connection; the zero time: never, or no such device.
+func (s *Store) BoundSince(publicKey []byte) (time.Time, error) {
+	var since int64
+	err := s.db.QueryRow(`SELECT bound_since FROM devices WHERE public_key = ?`, publicKey).Scan(&since)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && since == 0) {
+		return time.Time{}, nil
+	} else if err != nil {
+		return time.Time{}, err
+	}
+	return time.Unix(since, 0), nil
+}
+
+// SetBound records the first proof bound to its connection of a device.
+func (s *Store) SetBound(publicKey []byte, now time.Time) error {
+	since, err := s.BoundSince(publicKey)
+	if err != nil || !since.IsZero() {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE devices SET bound_since = ? WHERE public_key = ? AND bound_since = 0`, now.Unix(), publicKey)
 	return err
 }
 
