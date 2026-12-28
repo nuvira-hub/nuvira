@@ -357,16 +357,27 @@ mod tests {
                 .success()
         );
         let quiet = || std::process::Stdio::null();
-        let mut ours: Vec<_> = (0..2)
-            .map(|_| std::process::Command::new(&copy).args(args).stdout(quiet()).spawn().unwrap())
-            .collect();
+        // "Text file busy" (Linux): another test's thread forked while the copy was
+        // open for writing; it passes as soon as that child runs its program.
+        let start = || {
+            for _ in 0..100 {
+                match std::process::Command::new(&copy).args(args).stdout(quiet()).spawn() {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    started => return started.unwrap(),
+                }
+            }
+            panic!("the copy stays busy");
+        };
+        let mut ours: Vec<_> = (0..2).map(|_| start()).collect();
         // Windows: the two running copies moved aside as an update does (crate::swap),
         // the program copied again and started once more; all three are its copies.
         #[cfg(windows)]
         {
             std::fs::rename(&copy, copy.with_extension("old-1.exe")).unwrap();
             std::fs::copy(&source, &copy).unwrap();
-            ours.push(std::process::Command::new(&copy).args(args).stdout(quiet()).spawn().unwrap());
+            ours.push(start());
         }
         let mut other = std::process::Command::new(&source).args(args).stdout(quiet()).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(500));
