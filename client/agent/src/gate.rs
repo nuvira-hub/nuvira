@@ -351,6 +351,15 @@ impl Gate<'_> {
         };
         if support {
             info!("access with the support request's ticket: asking the person at the PC");
+            // Served: "… is about to connect" goes away from the app, which else kept it
+            // until the server forgets the taken request (10 minutes).
+            let _ = ctx.events.send(AgentEvent::Support {
+                position: 0,
+                taken_by: String::new(),
+                closed: true,
+                error: String::new(),
+                invited_by: String::new(),
+            });
             set("support");
         } else if !auth.support_ticket.is_empty() {
             set("wrong_password");
@@ -1598,7 +1607,7 @@ pub(crate) mod gate_characterisation {
         // The right ticket: asked even though ctx.confirm is off; used up at once.
         let (v, events) = authorize_answering(&mut f, &req, &with("ticket-1"), Some(true)).await;
         assert_eq!((v.result, v.access), (Ok(()), "confirmed"));
-        assert_eq!(events, ["incoming", "incoming_closed", "session_started"]);
+        assert_eq!(events, ["support", "incoming", "incoming_closed", "session_started"]);
         assert!(f.ctx.support_ticket.lock().unwrap().is_none());
         let v = authorize(&f.ctx, &req, &with("ticket-1")).await;
         assert_eq!(v.result, Err("@agent.support_ticket_invalid".into()));
