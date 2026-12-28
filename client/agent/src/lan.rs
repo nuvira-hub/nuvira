@@ -790,6 +790,7 @@ async fn local_session(ctx: &Arc<SessionContext>, conn: &quinn::Connection) -> a
             profile_off: AtomicU16::new(0),
             claimed: AtomicBool::new(false),
             handed_off: AtomicU16::new(0),
+            permanent_given: AtomicBool::new(false),
             joined: AtomicBool::new(false),
             throttled: AtomicBool::new(false),
             end_reason: AtomicBool::new(false),

@@ -290,8 +290,12 @@ pub(crate) async fn run_session(
     // sound output, when the rules allow it.
     let mic_offered = finished(probes.player).await;
     slow.step("sound output");
+    // Let in by the person at the PC only: SYSTEM's rights are not for this session,
+    // unless that person is an administrator (asked at every use).
+    let by_person = gate.is_some_and(Gate::let_in_by_person);
     // Safe mode with networking: Windows, the service's agent (it comes back).
     let safe_mode_offered = restart_available
+        && (!by_person || crate::fsops::person_is_admin())
         && !terminal_only
         && gate.is_some_and(|g| restart::safe_mode_available(g.ctx.unattended));
     // Remote printing, to a viewer that prints: allowed by the person at the PC (always
@@ -540,6 +544,7 @@ pub(crate) async fn run_session(
     let notices = system::Notices {
         events: gate.map(|g| g.ctx.events.clone()),
         usage: gate.map(|g| g.ctx.usage.clone()),
+        by_person,
     };
     // The camera's views (one at a time), each asked to the person at the PC.
     let camera_ctx = camera::Ctx {
@@ -2377,7 +2382,7 @@ async fn accept_streams(
                     };
                     let stop = off.switched_off(switches::SYSTEM);
                     let channel = (FramedSend::new(send), FramedRecv::with_limit(recv, system::REQUEST_LIMIT));
-                    system::serve(channel, system::Real::default(), refused, stop, notices).await
+                    system::serve(channel, system::Real::new(notices.by_person), refused, stop, notices).await
                 }
                 // Remote camera: refused with the reason, or asked to the person at
                 // the PC, then the pictures until either side closes it.

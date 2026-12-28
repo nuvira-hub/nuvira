@@ -52,6 +52,9 @@ It is for one boot: the service, started in safe mode, takes `safeboot` off at
 once, so the next restart (from the session or the computer) is a normal one;
 started normally, it takes its safe-mode registration off again.
 
+Since 0.99.24 it is not offered in a session that only the person at the computer let in
+(temporary password, confirmation) when that person is not an administrator: [56](56-system-tools.md), "Whose rights".
+
 `--restart --safe-mode` asks for it at once (tests).
 
 Tried on PC-LABORATORIO on 2026-11-15 (installed service, viewer on the Mint

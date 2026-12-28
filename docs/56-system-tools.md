@@ -28,6 +28,13 @@ Since 0.99.9 the technician can see and manage the processes, the services and t
 The tools are checked at every request, and the whole window closes when they are switched off:
 
 - **Pro rule:** "No system tools (processes, services, logs)" (`Policy.no_system_tools`), among the session limits ([32](32-session-permissions.md)): the agent answers "the rules of the server do not allow the system tools".
+- **Whose rights (Windows with the service, since 0.99.24).** The service's agent is SYSTEM. In a session that only the
+  person at the computer let in (the temporary password, a support request, their confirmation, a session handed over), the tools
+  use that person's rights when they are not an administrator of the computer: they see every process and service, but end and
+  change only what that person could, and the Security log is refused. Otherwise a normal user could connect to their own
+  computer, accept, and get SYSTEM's tools. SYSTEM's rights stay with the permanent password, an access profile, a technician signed
+  in with an account of a Pro server, "Continue as administrator" and when the person is an administrator (also with UAC).
+  A permanent password that the rules make the person confirm keeps them too, until the session reconnects after a network loss.
 - **Setting at the computer:** Settings → "Allow the system tools" (on by default); off, the agent answers "the person at the remote PC does not allow the system tools".
 - **Switch during the session:** the person at the computer switches them off (and on again) from the app's strip, for that session only.
 - **Not available:** in view-only mode, with switch sides, and at the sign-in screen of Linux and macOS (since 0.99.16, [06](06-security.md)).

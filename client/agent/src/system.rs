@@ -66,7 +66,7 @@ pub(crate) fn refusal(
 /// What the tools do on this computer: `nuvira_systools` ([`Real`]), or a fake in
 /// the tests. Errors are "@key" texts for the viewer.
 pub(crate) trait Backend: Send + 'static {
-    fn processes(&mut self) -> ProcessList;
+    fn processes(&mut self) -> Result<ProcessList, String>;
     /// The name of the process ended.
     fn end_process(&mut self, req: &ProcessEnd) -> Result<String, String>;
     fn services(&mut self) -> Result<ServiceList, String>;
@@ -80,27 +80,55 @@ pub(crate) trait Backend: Send + 'static {
 #[derive(Default)]
 pub(crate) struct Real {
     processes: Option<nuvira_systools::Processes>,
+    /// Let in by the person at the PC only ([`crate::gate::Gate::let_in_by_person`]).
+    by_person: bool,
+}
+
+impl Real {
+    pub(crate) fn new(by_person: bool) -> Self {
+        Self { processes: None, by_person }
+    }
+}
+
+/// Runs one of the tools with the agent's own rights or, in a session let in by a
+/// person who is not an administrator, with theirs (asked every time: another person
+/// may have signed in). With nobody signed in there are no rights to use.
+fn with_rights<T>(by_person: bool, f: impl FnOnce() -> Result<T, nuvira_systools::Error>) -> Result<T, String> {
+    if !by_person || crate::fsops::person_is_admin() {
+        return f().map_err(|e| e.0);
+    }
+    as_person(f)
+}
+
+/// Runs one of the tools with the rights of the person signed in on this session.
+fn as_person<T>(f: impl FnOnce() -> Result<T, nuvira_systools::Error>) -> Result<T, String> {
+    crate::fsops::run_as_user(|| Ok(f())).unwrap_or_else(|e| {
+        tracing::warn!("system tools as the signed-in person: {e:#}");
+        Err(nuvira_systools::Error("@system.denied".into()))
+    })
+    .map_err(|e| e.0)
 }
 
 impl Backend for Real {
-    fn processes(&mut self) -> ProcessList {
-        self.processes.get_or_insert_with(nuvira_systools::Processes::new).list()
+    fn processes(&mut self) -> Result<ProcessList, String> {
+        let processes = self.processes.get_or_insert_with(nuvira_systools::Processes::new);
+        with_rights(self.by_person, || Ok(processes.list()))
     }
 
     fn end_process(&mut self, req: &ProcessEnd) -> Result<String, String> {
-        nuvira_systools::end_process(req).map_err(|e| e.0)
+        with_rights(self.by_person, || nuvira_systools::end_process(req))
     }
 
     fn services(&mut self) -> Result<ServiceList, String> {
-        nuvira_systools::services().map_err(|e| e.0)
+        with_rights(self.by_person, nuvira_systools::services)
     }
 
     fn service_action(&mut self, action: &ServiceAction) -> Result<String, String> {
-        nuvira_systools::service_action(action).map_err(|e| e.0)
+        with_rights(self.by_person, || nuvira_systools::service_action(action))
     }
 
     fn logs(&mut self, query: &LogQuery) -> Result<LogEntries, String> {
-        nuvira_systools::logs(query).map_err(|e| e.0)
+        with_rights(self.by_person, || nuvira_systools::logs(query))
     }
 }
 
@@ -118,6 +146,8 @@ pub(crate) struct Change {
 pub(crate) struct Notices {
     pub(crate) events: Option<mpsc::UnboundedSender<AgentEvent>>,
     pub(crate) usage: Option<Arc<Usage>>,
+    /// See [`Real::new`]: it goes with them to every stream.
+    pub(crate) by_person: bool,
 }
 
 impl Notices {
@@ -215,11 +245,13 @@ pub(crate) fn answer(backend: &mut impl Backend, request: SystemRequest) -> (Sys
     match request.req {
         // A request of a newer viewer that this agent does not know.
         None => out.error = "@system.unsupported".into(),
-        Some(Req::Processes(_)) => {
-            let mut list = backend.processes();
-            cap_processes(&mut list);
-            out.answer = Some(Answer::Processes(list));
-        }
+        Some(Req::Processes(_)) => match backend.processes() {
+            Ok(mut list) => {
+                cap_processes(&mut list);
+                out.answer = Some(Answer::Processes(list));
+            }
+            Err(e) => out.error = e,
+        },
         Some(Req::EndProcess(end)) => match backend.end_process(&end) {
             Ok(name) => change = Some(Change { what: "process_ended", name }),
             Err(e) => out.error = e,
@@ -311,6 +343,58 @@ mod tests {
     use super::*;
     use nuvira_proto::v1::{LogEntry, ProcessInfo, ProcessListRequest, ServiceInfo, ServiceListRequest};
 
+    /// An agent that is not SYSTEM has the person's rights already: nothing changes.
+    #[test]
+    fn the_rights_of_an_agent_of_the_person() {
+        assert!(crate::fsops::person_is_admin());
+        assert_eq!(with_rights(true, || Ok(1)), Ok(1));
+        assert_eq!(with_rights(false, || Ok(1)), Ok(1));
+    }
+
+    /// To run by hand as SYSTEM in the session of a person signed in on Windows: what
+    /// SYSTEM may do and that person may not. Their token is the limited one also for an
+    /// administrator with UAC. Changes nothing: a service that is running is started.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "as SYSTEM in a person's session"]
+    fn the_rights_of_the_person_from_system() {
+        let changeable = |l: &ServiceList| l.services.iter().filter(|s| s.can_change).count();
+        let security = || {
+            nuvira_systools::logs(&LogQuery { source: "Security".into(), limit: 1, ..Default::default() })
+        };
+        let start = || {
+            nuvira_systools::service_action(&ServiceAction {
+                name: "EventLog".into(),
+                action: "start".into(),
+                ..Default::default()
+            })
+        };
+        let listed = || Ok(nuvira_systools::Processes::new().list());
+        let count = |l: &ProcessList| {
+            let command = l.processes.iter().filter(|p| !p.command.is_empty()).count();
+            (l.processes.len(), l.processes.iter().filter(|p| p.can_end).count(), command)
+        };
+        println!("administrator: {}", crate::fsops::person_is_admin());
+        let (own, theirs) = (listed().unwrap(), as_person(listed).unwrap());
+        println!("processes, may end, command lines: {:?} -> {:?}", count(&own), count(&theirs));
+        let services = as_person(nuvira_systools::services).unwrap();
+        let all = nuvira_systools::services().unwrap();
+        println!("services: {}, may change: {} -> {}", all.services.len(), changeable(&all), changeable(&services));
+        println!("security log: {:?} -> {:?}", security().map(|_| ()), as_person(security).map(|_| ()));
+        println!("start: {:?} -> {:?}", start(), as_person(start));
+        assert!(changeable(&all) > 50 && changeable(&services) < 10);
+        assert!(count(&theirs).1 < count(&own).1);
+        assert!(security().is_ok() && as_person(security).is_err());
+        assert_eq!(as_person(start), Err("@system.denied".into()));
+        // A process of SYSTEM; back to SYSTEM afterwards.
+        let other = theirs.processes.iter().find(|p| p.name.eq_ignore_ascii_case("spoolsv.exe")).unwrap();
+        let end = ProcessEnd { pid: other.pid, started: other.started, force: true };
+        let refused = as_person(|| nuvira_systools::end_process(&end));
+        println!("end the spooler: {refused:?}");
+        assert_eq!(refused, Err("@system.denied".into()));
+        assert!(security().is_ok());
+    }
+
     /// A computer with one process and one service; what was asked is noted.
     #[derive(Clone, Default)]
     struct Fake {
@@ -329,7 +413,7 @@ mod tests {
     }
 
     impl Backend for Fake {
-        fn processes(&mut self) -> ProcessList {
+        fn processes(&mut self) -> Result<ProcessList, String> {
             self.note("processes");
             let process = ProcessInfo {
                 pid: 42,
@@ -339,7 +423,7 @@ mod tests {
                 can_end: true,
                 ..Default::default()
             };
-            ProcessList { processes: vec![process], cpus: 4, memory_total: 1 << 30, memory_used: 1 << 29 }
+            Ok(ProcessList { processes: vec![process], cpus: 4, memory_total: 1 << 30, memory_used: 1 << 29 })
         }
 
         fn end_process(&mut self, req: &ProcessEnd) -> Result<String, String> {
@@ -506,7 +590,7 @@ mod tests {
         };
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
         let usage = Arc::new(Usage::default());
-        let notices = Notices { events: Some(events_tx), usage: Some(usage.clone()) };
+        let notices = Notices { events: Some(events_tx), usage: Some(usage.clone()), by_person: false };
         serve(channel, fake.clone(), refused, std::future::pending(), notices).await.unwrap();
         let answers = answers.lock().unwrap().clone();
         let ids: Vec<u32> = answers.iter().map(|a| a.id).collect();
