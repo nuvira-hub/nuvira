@@ -220,7 +220,9 @@ func TestSeveralStalledViewersDoNotDelayAgent(t *testing.T) {
 		t.Fatalf("honest viewer routed only after %v", took)
 	}
 	for i, v := range bad {
-		if !closedWithin(v, 10*time.Second) {
+		// The last message that fits is taken by QUIC even when it cannot leave: the
+		// write that gives up may be the next one, after twice sendTimeout.
+		if !closedWithin(v, 20*time.Second) {
 			t.Fatalf("stalled viewer %d still connected", i+1)
 		}
 	}
