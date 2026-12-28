@@ -463,6 +463,7 @@
   "agent.agent_restarting": "der NuviraHub-Agent des Computers startet neu",
   "agent.previous_closing": "die vorherige Sitzung auf dem Computer wird noch beendet",
   "agent.reconnect_expired": "seit dem Verbindungsverlust ist zu viel Zeit vergangen: die Person am Computer muss die Sitzung erneut bestätigen",
+  "agent.safe_mode_admin": "der abgesicherte Modus ist nur möglich, wenn ein Administrator am Computer ist, oder mit dem permanenten Passwort",
   "agent.restart_unavailable": "dieser Computer kann von hier aus nicht neu gestartet werden",
   "agent.restart_blocked": "eine Aufgabe des Systems oder eines anderen Benutzers verhindert den Neustart dieses Computers (zum Beispiel ein laufendes Update): versuch es später noch einmal",
   "agent.restart_answer_on_screen": "der entfernte Computer zeigt sein Neustart-Fenster mit den Apps, die ungespeicherte Arbeit haben: er startet innerhalb einer Minute von selbst neu oder sofort mit Neu starten dort (Abbrechen hält ihn auf)",

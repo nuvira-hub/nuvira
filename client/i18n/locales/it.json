@@ -463,6 +463,7 @@
   "agent.agent_restarting": "l'agente NuviraHub del computer si sta riavviando",
   "agent.previous_closing": "la sessione precedente sul computer si sta ancora chiudendo",
   "agent.reconnect_expired": "è passato troppo tempo dalla perdita della connessione: chi è al computer deve confermare di nuovo la sessione",
+  "agent.safe_mode_admin": "la modalità provvisoria si può chiedere solo se al computer c'è un amministratore, o con la password permanente",
   "agent.restart_unavailable": "questo computer non si può riavviare da qui",
   "agent.restart_blocked": "un'attività del sistema o di un altro utente impedisce di riavviare questo computer (per esempio un aggiornamento in corso): riprova più tardi",
   "agent.restart_answer_on_screen": "il computer remoto mostra la sua finestra di riavvio, con le app che hanno lavoro non salvato: si riavvia da solo entro un minuto, o subito con Riavvia lì (Annulla lo ferma)",

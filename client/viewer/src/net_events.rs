@@ -1104,7 +1104,7 @@ impl App {
                 info!(ok, error, reconnect, "restart");
                 if !ok {
                     let reason = nuvira_i18n::message(&error);
-                    self.notice(&tf("viewer.restart_failed", &[("reason", &reason)]), false);
+                    self.restart_refused(tf("viewer.restart_failed", &[("reason", &reason)]));
                 } else if reconnect {
                     crate::events::restart();
                     self.rejoin = Rejoin::Restart;
