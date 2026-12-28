@@ -330,7 +330,7 @@ pub fn install(opts: InstallOptions) -> Result<Installed> {
     // does not open. Not fatal: the service itself does not need it (unattended access
     // works), and it runs after the service started: an automatic update is not
     // held up by its download. The app offers to install it again at its start.
-    if let Err(e) = crate::webview2::ensure(&|line| step(line)) {
+    if let Err(e) = crate::webview2::ensure(&config::update_dir(), &|line| step(line)) {
         step(&format!("warning: {e:#}; the app needs it: {}", crate::webview2::DOWNLOAD_PAGE));
     }
     let id = wait_online(Duration::from_secs(30));

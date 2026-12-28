@@ -952,7 +952,7 @@ fn ensure_webview2() {
     if ask(nuvira_i18n::t("app.webview2_missing"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         std::process::exit(1);
     }
-    if let Err(e) = webview2::ensure(&|line| tracing::info!("{line}")) {
+    if let Err(e) = webview2::ensure(&std::env::temp_dir(), &|line| tracing::info!("{line}")) {
         tracing::error!("WebView2 Runtime: {e:#}");
         let text = nuvira_i18n::tf(
             "app.webview2_failed",
