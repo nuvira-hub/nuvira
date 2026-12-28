@@ -104,7 +104,7 @@ pub fn run() -> Result<()> {
     let base = nuvira_update::update_base(&server, None);
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let (manifest, stale) =
-        rt.block_on(nuvira_update::check_offer(&base, &nuvira_update::PUBLIC_KEYS, kind.channel()))?;
+        rt.block_on(nuvira_update::check_offer(&base, nuvira_update::TRUSTED_KEYS, kind.channel()))?;
     if let Some(stale) = &stale {
         println!("{}", stale.describe(&base));
     }

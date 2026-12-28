@@ -66,7 +66,7 @@ fn check_and_apply(stop: &AtomicBool) -> Result<Duration> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let (manifest, stale) = rt.block_on(nuvira_update::check_offer(
         &base,
-        &nuvira_update::PUBLIC_KEYS,
+        nuvira_update::TRUSTED_KEYS,
         nuvira_update::platform(),
     ))?;
     // The service's agent tells the app (nuvira_update::STALE_FILE).
