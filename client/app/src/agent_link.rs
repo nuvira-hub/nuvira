@@ -144,7 +144,7 @@ pub(crate) fn on_agent_event(app: &AppHandle, event: AgentEvent) {
         }
         AgentEvent::Offline { reason } => state.update(app, |ui| {
             ui.status = "offline".into();
-            ui.error = Some(reason);
+            ui.error = (!reason.is_empty()).then_some(reason);
         }),
         AgentEvent::Password { password } => state.update(app, |ui| ui.password = password),
         AgentEvent::Incoming { session_id, viewer_id, viewer_name, support, local, no_screen } => {
