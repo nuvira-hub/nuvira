@@ -203,6 +203,12 @@ async fn serve(share: &Arc<Share>, server_name: &str) {
             warn!("connection with nuvira-server lost: {e:#}; retrying in {} s", wait.as_secs());
             let reason = match next.blocked {
                 true => nuvira_transport::ways::BLOCKED.to_string(),
+                // The server had answered: nothing to check in the settings, and the
+                // next attempt starts by itself. Not a message key: only "not
+                // reached yet" is shown.
+                false if signal::is_unreachable(&e) && online.is_some() || e.is::<signal::CutOff>() => {
+                    format!("{e:#}")
+                }
                 false => crate::server::reason(&e, crate::server::FAILED),
             };
             share.emit(Event::Offline { reason });
@@ -253,7 +259,14 @@ async fn signal_loop(
     *online = Some(ways.registered(&signal.transport));
     let id = signal.device_id.clone();
     info!("registered on {server_name}: ID {id}");
-    share.emit(Event::Online { id });
+    // On a network that cuts the connections "ready" waits until this one holds.
+    let mut announced = false;
+    let proved = tokio::time::sleep(ways.hold());
+    tokio::pin!(proved);
+    if ways.hold().is_zero() {
+        share.emit(Event::Online { id: id.clone() });
+        announced = true;
+    }
     let relay_alt = match signal.transport {
         nuvira_transport::ServerTransport::Udp => {
             nuvira_transport::other_family(server_name, signal.server).await
@@ -262,8 +275,21 @@ async fn signal_loop(
     };
     let mut accepted: HashSet<String> = HashSet::new();
     loop {
-        let reply = match signal.rx.recv().await? {
+        let msg = tokio::select! {
+            () = &mut proved, if !announced => {
+                share.emit(Event::Online { id: id.clone() });
+                announced = true;
+                continue;
+            }
+            msg = signal.rx.recv() => msg?,
+        };
+        let reply = match msg {
             Some(server_message::Msg::Incoming(inc)) => {
+                // A technician got here: it works. Said before the session starts,
+                // whose own status comes after it.
+                if !std::mem::replace(&mut announced, true) {
+                    share.emit(Event::Online { id: id.clone() });
+                }
                 info!("connection request from {} ({})", inc.viewer_name, inc.viewer_id);
                 let refuse = share.busy.load(Ordering::Relaxed)
                     || share.attempts.load(Ordering::Relaxed) >= MAX_ATTEMPTS

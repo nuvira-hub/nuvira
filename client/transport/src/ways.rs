@@ -26,7 +26,12 @@ const SHORT: Duration = Duration::from_secs(90);
 const CUTS_PER_WAY: u32 = 2;
 
 /// Short connections in a row before the person is told.
-const CUTS_TO_TELL: u32 = 3;
+const CUTS_TO_TELL: u32 = 2;
+
+/// Once the person was told, a new connection has to last this long before it is
+/// called good: each one works for a few seconds before it is cut too (10 to 50 s
+/// seen), and the status would go back and forth between "ready" and [`BLOCKED`].
+const PROVED: Duration = Duration::from_secs(30);
 
 /// Waits before the next attempt after each cut in a row (the last one stays).
 /// At most 30 s: a line that is only bad comes back as soon as it can.
@@ -101,6 +106,18 @@ impl Ways {
     /// The ways to leave out of the next attempt.
     pub fn avoid(&self) -> Avoid {
         self.avoid
+    }
+
+    /// The person was told that the network cuts the connection ([`BLOCKED`]): that
+    /// stays on the screen, through the attempts too, until [`Self::hold`] is over.
+    pub fn told(&self) -> bool {
+        self.cuts >= CUTS_TO_TELL
+    }
+
+    /// How long a connection just registered has to last before the person is told
+    /// that all is well: no time at all where nothing was cut lately.
+    pub fn hold(&self) -> Duration {
+        if self.told() { PROVED } else { Duration::ZERO }
     }
 
     /// While on a WebSocket, how many times longer than usual to wait before
@@ -190,7 +207,7 @@ impl Ways {
 
     fn next(&self) -> Next {
         let i = (self.cuts.saturating_sub(1) as usize).min(WAITS.len() - 1);
-        Next { wait: Duration::from_secs(WAITS[i]), blocked: self.cuts >= CUTS_TO_TELL }
+        Next { wait: Duration::from_secs(WAITS[i]), blocked: self.told() }
     }
 }
 
@@ -205,7 +222,7 @@ mod tests {
         let mut w = Ways::default();
         assert_eq!(w.ended(Way::Udp, S(10), true), Next { wait: S(5), blocked: false });
         assert_eq!(w.avoid(), Avoid::default());
-        assert_eq!(w.ended(Way::Udp, S(10), true), Next { wait: S(5), blocked: false });
+        assert_eq!(w.ended(Way::Udp, S(10), true), Next { wait: S(5), blocked: true });
         assert_eq!(w.avoid(), Avoid { udp: true, websocket: false });
         assert_eq!(w.ended(Way::WebSocket, S(26), true), Next { wait: S(5), blocked: true });
         assert_eq!(w.ended(Way::WebSocket, S(26), true), Next { wait: S(10), blocked: true });
@@ -253,9 +270,24 @@ mod tests {
     fn handshake_and_then_nothing_counts_as_cut() {
         let mut w = Ways::default();
         assert!(!w.failed(true).blocked);
-        assert!(!w.failed(true).blocked);
         assert!(w.failed(true).blocked);
         assert!(!w.failed(false).blocked);
+    }
+
+    #[test]
+    fn once_told_a_connection_has_to_last_before_it_is_called_good() {
+        let mut w = Ways::default();
+        assert_eq!((w.told(), w.hold()), (false, S(0)));
+        w.ended(Way::Udp, S(10), true);
+        // Once may happen to any line.
+        assert_eq!((w.told(), w.hold()), (false, S(0)));
+        w.ended(Way::Udp, S(10), true);
+        assert_eq!((w.told(), w.hold()), (true, PROVED));
+        w.registered(&ServerTransport::WebSocket("ws://server:21116/nuvira".into()));
+        assert_eq!((w.told(), w.hold()), (true, PROVED));
+        // It held: a loss afterwards starts from nothing.
+        w.ended(Way::WebSocket, S(3600), true);
+        assert_eq!((w.told(), w.hold()), (false, S(0)));
     }
 
     #[test]
