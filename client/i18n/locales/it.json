@@ -1345,6 +1345,7 @@
   "net.lost": "La connessione con il server si è interrotta: riprova.",
   "net.server_error": "Il server ha risposto con un errore: riprova; se succede ancora, chiedi all'amministratore del server.",
   "net.failed": "Impossibile collegarsi al server: controlla l'indirizzo del server nelle Impostazioni.",
+  "net.blocked": "La tua rete lascia partire la connessione con il server e poi la interrompe: forse blocca i programmi di controllo remoto, oppure la linea è instabile. NuviraHub continua a riprovare; se succede ancora, prova un'altra rete.",
   "mobile.server_invalid": "Non è un indirizzo di server: scrivi un nome come server.esempio.it o un indirizzo IP, con :porta dopo se serve.",
   "mobile.server_checking": "Controllo del server…",
   "mobile.server_check_failed": "Il server non ha risposto alla verifica. Puoi salvarlo comunque o modificarlo.",

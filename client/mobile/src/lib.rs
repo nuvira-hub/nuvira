@@ -176,10 +176,12 @@ pub unsafe extern "C" fn nuvira_mobile_register(
         let identity =
             tokio::task::spawn_blocking(move || nuvira_transport::identity::Identity::load_or_create(&path))
                 .await??;
-        let signal =
-            tokio::time::timeout(Duration::from_secs(40), share::register(&server, &identity, &name, false))
-                .await
-                .map_err(|_| anyhow::anyhow!("no answer from the server"))??;
+        let signal = tokio::time::timeout(
+            Duration::from_secs(40),
+            share::register(&server, &identity, &name, false, Default::default()),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("no answer from the server"))??;
         signal.conn.close(0u32.into(), b"bye");
         anyhow::Ok(signal.device_id)
     });

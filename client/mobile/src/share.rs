@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail};
 use nuvira_proto::v1::{Accept, Reject, client_message, server_message};
 use nuvira_transport::identity::Identity;
 use nuvira_transport::signal::{self, DeviceInfo, TransportMode};
+use nuvira_transport::ways::{Avoid, Online, Ways};
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
@@ -191,12 +192,22 @@ async fn serve(share: &Arc<Share>, server_name: &str) {
         }
         tokio::time::sleep(RETRY).await;
     };
+    // How this network treats the connection (docs/59-blocked-networks.md).
+    let mut ways = Ways::default();
     loop {
-        if let Err(e) = signal_loop(share, &server_name, &identity).await {
-            warn!("connection with nuvira-server lost: {e:#}; retrying in {} s", RETRY.as_secs());
-            share.emit(Event::Offline { reason: crate::server::reason(&e, crate::server::FAILED) });
+        let mut online = None;
+        let mut wait = RETRY;
+        if let Err(e) = signal_loop(share, &server_name, &identity, &mut ways, &mut online).await {
+            let next = ways.after(online, &e);
+            wait = next.wait;
+            warn!("connection with nuvira-server lost: {e:#}; retrying in {} s", wait.as_secs());
+            let reason = match next.blocked {
+                true => nuvira_transport::ways::BLOCKED.to_string(),
+                false => crate::server::reason(&e, crate::server::FAILED),
+            };
+            share.emit(Event::Offline { reason });
         }
-        tokio::time::sleep(RETRY).await;
+        tokio::time::sleep(wait).await;
     }
 }
 
@@ -212,13 +223,15 @@ pub(crate) async fn register(
     identity: &Identity,
     device_name: &str,
     reachable: bool,
+    avoid: Avoid,
 ) -> Result<signal::Signal> {
     let server = resolve(server_name).await?;
     let expected = signal::known_server::get(server_name);
     let ws_url = nuvira_transport::ws::default_url(server_name, server);
     let device = DeviceInfo { name: device_name, reachable, alias: None };
     let signal =
-        signal::connect_auto(server, &ws_url, TransportMode::Auto, expected, identity, &device).await?;
+        signal::connect_avoiding(server, &ws_url, TransportMode::Auto, avoid, expected, identity, &device)
+            .await?;
     if expected.is_none() {
         signal::known_server::remember(server_name, &signal.server_fingerprint)?;
     }
@@ -229,8 +242,15 @@ pub(crate) async fn register(
     Ok(signal)
 }
 
-async fn signal_loop(share: &Arc<Share>, server_name: &str, identity: &Arc<Identity>) -> Result<()> {
-    let mut signal = register(server_name, identity, &share.device_name, true).await?;
+async fn signal_loop(
+    share: &Arc<Share>,
+    server_name: &str,
+    identity: &Arc<Identity>,
+    ways: &mut Ways,
+    online: &mut Option<Online>,
+) -> Result<()> {
+    let mut signal = register(server_name, identity, &share.device_name, true, ways.avoid()).await?;
+    *online = Some(ways.registered(&signal.transport));
     let id = signal.device_id.clone();
     info!("registered on {server_name}: ID {id}");
     share.emit(Event::Online { id });

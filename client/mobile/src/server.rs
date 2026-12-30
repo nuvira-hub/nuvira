@@ -250,6 +250,14 @@ pub async fn probe(server_name: &str) -> Result<(), String> {
     if udp == Ok(true) {
         return Ok(());
     }
+    // Networks that let only web sites through: port 443, if the server has it.
+    if !matches!(ws, Ok(Ok(_)))
+        && let Some(tls) = nuvira_transport::ws::tls_url(&url)
+        && let Ok(Ok(_)) =
+            tokio::time::timeout(PROBE_CONNECT, nuvira_transport::ws::WsSocket::connect(&tls, addr)).await
+    {
+        return Ok(());
+    }
     match ws {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(e)) => {

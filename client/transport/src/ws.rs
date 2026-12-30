@@ -9,7 +9,7 @@
 
 use std::fmt;
 use std::io::{self, IoSliceMut};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -41,6 +41,54 @@ pub fn default_url(server_name: &str, server: SocketAddr) -> String {
     format!("ws://{host}:{}{PATH}", server.port())
 }
 
+/// The same WebSocket as `url` over TLS on port 443, where a reverse proxy in
+/// front of the server answers (deploy/README.md; the public server has one):
+/// networks that let only web sites through leave that port open. `None` when
+/// `url` is already `wss://`, or names the server by address or by a name without
+/// dots (a computer of the local network): no certificate would hold for it.
+pub fn tls_url(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("ws://")?;
+    let authority = rest.split('/').next()?;
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => host,
+        _ => authority,
+    };
+    let name = host.strip_suffix('.').unwrap_or(host);
+    let public = name.contains('.') && !name.contains([':', '[', '@']) && name.parse::<IpAddr>().is_err();
+    public.then(|| format!("wss://{host}{PATH}"))
+}
+
+/// The authorities that vouch for a proxy's certificate: the web's (in tests also
+/// the tests' own, [`test_tls`]).
+fn roots() -> rustls::RootCertStore {
+    #[allow(unused_mut)]
+    let mut roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    #[cfg(test)]
+    roots.add(TEST_CERT.0.clone()).expect("test certificate");
+    roots
+}
+
+/// Certificate and key for "localhost".
+#[cfg(test)]
+static TEST_CERT: std::sync::LazyLock<(rustls::pki_types::CertificateDer<'static>, Vec<u8>)> =
+    std::sync::LazyLock::new(|| {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        (cert.cert.der().to_vec().into(), cert.signing_key.serialize_der())
+    });
+
+/// The TLS side of a proxy in front of a test's server, at "localhost".
+#[cfg(test)]
+pub(crate) fn test_tls() -> tokio_rustls::TlsAcceptor {
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(TEST_CERT.1.clone());
+    let config = rustls::ServerConfig::builder_with_provider(crate::provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![TEST_CERT.0.clone()], key.into())
+        .unwrap();
+    Arc::new(config).into()
+}
+
 pub struct WsSocket {
     /// Address QUIC knows the server (and the relay) by: received datagrams
     /// appear to come from here, those sent here go into the tunnel.
@@ -62,9 +110,7 @@ impl WsSocket {
         let tls = Arc::new(
             rustls::ClientConfig::builder_with_provider(crate::provider())
                 .with_safe_default_protocol_versions()?
-                .with_root_certificates(rustls::RootCertStore::from_iter(
-                    webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-                ))
+                .with_root_certificates(roots())
                 .with_no_client_auth(),
         );
         let connector = tokio_tungstenite::Connector::Rustls(tls);
@@ -198,6 +244,24 @@ mod tests {
         let b: SocketAddr = "[::1]:9000".parse().unwrap();
         assert_eq!(default_url("[::1]:9000", b), "ws://[::1]:9000/nuvira");
         assert_eq!(default_url("::1", b), "ws://[::1]:9000/nuvira");
+    }
+
+    #[test]
+    fn tls_urls() {
+        let tls = |url| tls_url(url);
+        assert_eq!(
+            tls("ws://connect.nuvirahub.dev:21116/nuvira").as_deref(),
+            Some("wss://connect.nuvirahub.dev/nuvira")
+        );
+        assert_eq!(tls("ws://nas.example.it/nuvira").as_deref(), Some("wss://nas.example.it/nuvira"));
+        for none in [
+            "ws://192.168.1.10:21116/nuvira",
+            "ws://[::1]:9000/nuvira",
+            "ws://nas:21116/nuvira",
+            "wss://nuvira.example.it/nuvira",
+        ] {
+            assert_eq!(tls(none), None, "{none}");
+        }
     }
 
     /// A tunnel to a server known by an IPv6 address: QUIC must accept it as the

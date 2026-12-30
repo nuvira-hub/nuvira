@@ -100,6 +100,9 @@ pub(crate) struct Outcome {
     pub(crate) access: std::sync::Mutex<&'static str>,
 }
 
+/// `ways`: which ways to the server this network cuts; `online` gets the way and
+/// the moment the registration was done, for [`nuvira_transport::ways::Ways::after`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn signal_loop(
     ctx: &Arc<SessionContext>,
     opts: &ServerOptions,
@@ -107,6 +110,8 @@ pub(crate) async fn signal_loop(
     server: SocketAddr,
     expected: Option<Fingerprint>,
     commands: &mut mpsc::UnboundedReceiver<AgentCommand>,
+    ways: &mut nuvira_transport::ways::Ways,
+    online: &mut Option<nuvira_transport::ways::Online>,
 ) -> Result<()> {
     use nuvira_proto::v1::{Accept, Reject, client_message, server_message};
     let device_name = nuvira_transport::device_name();
@@ -114,10 +119,11 @@ pub(crate) async fn signal_loop(
         .server_ws
         .clone()
         .unwrap_or_else(|| nuvira_transport::ws::default_url(&opts.server_name, server));
-    let mut signal = nuvira_transport::signal::connect_auto(
+    let mut signal = nuvira_transport::signal::connect_avoiding(
         server,
         &ws_url,
         opts.transport,
+        ways.avoid(),
         expected,
         identity,
         &nuvira_transport::signal::DeviceInfo {
@@ -129,6 +135,7 @@ pub(crate) async fn signal_loop(
         },
     )
     .await?;
+    *online = Some(ways.registered(&signal.transport));
     let websocket = matches!(signal.transport, nuvira_transport::ServerTransport::WebSocket(_));
     if let nuvira_transport::ServerTransport::WebSocket(url) = &signal.transport {
         info!("connected to nuvira-server through the WebSocket {url}");
@@ -216,7 +223,8 @@ pub(crate) async fn signal_loop(
     // On the WebSocket chosen by `Auto`: back to UDP when it answers again, between
     // sessions (udp_recheck_every).
     let recheck_udp = websocket && opts.transport == nuvira_transport::signal::TransportMode::Auto;
-    let every = udp_recheck_every();
+    // Less often where UDP came back only to be cut again.
+    let every = udp_recheck_every() * ways.udp_look_factor();
     let mut udp_recheck = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
 
     // A support request still open from the last connection (a network cut, the

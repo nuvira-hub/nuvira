@@ -1345,6 +1345,7 @@
   "net.lost": "The connection with the server was lost: try again.",
   "net.server_error": "The server answered with an error: try again; if it happens again, ask the server's administrator.",
   "net.failed": "Could not connect to the server: check the server address in Settings.",
+  "net.blocked": "Your network lets the connection to the server start and then cuts it: it may be blocking remote control programs, or the line may be unstable. NuviraHub keeps trying; if it goes on, try another network.",
   "mobile.server_invalid": "Not a server address: write a name like server.example.com or an IP address, with :port after it if needed.",
   "mobile.server_checking": "Checking the server…",
   "mobile.server_check_failed": "The server did not answer the check. You can save it anyway or change it.",

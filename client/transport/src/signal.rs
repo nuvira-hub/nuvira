@@ -10,6 +10,7 @@ use quinn::ClientConfig;
 use quinn::crypto::rustls::QuicClientConfig;
 
 use crate::identity::Identity;
+use crate::ways::Avoid;
 use crate::{
     Fingerprint, FramedRecv, FramedSend, PinnedCert, ServerTransport, provider, signal_transport_config,
 };
@@ -85,7 +86,8 @@ impl SignalReceiver {
 /// Which transport to use towards the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TransportMode {
-    /// UDP; if it does not answer within a few seconds, WebSocket.
+    /// UDP; if it does not answer within a few seconds, WebSocket, on the
+    /// server's port and then over TLS on port 443.
     #[default]
     Auto,
     Udp,
@@ -110,8 +112,138 @@ const UDP_HANDSHAKE_RETRY: std::time::Duration = std::time::Duration::from_secs(
 /// that lets the handshake through and then loses the rest).
 const UDP_REGISTER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// How long the WebSocket on the server's port has before the one on port 443
+/// ([`ws::tls_url`](crate::ws::tls_url)) is tried next to it: a network that
+/// drops the first one's packets would otherwise cost its whole timeout.
+const TLS_HEAD_START: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The server's handshake went through and nothing after it: the network lets
+/// connections start and then cuts them.
+#[derive(Debug)]
+pub struct CutOff;
+
+impl std::fmt::Display for CutOff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the server answered and then nothing arrived any more, before the registration was done")
+    }
+}
+
+impl std::error::Error for CutOff {}
+
+/// [`register`], waiting at most [`UDP_REGISTER_WAIT`]: [`CutOff`] after it, or
+/// when the connection was lost meanwhile.
+async fn register_in_time(
+    open: Open,
+    server: SocketAddr,
+    transport: ServerTransport,
+    identity: &Identity,
+    device: &DeviceInfo<'_>,
+) -> Result<Signal> {
+    let registering = Box::pin(register(open, server, transport, identity, device));
+    match tokio::time::timeout(UDP_REGISTER_WAIT, registering).await {
+        Ok(Err(e)) if is_unreachable(&e) => Err(e.context(CutOff)),
+        Ok(result) => result,
+        Err(_) => Err(CutOff.into()),
+    }
+}
+
+/// Whether trying another way to the server can help after `e`.
+fn worth_another_way(e: &anyhow::Error) -> bool {
+    // A certificate that is not the server's, or a refusal of the registration,
+    // would be the same everywhere.
+    !e.chain().any(|c| {
+        matches!(
+            c.downcast_ref::<quinn::ConnectionError>(),
+            Some(quinn::ConnectionError::TransportError(_) | quinn::ConnectionError::ConnectionClosed(_))
+        )
+    })
+}
+
+// The futures below are boxed: one inside the other they are large, and the
+// agent's main thread has 1 MB of stack on Windows.
+
+/// Registers through the WebSocket `ws_url`, or through `tls_url` (the same one
+/// over TLS on port 443) when the first does not open or is cut at once; the
+/// other way round when `avoid` leaves the first out.
+async fn connect_ws(
+    server: SocketAddr,
+    ws_url: &str,
+    tls_url: Option<String>,
+    avoid: Avoid,
+    expected: Option<Fingerprint>,
+    identity: &Identity,
+    device: &DeviceInfo<'_>,
+) -> Result<Signal> {
+    let plain = ServerTransport::WebSocket(ws_url.to_string());
+    let Some(tls_url) = tls_url else {
+        let open = Box::pin(handshake(server, &plain, expected)).await?;
+        return register_in_time(open, server, plain, identity, device).await;
+    };
+    let tls = ServerTransport::WebSocket(tls_url.clone());
+    if avoid.websocket {
+        match Box::pin(handshake(server, &tls, expected)).await {
+            Ok(open) => return register_in_time(open, server, tls, identity, device).await,
+            Err(e) if !worth_another_way(&e) => return Err(e),
+            // No proxy on port 443: the server's port is all there is.
+            Err(e) => {
+                tracing::info!("nuvira-server not reachable through {tls_url} ({e:#}): trying {ws_url}");
+                let open = Box::pin(handshake(server, &plain, expected)).await?;
+                return register_in_time(open, server, plain, identity, device).await;
+            }
+        }
+    }
+    // Only the handshakes run side by side: the device registers on one way at a
+    // time.
+    let opened = {
+        let mut first = Box::pin(handshake(server, &plain, expected));
+        match tokio::time::timeout(TLS_HEAD_START, &mut first).await {
+            Ok(result) => result.map(|open| (open, &plain)),
+            Err(_) => {
+                tracing::info!("no answer yet through {ws_url}: trying {tls_url} too");
+                let mut second = Box::pin(handshake(server, &tls, expected));
+                tokio::select! {
+                    result = &mut first => match result {
+                        Ok(open) => Ok((open, &plain)),
+                        Err(e) if !worth_another_way(&e) => Err(e),
+                        // Most servers have nothing on port 443: what the
+                        // server's own port said.
+                        Err(e) => return match second.await {
+                            Ok(open) => register_in_time(open, server, tls.clone(), identity, device).await,
+                            Err(_) => Err(e),
+                        },
+                    },
+                    result = &mut second => match result {
+                        Ok(open) => Ok((open, &tls)),
+                        Err(e) => {
+                            tracing::debug!("{tls_url}: {e:#}");
+                            first.await.map(|open| (open, &plain))
+                        }
+                    },
+                }
+            }
+        }
+    };
+    let why = match opened {
+        Ok((open, way)) => match register_in_time(open, server, way.clone(), identity, device).await {
+            Err(e) if e.is::<CutOff>() && *way == plain => e,
+            result => return result,
+        },
+        Err(e) if !worth_another_way(&e) => return Err(e),
+        Err(e) => e,
+    };
+    tracing::info!("nuvira-server not reachable through {ws_url} ({why:#}): trying {tls_url}");
+    match Box::pin(handshake(server, &tls, expected)).await {
+        Ok(open) => register_in_time(open, server, tls, identity, device).await,
+        Err(e) => {
+            tracing::debug!("{tls_url}: {e:#}");
+            Err(why)
+        }
+    }
+}
+
 /// Like [`connect`], choosing the transport: with `Auto` it tries UDP and, if the
-/// server does not answer (network blocking UDP), moves to the WebSocket `ws_url`.
+/// server does not answer (network blocking UDP), moves to the WebSocket `ws_url`
+/// and to the one over TLS on port 443.
 pub async fn connect_auto(
     server: SocketAddr,
     ws_url: &str,
@@ -120,31 +252,41 @@ pub async fn connect_auto(
     identity: &Identity,
     device: &DeviceInfo<'_>,
 ) -> Result<Signal> {
-    let ws = ServerTransport::WebSocket(ws_url.to_string());
+    connect_avoiding(server, ws_url, mode, Avoid::default(), expected, identity, device).await
+}
+
+/// [`connect_auto`] leaving out the ways this network cuts ([`crate::ways`]).
+pub async fn connect_avoiding(
+    server: SocketAddr,
+    ws_url: &str,
+    mode: TransportMode,
+    avoid: Avoid,
+    expected: Option<Fingerprint>,
+    identity: &Identity,
+    device: &DeviceInfo<'_>,
+) -> Result<Signal> {
+    let tls_url = crate::ws::tls_url(ws_url);
     match mode {
         TransportMode::Udp => connect(server, &ServerTransport::Udp, expected, identity, device).await,
-        TransportMode::WebSocket => connect(server, &ws, expected, identity, device).await,
+        TransportMode::WebSocket => {
+            Box::pin(connect_ws(server, ws_url, tls_url, avoid, expected, identity, device)).await
+        }
+        TransportMode::Auto if avoid.udp => {
+            tracing::info!("this network cuts UDP: trying the WebSocket {ws_url}");
+            Box::pin(connect_ws(server, ws_url, tls_url, avoid, expected, identity, device)).await
+        }
         TransportMode::Auto => {
             // UDP_ATTEMPT is for the QUIC handshake only: once it is done the
             // server answers over UDP, and a registration slow to come back (the
             // server's database waiting on a busy disk) would be just as slow
             // through the WebSocket, after a second registration of the device.
-            let udp =
-                tokio::time::timeout(UDP_ATTEMPT, handshake(server, &ServerTransport::Udp, expected)).await;
+            let opening = Box::pin(handshake(server, &ServerTransport::Udp, expected));
+            let udp = tokio::time::timeout(UDP_ATTEMPT, opening).await;
             let why = match udp {
                 Ok(Ok(open)) => {
-                    let registered = tokio::time::timeout(
-                        UDP_REGISTER_WAIT,
-                        register(open, server, ServerTransport::Udp, identity, device),
-                    )
-                    .await;
-                    match registered {
-                        Ok(Ok(signal)) => return Ok(signal),
-                        Ok(Err(e)) if !is_unreachable(&e) => return Err(e),
-                        Ok(Err(e)) => format!("{e:#}"),
-                        Err(_) => {
-                            format!("no answer to the registration in {} s", UDP_REGISTER_WAIT.as_secs())
-                        }
+                    match register_in_time(open, server, ServerTransport::Udp, identity, device).await {
+                        Err(e) if e.is::<CutOff>() => format!("{e:#}"),
+                        result => return result,
                     }
                 }
                 // The server answered but refuses (fingerprint): the WebSocket would not change anything.
@@ -153,7 +295,7 @@ pub async fn connect_auto(
                 Err(_) => "no answer".into(),
             };
             tracing::info!("nuvira-server not reachable over UDP ({why}): trying the WebSocket {ws_url}");
-            connect(server, &ws, expected, identity, device).await
+            Box::pin(connect_ws(server, ws_url, tls_url, avoid, expected, identity, device)).await
         }
     }
 }
@@ -201,7 +343,7 @@ fn is_version_negotiation(packet: &[u8]) -> bool {
 }
 
 /// Does the error mean the server was not reached (rather than a refusal)?
-fn is_unreachable(e: &anyhow::Error) -> bool {
+pub fn is_unreachable(e: &anyhow::Error) -> bool {
     e.chain().any(|c| {
         matches!(
             c.downcast_ref::<quinn::ConnectionError>(),
@@ -713,6 +855,126 @@ mod tests {
             "{took:?}"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A WebSocket tunnel to the UDP server `to`, over TLS or not.
+    async fn tunnel(to: SocketAddr, tls: bool) -> String {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let acceptor = tls.then(crate::ws::test_tls);
+        async fn serve(
+            io: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+            to: SocketAddr,
+        ) -> Result<()> {
+            let (mut sink, mut stream) = tokio_tungstenite::accept_async(io).await?.split();
+            let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+            udp.connect(to).await?;
+            let mut buf = [0u8; 2048];
+            loop {
+                tokio::select! {
+                    n = udp.recv(&mut buf) => sink.send(Message::Binary(buf[..n?].to_vec().into())).await?,
+                    msg = stream.next() => match msg {
+                        Some(Ok(Message::Binary(data))) => { udp.send(&data).await?; }
+                        Some(Ok(_)) => {}
+                        _ => return Ok(()),
+                    },
+                }
+            }
+        }
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    match acceptor {
+                        Some(acceptor) => serve(acceptor.accept(tcp).await?, to).await,
+                        None => serve(tcp, to).await,
+                    }
+                });
+            }
+        });
+        format!("{}://localhost:{port}/nuvira", if tls { "wss" } else { "ws" })
+    }
+
+    /// A TCP port nobody listens on.
+    fn closed_url() -> String {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("ws://{}/nuvira", closed.local_addr().unwrap())
+    }
+
+    /// [`connect_ws`] with a device of its own: how it ended, and after how long.
+    async fn through_ws(ws_url: &str, tls_url: Option<String>, avoid: Avoid) -> (anyhow::Error, u64) {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("nuvira-signal-ws-{}-{n}", std::process::id()));
+        let identity = Identity::load_or_create(&dir.join("device.key")).unwrap();
+        let device = DeviceInfo { name: "test", reachable: false, alias: None };
+        let start = std::time::Instant::now();
+        let server = "127.0.0.1:21116".parse().unwrap();
+        let e = connect_ws(server, ws_url, tls_url, avoid, None, &identity, &device).await.err();
+        let _ = std::fs::remove_dir_all(dir);
+        (e.expect("no server here registers anybody"), start.elapsed().as_secs())
+    }
+
+    /// Reaching the server through either tunnel gives its refusal.
+    const REACHED: &str = "the server refuses the registration: test refusal";
+
+    #[tokio::test]
+    async fn port_443_when_the_servers_port_is_closed() {
+        let server = refusing_server(std::time::Duration::ZERO);
+        let tls = tunnel(server, true).await;
+        let (e, _) = through_ws(&closed_url(), Some(tls), Avoid::default()).await;
+        assert_eq!(e.to_string(), REACHED);
+    }
+
+    /// The server's port swallows everything (a firewall that drops): port 443 is
+    /// tried after its head start, not after the first one's whole timeout.
+    #[tokio::test]
+    async fn port_443_next_to_a_port_that_never_answers() {
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws = format!("ws://{}/nuvira", silent.local_addr().unwrap());
+        let tls = tunnel(refusing_server(std::time::Duration::ZERO), true).await;
+        let (e, took) = through_ws(&ws, Some(tls), Avoid::default()).await;
+        assert_eq!(e.to_string(), REACHED);
+        assert!((3..9).contains(&took), "{took} s");
+    }
+
+    /// The handshake goes through on the server's port and then nothing.
+    #[tokio::test]
+    async fn port_443_when_the_servers_port_is_cut_after_the_handshake() {
+        let ws = tunnel(refusing_server(std::time::Duration::from_secs(3600)), false).await;
+        let tls = tunnel(refusing_server(std::time::Duration::ZERO), true).await;
+        let (e, took) = through_ws(&ws, Some(tls), Avoid::default()).await;
+        assert_eq!(e.to_string(), REACHED);
+        assert!(took >= UDP_REGISTER_WAIT.as_secs(), "{took} s");
+        // Without another way it is said to be a cut.
+        let (e, _) = through_ws(&ws, None, Avoid::default()).await;
+        assert!(e.is::<CutOff>(), "{e:#}");
+    }
+
+    /// Nothing on port 443 (most servers): what the server's own port said, and
+    /// the server's port still used when it was to be avoided.
+    #[tokio::test]
+    async fn no_port_443() {
+        let nothing = closed_url();
+        let (e, _) = through_ws(&closed_url(), Some(nothing.clone()), Avoid::default()).await;
+        assert!(is_unreachable(&e), "{e:#}");
+        let ws = tunnel(refusing_server(std::time::Duration::ZERO), false).await;
+        let avoid = Avoid { udp: true, websocket: true };
+        let (e, _) = through_ws(&ws, Some(nothing), avoid).await;
+        assert_eq!(e.to_string(), REACHED);
+    }
+
+    #[tokio::test]
+    async fn an_avoided_port_is_left_out() {
+        // Would hold the registration for an hour.
+        let ws = tunnel(refusing_server(std::time::Duration::from_secs(3600)), false).await;
+        let tls = tunnel(refusing_server(std::time::Duration::ZERO), true).await;
+        let (e, took) = through_ws(&ws, Some(tls), Avoid { udp: true, websocket: true }).await;
+        assert_eq!(e.to_string(), REACHED);
+        assert!(took < 10, "{took} s");
     }
 
     /// A server that answers the handshake over UDP but takes longer than
