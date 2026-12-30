@@ -1106,6 +1106,8 @@ pub(crate) async fn serve_once(
     };
     let serve = async {
         let mut back_to_udp = false;
+        // How this network treats the connection (docs/59-blocked-networks.md).
+        let mut ways = nuvira_transport::ways::Ways::default();
         loop {
             // Back to UDP the app keeps showing the computer reachable meanwhile.
             if !std::mem::take(&mut back_to_udp) {
@@ -1113,7 +1115,19 @@ pub(crate) async fn serve_once(
             }
             let expected =
                 opts.server_key.or_else(|| nuvira_transport::signal::known_server::get(&opts.server_name));
-            match signal_loop(&ctx, &opts, &identity, server, expected, &mut server_commands).await {
+            let mut online = None;
+            let result = signal_loop(
+                &ctx,
+                &opts,
+                &identity,
+                server,
+                expected,
+                &mut server_commands,
+                &mut ways,
+                &mut online,
+            )
+            .await;
+            let wait = match result {
                 Ok(()) => return Ok(()),
                 Err(_) if ctx.elevation.as_ref().is_some_and(|e| e.replaced()) => {
                     info!("the agent that runs as administrator took the ID on the server");
@@ -1124,18 +1138,29 @@ pub(crate) async fn serve_once(
                 }
                 Err(_) if SUCCEEDED.load(Ordering::Relaxed) => {
                     info!("the next agent took the ID on the server: no registration again");
-                    std::future::pending::<()>().await;
+                    std::future::pending().await
                 }
                 Err(e) if e.is::<signalling::BackToUdp>() => {
                     back_to_udp = true;
+                    ways.back_to_udp();
                     continue;
                 }
                 Err(e) => {
-                    warn!("connection with nuvira-server lost: {e:#}; retrying in 5 s");
-                    let _ = ctx.events.send(AgentEvent::Offline { reason: format!("{e:#}") });
+                    let next = ways.after(online, &e);
+                    let why = if next.blocked { " (this network keeps cutting it)" } else { "" };
+                    warn!(
+                        "connection with nuvira-server lost: {e:#}{why}; retrying in {} s",
+                        next.wait.as_secs()
+                    );
+                    let reason = match next.blocked {
+                        true => nuvira_transport::ways::BLOCKED.to_string(),
+                        false => format!("{e:#}"),
+                    };
+                    let _ = ctx.events.send(AgentEvent::Offline { reason });
+                    next.wait
                 }
-            }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            };
+            tokio::time::sleep(wait).await;
         }
     };
     let handed_over = async {

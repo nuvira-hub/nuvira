@@ -98,7 +98,7 @@ See [docker-compose.yml](docker-compose.yml). It publishes the port on IPv4 only
 
 ## Behind a reverse proxy (HTTPS)
 
-A reverse proxy in front of TCP 21116 gives the server a name with HTTPS on port 443: the status page, the WebSocket tunnel `/nuvira` for networks that block UDP (as `wss://name/nuvira`, which passes corporate proxies and firewalls), the update files and, with NuviraHub Pro, the web console (`/console/`, sign-in from the Internet only over HTTPS), the web client (`/web/`), the invitation links (`/i/`) and the REST API (`/api/v1`). Everything goes to the same port, so one rule for the whole host is enough.
+A reverse proxy in front of TCP 21116 gives the server a name with HTTPS on port 443: the status page, the WebSocket tunnel `/nuvira` for networks that block UDP (as `wss://name/nuvira`, which passes corporate proxies and firewalls; the apps try it by themselves when UDP and TCP 21116 do not work, if the proxy answers under the name they use for the server, see [docs/59](../docs/59-blocked-networks.md)), the update files and, with NuviraHub Pro, the web console (`/console/`, sign-in from the Internet only over HTTPS), the web client (`/web/`), the invitation links (`/i/`) and the REST API (`/api/v1`). Everything goes to the same port, so one rule for the whole host is enough.
 
 **UDP 21116 does not go through the proxy** (QUIC is not HTTP): forward it from the router to the server as always. The apps keep using UDP first and the tunnel only when UDP is blocked.
 

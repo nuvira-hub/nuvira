@@ -4102,6 +4102,7 @@ dependencies = [
  "socket2",
  "spake2",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",

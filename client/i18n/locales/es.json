@@ -1345,6 +1345,7 @@
   "net.lost": "Se perdió la conexión con el servidor: vuelve a intentarlo.",
   "net.server_error": "El servidor respondió con un error: vuelve a intentarlo; si vuelve a pasar, pregunta al administrador del servidor.",
   "net.failed": "No se pudo conectar con el servidor: comprueba la dirección del servidor en Ajustes.",
+  "net.blocked": "Tu red deja empezar la conexión con el servidor y luego la corta: quizá bloquea los programas de control remoto o la línea es inestable. NuviraHub sigue intentándolo; si continúa, prueba con otra red.",
   "mobile.server_invalid": "No es una dirección de servidor: escribe un nombre como servidor.ejemplo.es o una dirección IP, con :puerto detrás si hace falta.",
   "mobile.server_checking": "Comprobando el servidor…",
   "mobile.server_check_failed": "El servidor no respondió a la comprobación. Puedes guardarlo de todos modos o cambiarlo.",

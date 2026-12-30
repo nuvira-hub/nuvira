@@ -234,9 +234,15 @@ pub(super) async fn open_connection(
                 let mut sig =
                     signal::connect_auto(server, &ws_url, transport, expected, &identity, &device).await?;
                 server_reached.store(true, std::sync::atomic::Ordering::Relaxed);
-                if let nuvira_transport::ServerTransport::WebSocket(url) = &sig.transport {
-                    info!("connected to nuvira-server through the WebSocket {url}");
-                }
+                // The WebSocket that answered (the server's port or 443), for the
+                // connections that follow this one.
+                let ws_url = match &sig.transport {
+                    nuvira_transport::ServerTransport::WebSocket(url) => {
+                        info!("connected to nuvira-server through the WebSocket {url}");
+                        url.clone()
+                    }
+                    nuvira_transport::ServerTransport::Udp => ws_url,
+                };
                 if expected.is_none() {
                     signal::known_server::remember(&server_name, &sig.server_fingerprint)?;
                 }

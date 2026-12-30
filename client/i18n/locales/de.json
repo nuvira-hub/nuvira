@@ -1345,6 +1345,7 @@
   "net.lost": "Die Verbindung zum Server wurde unterbrochen: Versuch es erneut.",
   "net.server_error": "Der Server hat mit einem Fehler geantwortet: Versuch es erneut; wenn es wieder passiert, frag den Administrator des Servers.",
   "net.failed": "Keine Verbindung zum Server: Prüf die Serveradresse in den Einstellungen.",
+  "net.blocked": "Dein Netzwerk lässt die Verbindung zum Server zu und trennt sie dann: Vielleicht blockiert es Fernsteuerungsprogramme, oder die Leitung ist instabil. NuviraHub versucht es weiter; wenn es so bleibt, probier ein anderes Netzwerk.",
   "mobile.server_invalid": "Keine Serveradresse: Schreib einen Namen wie server.beispiel.de oder eine IP-Adresse, bei Bedarf mit :Port dahinter.",
   "mobile.server_checking": "Server wird geprüft…",
   "mobile.server_check_failed": "Der Server hat auf die Prüfung nicht geantwortet. Du kannst ihn trotzdem speichern oder ändern.",
