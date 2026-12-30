@@ -214,6 +214,7 @@ pub enum AgentEvent {
         websocket: bool,
     },
     Offline {
+        /// Empty when the network dropped a connection that worked.
         reason: String,
     },
     /// Current temporary password (at start-up and after [`AgentCommand::NewPassword`]).
@@ -1155,6 +1156,12 @@ pub(crate) async fn serve_once(
                     );
                     let reason = match next.blocked {
                         true => nuvira_transport::ways::BLOCKED.to_string(),
+                        // The server had answered and the network dropped: nothing to
+                        // check in the settings, "not connected" says it all (the
+                        // error is in the log).
+                        false if online.is_some() && nuvira_transport::signal::is_unreachable(&e) => {
+                            String::new()
+                        }
                         false => format!("{e:#}"),
                     };
                     let _ = ctx.events.send(AgentEvent::Offline { reason });
