@@ -171,7 +171,16 @@ pub(crate) async fn signal_loop(
         let password = ctx.password.lock().expect("password").clone();
         std::fs::write(path, format!("{id} {password}"))?;
     }
-    let _ = ctx.events.send(AgentEvent::Online { device_id: id, websocket });
+    // On a network that cuts the connections "ready" waits until this one holds.
+    let ready = || {
+        let _ = ctx.events.send(AgentEvent::Online { device_id: id.clone(), websocket });
+    };
+    let mut announced = ways.hold().is_zero();
+    if announced {
+        ready();
+    }
+    let proved = tokio::time::sleep(ways.hold());
+    tokio::pin!(proved);
     if !signal.alias_error.is_empty() {
         warn!(error = signal.alias_error, "alias refused by the server");
     }
@@ -244,6 +253,11 @@ pub(crate) async fn signal_loop(
 
     loop {
         let reply = tokio::select! {
+            () = &mut proved, if !announced => {
+                ready();
+                announced = true;
+                None
+            }
             Some(report) = reports.recv() => Some(client_message::Msg::SessionReport(report)),
             Some(result) = credential_results.recv() => Some(client_message::Msg::CredentialResult(result)),
             Some(scan) = scan_rx.recv() => Some(client_message::Msg::NetworkScan(scan)),
@@ -313,6 +327,10 @@ pub(crate) async fn signal_loop(
                     }
                 }
                 Some(server_message::Msg::Incoming(inc)) => {
+                    // A technician got here: it works.
+                    if !std::mem::replace(&mut announced, true) {
+                        ready();
+                    }
                     let mut request = Request {
                         viewer_id: inc.viewer_id,
                         viewer_name: inc.viewer_name,

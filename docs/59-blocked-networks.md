@@ -30,7 +30,7 @@ Whoever keeps a connection with the server open (the agent, a phone sharing its 
 - A connection is **cut short** when it was registered, or at least had its handshake, and then nothing was received any more, within 90 s. A server that restarts or closes the connection, or that cannot be reached at all, does not count.
 - **Next way**: after 2 short connections in a row on one way, the next attempts leave it out. When port 443 is cut too, all of them again from UDP.
 - **Longer waits**: 5 s before the next attempt, then 10, 20 and 30 s from the fourth cut in a row. A server or network that is down is still tried every 5 s.
-- **Said to the person**: from the third cut in a row the app shows "Your network lets the connection to the server start and then cuts it…" (`net.blocked`, 5 languages) instead of a timeout.
+- **Said to the person**: from the second cut in a row the app shows "Your network lets the connection to the server start and then cuts it…" (`net.blocked`, 5 languages) instead of a timeout. It stays through the next attempts: "ready" comes back only when a connection has lasted 30 s, or a technician connects (the computer is reachable meanwhile, it is only not said yet). After the first cut a phone says only that the server is not reached yet, without asking to check the address.
 - **Back to UDP** (every 10 minutes, [13](13-phase1-network.md)): if UDP taken again is cut within 10 minutes, the WebSocket is taken back and UDP is looked for after 20 minutes, then 40, up to about 5 hours. Once it lasts, every 10 minutes again.
 
 A network that cuts every way cannot be helped from here: another network, or a server of one's own that the network does not cut.

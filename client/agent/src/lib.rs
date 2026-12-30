@@ -1109,8 +1109,9 @@ pub(crate) async fn serve_once(
         // How this network treats the connection (docs/59-blocked-networks.md).
         let mut ways = nuvira_transport::ways::Ways::default();
         loop {
-            // Back to UDP the app keeps showing the computer reachable meanwhile.
-            if !std::mem::take(&mut back_to_udp) {
+            // Back to UDP the app keeps showing the computer reachable meanwhile, and on
+            // a network that cuts the connections it keeps saying so.
+            if !std::mem::take(&mut back_to_udp) && !ways.told() {
                 let _ = ctx.events.send(AgentEvent::Connecting);
             }
             let expected =
