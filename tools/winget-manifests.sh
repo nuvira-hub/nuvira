@@ -78,6 +78,7 @@ PackageLocale: en-US
 Publisher: Alessandro Blason
 PublisherUrl: https://nuvirahub.dev
 PublisherSupportUrl: https://github.com/$REPO/issues
+PrivacyUrl: https://nuvirahub.dev/en/privacy/
 Author: Alessandro Blason
 PackageName: NuviraHub
 PackageUrl: https://nuvirahub.dev/en/download/
