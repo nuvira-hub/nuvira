@@ -9,6 +9,8 @@
 //! The chat panel ([`ChatPanel`], `chat.html`) is a second WebView, on the right
 //! below the toolbar, visible only when needed.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -29,6 +31,8 @@ const BAR: (f64, f64) = (1078.0, 38.0);
 const CHAT: (f64, f64) = (340.0, 440.0);
 const CHAT_MARGIN: f64 = 12.0;
 const TAB: (f64, f64) = (56.0, 14.0);
+/// The middle of the top edge, for [`bounds`].
+pub const CENTRE: f64 = 0.5;
 /// Message in the middle of the window, before the first image.
 const NOTICE: (f64, f64) = (520.0, 76.0);
 /// The message turned into the box asking for the two-factor code.
@@ -88,6 +92,8 @@ pub enum Action {
     Quality(Quality),
     Collapse,
     Expand,
+    /// The collapsed toolbar's tab dragged along the top edge.
+    Tab(TabDrag),
     Close,
     /// Opens or closes the chat panel.
     Chat,
@@ -130,6 +136,16 @@ pub enum Action {
     Relayout,
 }
 
+/// The tab's drag, as the toolbar's page sends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabDrag {
+    /// The button went down on the tab: a click or a drag.
+    Start,
+    /// Logical pixels from where the button went down.
+    Move(i32),
+    End,
+}
+
 impl Action {
     pub(crate) fn parse(s: &str) -> Option<Self> {
         if let Some(index) = s.strip_prefix("display:") {
@@ -142,6 +158,9 @@ impl Action {
         if let Some(rest) = s.strip_prefix("menulist:") {
             let (x, json) = rest.split_once(':')?;
             return Some(Self::MenuList(x.parse().ok()?, serde_json::from_str(json).ok()?));
+        }
+        if let Some(dx) = s.strip_prefix("tabmove:") {
+            return dx.parse().ok().map(|dx| Self::Tab(TabDrag::Move(dx)));
         }
         if let Some(id) = s.strip_prefix("handover:") {
             return id.parse().ok().map(Self::HandOver);
@@ -188,6 +207,8 @@ impl Action {
             "fullscreen" => Self::Fullscreen,
             "collapse" => Self::Collapse,
             "expand" => Self::Expand,
+            "tabstart" => Self::Tab(TabDrag::Start),
+            "tabend" => Self::Tab(TabDrag::End),
             "close" => Self::Close,
             "chat" => Self::Chat,
             "sendfile" => Self::SendFile,
@@ -203,29 +224,73 @@ impl Action {
     }
 }
 
+/// The tab while the button is down on it.
+struct TabGrab {
+    /// Its left edge when the button went down.
+    left: f64,
+    moved: bool,
+}
+
 pub struct Toolbar {
     webview: WebView,
     window: Arc<Window>,
-    collapsed: bool,
+    collapsed: Rc<Cell<bool>>,
+    /// Where the tab is, 0.0 (left edge) to 1.0 (right edge): a share of the room,
+    /// so that it stays in the window when the window changes size.
+    tab_position: f64,
+    /// The button is down on the tab.
+    tab_grab: Option<TabGrab>,
     // Must live as long as the WebView.
     _context: WebContext,
 }
 
 impl Toolbar {
-    pub fn new(window: Arc<Window>, proxy: EventLoopProxy<NetEvent>) -> Result<Self> {
+    pub fn new(window: Arc<Window>, proxy: EventLoopProxy<NetEvent>, tab_position: f64) -> Result<Self> {
         let (webview, context) =
-            child_webview(&window, proxy, HTML, bounds(&window, BAR), true).context("toolbar WebView")?;
-        Ok(Self { webview, window, collapsed: false, _context: context })
+            child_webview(&window, proxy.clone(), HTML, bounds(&window, BAR, CENTRE), true)
+                .context("toolbar WebView")?;
+        let collapsed = Rc::new(Cell::new(false));
+        #[cfg(target_os = "linux")]
+        watch_tab(&webview, &window, &collapsed, proxy);
+        let tab_position = if tab_position.is_finite() { tab_position.clamp(0.0, 1.0) } else { CENTRE };
+        Ok(Self { webview, window, collapsed, tab_position, tab_grab: None, _context: context })
     }
 
     /// Repositions the toolbar (window resized or toolbar collapsed/expanded).
     pub fn layout(&self) {
-        let size = if self.collapsed { TAB } else { BAR };
-        place(&self.webview, bounds(&self.window, size));
+        let (size, position) = if self.collapsed.get() { (TAB, self.tab_position) } else { (BAR, CENTRE) };
+        place(&self.webview, bounds(&self.window, size, position));
+    }
+
+    /// The tab follows the pointer along the top edge. At the end of the drag, its
+    /// position, to be kept for the next sessions (a click gives None).
+    pub fn drag_tab(&mut self, drag: TabDrag) -> Option<f64> {
+        let width = self.window.inner_size().to_logical::<f64>(crate::scale::of(&self.window)).width;
+        match drag {
+            TabDrag::Start if self.collapsed.get() => {
+                self.tab_grab =
+                    Some(TabGrab { left: left_at(width, TAB.0, self.tab_position), moved: false });
+                None
+            }
+            TabDrag::Start => None,
+            TabDrag::Move(dx) => {
+                let grab = self.tab_grab.as_mut()?;
+                grab.moved = true;
+                let from = grab.left;
+                self.tab_position = position_at(width, TAB.0, from + f64::from(dx));
+                self.layout();
+                // How far the page has moved, for a finger's next distance (toolbar.html).
+                let shift = left_at(width, TAB.0, self.tab_position) - from;
+                self.update(&format!("{{tabshift:{shift}}}"));
+                None
+            }
+            TabDrag::End => self.tab_grab.take().filter(|grab| grab.moved).map(|_| self.tab_position),
+        }
     }
 
     pub fn set_collapsed(&mut self, collapsed: bool) {
-        self.collapsed = collapsed;
+        self.collapsed.set(collapsed);
+        self.tab_grab = None;
         self.layout();
         self.update(&format!("{{collapsed:{collapsed}}}"));
     }
@@ -501,9 +566,9 @@ pub struct Notice {
     webview: WebView,
     window: Arc<Window>,
     /// Asking for the two-factor code (taller).
-    code: std::cell::Cell<bool>,
+    code: Cell<bool>,
     /// Hidden while a drop-down menu is open (`set_under_menu`).
-    under_menu: std::cell::Cell<bool>,
+    under_menu: Cell<bool>,
     _context: WebContext,
 }
 
@@ -516,8 +581,8 @@ impl Notice {
         let notice = Self {
             webview,
             window,
-            code: std::cell::Cell::new(false),
-            under_menu: std::cell::Cell::new(false),
+            code: Cell::new(false),
+            under_menu: Cell::new(false),
             _context: context,
         };
         // Linux: GTK gives the view its size inside wry's window only when it
@@ -656,11 +721,138 @@ fn chat_bounds(window: &Window) -> Rect {
     wry_rect(window, (inner.width - w - CHAT_MARGIN).round(), top, w, h)
 }
 
-/// At the top centre, at most as wide as the window.
-fn bounds(window: &Window, (w, h): (f64, f64)) -> Rect {
+/// Linux: the tab's click and drag from GTK, for the mouse and for a finger.
+/// WebKitGTK gives the page some presses late or never (seen on X11 with an absolute
+/// pointer, as in a virtual machine), and while the tab moves its `screenX` is often
+/// wrong; GTK has every event, with its place on the screen. The page does not see
+/// these presses.
+#[cfg(target_os = "linux")]
+fn watch_tab(
+    webview: &WebView,
+    window: &Arc<Window>,
+    collapsed: &Rc<Cell<bool>>,
+    proxy: EventLoopProxy<NetEvent>,
+) {
+    use gtk::gdk::{EventType, ModifierType};
+    use gtk::glib::Propagation;
+    use gtk::prelude::*;
+    use wry::WebViewExtUnix;
+
+    let view = webview.webview();
+    let tab = Rc::new(TabWatch { press: Cell::new(None), collapsed: collapsed.clone(), proxy });
+    // GTK's units to the window's logical pixels.
+    let window = window.clone();
+    let unit = Rc::new(move |view: &webkit2gtk::WebView| {
+        f64::from(view.scale_factor()) / crate::scale::of(&window)
+    });
+    {
+        let tab = tab.clone();
+        view.connect_button_press_event(move |_, e| {
+            // A double click also comes as its own event, after its two presses.
+            let taken = e.button() == 1 && (e.event_type() != EventType::ButtonPress || tab.down(e.root().0));
+            if taken && tab.collapsed.get() { Propagation::Stop } else { Propagation::Proceed }
+        });
+    }
+    {
+        let (tab, unit) = (tab.clone(), unit.clone());
+        view.connect_motion_notify_event(move |view, e| {
+            if !e.state().contains(ModifierType::BUTTON1_MASK) {
+                tab.cancel();
+            }
+            if tab.motion(e.root().0, unit(view)) { Propagation::Stop } else { Propagation::Proceed }
+        });
+    }
+    {
+        let tab = tab.clone();
+        view.connect_button_release_event(move |_, e| {
+            if e.button() == 1 && tab.up() { Propagation::Stop } else { Propagation::Proceed }
+        });
+    }
+    view.connect_touch_event(move |view, e| {
+        let x = e.root_coords().map(|(x, _)| x);
+        let taken = match (e.event_type(), x) {
+            (EventType::TouchBegin, Some(x)) => tab.down(x),
+            (EventType::TouchUpdate, Some(x)) => tab.motion(x, unit(view)),
+            (EventType::TouchEnd, _) => tab.up(),
+            _ => tab.cancel(),
+        };
+        if taken { Propagation::Stop } else { Propagation::Proceed }
+    });
+}
+
+/// The press on the tab, for [`watch_tab`]. Every function says whether the event
+/// was the tab's.
+#[cfg(target_os = "linux")]
+struct TabWatch {
+    /// Where it went down on the screen, and whether it is a drag by now.
+    press: Cell<Option<(f64, bool)>>,
+    collapsed: Rc<Cell<bool>>,
+    proxy: EventLoopProxy<NetEvent>,
+}
+
+#[cfg(target_os = "linux")]
+impl TabWatch {
+    fn send(&self, action: Action) {
+        let _ = self.proxy.send_event(NetEvent::Toolbar(action));
+    }
+
+    fn down(&self, x: f64) -> bool {
+        if !self.collapsed.get() {
+            return false;
+        }
+        // A second finger does not start again.
+        if self.press.get().is_none() {
+            self.press.set(Some((x, false)));
+            self.send(Action::Tab(TabDrag::Start));
+        }
+        true
+    }
+
+    fn motion(&self, x: f64, unit: f64) -> bool {
+        let Some((from, moved)) = self.press.get() else { return false };
+        let dx = (x - from) * unit;
+        if moved || dx.abs() >= 4.0 {
+            self.press.set(Some((from, true)));
+            self.send(Action::Tab(TabDrag::Move(dx.round() as i32)));
+        }
+        true
+    }
+
+    /// Without a drag it was a click.
+    fn up(&self) -> bool {
+        let Some((_, moved)) = self.press.take() else { return false };
+        self.send(Action::Tab(TabDrag::End));
+        if !moved {
+            self.send(Action::Expand);
+        }
+        true
+    }
+
+    fn cancel(&self) -> bool {
+        let taken = self.press.take().is_some();
+        if taken {
+            self.send(Action::Tab(TabDrag::End));
+        }
+        taken
+    }
+}
+
+/// Left edge of a box `w` wide at `position` (0.0 to 1.0) of a window's width.
+fn left_at(width: f64, w: f64, position: f64) -> f64 {
+    ((width - w).max(0.0) * position).round()
+}
+
+/// The position of a box whose left edge is at `left`, kept inside the window.
+fn position_at(width: f64, w: f64, left: f64) -> f64 {
+    let room = width - w;
+    if room <= 0.0 { CENTRE } else { (left / room).clamp(0.0, 1.0) }
+}
+
+/// At the top, at `position` of the width, at most as wide as the window.
+fn bounds(window: &Window, (w, h): (f64, f64), position: f64) -> Rect {
     let inner = window.inner_size().to_logical::<f64>(crate::scale::of(window));
     let w = w.min(inner.width);
-    wry_rect(window, ((inner.width - w) / 2.0).round(), 0.0, w, h)
+    wry_rect(window, left_at(inner.width, w, position), 0.0, w, h)
 }
 
 /// Quality name used by the page.
@@ -725,6 +917,24 @@ mod tests {
         assert!(items[0].checked && !items[0].disabled && items[1].action == "-");
         assert_eq!(Action::parse("menulist:1:not json"), None);
         assert_eq!(Action::parse("menuclose"), Some(Action::MenuClose));
+    }
+
+    #[test]
+    fn tab_drag() {
+        assert_eq!(Action::parse("tabstart"), Some(Action::Tab(TabDrag::Start)));
+        assert_eq!(Action::parse("tabmove:-120"), Some(Action::Tab(TabDrag::Move(-120))));
+        assert_eq!(Action::parse("tabmove:x"), None);
+        assert_eq!(Action::parse("tabend"), Some(Action::Tab(TabDrag::End)));
+        // From the middle, dragged and put back at the same place.
+        assert_eq!(left_at(1056.0, 56.0, CENTRE), 500.0);
+        assert_eq!(position_at(1056.0, 56.0, 250.0), 0.25);
+        assert_eq!(left_at(1056.0, 56.0, 0.25), 250.0);
+        // Never out of the window, also after it gets smaller than the tab.
+        assert_eq!(position_at(1056.0, 56.0, -80.0), 0.0);
+        assert_eq!(position_at(1056.0, 56.0, 5000.0), 1.0);
+        assert_eq!(left_at(556.0, 56.0, 1.0), 500.0);
+        assert_eq!(position_at(40.0, 56.0, 10.0), CENTRE);
+        assert_eq!(left_at(40.0, 56.0, 1.0), 0.0);
     }
 
     #[test]

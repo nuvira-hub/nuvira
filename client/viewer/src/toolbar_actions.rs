@@ -80,7 +80,7 @@ impl App {
             Action::AdaptResolution => {
                 self.adapt.wanted = !self.adapt.wanted;
                 info!("remote resolution adapted to the window: {}", self.adapt.wanted);
-                prefs::save(&prefs::Prefs { adapt_resolution: self.adapt.wanted });
+                prefs::save(&prefs::Prefs { adapt_resolution: self.adapt.wanted, ..prefs::load() });
                 self.adapt.asked_by_click = true;
                 self.send_adapt();
                 self.update_toolbar_state();
@@ -310,6 +310,15 @@ impl App {
                         let _ = proxy.send_event(NetEvent::FilesPicked(paths));
                     }
                 });
+            }
+            Action::Tab(drag) => {
+                if let Some(position) = self.toolbar.as_mut().and_then(|t| t.drag_tab(drag)) {
+                    prefs::save(&prefs::Prefs { tab_position: position, ..prefs::load() });
+                }
+                // The keyboard goes back to the session only when the button is up.
+                if drag != toolbar::TabDrag::End {
+                    return;
+                }
             }
             Action::Collapse | Action::Expand => {
                 if let Some(toolbar) = self.toolbar.as_mut() {

@@ -81,7 +81,8 @@
   svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .displays { display: flex; gap: 2px; }
   .displays button { min-width: 28px; padding: 0 6px; font-weight: 600; }
-  .tab { display: none; width: 100%; height: 100%; padding: 0; border-radius: 0; }
+  .tab { display: none; width: 100%; height: 100%; padding: 0; border-radius: 0; touch-action: none; }
+  .tab.dragging { cursor: grabbing; }
   body.collapsed .bar { display: none; }
   body.collapsed .tab { display: flex; }
   /* The buttons grouped in the drop-downs (View, Tools, Actions) are not in the
@@ -228,8 +229,65 @@
   for (const node of document.querySelectorAll("[data-i18n-title]")) node.title = t(node.dataset.i18nTitle);
 
   const send = (action) => window.ipc.postMessage(action);
-  for (const id of ["switch", "sendfile", "files", "terminal", "systools", "camera", "credentials", "tunnels", "chat", "sas", "viewonly", "sound", "privacy", "mic", "screenshot", "record", "lock", "elevate", "restart", "resolution", "actual", "fullscreen", "collapse", "expand", "close"]) {
+  for (const id of ["switch", "sendfile", "files", "terminal", "systools", "camera", "credentials", "tunnels", "chat", "sas", "viewonly", "sound", "privacy", "mic", "screenshot", "record", "lock", "elevate", "restart", "resolution", "actual", "fullscreen", "collapse", "close"]) {
     document.getElementById(id).addEventListener("click", () => send(id));
+  }
+
+  // The collapsed toolbar's tab: a click opens the toolbar, a drag moves the tab
+  // along the top edge. The page moves with the tab, so the mouse's distance is
+  // measured on the screen, not in the page. A finger's screen position is wrong while
+  // the page moves (WebView2 keeps the page's origin of when it went down): there it is
+  // the distance in the page plus how far the viewer says the page has moved, one move
+  // at a time. On Linux the viewer does this itself, in GTK (watch_tab in
+  // toolbar.rs), and the page does not see these presses.
+  let tabShift = null; // how far the page has moved in this drag; null: a move is under way
+  {
+    const tab = document.getElementById("expand");
+    let from = null; // where the button went down
+    let moved = false;
+    const follow = (e) => {
+      if (e.pointerType === "mouse") return send("tabmove:" + Math.round(e.screenX - from.screen));
+      if (tabShift === null) return;
+      const dx = Math.round(e.clientX - from.page + tabShift);
+      if (dx === from.sent) return;
+      from.sent = dx;
+      tabShift = null;
+      send("tabmove:" + dx);
+    };
+    tab.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !e.isPrimary) return;
+      from = { screen: e.screenX, page: e.clientX };
+      moved = false;
+      tabShift = 0;
+      tab.setPointerCapture(e.pointerId);
+      send("tabstart");
+    });
+    tab.addEventListener("pointermove", (e) => {
+      if (from === null || !e.isPrimary) return;
+      if (!moved) {
+        // Still where it was: the page's own distance.
+        if (Math.abs(e.clientX - from.page) < 4) return;
+        moved = true;
+        tab.classList.add("dragging");
+      }
+      follow(e);
+    });
+    const end = (e) => {
+      if (from === null) return;
+      // The last stretch, when the button goes up while still moving.
+      if (moved && e.type === "pointerup") follow(e);
+      from = null;
+      tab.classList.remove("dragging");
+      send("tabend");
+    };
+    tab.addEventListener("pointerup", end);
+    tab.addEventListener("pointercancel", end);
+    tab.addEventListener("lostpointercapture", end);
+    tab.addEventListener("click", () => {
+      // The click that ends a drag does not open the toolbar.
+      if (moved) moved = false;
+      else send("expand");
+    });
   }
 
   // Drawing on the remote screen.
@@ -478,6 +536,7 @@
         b.classList.toggle("on", state.switching);
         b.title = t(state.switching ? "tb.switch_back" : "tb.switch_sides");
       }
+      if ("tabshift" in state) tabShift = state.tabshift;
       if ("collapsed" in state) document.body.classList.toggle("collapsed", state.collapsed);
       showGroups();
       if ("annotations" in state) document.getElementById("draw").hidden = !state.annotations;

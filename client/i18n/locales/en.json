@@ -324,7 +324,7 @@
   "tb.fullscreen": "Full screen",
   "tb.exit_fullscreen": "Exit full screen",
   "tb.collapse": "Collapse the toolbar",
-  "tb.expand": "Show the toolbar",
+  "tb.expand": "Show the toolbar (drag to move)",
   "tb.close": "End the session",
   "tb.display": "Screen {n} · {w}x{h}",
   "tb.display_primary": "Screen {n} · {w}x{h} · primary",

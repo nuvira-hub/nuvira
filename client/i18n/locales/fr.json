@@ -324,7 +324,7 @@
   "tb.fullscreen": "Plein écran",
   "tb.exit_fullscreen": "Quitter le plein écran",
   "tb.collapse": "Réduire la barre",
-  "tb.expand": "Afficher la barre",
+  "tb.expand": "Afficher la barre (glisse pour déplacer)",
   "tb.close": "Terminer la session",
   "tb.display": "Écran {n} · {w}x{h}",
   "tb.display_primary": "Écran {n} · {w}x{h} · principal",

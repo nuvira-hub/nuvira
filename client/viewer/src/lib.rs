@@ -1658,7 +1658,7 @@ impl ApplicationHandler<NetEvent> for App {
                 return;
             }
         }
-        match toolbar::Toolbar::new(window.clone(), self.proxy.clone()) {
+        match toolbar::Toolbar::new(window.clone(), self.proxy.clone(), prefs::load().tab_position) {
             Ok(toolbar) => {
                 toolbar.update(&format!("{{name:{}}}", toolbar::js_string(&self.shown())));
                 self.toolbar = Some(toolbar);

@@ -1,9 +1,17 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     pub adapt_resolution: bool,
+    /// Where the collapsed toolbar's tab is along the top edge (0.0 to 1.0).
+    pub tab_position: f64,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { adapt_resolution: false, tab_position: crate::toolbar::CENTRE }
+    }
 }
 
 fn path() -> std::path::PathBuf {
