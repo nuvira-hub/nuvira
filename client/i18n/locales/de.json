@@ -324,7 +324,7 @@
   "tb.fullscreen": "Vollbild",
   "tb.exit_fullscreen": "Vollbild beenden",
   "tb.collapse": "Leiste einklappen",
-  "tb.expand": "Leiste anzeigen",
+  "tb.expand": "Leiste anzeigen (zum Verschieben ziehen)",
   "tb.close": "Sitzung beenden",
   "tb.display": "Bildschirm {n} · {w}x{h}",
   "tb.display_primary": "Bildschirm {n} · {w}x{h} · Hauptbildschirm",
