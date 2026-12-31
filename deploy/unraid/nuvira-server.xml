@@ -28,6 +28,8 @@ In the NuviraHub app, enter this server's address in Settings → Server. A sing
   <PostArgs/>
   <Requires>Forward port 21116 UDP (and TCP for the WebSocket fallback) from the router to Unraid, to reach the server from outside your network. Back up the Data folder: it holds the server's identity, which the apps pin.</Requires>
   <Changes>
+### 0.99.25 (2026-12-31)
+- The server itself is unchanged. New apps 0.99.25: on networks that block UDP and port 21116 they also try port 443 (needs a reverse proxy with a valid certificate in front of the server), and they say it when a network cuts the connection: extract the new update zip into the updates folder.
 ### 0.99.24 (2026-12-28)
 - Security update, recommended: update the server first, then the apps. Server: a stronger check of the computers that register. New apps 0.99.24 with corrections about security on Windows and in the sessions: extract the new update zip into the updates folder.
 ### 0.99.23 (2026-12-26)
