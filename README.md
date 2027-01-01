@@ -68,7 +68,7 @@ Linux packages are `.deb`, `.rpm` and `.tar.gz`, for 64-bit Ubuntu 22.04, Linux 
 
 From the **[latest release](https://github.com/nuvira-hub/nuvira/releases/latest)**:
 
-- **Windows**: `nuvira-setup.exe` (installer) or `nuvira.exe` (runs without installing); `nuvira.msi` for deployment with Group Policy or Intune ([docs/30-msi-deployment.md](docs/30-msi-deployment.md)). Signed with a Certum code signing certificate.
+- **Windows**: `nuvira-setup.exe` (installer) or `nuvira.exe` (runs without installing); `nuvira.msi` for deployment with Group Policy or Intune ([docs/30-msi-deployment.md](docs/30-msi-deployment.md)). Signed with a Certum code signing certificate. Or from the terminal: `winget install NuviraHub.NuviraHub` (the installer, run silently).
 - **macOS**: `nuvira-macos.dmg`, a universal app (Apple Silicon and Intel), signed and notarized by Apple. The first time, macOS asks to allow Screen Recording and Accessibility. `nuvira-macos.pkg` is for deployment with an MDM ([docs/35-macos-deployment.md](docs/35-macos-deployment.md)).
 - **Linux**:
   - `nuvira-linux-x64.deb`: `sudo apt install ./nuvira-linux-x64.deb`.
